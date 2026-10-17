@@ -1,0 +1,491 @@
+//! Every case of the spec's "The decision" and "How long a factory has been
+//! held" (docs/specs/2026-10-17-industry.md), and the week it describes.
+
+use decision::{Allowance, Factory, Pool, Priority, Report, Seconds, State, Why, decide};
+
+const DAY: Seconds = 86_400;
+const HOUR: Seconds = 3_600;
+const T0: Seconds = 1_760_000_000;
+
+fn pool(ceiling: u32) -> Pool {
+    Pool {
+        ceiling,
+        max_wait: DAY,
+    }
+}
+
+/// A factory that answered, with `waiting` issues and nothing else to say.
+fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
+    Factory {
+        name: name.into(),
+        priority,
+        running,
+        report: Some(Report {
+            waiting,
+            ..Report::default()
+        }),
+    }
+}
+
+fn with(mut f: Factory, change: impl FnOnce(&mut Report)) -> Factory {
+    change(f.report.as_mut().expect("an up factory"));
+    f
+}
+
+fn get<'a>(d: &'a decision::Decision, name: &str) -> &'a Allowance {
+    &d.allowances[name]
+}
+
+fn held(state: &State, name: &str) -> Seconds {
+    state.factories[name].held
+}
+
+use Priority::{High, Low, Normal};
+
+// --- The decision -----------------------------------------------------------
+
+#[test]
+fn free_room_is_the_ceiling_minus_running_in_every_factory() {
+    let fs = [up("a", High, 2, 5), up("b", Low, 1, 5)];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").slots, 1);
+    assert_eq!(get(&d, "a").cycles, 3);
+    assert_eq!(get(&d, "b").cycles, 1);
+}
+
+#[test]
+fn a_pool_over_its_ceiling_gives_nothing_and_stops_nothing() {
+    let fs = [up("a", High, 3, 5), up("b", Low, 2, 5)];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").cycles, 3);
+    assert_eq!(get(&d, "b").cycles, 2);
+    assert_eq!(get(&d, "a").why, Why::PoolFull);
+}
+
+#[test]
+fn the_highest_priority_with_work_waiting_gets_the_slots() {
+    let fs = [
+        up("low", Low, 0, 5),
+        up("high", High, 0, 5),
+        up("normal", Normal, 0, 5),
+    ];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "high").slots, 2);
+    assert_eq!(get(&d, "normal").slots, 0);
+    assert_eq!(get(&d, "normal").why, Why::Priority);
+    assert_eq!(get(&d, "low").why, Why::Priority);
+}
+
+#[test]
+fn slots_are_handed_out_one_at_a_time_down_the_priorities() {
+    let fs = [
+        up("high", High, 0, 1),
+        up("normal", Normal, 0, 1),
+        up("low", Low, 0, 5),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "high").slots, 1);
+    assert_eq!(get(&d, "normal").slots, 1);
+    assert_eq!(get(&d, "low").slots, 2);
+    assert_eq!(get(&d, "high").why, Why::Given);
+}
+
+#[test]
+fn a_factory_gets_no_more_than_its_own_room() {
+    let fs = [
+        with(up("a", High, 1, 5), |r| r.room = Some(1)),
+        up("b", Low, 0, 5),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").cycles, 2);
+    assert_eq!(get(&d, "b").slots, 2);
+}
+
+#[test]
+fn ties_go_to_the_oldest_last_start() {
+    let fs = [
+        with(up("a", Normal, 1, 5), |r| r.last_start = Some(T0 - HOUR)),
+        with(up("b", Normal, 1, 5), |r| {
+            r.last_start = Some(T0 - 2 * HOUR)
+        }),
+    ];
+    let d = decide(&pool(3), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "b").slots, 1);
+    assert_eq!(get(&d, "a").slots, 0);
+}
+
+#[test]
+fn a_factory_that_never_started_is_the_oldest_in_a_tie() {
+    let fs = [
+        with(up("a", Normal, 1, 5), |r| r.last_start = Some(T0 - DAY)),
+        up("b", Normal, 0, 5),
+    ];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "b").slots, 1);
+}
+
+#[test]
+fn equals_take_turns_within_one_decision() {
+    let fs = [up("a", Normal, 0, 5), up("b", Normal, 0, 5)];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").slots, 2);
+    assert_eq!(get(&d, "b").slots, 2);
+}
+
+#[test]
+fn paused_nothing_waiting_and_down_keep_what_runs_and_start_nothing() {
+    let fs = [
+        with(up("paused", High, 1, 5), |r| r.paused = true),
+        up("idle", High, 1, 0),
+        Factory {
+            name: "down".into(),
+            priority: High,
+            running: 1,
+            report: None,
+        },
+        up("low", Low, 0, 5),
+    ];
+    let d = decide(&pool(6), &fs, &State::default(), T0);
+    for (name, why) in [
+        ("paused", Why::Paused),
+        ("idle", Why::NothingWaiting),
+        ("down", Why::Down),
+    ] {
+        assert_eq!(get(&d, name).cycles, 1, "{name}");
+        assert_eq!(get(&d, name).why, why, "{name}");
+    }
+    // The down factory's cycle still counts against the ceiling.
+    assert_eq!(get(&d, "low").slots, 3);
+}
+
+#[test]
+fn all_hands_only_all_hands_factories_get_slots_and_unused_room_stays_empty() {
+    let fs = [
+        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
+        up("high", High, 0, 5),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "crisis").slots, 1);
+    assert_eq!(get(&d, "high").slots, 0);
+    assert_eq!(get(&d, "high").cycles, 0);
+    assert_eq!(get(&d, "high").why, Why::AllHands);
+}
+
+#[test]
+fn all_hands_beats_the_waiting_limit() {
+    let fs = [
+        with(up("crisis", Normal, 0, 5), |r| r.all_hands = true),
+        up("starved", Low, 0, 5),
+    ];
+    let mut state = State::default();
+    state.factories.insert(
+        "starved".into(),
+        decision::FactoryState {
+            held: 2 * DAY,
+            passed_over: true,
+            ..Default::default()
+        },
+    );
+    let d = decide(&pool(2), &fs, &state, T0);
+    assert_eq!(get(&d, "crisis").slots, 2);
+    assert_eq!(get(&d, "starved").slots, 0);
+}
+
+#[test]
+fn an_all_hands_factory_with_nothing_waiting_still_holds_the_pool() {
+    let fs = [
+        with(up("crisis", Normal, 1, 0), |r| r.all_hands = true),
+        up("other", High, 0, 5),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "other").cycles, 0);
+}
+
+#[test]
+fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
+    // A stale report counts as down, and the loop gives it no report.
+    let fs = [
+        Factory {
+            name: "stale".into(),
+            priority: High,
+            running: 0,
+            report: None,
+        },
+        up("other", Normal, 0, 5),
+    ];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "other").slots, 2);
+    assert!(get(&d, "other").plan);
+}
+
+#[test]
+fn plan_is_on_unless_another_factory_is_all_hands() {
+    let fs = [up("a", Normal, 0, 0), up("b", Normal, 0, 0)];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert!(get(&d, "a").plan && get(&d, "b").plan);
+
+    let fs = [
+        with(up("a", Normal, 0, 0), |r| r.all_hands = true),
+        up("b", Normal, 0, 0),
+        with(up("c", Normal, 0, 0), |r| r.all_hands = true),
+    ];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert!(get(&d, "a").plan, "an all-hands factory keeps planning");
+    assert!(get(&d, "c").plan, "and so does a second one");
+    assert!(!get(&d, "b").plan);
+}
+
+#[test]
+fn the_waiting_limit_beats_priority() {
+    let fs = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let mut state = State::default();
+    state.factories.insert(
+        "low".into(),
+        decision::FactoryState {
+            held: DAY + 1,
+            passed_over: true,
+            ..Default::default()
+        },
+    );
+    let d = decide(&pool(1), &fs, &state, T0);
+    assert_eq!(get(&d, "low").slots, 1);
+    assert_eq!(get(&d, "low").why, Why::WaitingLimit);
+    assert_eq!(get(&d, "high").slots, 0);
+}
+
+#[test]
+fn held_exactly_max_wait_is_not_yet_over_it() {
+    let fs = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let mut state = State::default();
+    state.factories.insert(
+        "low".into(),
+        decision::FactoryState {
+            held: DAY,
+            ..Default::default()
+        },
+    );
+    let d = decide(&pool(1), &fs, &state, T0);
+    assert_eq!(get(&d, "high").slots, 1);
+}
+
+#[test]
+fn the_longest_held_goes_first_and_gets_one_slot_by_the_limit() {
+    let fs = [
+        up("high", High, 0, 5),
+        up("low1", Low, 0, 5),
+        up("low2", Low, 0, 5),
+    ];
+    let mut state = State::default();
+    for (name, h) in [("low1", DAY + 10), ("low2", DAY + 20)] {
+        state.factories.insert(
+            name.into(),
+            decision::FactoryState {
+                held: h,
+                passed_over: true,
+                ..Default::default()
+            },
+        );
+    }
+    let d = decide(&pool(1), &fs, &state, T0);
+    assert_eq!(get(&d, "low2").slots, 1);
+
+    // With more room each held factory gets one slot, then priority.
+    let d = decide(&pool(4), &fs, &state, T0);
+    assert_eq!(get(&d, "low2").slots, 1);
+    assert_eq!(get(&d, "low1").slots, 1);
+    assert_eq!(get(&d, "high").slots, 2);
+}
+
+// --- How long a factory has been held ---------------------------------------
+
+/// Two calls, 30 seconds apart, with the same factories.
+fn twice(fs: &[Factory]) -> State {
+    let d = decide(&pool(1), fs, &State::default(), T0);
+    decide(&pool(1), fs, &d.state, T0 + 30).state
+}
+
+#[test]
+fn the_clock_runs_while_a_slot_it_could_use_went_elsewhere() {
+    let fs = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let state = twice(&fs);
+    assert_eq!(held(&state, "low"), 30);
+    assert_eq!(held(&state, "high"), 0);
+}
+
+#[test]
+fn the_clock_does_not_start_when_the_pool_is_full_but_nothing_was_given() {
+    // Running cycles took the room before low wanted any. That is not
+    // priority taking a slot from it.
+    let fs = [up("high", High, 1, 5), up("low", Low, 0, 5)];
+    let state = twice(&fs);
+    assert_eq!(held(&state, "low"), 0);
+}
+
+#[test]
+fn the_clock_keeps_running_while_the_pool_stays_full_after_a_pass_over() {
+    let d = decide(
+        &pool(1),
+        &[up("high", High, 0, 5), up("low", Low, 0, 5)],
+        &State::default(),
+        T0,
+    );
+    let fs = [up("high", High, 1, 5), up("low", Low, 0, 5)];
+    let d = decide(&pool(1), &fs, &d.state, T0 + HOUR);
+    let d = decide(&pool(1), &fs, &d.state, T0 + 2 * HOUR);
+    assert_eq!(held(&d.state, "low"), 2 * HOUR);
+}
+
+/// Low is passed over at T0, then `then` holds for an hour, then the old
+/// conditions return for another hour.
+fn stopped_by(then: Factory, all_hands_elsewhere: bool) -> Seconds {
+    let p = pool(1);
+    let busy = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let d = decide(&p, &busy, &State::default(), T0);
+    let mut high = up("high", High, 1, 5);
+    if all_hands_elsewhere {
+        high = with(high, |r| r.all_hands = true);
+    }
+    let d = decide(&p, &[high, then], &d.state, T0 + 30);
+    let full = [up("high", High, 1, 5), up("low", Low, 0, 5)];
+    let d = decide(&p, &full, &d.state, T0 + 30 + HOUR);
+    let d = decide(&p, &full, &d.state, T0 + 30 + 2 * HOUR);
+    held(&d.state, "low")
+}
+
+#[test]
+fn the_clock_stops_while_paused() {
+    let paused = with(up("low", Low, 0, 5), |r| r.paused = true);
+    assert_eq!(stopped_by(paused, false), 30 + HOUR);
+}
+
+#[test]
+fn the_clock_stops_at_the_factorys_own_limits() {
+    let full = with(up("low", Low, 0, 5), |r| r.room = Some(0));
+    assert_eq!(stopped_by(full, false), 30 + HOUR);
+}
+
+#[test]
+fn the_clock_stops_with_nothing_waiting() {
+    assert_eq!(stopped_by(up("low", Low, 0, 0), false), 30 + HOUR);
+}
+
+#[test]
+fn the_clock_stops_while_down() {
+    let down = Factory {
+        name: "low".into(),
+        priority: Low,
+        running: 0,
+        report: None,
+    };
+    assert_eq!(stopped_by(down, false), 30 + HOUR);
+}
+
+#[test]
+fn the_clock_stops_while_any_factory_is_all_hands() {
+    assert_eq!(stopped_by(up("low", Low, 0, 5), true), 30 + HOUR);
+}
+
+#[test]
+fn the_clock_goes_back_to_zero_when_the_factory_starts_a_cycle() {
+    let p = pool(1);
+    let fs = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let d = decide(&p, &fs, &State::default(), T0);
+    let d = decide(&p, &fs, &d.state, T0 + HOUR);
+    assert_eq!(held(&d.state, "low"), HOUR);
+
+    let started = with(up("low", Low, 1, 5), |r| {
+        r.last_start = Some(T0 + HOUR + 10)
+    });
+    let d = decide(
+        &p,
+        &[up("high", High, 0, 5), started.clone()],
+        &d.state,
+        T0 + HOUR + 30,
+    );
+    assert_eq!(held(&d.state, "low"), 0);
+    assert!(!d.state.factories["low"].passed_over);
+
+    // The same start seen again is not a new one.
+    let d = decide(
+        &p,
+        &[up("high", High, 0, 5), started],
+        &d.state,
+        T0 + 2 * HOUR,
+    );
+    assert_eq!(held(&d.state, "low"), 0);
+}
+
+#[test]
+fn a_clock_that_went_backwards_adds_nothing() {
+    let fs = [up("high", High, 0, 5), up("low", Low, 0, 5)];
+    let d = decide(&pool(1), &fs, &State::default(), T0);
+    let d = decide(&pool(1), &fs, &d.state, T0 + 60);
+    let d = decide(&pool(1), &fs, &d.state, T0);
+    assert_eq!(held(&d.state, "low"), 60);
+}
+
+#[test]
+fn a_factory_gone_from_the_pool_is_gone_from_the_state() {
+    let d = decide(&pool(1), &[up("a", Normal, 0, 1)], &State::default(), T0);
+    let d = decide(&pool(1), &[up("b", Normal, 0, 1)], &d.state, T0 + 30);
+    assert!(!d.state.factories.contains_key("a"));
+}
+
+// --- The week the spec describes --------------------------------------------
+
+/// Simulated factories, each always busy with `waiting` issues, cycles of
+/// `cycle` seconds, a decision every 30 seconds for a week. A factory
+/// starts what its allowance lets it at once. Returns starts per factory.
+fn week(specs: &[(&str, Priority, u32)], ceiling: u32, cycle: Seconds) -> Vec<u32> {
+    let p = pool(ceiling);
+    let mut ends: Vec<Vec<Seconds>> = vec![Vec::new(); specs.len()];
+    let mut last: Vec<Option<Seconds>> = vec![None; specs.len()];
+    let mut starts = vec![0u32; specs.len()];
+    let mut state = State::default();
+    let mut now = T0;
+    while now < T0 + 7 * DAY {
+        for e in &mut ends {
+            e.retain(|&end| end > now);
+        }
+        let fs: Vec<Factory> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, &(name, priority, waiting))| {
+                with(up(name, priority, ends[i].len() as u32, waiting), |r| {
+                    r.last_start = last[i]
+                })
+            })
+            .collect();
+        let d = decide(&p, &fs, &state, now);
+        state = d.state;
+        for (i, &(name, _, _)) in specs.iter().enumerate() {
+            while (ends[i].len() as u32) < d.allowances[name].cycles {
+                ends[i].push(now + cycle);
+                last[i] = Some(now);
+                starts[i] += 1;
+            }
+        }
+        now += 30;
+    }
+    starts
+}
+
+#[test]
+fn high_and_low_both_busy_all_week_low_starts_about_one_cycle_a_day() {
+    let starts = week(&[("a", High, 5), ("b", Low, 5)], 1, 2 * HOUR);
+    assert!((5..=7).contains(&starts[1]), "b started {}", starts[1]);
+    assert!(starts[0] > 70, "a started {}", starts[0]);
+}
+
+#[test]
+fn when_high_has_nothing_waiting_low_uses_all_the_room() {
+    let starts = week(&[("a", High, 0), ("b", Low, 5)], 2, 2 * HOUR);
+    assert_eq!(starts[0], 0);
+    assert_eq!(starts[1], 2 * 7 * 12);
+}
+
+#[test]
+fn equal_priorities_alternate() {
+    let starts = week(&[("a", Normal, 5), ("b", Normal, 5)], 1, 2 * HOUR);
+    assert_eq!(starts[0], starts[1]);
+}
