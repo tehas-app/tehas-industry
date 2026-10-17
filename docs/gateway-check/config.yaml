@@ -1,0 +1,16 @@
+model_list:
+  - model_name: nousage
+    litellm_params: {model: openai/nousage, api_base: "http://127.0.0.1:18901/v1", api_key: "os.environ/UPSTREAM_KEY"}
+  - model_name: busy429
+    litellm_params: {model: openai/busy429, api_base: "http://127.0.0.1:18901/v1", api_key: "os.environ/UPSTREAM_KEY"}
+  - model_name: busy503
+    litellm_params: {model: openai/busy503, api_base: "http://127.0.0.1:18901/v1", api_key: "os.environ/UPSTREAM_KEY"}
+  - model_name: chat
+    litellm_params: {model: openai/chat, api_base: "http://127.0.0.1:18901/v1", api_key: "os.environ/UPSTREAM_KEY"}
+general_settings:
+  master_key: "os.environ/LITELLM_MASTER_KEY"
+litellm_settings:
+  num_retries: 0
+router_settings:
+  num_retries: 0
+  allowed_fails: 1000
