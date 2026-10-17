@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "tehas": "v0.8.0",
+  "commit": "cb6912a",
+  "repo": "janit/tehas",
+  "features": ["status", "fixer-grant"],
+  "fixer": null
+}

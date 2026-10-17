@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "time": "2026-10-17T13:59:40Z",
+  "age": 40,
+  "stale": false,
+  "state": "warn",
+  "reasons": ["The factory is paused."],
+  "paused": {"local": true, "label": false},
+  "allHands": false,
+  "limit": {"state": "none"},
+  "running": [{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "review"}],
+  "demand": {"waiting": 2, "oldestWait": 5400},
+  "hold": {"why": "pause", "text": "paused by the flag tehas pause wrote: weekend"},
+  "room": {"cycles": 0, "slice": 2}
+}

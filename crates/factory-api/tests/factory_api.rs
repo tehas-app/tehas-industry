@@ -1,0 +1,344 @@
+//! The factory API's JSON, parsed from the examples in tehas's
+//! `docs/specs/2026-10-17-factories.md` (copied verbatim into `fixtures/`).
+//! The other cases change one field of those examples, as agreed with the
+//! session building tehas #299 to #301.
+
+use factory_api::{Api, Error, LimitSet, LimitShow, LimitState, Status};
+use serde_json::{Value, json};
+
+const API_JSON: &str = include_str!("fixtures/api.json");
+const STATUS_JSON: &str = include_str!("fixtures/status.json");
+
+/// The fixture with `change` applied, as JSON text.
+fn changed(fixture: &str, change: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(fixture).unwrap();
+    change(&mut v);
+    v.to_string()
+}
+
+fn status_with(change: impl FnOnce(&mut Value)) -> Result<Status, Error> {
+    Status::parse(&changed(STATUS_JSON, change))
+}
+
+fn unix(rfc3339: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .unwrap()
+        .timestamp()
+}
+
+// --- tehas api --json -------------------------------------------------------
+
+#[test]
+fn api_parses_the_spec_example() {
+    let api = Api::parse(API_JSON).unwrap();
+    assert_eq!(api.tehas, "v0.8.0");
+    assert_eq!(api.commit, "cb6912a");
+    assert_eq!(api.repo, "janit/tehas");
+    assert_eq!(api.fixer.as_deref(), Some("tehas-fixer"));
+    assert!(api.has("fixer-grant"));
+    api.check_manageable().unwrap();
+}
+
+#[test]
+fn api_fixer_null_or_left_out_is_none() {
+    let null = Api::parse(&changed(API_JSON, |v| v["fixer"] = Value::Null)).unwrap();
+    assert_eq!(null.fixer, None);
+    let out = Api::parse(&changed(API_JSON, |v| {
+        v.as_object_mut().unwrap().remove("fixer");
+    }))
+    .unwrap();
+    assert_eq!(out.fixer, None);
+}
+
+#[test]
+fn a_factory_without_limit_or_status_is_not_managed() {
+    for feature in ["limit", "status"] {
+        let api = Api::parse(&changed(API_JSON, |v| {
+            v["features"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|f| f != feature);
+        }))
+        .unwrap();
+        match api.check_manageable() {
+            Err(Error::Missing(f)) => assert_eq!(f, feature),
+            other => panic!("{feature}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let api = Api::parse(&changed(API_JSON, |v| v["later"] = json!({"x": 1}))).unwrap();
+    assert_eq!(api.repo, "janit/tehas");
+    status_with(|v| v["later"] = json!([1])).unwrap();
+}
+
+// --- "api": 1 is checked ------------------------------------------------------
+
+#[test]
+fn every_object_must_say_api_1() {
+    for bad in [json!(2), json!(0), json!("1"), Value::Null] {
+        assert!(
+            Api::parse(&changed(API_JSON, |v| v["api"] = bad.clone())).is_err(),
+            "api {bad}"
+        );
+        assert!(
+            status_with(|v| v["api"] = bad.clone()).is_err(),
+            "status {bad}"
+        );
+        assert!(
+            LimitShow::parse(&json!({"api": bad, "state": "none"}).to_string()).is_err(),
+            "limit {bad}"
+        );
+    }
+    let missing = changed(API_JSON, |v| {
+        v.as_object_mut().unwrap().remove("api");
+    });
+    assert!(Api::parse(&missing).is_err());
+    assert!(
+        status_with(|v| {
+            v.as_object_mut().unwrap().remove("api");
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn the_wrong_version_says_so() {
+    let e = Api::parse(&changed(API_JSON, |v| v["api"] = json!(2))).unwrap_err();
+    assert!(e.to_string().contains("version 2"), "{e}");
+}
+
+#[test]
+fn not_one_json_object_is_refused() {
+    for text in ["", "not json", "[]", "{}", &format!("{API_JSON}\nextra")] {
+        assert!(Api::parse(text).is_err(), "{text:?}");
+    }
+}
+
+// --- tehas status --json ------------------------------------------------------
+
+#[test]
+fn status_parses_the_spec_example() {
+    let s = Status::parse(STATUS_JSON).unwrap();
+    assert_eq!(s.time.timestamp(), unix("2026-10-17T13:59:40Z"));
+    assert_eq!(s.age, 40);
+    assert!(!s.stale);
+    assert_eq!(s.state, "pass");
+    assert!(s.reasons.is_empty());
+    assert!(!s.is_paused());
+    assert!(!s.all_hands);
+    assert_eq!(s.limit.state, LimitState::Ok);
+    assert_eq!(s.limit.cycles, Some(1));
+    assert_eq!(s.limit.plan, Some(true));
+    assert_eq!(
+        s.limit.until.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T14:05:00Z"))
+    );
+    assert_eq!(s.running.len(), 1);
+    assert_eq!(s.running[0].issue, 12);
+    assert_eq!(s.running[0].step.as_deref(), Some("review"));
+    assert_eq!(
+        s.last_start().map(|t| t.timestamp()),
+        Some(unix("2026-10-17T11:20:00Z"))
+    );
+    let demand = s.demand.unwrap();
+    assert_eq!(demand.waiting, 2);
+    assert_eq!(demand.oldest_wait, Some(5400));
+    let hold = s.hold.unwrap();
+    assert_eq!(hold.why, "limit");
+    let room = s.room.unwrap();
+    assert_eq!(
+        (room.cycles, room.max_awaiting, room.slice),
+        (Some(3), Some(4), Some(2))
+    );
+    assert_eq!(room.least(), Some(2));
+}
+
+#[test]
+fn either_pause_pauses() {
+    assert!(
+        status_with(|v| v["paused"]["local"] = json!(true))
+            .unwrap()
+            .is_paused()
+    );
+    assert!(
+        status_with(|v| v["paused"]["label"] = json!(true))
+            .unwrap()
+            .is_paused()
+    );
+}
+
+#[test]
+fn stale_and_all_hands_are_read() {
+    let s = status_with(|v| {
+        v["stale"] = json!(true);
+        v["allHands"] = json!(true);
+    })
+    .unwrap();
+    assert!(s.stale && s.all_hands);
+}
+
+#[test]
+fn each_limit_state() {
+    let none = status_with(|v| v["limit"] = json!({"state": "none"})).unwrap();
+    assert_eq!(none.limit.state, LimitState::None);
+    assert_eq!(none.limit.cycles, None);
+
+    let expired = status_with(|v| v["limit"]["state"] = json!("expired")).unwrap();
+    assert_eq!(expired.limit.state, LimitState::Expired);
+    assert_eq!(expired.limit.cycles, Some(1));
+
+    let unreadable = status_with(|v| v["limit"] = json!({"state": "unreadable"})).unwrap();
+    assert_eq!(unreadable.limit.state, LimitState::Unreadable);
+
+    let nulls = status_with(|v| {
+        v["limit"] = json!({"state": "none", "cycles": null, "plan": null, "until": null})
+    })
+    .unwrap();
+    assert_eq!(nulls.limit, none.limit);
+}
+
+#[test]
+fn an_unknown_limit_state_is_refused() {
+    assert!(status_with(|v| v["limit"]["state"] = json!("later")).is_err());
+}
+
+#[test]
+fn fields_left_out_when_unknown() {
+    let s = status_with(|v| {
+        v["running"][0].as_object_mut().unwrap().remove("step");
+        v["demand"] = json!({"waiting": 0});
+        v["hold"] = Value::Null;
+        v["room"] = json!({"cycles": 3});
+    })
+    .unwrap();
+    assert_eq!(s.running[0].step, None);
+    assert_eq!(s.demand.unwrap().oldest_wait, None);
+    assert_eq!(s.hold, None);
+    assert_eq!(s.room.unwrap().least(), Some(3));
+}
+
+#[test]
+fn demand_and_room_null_when_not_read() {
+    let s = status_with(|v| {
+        v["demand"] = Value::Null;
+        v["room"] = Value::Null;
+        v["running"] = json!([]);
+    })
+    .unwrap();
+    assert_eq!(s.demand, None);
+    assert_eq!(s.room, None);
+    assert_eq!(s.last_start(), None);
+}
+
+#[test]
+fn hold_why_is_an_open_word() {
+    let s = status_with(|v| v["hold"]["why"] = json!("a-word-from-later")).unwrap();
+    assert_eq!(s.hold.unwrap().why, "a-word-from-later");
+}
+
+#[test]
+fn a_malformed_field_is_refused() {
+    for change in [
+        |v: &mut Value| v["time"] = json!("yesterday"),
+        |v: &mut Value| v["age"] = json!(-1),
+        |v: &mut Value| v["demand"]["waiting"] = json!("2"),
+        |v: &mut Value| v["running"][0]["since"] = json!(null),
+        |v: &mut Value| {
+            v.as_object_mut().unwrap().remove("limit");
+        },
+    ] {
+        assert!(status_with(change).is_err());
+    }
+}
+
+// --- tehas limit ------------------------------------------------------------
+
+#[test]
+fn limit_show_is_status_limit_with_api_and_reason() {
+    let l = LimitShow::parse(
+        &json!({"api": 1, "state": "ok", "cycles": 0, "plan": false,
+                "until": "2026-10-17T14:05:00Z", "reason": "draining"})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(l.limit.state, LimitState::Ok);
+    assert_eq!(l.limit.cycles, Some(0));
+    assert_eq!(l.limit.plan, Some(false));
+    assert_eq!(l.limit.reason.as_deref(), Some("draining"));
+
+    let none = LimitShow::parse(r#"{"api": 1, "state": "none"}"#).unwrap();
+    assert_eq!(none.limit.state, LimitState::None);
+}
+
+fn set(cycles: u32, plan: bool, for_seconds: u32, reason: Option<&str>) -> LimitSet {
+    LimitSet {
+        cycles,
+        plan,
+        for_seconds,
+        reason: reason.map(str::to_owned),
+    }
+}
+
+#[test]
+fn limit_set_arguments() {
+    assert_eq!(
+        set(2, true, 90, None).args().unwrap(),
+        [
+            "limit", "set", "--cycles", "2", "--plan", "on", "--for", "90"
+        ]
+    );
+    assert_eq!(
+        set(0, false, 90, Some("held for priority")).args().unwrap(),
+        [
+            "limit",
+            "set",
+            "--cycles",
+            "0",
+            "--plan",
+            "off",
+            "--for",
+            "90",
+            "--reason",
+            "held for priority"
+        ]
+    );
+}
+
+#[test]
+fn limit_set_refuses_no_expiry_and_a_reason_tehas_would_change() {
+    assert_eq!(set(1, true, 0, None).args(), None);
+    let long = "x".repeat(201);
+    for bad in ["", "two\nlines", "tab\there", long.as_str()] {
+        assert_eq!(set(1, true, 90, Some(bad)).args(), None, "{bad:?}");
+    }
+    assert!(set(1, true, 90, Some(&"x".repeat(200))).args().is_some());
+}
+
+// --- host/docs/api.md (tehas PR #317) ---------------------------------------
+
+#[test]
+fn api_md_api_example_is_not_yet_manageable() {
+    let api = Api::parse(include_str!("fixtures/api-md-api.json")).unwrap();
+    assert_eq!(api.fixer, None);
+    // tehas #299 alone has no limit: industry waits for #301.
+    assert!(matches!(
+        api.check_manageable(),
+        Err(Error::Missing("limit"))
+    ));
+}
+
+#[test]
+fn api_md_status_example() {
+    let s = Status::parse(include_str!("fixtures/api-md-status.json")).unwrap();
+    assert!(s.is_paused());
+    assert_eq!(s.limit.state, LimitState::None);
+    assert_eq!(s.hold.unwrap().why, "pause");
+    let room = s.room.unwrap();
+    assert_eq!(
+        (room.cycles, room.max_awaiting, room.slice),
+        (Some(0), None, Some(2))
+    );
+}
