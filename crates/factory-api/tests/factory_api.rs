@@ -3,7 +3,7 @@
 //! The other cases change one field of those examples, as agreed with the
 //! session building tehas #299 to #301.
 
-use factory_api::{Api, Error, LimitSet, LimitShow, LimitState, Status};
+use factory_api::{Api, Drain, Error, LimitSet, LimitShow, LimitState, Status};
 use serde_json::{Value, json};
 
 const API_JSON: &str = include_str!("fixtures/api.json");
@@ -128,7 +128,7 @@ fn status_parses_the_spec_example() {
     assert_eq!(s.state, "pass");
     assert!(s.reasons.is_empty());
     assert!(!s.is_paused());
-    assert!(!s.all_hands);
+    assert_eq!(s.all_hands, Some(false));
     assert_eq!(s.limit.state, LimitState::Ok);
     assert_eq!(s.limit.cycles, Some(1));
     assert_eq!(s.limit.plan, Some(true));
@@ -177,7 +177,33 @@ fn stale_and_all_hands_are_read() {
         v["allHands"] = json!(true);
     })
     .unwrap();
-    assert!(s.stale && s.all_hands);
+    assert!(s.stale);
+    assert_eq!(s.all_hands, Some(true));
+}
+
+#[test]
+fn all_hands_left_out_or_null_is_unknown() {
+    let out = status_with(|v| {
+        v.as_object_mut().unwrap().remove("allHands");
+    })
+    .unwrap();
+    assert_eq!(out.all_hands, None);
+    assert_eq!(
+        status_with(|v| v["allHands"] = Value::Null)
+            .unwrap()
+            .all_hands,
+        None
+    );
+    assert!(status_with(|v| v["allHands"] = json!("yes")).is_err());
+}
+
+#[test]
+fn the_all_hands_feature() {
+    let api = Api::parse(&changed(API_JSON, |v| {
+        v["features"] = json!(["status", "all-hands"])
+    }))
+    .unwrap();
+    assert!(api.has("all-hands"));
 }
 
 #[test]
@@ -341,4 +367,69 @@ fn api_md_status_example() {
         (room.cycles, room.max_awaiting, room.slice),
         (Some(0), None, Some(2))
     );
+}
+
+// --- tehas #301 (tehas PR #332): limit, drain, room.limit ---------------------
+
+#[test]
+fn api_md_limit_example() {
+    let l = LimitShow::parse(include_str!("fixtures/api-md-limit.json")).unwrap();
+    assert_eq!(l.limit.state, LimitState::Ok);
+    assert_eq!((l.limit.cycles, l.limit.plan), (Some(1), Some(false)));
+    assert_eq!(l.limit.reason.as_deref(), Some("held for alpha"));
+    assert!(l.limit.until.is_some());
+}
+
+#[test]
+fn api_md_drain_example() {
+    let d = Drain::parse(include_str!("fixtures/api-md-drain.json")).unwrap();
+    assert!(!d.drained);
+    assert_eq!(d.running, [12]);
+    assert_eq!(d.limit.state, LimitState::Ok);
+    assert_eq!((d.limit.cycles, d.limit.plan), (Some(0), Some(false)));
+    assert_eq!(d.limit.until, None, "a drain does not expire");
+    assert_eq!(d.limit.reason.as_deref(), Some("draining"));
+}
+
+#[test]
+fn a_drained_factory() {
+    let d = Drain::parse(
+        &json!({"api": 1, "drained": true, "running": [],
+                "limit": {"state": "ok", "cycles": 0, "plan": false, "reason": "draining"}})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(d.drained && d.running.is_empty());
+}
+
+#[test]
+fn drain_must_say_api_1_and_be_whole() {
+    let good = include_str!("fixtures/api-md-drain.json");
+    assert!(Drain::parse(&changed(good, |v| v["api"] = json!(2))).is_err());
+    for field in ["drained", "running", "limit"] {
+        let missing = changed(good, |v| {
+            v.as_object_mut().unwrap().remove(field);
+        });
+        assert!(Drain::parse(&missing).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn room_limit_is_read_and_not_the_factorys_own_room() {
+    let s = status_with(|v| v["room"] = json!({"cycles": 3, "slice": 2, "limit": 0})).unwrap();
+    let room = s.room.unwrap();
+    assert_eq!(room.limit, Some(0));
+    assert_eq!(room.least(), Some(2), "the limit does not count");
+    let none = status_with(|v| v["room"] = json!({"cycles": 3})).unwrap();
+    assert_eq!(none.room.unwrap().limit, None);
+}
+
+#[test]
+fn the_limit_and_drain_features() {
+    let api = Api::parse(&changed(API_JSON, |v| {
+        v["features"] = json!(["status", "fixer-grant", "all-hands", "limit", "drain"])
+    }))
+    .unwrap();
+    api.check_manageable().unwrap();
+    assert!(api.has("drain"));
 }
