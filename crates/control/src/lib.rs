@@ -1,0 +1,98 @@
+//! The loop's pure parts (spec, "The loop"): what a factory's
+//! `tehas status --json` means for the decision, and which
+//! `tehas limit set` an allowance becomes and when it is sent. No network,
+//! clock or files: the loop passes them in.
+
+use decision::{Allowance, Factory, Priority, Report, Seconds, Why};
+use factory_api::{LimitSet, Status};
+
+/// How often the loop runs.
+pub const PERIOD: Seconds = 30;
+/// A limit lasts three loop periods, so a loop that stops lets it expire.
+pub const LIMIT_FOR: u32 = 3 * PERIOD as u32;
+/// Every factory's limit is refreshed at least this often.
+pub const REFRESH: Seconds = 60;
+
+/// What the loop got when it asked a factory for its status.
+pub enum Answer<'a> {
+    Status(&'a Status),
+    /// No answer, or one that did not parse.
+    None,
+}
+
+/// A factory as the decision sees it. `known_running` is the running count
+/// from the last answer, used when this one has none: a factory that does
+/// not answer still counts its cycles against the ceiling.
+///
+/// The factory is down (no report) when it did not answer, answered stale,
+/// or could not say whether it is all-hands: unknown must not read as "not
+/// all-hands", or a factory that is would lose the pool. A down factory
+/// keeps what runs and starts nothing.
+pub fn observe(name: &str, priority: Priority, answer: Answer<'_>, known_running: u32) -> Factory {
+    let Answer::Status(s) = answer else {
+        return Factory {
+            name: name.to_owned(),
+            priority,
+            running: known_running,
+            report: None,
+        };
+    };
+    let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
+    let report = match s.all_hands {
+        Some(all_hands) if !s.stale => Some(Report {
+            paused: s.is_paused(),
+            all_hands,
+            // The queue unread is nothing known to be waiting.
+            waiting: s.demand.map_or(0, |d| d.waiting),
+            room: s.room.and_then(|r| r.least()),
+            last_start: s.last_start().map(|t| t.timestamp()),
+        }),
+        _ => None,
+    };
+    Factory {
+        name: name.to_owned(),
+        priority,
+        running,
+        report,
+    }
+}
+
+/// The last limit sent to a factory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub cycles: u32,
+    pub plan: bool,
+    pub at: Seconds,
+}
+
+/// The limit to send now, or none when the factory holds the same one and
+/// it was sent less than `REFRESH` ago.
+pub fn limit_to_send(allowance: &Allowance, last: Option<Sent>, now: Seconds) -> Option<LimitSet> {
+    let fresh = last.is_some_and(|l| {
+        l.cycles == allowance.cycles
+            && l.plan == allowance.plan
+            && now - l.at < REFRESH
+            && now >= l.at
+    });
+    (!fresh).then(|| LimitSet {
+        cycles: allowance.cycles,
+        plan: allowance.plan,
+        for_seconds: LIMIT_FOR,
+        reason: Some(reason(allowance.why).to_owned()),
+    })
+}
+
+/// The hold reason the factory shows, from the industry's side.
+pub fn reason(why: Why) -> &'static str {
+    match why {
+        Why::Down => "industry: no fresh status from this factory",
+        Why::Paused => "industry: paused",
+        Why::NothingWaiting => "industry: nothing waiting",
+        Why::AtOwnLimit => "industry: at its own limits",
+        Why::AllHands => "industry: another project is all-hands",
+        Why::Given => "industry: room given",
+        Why::WaitingLimit => "industry: room given after the waiting limit",
+        Why::Priority => "industry: held for a higher-priority project",
+        Why::PoolFull => "industry: the pool is full",
+    }
+}
