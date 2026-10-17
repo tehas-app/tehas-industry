@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# One run of the fixer: read the parked issues, ask a model whether each
+# should be tried again, tried again differently or left to a person, and do
+# what it decided within the limits of lib/fixer.sh.
+#
+# The fixer keeps work moving, and it must not just retry: what failed twice
+# the same way fails a third time. So this script, not the model, holds the
+# rules. The model reads the records read-only in the sandbox, with one
+# directory to write to and nothing else: no token, no repository, no tool
+# that runs a command or opens a connection, as the improvement loop's analyst.
+# This script makes every GitHub call, as TEHAS_FIXER_LOGIN with
+# TEHAS_FIXER_TOKEN, checks the one file the model leaves against a fixed
+# shape, and turns a decision it may not carry out into one for a person.
+#
+#   waiting    open issues with needs-human-attention, but not the control
+#              issue, nor one with tehas:running, tehas:ready, tehas:plan,
+#              tehas:planning or tehas:fixer-escalated, a running cycle or a
+#              planning session. Only an issue the fixer may start counts: a
+#              person approved its last cycle or the one a fixer start rests
+#              on, and its body is still the body approved. Nor one the fixer
+#              decided to start again since its last park: that start is the
+#              dispatcher's now. One it left to a person is read again once a
+#              person takes tehas:fixer-escalated off. At most 10 a run,
+#              oldest park first.
+#   actions    retry, change or person. person always. retry only while the
+#              fixer has started no cycle on it since the person's approval;
+#              change only where the instance gives a cycle images or files,
+#              the one way its text reaches the cycle (retry-context.md). At
+#              TEHAS_FIXER_MAX_RETRIES starts, or after two parks in a row of
+#              the same kind that were not provider outages, only person
+#   precedent  every retry and change names a past ticket: an issue closed in
+#              the last 90 days, one of its last comments, or an issue of an
+#              earlier decision. One it cannot be found is a decision for a
+#              person; so is a change that repeats the last change. A retry
+#              after a provider outage needs none
+#   applied    at most 5 decisions a run, one per issue. retry and change: a
+#              comment with the fixer's marker, then tehas:ready, which the
+#              dispatcher takes on the fixer's grant. person: a comment and
+#              tehas:fixer-escalated, which a person takes off, or a start
+#              does, to hand the issue back
+#   recorded   state/fix/<issue>.json, the last 20 decisions on the issue
+#
+# Usage: tehasbot fix     (one line per run on standard output)
+#
+# Exit: 0 the run finished, there was nothing to do, or the fixer is off;
+#       1 the model or GitHub failed; nothing more was changed after it;
+#      64 an argument, this command takes none;
+#      78 the instance settings are invalid, TEHAS_FIXER_TOKEN is not set or
+#         is not TEHAS_FIXER_LOGIN's, the bot is the fixer, or there is work
+#         to read and tehas.slice is not usable on this host.
+#
+# Instance settings: TEHAS_FIXER_LOGIN, the fixer's account; unset, the fixer
+# is off. TEHAS_FIXER_MAX_RETRIES, the starts it may make on one issue since
+# a person's approval [2]. TEHAS_REPO, TEHAS_CONTROL_ISSUE,
+# TEHAS_ALLOWED_LABELERS. PI_ENSEMBLE_SUBAGENT_MODEL and
+# PI_ENSEMBLE_SUBAGENT_PROVIDER, the model that reads. From
+# ~/.config/tehas/env: TEHAS_FIXER_TOKEN.
+set -uo pipefail
+
+[ "$#" = 0 ] || { echo "usage: tehasbot fix" >&2; exit 64; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib/config.sh
+. "$here/../lib/config.sh"
+# shellcheck source=lib/sandbox.sh
+. "$here/../lib/sandbox.sh"
+# shellcheck source=lib/slice.sh
+. "$here/../lib/slice.sh"
+# shellcheck source=lib/labels.sh
+. "$here/../lib/labels.sh"
+# shellcheck source=lib/cycles.sh
+. "$here/../lib/cycles.sh"
+# shellcheck source=lib/attachments.sh
+. "$here/../lib/attachments.sh"
+# shellcheck source=lib/fixer.sh
+. "$here/../lib/fixer.sh"
+tehas_load || exit 78
+if ! tehas_fixer_on; then
+  echo "tehas fix: TEHAS_FIXER_LOGIN is not set, the fixer is off"
+  exit 0
+fi
+tehas_require_instance_settings
+if [ -z "$TEHAS_FIXER_TOKEN" ]; then
+  echo "tehas fix: TEHAS_FIXER_TOKEN is not set: put the token of $TEHAS_FIXER_LOGIN in ~/.config/tehas/env" >&2
+  exit 78
+fi
+
+repo=$TEHAS_REPO
+fixer=$TEHAS_FIXER_LOGIN
+max_read=10
+max_apply=5
+# The model's bound, in seconds.
+bound=1800
+state=$TEHAS_HOME/state/fix
+base=$TEHAS_HOME/tmp/fix
+prompt=$here/../lib/fix-prompt.md
+give=0
+[ "$TEHAS_WORK_IMAGES" != 1 ] && [ "$TEHAS_WORK_FILES" != 1 ] || give=1
+
+say() { printf '%s fix: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+# The fixer's own calls. The token is in the environment of the one call,
+# never on a command line.
+fgh() { GH_TOKEN=$TEHAS_FIXER_TOKEN gh "$@"; }
+
+[ -r "$prompt" ] || { say "no prompt at $prompt"; exit 1; }
+mkdir -p "$state" "$base" || exit 1
+exec 9>"$TEHAS_HOME/state/fix.lock"
+flock -n 9 || { say "another run is going, leaving it to that one"; exit 0; }
+# A run that was killed leaves its directory; this one holds the lock.
+rm -rf "${base:?}"/run-*
+
+# --- Who ---------------------------------------------------------------------
+if ! me=$(fgh api user 2>/dev/null) || ! me=$(jq -r '.login // ""' <<<"$me" 2>/dev/null); then
+  say "failed: GitHub did not say whose TEHAS_FIXER_TOKEN is"
+  exit 1
+fi
+if [ "$me" != "$fixer" ]; then
+  echo "tehas fix: TEHAS_FIXER_TOKEN is the token of '${me:-nobody}', not of TEHAS_FIXER_LOGIN ($fixer)" >&2
+  exit 78
+fi
+if ! bot=$(gh api user 2>/dev/null) || ! bot=$(jq -r '.login // ""' <<<"$bot" 2>/dev/null); then
+  say "failed: GitHub did not give the bot's login"
+  exit 1
+fi
+if [ "$bot" = "$fixer" ]; then
+  echo "tehas fix: the bot account $bot is TEHAS_FIXER_LOGIN; the fixer must be an account of its own" >&2
+  exit 78
+fi
+
+# --- Waiting -----------------------------------------------------------------
+list=$(gh issue list --repo "$repo" --state open --label needs-human-attention --limit 200 \
+  --json number,title,labels,body 2>/dev/null) || { say "failed: GitHub did not list the parked issues"; exit 1; }
+jq -e 'type == "array"' >/dev/null 2>&1 <<<"$list" || { say "failed: the list of parked issues could not be read"; exit 1; }
+mapfile -t numbers < <(jq -r --argjson control "$TEHAS_CONTROL_ISSUE" '.[]
+  | select(.number != $control and ((.labels // []) | map(.name)
+      | any(IN("tehas:running", "tehas:ready", "tehas:plan", "tehas:planning", "tehas:fixer-escalated")) | not))
+  | .number' <<<"$list")
+
+# What the script knows of each waiting issue, decided before the model reads:
+# {number, actions, starts, max, outage, park_at, last_change}.
+facts="[]"
+skipped=0
+sig=$(tehas_park_signature)
+for n in "${numbers[@]}"; do
+  [[ $n =~ ^[1-9][0-9]*$ ]] || continue
+  if tehas_cycle_running "$n" || [ -e "$TEHAS_HOME/state/plan-$n.json" ]; then continue; fi
+  record=$TEHAS_HOME/state/cycles/$n.approved.json
+  if ! rests=$(tehas_fixer_base "$record"); then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  sum=$(jq --argjson n "$n" '.[] | select(.number == $n)' <<<"$list" | tehas_body_sha256) || continue
+  if [ "$sum" != "$(jq -r .body_sha256 <<<"$rests")" ]; then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  starts=$(tehas_fixer_starts "$record") || continue
+  history=$(tehas_cycle_history "$n" | jq -s -c .)
+  decided=$(jq -c '.decisions // [] | arrays' "$state/$n.json" 2>/dev/null) || decided="[]"
+  [ -n "$decided" ] || decided="[]"
+  one=$(jq -n -c --argjson n "$n" --arg sum "$sum" --argjson starts "$starts" --argjson max "$TEHAS_FIXER_MAX_RETRIES" \
+    --argjson give "$give" --argjson h "$history" --argjson d "$decided" "$sig"'
+    ($h | map(select(.parked == true))) as $parks
+    | ($parks[-1] // {}) as $last
+    | ($last.at // "") as $park_at
+    | select([$d[] | select((.at // "") > $park_at and .action != "person")] | length == 0)
+    | (($parks | length) >= 2 and ($parks[-2:] | all(.provider != true))
+        and ($parks[-2] | park_signature) == ($last | park_signature)) as $same
+    | {number: $n, sum: $sum, starts: $starts, max: $max, outage: ($last.provider == true), park_at: $park_at,
+       last_change: ([$d[] | select(.action == "change") | .change // ""] | last // ""),
+       actions: (if $starts >= $max or $same then ["person"]
+         else (if $starts == 0 then ["retry"] else [] end) + (if $give == 1 then ["change"] else [] end) + ["person"] end),
+       why_only_person: (if $starts >= $max then "the fixer has started \($starts) cycles on it, the limit"
+         elif $same then "its last two cycles parked the same way" else "" end)}') || continue
+  [ -n "$one" ] || continue
+  facts=$(jq -c --argjson one "$one" '. + [$one]' <<<"$facts")
+done
+facts=$(jq -c --argjson max "$max_read" 'sort_by(.park_at) | .[0:$max]' <<<"$facts")
+waiting=$(jq length <<<"$facts")
+if [ "$waiting" = 0 ]; then
+  say "waiting=0 not-the-fixers=$skipped, nothing to decide"
+  exit 0
+fi
+
+# The model runs in the slice or not at all. Asked only now: a run with
+# nothing to decide starts no container.
+tehas_slice_ok || { echo "tehas fix: $TEHAS_SLICE_WHY" >&2; exit 78; }
+
+# --- Inputs ------------------------------------------------------------------
+stamp=$(date -u +%y%m%d-%H%M%S)
+run=$base/run-$stamp
+mkdir -p "$run/in/issues" "$run/out" || exit 1
+trap 'rm -rf "$run"' EXIT
+for n in $(jq -r '.[].number' <<<"$facts"); do
+  d=$run/in/issues/$n
+  mkdir -p "$d" || exit 1
+  jq --argjson n "$n" '.[] | select(.number == $n) | {number, title, labels: [(.labels // [])[].name], body: ((.body // "")[0:8000])}' \
+    <<<"$list" >"$d/issue.json" || exit 1
+  c=$(gh api "repos/$repo/issues/$n/comments?per_page=100" --paginate 2>/dev/null) ||
+    { say "failed: GitHub did not give the comments of #$n"; exit 1; }
+  jq -s '[add // [] | .[] | objects | {id, by: (.user.login // ""), at: .created_at, text: ((.body // "")[0:3000])}]
+    | sort_by(.at) | .[-30:]' <<<"$c" >"$d/comments.json" 2>/dev/null ||
+    { say "failed: the comments of #$n could not be read"; exit 1; }
+  tehas_cycle_history "$n" >"$d/history.jsonl"
+  jq --argjson n "$n" '.[] | select(.number == $n) | {actions, starts, max, outage}' <<<"$facts" >"$d/allowed.json" || exit 1
+done
+# Past tickets: issues closed in the last 90 days, with their last comments.
+since=$(date -u -d '90 days ago' +%Y-%m-%d)
+# shellcheck disable=SC2016  # $q is a GraphQL variable
+past=$(gh api graphql -F q="repo:$repo is:issue is:closed closed:>=$since sort:updated-desc" -f query='
+  query($q: String!) { search(query: $q, type: ISSUE, first: 40) { nodes { ... on Issue {
+    number title closedAt labels(first: 20) { nodes { name } }
+    comments(last: 15) { nodes { databaseId author { login } createdAt body } } } } } }' 2>/dev/null) ||
+  { say "failed: GitHub did not give the closed issues"; exit 1; }
+jq '[.data.search.nodes[]? | objects | select(.number | type == "number") | {number, title, closedAt,
+    labels: [.labels.nodes[]?.name], comments: [.comments.nodes[]? | {id: .databaseId, by: (.author.login // ""), at: .createdAt,
+      text: ((.body // "")[0:1500])}]}]' <<<"$past" >"$run/in/precedent.json" 2>/dev/null ||
+  { say "failed: the closed issues could not be read"; exit 1; }
+for f in "$state"/*.json; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  m=$(basename "$f" .json)
+  [[ $m =~ ^[1-9][0-9]*$ ]] || continue
+  jq -c --argjson m "$m" --argjson after "$(tehas_cycle_history "$m" | jq -s -c .)" \
+    '{issue: $m, decisions: (.decisions // [] | arrays), after: $after}' "$f" 2>/dev/null
+done | jq -s . >"$run/in/decisions.json" || exit 1
+
+# --- The model ---------------------------------------------------------------
+docker rm -f tehas-fix >/dev/null 2>&1 || true
+mapfile -d '' -t hosts < <(tehas_sandbox_hosts)
+if ! tehas_model_keys_ok || ! tehas_models_resolve "$run/models.json" >/dev/null; then
+  say "failed: no usable $(tehas_models_file): run install.sh"
+  exit 1
+fi
+keys=()
+while read -r k; do
+  [ -z "$k" ] || [ -z "${!k:-}" ] || keys+=(-e "$k")
+done < <(tehas_model_key_names)
+ask=$(cat "$prompt")
+ask=${ask//@MINUTES@/$((bound / 60))}
+timeout -k 60 "$bound" docker run --rm --init --name tehas-fix \
+  --cgroup-parent tehas.slice --cpus 1 --memory 2g --memory-swap 2g --pids-limit 1024 --cpu-shares 1024 \
+  -e HOME=/home/vscode "${keys[@]}" -w /fix \
+  -v "$run/in:/fix/in:ro" -v "$run/out:/fix/out" \
+  -v "$run/models.json:/home/vscode/.pi/agent/models.json:ro" \
+  "${hosts[@]}" "$PI_ENSEMBLE_IMAGE" \
+  pi -p --no-session --no-extensions --no-skills --no-prompt-templates --no-context-files \
+  --tools read,grep,find,ls,write \
+  --provider "$PI_ENSEMBLE_SUBAGENT_PROVIDER" --model "$PI_ENSEMBLE_SUBAGENT_MODEL" \
+  "$ask" >"$run/model.log" 2>&1 </dev/null 9>&-
+mrc=$?
+[ "$mrc" = 0 ] || docker rm -f tehas-fix >/dev/null 2>&1 || true
+kept=$TEHAS_HOME/logs/fix-model-$stamp.log
+blame() {
+  if cp "$run/model.log" "$kept" 2>/dev/null; then say "waiting=$waiting failed: $*, its output is in $kept"; else say "waiting=$waiting failed: $*"; fi
+  exit 1
+}
+# A model stopped at its bound was asked to keep its file up to date.
+case $mrc in 0 | 124 | 137) ;; *) blame "the model ended with $mrc" ;; esac
+
+# --- Check -------------------------------------------------------------------
+found=$run/out/decisions.json
+if [ -L "$found" ] || [ ! -f "$found" ]; then blame "the model left no decisions.json"; fi
+[ "$(stat -c %s "$found")" -le 1048576 ] || blame "decisions.json is over 1 MB"
+
+# A decision of the wrong shape, for an issue that is not waiting, or after
+# the first for its issue is dropped. One the script may not carry out is
+# turned into one for a person, with the model's reason kept.
+# shellcheck disable=SC2016  # a jq program: the variables are jq's
+check='
+  def clean: explode | all(.[]; . as $c | ($c >= 32 and $c != 127) or $c == 9 or $c == 10 or $c == 13);
+  def text($max): type == "string" and length >= 1 and length <= $max and clean;
+  def norm: ascii_downcase | gsub("[^a-z0-9]+"; " ") | ltrimstr(" ") | rtrimstr(" ");
+  # An earlier decision counts as a past ticket when it started a cycle, so
+  # its outcome is on record, and when it is of another issue.
+  def found($p; $self): ($p | type == "object") and ($p.issue | type == "number") and $p.issue != $self and
+    (if $p.comment == null then any($past[0][]; .number == $p.issue)
+       or any($earlier[0][]; .issue == $p.issue and any(.decisions[]; .action == "retry" or .action == "change"))
+     else any($past[0][]; .number == $p.issue and any(.comments[]; .id == $p.comment)) end);
+  def to_person($why): {issue, action: "person", why, demoted: $why,
+    note: ("The fixer would have chosen \(.action), but \($why). Its reason: \(.why)")};
+  if type == "object" and (.decisions | type == "array") then . else error("not the shape asked for") end
+  | .decisions as $all
+  | ($facts | map({key: (.number | tostring), value: .}) | from_entries) as $f
+  | [$all[] | select(type == "object" and (.issue | type == "number") and $f[.issue | tostring] != null
+      and (.action | type == "string" and IN("retry", "change", "person")) and (.why | text(1500))
+      and (.action != "change" or (.change | text(3000)))
+      and (.action != "person" or .note == null or (.note | text(3000)))
+      and (.precedent == null or (.precedent | type == "array" and length <= 10)))] as $good
+  | (reduce $good[] as $d ({seen: [], keep: []};
+      if (.seen | index($d.issue)) != null then . else {seen: (.seen + [$d.issue]), keep: (.keep + [$d])} end) | .keep) as $one
+  | [$one[] | $f[.issue | tostring] as $x
+      | .issue as $self
+      | {issue, action, why, change, note, precedent: [(.precedent // [])[] | select(found(.; $self)) | {issue, comment}]} as $d
+      | if ($x.actions | index($d.action)) == null then
+          $d | to_person(if $x.why_only_person != "" then $x.why_only_person
+            elif $d.action == "retry" then "it already started a cycle on this issue, so a second must change something"
+            else "this instance gives a cycle no images or files, so a change would reach no cycle" end)
+        elif $d.action != "person" and ($d.precedent | length) == 0 and ($d.action != "retry" or ($x.outage | not)) then
+          $d | to_person("it named no past ticket the factory could find")
+        elif $d.action == "change" and $x.last_change != "" and ($d.change | norm) == ($x.last_change | norm) then
+          $d | to_person("its change repeats the last one, which did not work")
+        else $d end]
+  | .[0:$max_apply] as $apply
+  | {read: ($facts | length), given: ($all | length), invalid: (($all | length) - ($good | length)),
+     demoted: ([$apply[] | select(.demoted != null)] | length), over: (($one | length) - ($apply | length)), apply: $apply}'
+plan=$(jq -c --argjson facts "$facts" --argjson max_apply "$max_apply" \
+  --slurpfile past "$run/in/precedent.json" --slurpfile earlier "$run/in/decisions.json" \
+  "$check" "$found" 2>/dev/null) || blame "decisions.json is not the shape asked for"
+
+# --- Apply -------------------------------------------------------------------
+# The comment is this script's: the model's text goes in with every mention
+# broken and every HTML comment shown, under a marker the dispatcher reads.
+# shellcheck disable=SC2016  # a jq program: the variables are jq's
+body='
+  def defuse: gsub("@(?=[A-Za-z0-9])"; "@\u200b") | gsub("<!--"; "&lt;!--");
+  "<!-- tehas:fixer issue=\(.issue) action=\(.action) -->",
+  "_The tehas fixer, read by the model `\($model)`. A model decided this from the earlier cycles of this issue and past tickets; a person can overrule it._", "",
+  (if .action == "retry" then "**Decision:** start this issue again as it is."
+   elif .action == "change" then "**Decision:** start this issue again, and work differently."
+   else "**Decision:** leave this issue to a person." end), "",
+  (.why | defuse), "",
+  (if .action == "change" then "**What the next cycle does differently**", "", (.change | defuse | split("\n") | map("> " + .) | join("\n")), "" else empty end),
+  (if .action == "person" and .note != null then "**What a person needs to decide**", "", (.note | defuse), "" else empty end),
+  (if (.precedent | length) > 0 then "**Precedent:** \([.precedent[] | if .comment == null then "#\(.issue)"
+     else "https://github.com/\($repo)/issues/\(.issue)#issuecomment-\(.comment)" end] | join(", "))", "" else empty end),
+  (if .action == "person" then "To hand it back to the fixer, take `tehas:fixer-escalated` off. To start a cycle, apply `tehas:ready`."
+   else "The fixer applies `tehas:ready` now; the dispatcher starts the cycle within the fixer\u0027s limits." end)'
+
+remember() { # <issue> <decision JSON>
+  local f=$state/$1.json d
+  d=$(jq -c '.decisions // [] | arrays' "$f" 2>/dev/null) || d="[]"
+  [ -n "$d" ] || d="[]"
+  jq -n -c --argjson d "$d" --argjson new "$2" --arg at "$(date -u +%FT%TZ)" \
+    '{decisions: ($d + [$new + {at: $at}])[-20:]}' >"$f.new" && mv "$f.new" "$f"
+}
+
+applied=() notes=()
+declare -A count=([retry]=0 [change]=0 [person]=0)
+failed=0
+n=$(jq '.apply | length' <<<"$plan")
+if jq -e '[.apply[] | select(.action == "person")] | length > 0' <<<"$plan" >/dev/null; then
+  # It fails when the label is there already, which is fine.
+  fgh label create tehas:fixer-escalated --repo "$repo" --color c5def5 \
+    --description "Tehas: the fixer left this issue to a person" >/dev/null 2>&1 || true
+fi
+# still_waiting <issue>: the issue is as it was when the model read it. The
+# model may have taken half an hour, and a person may have acted since.
+still_waiting() {
+  local now
+  now=$(gh issue view "$1" --repo "$repo" --json state,labels,body 2>/dev/null) || return 1
+  jq -e --argjson n "$1" 'select(.state == "OPEN") | (.labels // []) | map(.name)
+    | index("needs-human-attention") != null
+      and (any(IN("tehas:running", "tehas:ready", "tehas:plan", "tehas:planning", "tehas:fixer-escalated")) | not)' \
+    <<<"$now" >/dev/null 2>&1 || return 1
+  [ "$(tehas_body_sha256 <<<"$now")" = "$(jq -r --argjson n "$1" '.[] | select(.number == $n) | .sum' <<<"$facts")" ] &&
+    ! tehas_cycle_running "$1"
+}
+for ((i = 0; i < n; i++)); do
+  d=$(jq -c ".apply[$i]" <<<"$plan")
+  num=$(jq -r .issue <<<"$d")
+  action=$(jq -r .action <<<"$d")
+  if ! still_waiting "$num"; then
+    notes+=("changed=#$num")
+    continue
+  fi
+  jq -r --arg model "$PI_ENSEMBLE_SUBAGENT_MODEL" --arg repo "$repo" "$body" <<<"$d" >"$run/body.md" || { failed=1; break; }
+  if ! fgh issue comment "$num" --repo "$repo" --body-file "$run/body.md" >/dev/null 2>&1; then
+    notes+=("not-commented=#$num")
+    failed=1
+    break
+  fi
+  # Recorded only once its label is on: a decision on record keeps the issue
+  # from being read again.
+  label=tehas:ready
+  [ "$action" != person ] || label=tehas:fixer-escalated
+  if ! fgh issue edit "$num" --repo "$repo" --add-label "$label" >/dev/null 2>&1; then
+    notes+=("not-labelled=#$num")
+    failed=1
+    break
+  fi
+  remember "$num" "$(jq -c --arg park "$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .park_at' <<<"$facts")" \
+    '{action, why, change, demoted, park_at: $park}' <<<"$d")" || notes+=("not-recorded=#$num")
+  applied+=("#$num")
+  count[$action]=$((count[$action] + 1))
+done
+issues=none
+[ "${#applied[@]}" = 0 ] || issues=$(IFS=,; echo "${applied[*]}")
+[ "$skipped" = 0 ] || notes+=("not-the-fixers=$skipped")
+[ "$mrc" = 0 ] || notes+=("stopped=$mrc")
+line="waiting=$waiting $(jq -r '"read=\(.read) given=\(.given) invalid=\(.invalid) demoted=\(.demoted) over=\(.over)"' <<<"$plan") retry=${count[retry]} change=${count[change]} person=${count[person]} issues=$issues${notes[*]:+ ${notes[*]}}"
+if [ "$failed" = 1 ]; then
+  say "$line failed: GitHub refused a change"
+  exit 1
+fi
+say "$line"

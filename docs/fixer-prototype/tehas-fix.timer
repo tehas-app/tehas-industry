@@ -1,0 +1,10 @@
+[Unit]
+Description=Tehas: run the fixer every hour
+
+[Timer]
+# By the clock, so that restarting the timer does not start a run. Off the
+# hour of the improvement loop's runs.
+OnCalendar=*-*-* *:30:00
+
+[Install]
+WantedBy=timers.target
