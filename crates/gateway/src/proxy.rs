@@ -1,0 +1,414 @@
+//! The proxy: `/<pool>/v1/<path>` to the pool's model servers, with the
+//! caller's key swapped for the server's token. What a server answers, busy
+//! answers included, goes back as it came: status, headers and body. The
+//! gateway never retries, queues or reorders; it tries the next server only
+//! when one cannot be reached at all.
+
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use http_body::{Body, Frame};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_rustls::HttpsConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+use crate::config::{Caller, Config};
+use crate::records::{Record, Tokens};
+use crate::usage::{self, Events, Usage};
+
+/// The largest request body forwarded.
+pub const BODY_MAX: usize = 64 << 20;
+/// The most of a JSON answer kept on the side to read its usage.
+const ANSWER_MAX: usize = 8 << 20;
+
+type Out = BoxBody<Bytes, hyper::Error>;
+
+pub struct Gateway {
+    config: Config,
+    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    records: mpsc::UnboundedSender<Record>,
+}
+
+impl Gateway {
+    pub fn new(config: Config, records: mpsc::UnboundedSender<Record>) -> Arc<Self> {
+        let https = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_webpki_roots()
+            .https_or_http()
+            .enable_http1()
+            .build();
+        let client = Client::builder(TokioExecutor::new()).build(https);
+        Arc::new(Gateway {
+            config,
+            client,
+            records,
+        })
+    }
+
+    /// Answer connections on `listener` for ever.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            let (stream, _) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("accept: {e}");
+                    continue;
+                }
+            };
+            let gw = Arc::clone(&self);
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req| Arc::clone(&gw).handle(req));
+                // A connection the caller dropped is not the gateway's error.
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }
+
+    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Out>, Infallible> {
+        let path = req.uri().path().to_owned();
+        let Some((pool_name, rest)) = split(&path) else {
+            return Ok(refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path"));
+        };
+        let Some(pool) = self.config.pools.get(pool_name) else {
+            return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
+        };
+        let caller = match bearer(req.headers()).and_then(|k| self.config.caller(k)) {
+            Some(c) if c.pool == pool.name => c.clone(),
+            _ => {
+                return Ok(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "no valid key for this pool",
+                ));
+            }
+        };
+
+        // The energy panel's read of the mesh: passed through, not counted.
+        let cluster = rest == "cluster";
+        if cluster && req.method() != Method::GET {
+            return Ok(refuse(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "cluster is read-only",
+            ));
+        }
+
+        let (parts, body) = req.into_parts();
+        let body = match Limited::new(body, BODY_MAX).collect().await {
+            Ok(b) => b.to_bytes(),
+            Err(_) => {
+                return Ok(refuse(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request too large or cut off",
+                ));
+            }
+        };
+        let prepared = if cluster {
+            usage::Prepared {
+                model: None,
+                stream: false,
+                body: None,
+                strip_usage: false,
+            }
+        } else {
+            usage::prepare(&body)
+        };
+        let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
+
+        let query = parts
+            .uri
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let mut answer = None;
+        for server in &pool.servers {
+            let uri = format!("{}/{rest}{query}", server.url);
+            let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
+            let headers = out.headers_mut().expect("a new request");
+            copy_headers(&parts.headers, headers);
+            // The usage is read from the answer, so it must not be packed.
+            headers.remove(header::ACCEPT_ENCODING);
+            headers.remove(header::AUTHORIZATION);
+            // The body may have been rewritten; hyper sets the length.
+            headers.remove(header::CONTENT_LENGTH);
+            if let Some(token) = &server.token
+                && let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+            {
+                headers.insert(header::AUTHORIZATION, v);
+            }
+            let out = match out.body(Full::new(body.clone())) {
+                Ok(r) => r,
+                Err(_) => {
+                    return Ok(refuse(
+                        StatusCode::BAD_REQUEST,
+                        "cannot forward this request",
+                    ));
+                }
+            };
+            match self.client.request(out).await {
+                Ok(resp) => {
+                    answer = Some(resp);
+                    break;
+                }
+                // Not reached: the request never left, the next may serve it.
+                Err(e) if e.is_connect() => continue,
+                // It may have been served. Trying again would run it twice.
+                Err(_) => {
+                    self.record(&caller, &prepared, 502, Tokens::None, cluster);
+                    return Ok(refuse(
+                        StatusCode::BAD_GATEWAY,
+                        "the model server's answer broke off",
+                    ));
+                }
+            }
+        }
+        let Some(resp) = answer else {
+            self.record(&caller, &prepared, 502, Tokens::None, cluster);
+            return Ok(refuse(
+                StatusCode::BAD_GATEWAY,
+                "no model server of the pool could be reached",
+            ));
+        };
+
+        let (rparts, rbody) = resp.into_parts();
+        let mut builder = Response::builder().status(rparts.status);
+        copy_headers(
+            &rparts.headers,
+            builder.headers_mut().expect("a new response"),
+        );
+        let events = rparts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/event-stream"));
+        let body: Out = if cluster {
+            rbody.boxed()
+        } else {
+            Metered {
+                inner: rbody,
+                events: events.then(Events::default),
+                strip_usage: prepared.strip_usage,
+                answer: Vec::new(),
+                usage: None,
+                finished: false,
+                record: Some(Record {
+                    time: chrono::Utc::now(),
+                    caller: caller.name.clone(),
+                    pool: caller.pool.clone(),
+                    model: prepared.model.clone(),
+                    status: rparts.status.as_u16(),
+                    stream: prepared.stream,
+                    tokens: Tokens::None,
+                }),
+                records: self.records.clone(),
+            }
+            .boxed()
+        };
+        Ok(builder.body(body).expect("parts from a response"))
+    }
+
+    fn record(
+        &self,
+        caller: &Caller,
+        p: &usage::Prepared,
+        status: u16,
+        tokens: Tokens,
+        cluster: bool,
+    ) {
+        if cluster {
+            return;
+        }
+        let _ = self.records.send(Record {
+            time: chrono::Utc::now(),
+            caller: caller.name.clone(),
+            pool: caller.pool.clone(),
+            model: p.model.clone(),
+            status,
+            stream: p.stream,
+            tokens,
+        });
+    }
+}
+
+/// `/<pool>/v1/<rest>` into the pool and the rest.
+fn split(path: &str) -> Option<(&str, &str)> {
+    let path = path.strip_prefix('/')?;
+    let (pool, rest) = path.split_once('/')?;
+    let rest = rest.strip_prefix("v1/")?;
+    (!pool.is_empty() && !rest.is_empty()).then_some((pool, rest))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+/// Headers that belong to one connection, not to the message.
+const HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
+    for (name, value) in from {
+        if name == header::HOST || HOP.contains(&name.as_str()) {
+            continue;
+        }
+        to.append(name.clone(), value.clone());
+    }
+}
+
+/// The gateway's own answers, in the shape model servers use.
+fn refuse(status: StatusCode, message: &str) -> Response<Out> {
+    let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            Full::new(Bytes::from(body))
+                .map_err(|never| match never {})
+                .boxed(),
+        )
+        .expect("a valid response")
+}
+
+/// The answer's body on its way to the caller, read on the side for its
+/// usage. Bytes pass unchanged and as they come, except the usage chunk the
+/// gateway itself asked for. The record is sent when the body ends or is
+/// dropped.
+struct Metered {
+    inner: Incoming,
+    /// Some for a stream of events.
+    events: Option<Events>,
+    strip_usage: bool,
+    /// A JSON answer, kept up to `ANSWER_MAX`.
+    answer: Vec<u8>,
+    usage: Option<Usage>,
+    finished: bool,
+    record: Option<Record>,
+    records: mpsc::UnboundedSender<Record>,
+}
+
+impl Metered {
+    fn pass(&mut self, data: Bytes) -> Bytes {
+        let Some(events) = &mut self.events else {
+            if self.answer.len() + data.len() <= ANSWER_MAX {
+                self.answer.extend_from_slice(&data);
+            }
+            return data;
+        };
+        let mut out = Vec::with_capacity(data.len());
+        for event in events.push(&data) {
+            let json = usage::event_json(&event);
+            if let Some(u) = json.as_ref().and_then(usage::usage_of) {
+                self.usage = Some(u);
+            }
+            if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
+                continue;
+            }
+            out.extend_from_slice(&event);
+        }
+        Bytes::from(out)
+    }
+
+    fn end(&mut self) -> Bytes {
+        self.finished = true;
+        match &mut self.events {
+            Some(events) => Bytes::from(events.rest()),
+            None => Bytes::new(),
+        }
+    }
+
+    /// The usage of a JSON answer. Read when the body is dropped, because
+    /// hyper stops asking for more once it has an answer's full length.
+    fn read_answer(&mut self) {
+        if self.events.is_none()
+            && self.usage.is_none()
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&self.answer)
+        {
+            self.usage = usage::usage_of(&v);
+        }
+    }
+}
+
+impl Body for Metered {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        loop {
+            match Pin::new(&mut self.inner).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                    Ok(data) => {
+                        let out = self.pass(data);
+                        // An event not yet whole, or the stripped chunk.
+                        if out.is_empty() {
+                            continue;
+                        }
+                        return Poll::Ready(Some(Ok(Frame::data(out))));
+                    }
+                    Err(frame) => return Poll::Ready(Some(Ok(frame))),
+                },
+                Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
+                Poll::Ready(None) => {
+                    if self.finished {
+                        return Poll::Ready(None);
+                    }
+                    let rest = self.end();
+                    if rest.is_empty() {
+                        return Poll::Ready(None);
+                    }
+                    return Poll::Ready(Some(Ok(Frame::data(rest))));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Metered {
+    fn drop(&mut self) {
+        self.read_answer();
+        let Some(mut record) = self.record.take() else {
+            return;
+        };
+        let ok = (200..300).contains(&record.status);
+        record.tokens = match self.usage {
+            Some(u) => Tokens::Counted(u),
+            None if ok => Tokens::Unknown,
+            None => Tokens::None,
+        };
+        eprintln!(
+            "{} {} {} {} {:?}",
+            record.caller,
+            record.pool,
+            record.model.as_deref().unwrap_or("-"),
+            record.status,
+            record.tokens
+        );
+        let _ = self.records.send(record);
+    }
+}

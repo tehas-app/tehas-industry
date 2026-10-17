@@ -1,0 +1,233 @@
+//! The gateway's settings: a TOML file with no secret in it, and the
+//! secrets it names, read from the environment. Anything missing or
+//! malformed stops the gateway before it listens (AGENTS.md rule 2).
+//!
+//! ```toml
+//! listen = "127.0.0.1:8480"
+//! records = "/var/lib/industry/gateway/records.jsonl"
+//!
+//! [[pool]]
+//! name = "main"
+//! servers = [
+//!   { url = "https://llm.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+//!   { url = "http://fleet.example/v1" },
+//! ]
+//!
+//! [[caller]]                 # a factory, or the fixer
+//! name = "acme-web"
+//! pool = "main"
+//! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
+//! ```
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+/// A caller's key is at least this long, so it cannot be guessed.
+pub const KEY_MIN: usize = 32;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    listen: String,
+    records: PathBuf,
+    #[serde(rename = "pool")]
+    pools: Vec<PoolFile>,
+    #[serde(rename = "caller", default)]
+    callers: Vec<CallerFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolFile {
+    name: String,
+    servers: Vec<ServerFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerFile {
+    url: String,
+    token_env: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallerFile {
+    name: String,
+    pool: String,
+    key_env: String,
+}
+
+#[derive(Debug)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub records: PathBuf,
+    pub pools: BTreeMap<String, Pool>,
+    /// By the SHA-256 of the key, so a lookup takes the same time whatever
+    /// part of a wrong key matches.
+    callers: HashMap<[u8; 32], Caller>,
+}
+
+#[derive(Debug)]
+pub struct Pool {
+    pub name: String,
+    /// In order: the first that can be reached answers.
+    pub servers: Vec<Server>,
+}
+
+#[derive(Debug)]
+pub struct Server {
+    /// The base URL, ending in the path the requests go under (`/v1`),
+    /// without a trailing slash.
+    pub url: String,
+    pub token: Option<Secret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub name: String,
+    pub pool: String,
+}
+
+/// A value that never prints.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+fn digest(key: &str) -> [u8; 32] {
+    Sha256::digest(key.as_bytes()).into()
+}
+
+fn is_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && s.len() <= 63
+}
+
+fn is_env_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// A value that can go in a header as it is.
+fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+impl Config {
+    /// Parse the file's text, reading each secret it names with `env`.
+    pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
+        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let listen = file
+            .listen
+            .parse()
+            .map_err(|_| format!("listen: {:?} is not an address and port", file.listen))?;
+
+        let secret = |var: &str, what: &str| -> Result<String, String> {
+            if !is_env_name(var) {
+                return Err(format!("{what}: {var:?} is not a variable name"));
+            }
+            match env(var) {
+                Some(v) if is_token(&v) => Ok(v),
+                Some(_) => Err(format!("{what}: {var} is empty or has spaces")),
+                None => Err(format!("{what}: {var} is not set")),
+            }
+        };
+
+        if file.pools.is_empty() {
+            return Err("no pool".into());
+        }
+        let mut pools = BTreeMap::new();
+        for p in file.pools {
+            if !is_name(&p.name) {
+                return Err(format!("pool {:?}: not a name", p.name));
+            }
+            if p.servers.is_empty() {
+                return Err(format!("pool {}: no server", p.name));
+            }
+            let mut servers = Vec::new();
+            for s in p.servers {
+                let url = s.url.trim_end_matches('/').to_owned();
+                let ok = (url.starts_with("http://") || url.starts_with("https://"))
+                    && url.parse::<hyper::Uri>().is_ok_and(|u| {
+                        u.query().is_none()
+                            && u.host().is_some()
+                            && !u.authority().is_some_and(|a| a.as_str().contains('@'))
+                    });
+                if !ok {
+                    return Err(format!(
+                        "pool {}: server {:?} is not an http(s) URL without a query or a user",
+                        p.name, s.url
+                    ));
+                }
+                let token = match &s.token_env {
+                    Some(var) => Some(Secret(secret(var, &format!("pool {}", p.name))?)),
+                    None => None,
+                };
+                servers.push(Server { url, token });
+            }
+            let name = p.name.clone();
+            if pools.insert(name.clone(), Pool { name, servers }).is_some() {
+                return Err(format!("pool {}: twice", p.name));
+            }
+        }
+
+        let mut callers = HashMap::new();
+        let mut names = std::collections::BTreeSet::new();
+        for c in file.callers {
+            if !is_name(&c.name) {
+                return Err(format!("caller {:?}: not a name", c.name));
+            }
+            if !names.insert(c.name.clone()) {
+                return Err(format!("caller {}: twice", c.name));
+            }
+            if !pools.contains_key(&c.pool) {
+                return Err(format!("caller {}: no pool {:?}", c.name, c.pool));
+            }
+            let key = secret(&c.key_env, &format!("caller {}", c.name))?;
+            if key.len() < KEY_MIN {
+                return Err(format!(
+                    "caller {}: {} is shorter than {KEY_MIN} characters",
+                    c.name, c.key_env
+                ));
+            }
+            let caller = Caller {
+                name: c.name.clone(),
+                pool: c.pool,
+            };
+            if callers.insert(digest(&key), caller).is_some() {
+                return Err(format!("caller {}: its key is another caller's", c.name));
+            }
+        }
+
+        Ok(Config {
+            listen,
+            records: file.records,
+            pools,
+            callers,
+        })
+    }
+
+    /// Who a key belongs to.
+    pub fn caller(&self, key: &str) -> Option<&Caller> {
+        self.callers.get(&digest(key))
+    }
+}

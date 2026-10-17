@@ -1,0 +1,129 @@
+//! One record per request, and the totals made from them. A record holds
+//! counts, never a prompt or an answer.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+
+use crate::usage::Usage;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub time: DateTime<Utc>,
+    /// The factory, or the fixer, whose key it was.
+    pub caller: String,
+    pub pool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The model server's status, or the gateway's when no server answered.
+    pub status: u16,
+    pub stream: bool,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "usage", rename_all = "lowercase")]
+pub enum Tokens {
+    /// As the server reported them.
+    Counted(Usage),
+    /// An answer that should have said and did not, or was cut off. Not zero.
+    Unknown,
+    /// No answer to count: a busy answer or an error.
+    None,
+}
+
+/// Append each record as a line of JSON. A record that cannot be written
+/// is reported on standard error; the request it counts has already been
+/// answered.
+pub async fn write(path: &Path, mut records: mpsc::UnboundedReceiver<Record>) {
+    let mut file = match tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("records: cannot open {}: {e}", path.display());
+            return;
+        }
+    };
+    while let Some(r) = records.recv().await {
+        let mut line = serde_json::to_vec(&r).expect("a record serializes");
+        line.push(b'\n');
+        // tokio writes a file in the background: flush, or the last
+        // records are lost when the gateway stops.
+        if let Err(e) = async {
+            file.write_all(&line).await?;
+            file.flush().await
+        }
+        .await
+        {
+            eprintln!("records: cannot write {}: {e}", path.display());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Hour,
+    Day,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    /// The hour (`2026-10-17T13`) or the day (`2026-10-17`), UTC.
+    pub at: String,
+    pub caller: String,
+    pub pool: String,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Total {
+    pub requests: u64,
+    /// Requests whose usage could not be read.
+    pub unknown: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+}
+
+/// Totals per hour or day, caller, pool and model.
+pub fn totals<'a>(
+    records: impl IntoIterator<Item = &'a Record>,
+    span: Span,
+) -> BTreeMap<Key, Total> {
+    let mut out: BTreeMap<Key, Total> = BTreeMap::new();
+    for r in records {
+        let stamp = r.time.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let at = match span {
+            Span::Hour => &stamp[..13],
+            Span::Day => &stamp[..10],
+        };
+        let t = out
+            .entry(Key {
+                at: at.to_owned(),
+                caller: r.caller.clone(),
+                pool: r.pool.clone(),
+                model: r.model.clone().unwrap_or_default(),
+            })
+            .or_default();
+        t.requests += 1;
+        match r.tokens {
+            Tokens::Counted(u) => {
+                t.input += u.input;
+                t.output += u.output;
+                t.cached += u.cached.unwrap_or(0);
+            }
+            Tokens::Unknown => t.unknown += 1,
+            Tokens::None => {}
+        }
+    }
+    out
+}
