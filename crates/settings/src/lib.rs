@@ -1,0 +1,441 @@
+//! Industry's settings, read from this repository (spec, "What is kept, and
+//! where"):
+//!
+//! ```text
+//! industry.toml                  the pools and the sizes
+//! factories/<project>/
+//!   factory.toml                 the factory's tag, pool, size and priority
+//!   instance.env, models.json,   its tehas instance directory, as in tehas's
+//!   settings.json (optional)     instances/<name>/
+//! ```
+//!
+//! ```toml
+//! # industry.toml
+//! [pool.main]
+//! ceiling = 4            # the most cycles running at once in the pool
+//! max_wait = 86400       # seconds; optional, this is the default
+//!
+//! [size.small]
+//! cpus = 4
+//! memory_gib = 8
+//! concurrency = 1        # the factory's TEHAS_TICKET_CONCURRENCY
+//!
+//! # factories/<project>/factory.toml
+//! tag = "v0.8.0"
+//! pool = "main"
+//! size = "small"
+//! priority = "high"      # high, normal or low; optional, normal by default
+//! ```
+//!
+//! Anything missing or malformed is refused, with every problem listed, so a
+//! command stops before it touches a machine (AGENTS.md rule 2). So is a
+//! secret in an instance directory (rule 5).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use decision::Priority;
+use serde::Deserialize;
+
+/// The pool's waiting limit when it sets none: a day.
+pub const MAX_WAIT_DEFAULT: i64 = 86_400;
+
+/// The files a factory's directory may hold.
+pub const FACTORY_FILES: [&str; 4] = [
+    "factory.toml",
+    "instance.env",
+    "models.json",
+    "settings.json",
+];
+const REQUIRED: [&str; 3] = ["factory.toml", "instance.env", "models.json"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub pools: BTreeMap<String, Pool>,
+    pub sizes: BTreeMap<String, Size>,
+    pub factories: BTreeMap<String, Factory>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pool {
+    pub ceiling: u32,
+    pub max_wait: i64,
+}
+
+impl Pool {
+    pub fn decision(&self) -> decision::Pool {
+        decision::Pool {
+            ceiling: self.ceiling,
+            max_wait: self.max_wait,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Size {
+    pub cpus: u32,
+    pub memory_gib: u32,
+    pub concurrency: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Factory {
+    pub name: String,
+    /// Its tehas instance directory.
+    pub dir: PathBuf,
+    pub tag: String,
+    pub pool: String,
+    pub size: String,
+    pub priority: Priority,
+}
+
+/// Every problem found, one per line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problems(pub Vec<String>);
+
+impl fmt::Display for Problems {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join("\n"))
+    }
+}
+
+impl std::error::Error for Problems {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndustryFile {
+    #[serde(default)]
+    pool: BTreeMap<String, PoolFile>,
+    #[serde(default)]
+    size: BTreeMap<String, Size>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolFile {
+    ceiling: u32,
+    max_wait: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryFile {
+    tag: String,
+    pool: String,
+    size: String,
+    priority: Option<String>,
+}
+
+/// A name that can be a DNS label: the project's name is its dashboard's
+/// (`<project>.<domain>`).
+pub fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+/// A release tag: `vX.Y.Z`, with an optional `-pre.release` part.
+pub fn is_tag(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('v') else {
+        return false;
+    };
+    let (version, pre) = match rest.split_once('-') {
+        Some((v, p)) => (v, Some(p)),
+        None => (rest, None),
+    };
+    let numbers: Vec<&str> = version.split('.').collect();
+    numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && pre.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+}
+
+fn priority(s: &str) -> Option<Priority> {
+    match s {
+        "high" => Some(Priority::High),
+        "normal" => Some(Priority::Normal),
+        "low" => Some(Priority::Low),
+        _ => None,
+    }
+}
+
+/// Words that mark a variable as a secret. Secrets go in the factory's
+/// `~/.config/tehas/env`, which industry writes from its own secrets.
+const SECRET_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE", "KEY"];
+
+/// The secrets an `instance.env` sets, by variable name.
+pub fn secrets_in_env(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (name, _) = line.split_once('=')?;
+            let name = name.trim();
+            let is_var =
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let secret = name
+                .split('_')
+                .any(|part| SECRET_WORDS.contains(&part.to_ascii_uppercase().as_str()));
+            (is_var && secret && !line.starts_with('#')).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The providers in `models.json` whose `apiKey` or `backupApiKey` could
+/// be a key itself: anything but `$TEHAS_MODEL_KEY_<NAME>` or a short
+/// lowercase word such as `unused`.
+pub fn secrets_in_models(text: &str) -> Result<Vec<String>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let Some(providers) = v.get("providers").and_then(|p| p.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let named = |k: &str| {
+        let k = k.trim_start_matches('$');
+        let k = k
+            .strip_prefix('{')
+            .and_then(|k| k.strip_suffix('}'))
+            .unwrap_or(k);
+        k.strip_prefix("TEHAS_MODEL_KEY_").is_some_and(|n| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+    };
+    let word = |k: &str| (1..=16).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_lowercase());
+    let mut out = Vec::new();
+    for (name, p) in providers {
+        for field in ["apiKey", "backupApiKey"] {
+            match p.get(field) {
+                None => {}
+                Some(serde_json::Value::String(k))
+                    if (k.starts_with('$') && named(k)) || word(k) => {}
+                Some(_) => out.push(format!("{name}.{field}")),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Read the settings under `root`, the repository's top.
+pub fn load(root: &Path) -> Result<Settings, Problems> {
+    let mut problems = Vec::new();
+
+    let industry = root.join("industry.toml");
+    let file: IndustryFile = match std::fs::read_to_string(&industry) {
+        Ok(text) => match toml::from_str(&text) {
+            Ok(f) => f,
+            Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
+        },
+        Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
+    };
+
+    let mut pools = BTreeMap::new();
+    for (name, p) in file.pool {
+        if !is_name(&name) {
+            problems.push(format!("industry.toml: pool {name:?} is not a name"));
+        }
+        if p.ceiling == 0 {
+            problems.push(format!(
+                "industry.toml: pool {name}: ceiling 0 starts nothing; drain the factories instead"
+            ));
+        }
+        let max_wait = p.max_wait.unwrap_or(MAX_WAIT_DEFAULT);
+        if max_wait < 1 {
+            problems.push(format!(
+                "industry.toml: pool {name}: max_wait must be at least 1 second"
+            ));
+        }
+        pools.insert(
+            name,
+            Pool {
+                ceiling: p.ceiling,
+                max_wait,
+            },
+        );
+    }
+    for (name, s) in &file.size {
+        if !is_name(name) {
+            problems.push(format!("industry.toml: size {name:?} is not a name"));
+        }
+        if s.cpus == 0 || s.memory_gib == 0 || s.concurrency == 0 {
+            problems.push(format!(
+                "industry.toml: size {name}: cpus, memory_gib and concurrency must be at least 1"
+            ));
+        }
+    }
+
+    let mut factories = BTreeMap::new();
+    let dir = root.join("factories");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    };
+    let entries = match entries {
+        Ok(e) => e,
+        Err(e) => {
+            problems.push(format!("factories: {e}"));
+            Vec::new()
+        }
+    };
+    let mut names: Vec<(String, PathBuf)> = entries
+        .iter()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    names.sort();
+    for (name, path) in names {
+        let at = format!("factories/{name}");
+        if !path.is_dir() {
+            problems.push(format!("{at}: not a directory"));
+            continue;
+        }
+        if !is_name(&name) {
+            problems.push(format!(
+                "{at}: not a project name (lowercase letters, digits and -)"
+            ));
+            continue;
+        }
+        match factory(&name, &at, &path, &pools, &file.size) {
+            Ok(f) => {
+                factories.insert(name, f);
+            }
+            Err(mut p) => problems.append(&mut p),
+        }
+    }
+
+    if problems.is_empty() {
+        Ok(Settings {
+            pools,
+            sizes: file.size,
+            factories,
+        })
+    } else {
+        Err(Problems(problems))
+    }
+}
+
+fn factory(
+    name: &str,
+    at: &str,
+    path: &Path,
+    pools: &BTreeMap<String, Pool>,
+    sizes: &BTreeMap<String, Size>,
+) -> Result<Factory, Vec<String>> {
+    let mut problems = Vec::new();
+    let mut present = Vec::new();
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            for e in entries.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !FACTORY_FILES.contains(&n.as_str()) {
+                    problems.push(format!("{at}/{n}: not a file a factory has"));
+                } else if !e.path().is_file() {
+                    problems.push(format!("{at}/{n}: not a file"));
+                }
+                present.push(n);
+            }
+        }
+        Err(e) => return Err(vec![format!("{at}: {e}")]),
+    }
+    for f in REQUIRED {
+        if !present.iter().any(|p| p == f) {
+            problems.push(format!("{at}/{f}: missing"));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let read =
+        |f: &str| std::fs::read_to_string(path.join(f)).map_err(|e| format!("{at}/{f}: {e}"));
+    let text = |f: &str, problems: &mut Vec<String>| match read(f) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.push(e);
+            None
+        }
+    };
+
+    if let Some(env) = text("instance.env", &mut problems) {
+        for name in secrets_in_env(&env) {
+            problems.push(format!(
+                "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
+            ));
+        }
+    }
+    if let Some(models) = text("models.json", &mut problems) {
+        match secrets_in_models(&models) {
+            Ok(keys) => {
+                for k in keys {
+                    problems.push(format!(
+                        "{at}/models.json: {k} must be $TEHAS_MODEL_KEY_<NAME> or a placeholder word"
+                    ));
+                }
+            }
+            Err(e) => problems.push(format!("{at}/models.json: {e}")),
+        }
+    }
+    if present.iter().any(|p| p == "settings.json")
+        && let Some(s) = text("settings.json", &mut problems)
+        && let Err(e) = serde_json::from_str::<serde_json::Value>(&s)
+    {
+        problems.push(format!("{at}/settings.json: {e}"));
+    }
+
+    let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
+        toml::from_str(&t)
+            .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
+            .ok()
+    });
+    let Some(file) = file else {
+        return Err(problems);
+    };
+    if !is_tag(&file.tag) {
+        problems.push(format!(
+            "{at}/factory.toml: tag {:?} is not a release tag (vX.Y.Z)",
+            file.tag
+        ));
+    }
+    if !pools.contains_key(&file.pool) {
+        problems.push(format!(
+            "{at}/factory.toml: pool {:?} is not in industry.toml",
+            file.pool
+        ));
+    }
+    if !sizes.contains_key(&file.size) {
+        problems.push(format!(
+            "{at}/factory.toml: size {:?} is not in industry.toml",
+            file.size
+        ));
+    }
+    let prio = match file.priority.as_deref() {
+        None => Priority::Normal,
+        Some(p) => priority(p).unwrap_or_else(|| {
+            problems.push(format!(
+                "{at}/factory.toml: priority {p:?} is not high, normal or low"
+            ));
+            Priority::Normal
+        }),
+    };
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Factory {
+        name: name.to_owned(),
+        dir: path.to_path_buf(),
+        tag: file.tag,
+        pool: file.pool,
+        size: file.size,
+        priority: prio,
+    })
+}

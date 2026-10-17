@@ -1,0 +1,17 @@
+[package]
+name = "settings"
+version = "0.1.0"
+description = "Industry's settings: the pools, the sizes, and each factory in factories/<project>/"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+decision = { path = "../decision" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[lints]
+workspace = true
