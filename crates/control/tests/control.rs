@@ -1,0 +1,160 @@
+//! A factory's status into the decision, and an allowance into a limit.
+
+use control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe, reason};
+use decision::{Allowance, Priority, Why};
+use factory_api::Status;
+use serde_json::{Value, json};
+
+const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
+
+fn status(change: impl FnOnce(&mut Value)) -> Status {
+    let mut v: Value = serde_json::from_str(STATUS).unwrap();
+    change(&mut v);
+    Status::parse(&v.to_string()).unwrap()
+}
+
+fn unix(t: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(t).unwrap().timestamp()
+}
+
+#[test]
+fn a_fresh_status_is_a_report() {
+    let s = status(|_| {});
+    let f = observe("acme", Priority::High, Answer::Status(&s), 9);
+    assert_eq!(f.name, "acme");
+    assert_eq!(f.priority, Priority::High);
+    assert_eq!(f.running, 1, "from the answer, not the last known");
+    let r = f.report.unwrap();
+    assert!(!r.paused && !r.all_hands);
+    assert_eq!(r.waiting, 2);
+    assert_eq!(r.room, Some(2), "the tightest of the room fields");
+    assert_eq!(r.last_start, Some(unix("2026-10-17T11:20:00Z")));
+}
+
+#[test]
+fn paused_and_all_hands_reach_the_report() {
+    let s = status(|v| {
+        v["paused"]["label"] = json!(true);
+        v["allHands"] = json!(true);
+    });
+    let r = observe("a", Priority::Normal, Answer::Status(&s), 0)
+        .report
+        .unwrap();
+    assert!(r.paused && r.all_hands);
+}
+
+#[test]
+fn no_answer_is_down_with_the_last_known_running() {
+    let f = observe("a", Priority::Low, Answer::None, 3);
+    assert_eq!(f.running, 3);
+    assert!(f.report.is_none());
+}
+
+#[test]
+fn stale_is_down_but_its_running_cycles_count() {
+    let s = status(|v| v["stale"] = json!(true));
+    let f = observe("a", Priority::Normal, Answer::Status(&s), 0);
+    assert!(f.report.is_none());
+    assert_eq!(f.running, 1);
+}
+
+#[test]
+fn unknown_all_hands_is_down() {
+    let s = status(|v| {
+        v.as_object_mut().unwrap().remove("allHands");
+    });
+    assert!(
+        observe("a", Priority::Normal, Answer::Status(&s), 0)
+            .report
+            .is_none()
+    );
+}
+
+#[test]
+fn an_unread_queue_is_nothing_waiting_and_unread_room_no_cap() {
+    let s = status(|v| {
+        v["demand"] = Value::Null;
+        v["room"] = Value::Null;
+        v["running"] = json!([]);
+    });
+    let f = observe("a", Priority::Normal, Answer::Status(&s), 5);
+    assert_eq!(f.running, 0);
+    let r = f.report.unwrap();
+    assert_eq!((r.waiting, r.room, r.last_start), (0, None, None));
+}
+
+fn allowance(cycles: u32, plan: bool) -> Allowance {
+    Allowance {
+        cycles,
+        plan,
+        slots: 0,
+        why: Why::Priority,
+    }
+}
+
+#[test]
+fn a_first_limit_is_sent_with_an_expiry_of_three_periods() {
+    let l = limit_to_send(&allowance(2, true), None, 1000).unwrap();
+    assert_eq!((l.cycles, l.plan, l.for_seconds), (2, true, LIMIT_FOR));
+    assert_eq!(LIMIT_FOR, 90);
+    assert_eq!(l.reason.as_deref(), Some(reason(Why::Priority)));
+    assert!(l.args().is_some(), "tehas would take it");
+}
+
+#[test]
+fn the_same_limit_is_not_sent_again_within_a_minute() {
+    let last = Some(Sent {
+        cycles: 2,
+        plan: true,
+        at: 1000,
+    });
+    assert!(limit_to_send(&allowance(2, true), last, 1030).is_none());
+    assert!(limit_to_send(&allowance(2, true), last, 1059).is_none());
+    assert!(
+        limit_to_send(&allowance(2, true), last, 1060).is_some(),
+        "refreshed each minute"
+    );
+}
+
+#[test]
+fn a_changed_limit_is_sent_at_once() {
+    let last = Some(Sent {
+        cycles: 2,
+        plan: true,
+        at: 1000,
+    });
+    assert!(limit_to_send(&allowance(3, true), last, 1001).is_some());
+    assert!(limit_to_send(&allowance(2, false), last, 1001).is_some());
+}
+
+#[test]
+fn a_clock_that_went_back_sends_again() {
+    let last = Some(Sent {
+        cycles: 2,
+        plan: true,
+        at: 1000,
+    });
+    assert!(limit_to_send(&allowance(2, true), last, 900).is_some());
+}
+
+#[test]
+fn every_reason_is_one_short_line_tehas_takes() {
+    for why in [
+        Why::Down,
+        Why::Paused,
+        Why::NothingWaiting,
+        Why::AtOwnLimit,
+        Why::AllHands,
+        Why::Given,
+        Why::WaitingLimit,
+        Why::Priority,
+        Why::PoolFull,
+    ] {
+        let mut a = allowance(1, true);
+        a.why = why;
+        assert!(
+            limit_to_send(&a, None, 0).unwrap().args().is_some(),
+            "{why:?}"
+        );
+    }
+}
