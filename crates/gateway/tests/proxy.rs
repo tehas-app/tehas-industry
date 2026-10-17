@@ -1,0 +1,606 @@
+//! The gateway between a caller and a fake model server, one test for each
+//! row of `docs/gateway-check/README.md` that LiteLLM failed, and the rest
+//! of what the spec asks of it.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use gateway::config::Config;
+use gateway::proxy::Gateway;
+use gateway::records::{Record, Tokens};
+use gateway::usage::Usage;
+use http_body::{Body, Frame};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::HeaderMap;
+use hyper::{Request, Response};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde_json::Value;
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, mpsc};
+use tokio::time::timeout;
+
+const KEY: &str = "factory-a-key-0123456789abcdef0123";
+const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
+const TOKEN: &str = "the-pool-token";
+
+// --- A fake model server ------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Seen {
+    method: String,
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+#[derive(Clone)]
+struct Upstream {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    /// The `slow` stream waits on this between its first and second chunk.
+    gate: Arc<Notify>,
+}
+
+impl Upstream {
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// A body fed from a channel, chunk by chunk.
+struct Chan(mpsc::Receiver<Bytes>);
+
+impl Body for Chan {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|o| o.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+const BUSY_429: &str =
+    r#"{"error":{"message":"no free slot for \"m\" within 20s","type":"rate_limit"}}"#;
+const BUSY_503: &str = r#"{"error":{"message":"server overloaded","type":"server_busy"}}"#;
+const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":5}}}"#;
+const CLUSTER: &str = r#"{"members":[]}"#;
+
+/// The events of a streamed answer, as the server sends them.
+fn events(with_usage: bool) -> Vec<String> {
+    let mut out: Vec<String> = ["one ", "two ", "three"]
+        .iter()
+        .map(|w| {
+            format!(
+                "data: {{\"id\":\"c1\",\"created\":1,\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{w}\"}},\"finish_reason\":null}}]}}\n\n"
+            )
+        })
+        .collect();
+    out.push("data: {\"id\":\"c1\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".into());
+    if with_usage {
+        out.push("data: {\"id\":\"c1\",\"created\":1,\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14,\"prompt_tokens_details\":{\"cached_tokens\":5}}}\n\n".into());
+    }
+    out.push("data: [DONE]\n\n".into());
+    out
+}
+
+async fn answer(
+    up: Upstream,
+    req: Request<Incoming>,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
+    let (parts, body) = req.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    up.seen.lock().unwrap().push(Seen {
+        method: parts.method.to_string(),
+        path: parts.uri.to_string(),
+        headers: parts.headers.clone(),
+        body: body.clone(),
+    });
+    let full = |status: u16, text: &str, extra: &[(&str, &str)]| {
+        let mut b = Response::builder()
+            .status(status)
+            .header("content-type", "application/json");
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        Ok(b.body(Full::new(Bytes::from(text.to_owned())).boxed())
+            .unwrap())
+    };
+    if parts.uri.path().ends_with("/cluster") {
+        return full(200, CLUSTER, &[]);
+    }
+    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let model = req["model"].as_str().unwrap_or_default().to_owned();
+    match model.as_str() {
+        "busy429" => {
+            return full(
+                429,
+                BUSY_429,
+                &[("retry-after", "7"), ("x-upstream", "mesh")],
+            );
+        }
+        "busy503" => return full(503, BUSY_503, &[("retry-after", "3")]),
+        _ => {}
+    }
+    if req["stream"] != Value::Bool(true) {
+        return full(200, ANSWER, &[]);
+    }
+    let asked = req["stream_options"]["include_usage"] == Value::Bool(true);
+    let evs = events(asked && model != "nousage");
+    let (tx, rx) = mpsc::channel(16);
+    let gate = up.gate.clone();
+    tokio::spawn(async move {
+        for (i, e) in evs.into_iter().enumerate() {
+            if model == "slow" && i == 1 {
+                gate.notified().await;
+            }
+            if model == "cut" && i == 2 {
+                // The server goes away mid-answer.
+                return;
+            }
+            if tx.send(Bytes::from(e)).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(Chan(rx).boxed())
+        .unwrap())
+}
+
+async fn upstream() -> Upstream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = Upstream {
+        addr: listener.local_addr().unwrap(),
+        seen: Arc::default(),
+        gate: Arc::new(Notify::new()),
+    };
+    let u = up.clone();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = listener.accept().await.unwrap();
+            let u = u.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |r| answer(u.clone(), r));
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    up
+}
+
+/// An address nothing listens on.
+async fn closed() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap()
+}
+
+// --- The gateway --------------------------------------------------------------
+
+struct Gw {
+    addr: SocketAddr,
+    records: mpsc::UnboundedReceiver<Record>,
+}
+
+impl Gw {
+    async fn record(&mut self) -> Record {
+        timeout(Duration::from_secs(5), self.records.recv())
+            .await
+            .expect("a record in time")
+            .unwrap()
+    }
+
+    async fn no_record(&mut self) {
+        assert!(
+            timeout(Duration::from_millis(300), self.records.recv())
+                .await
+                .is_err(),
+            "no record"
+        );
+    }
+}
+
+/// A gateway with pool `main` on `servers` (the first with a token) and
+/// pool `other` on a server nothing listens on.
+async fn gateway(servers: &[SocketAddr]) -> Gw {
+    let list: Vec<String> = servers
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let token = if i == 0 {
+                ", token_env = \"TOKEN\""
+            } else {
+                ""
+            };
+            format!("{{ url = \"http://{a}/v1\"{token} }}")
+        })
+        .collect();
+    let text = format!(
+        r#"
+listen = "127.0.0.1:0"
+records = "/dev/null"
+[[pool]]
+name = "main"
+servers = [{}]
+[[pool]]
+name = "other"
+servers = [{{ url = "http://{}/v1" }}]
+[[caller]]
+name = "factory-a"
+pool = "main"
+key_env = "KEY"
+[[caller]]
+name = "factory-b"
+pool = "other"
+key_env = "OTHER"
+"#,
+        list.join(", "),
+        closed().await
+    );
+    let config = Config::parse(&text, |v| match v {
+        "KEY" => Some(KEY.into()),
+        "OTHER" => Some(OTHER_POOL_KEY.into()),
+        "TOKEN" => Some(TOKEN.into()),
+        _ => None,
+    })
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(Gateway::new(config, tx).serve(listener));
+    Gw { addr, records: rx }
+}
+
+async fn send(
+    gw: &Gw,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: &str,
+) -> Response<Incoming> {
+    let client: Client<HttpConnector, Full<Bytes>> =
+        Client::builder(TokioExecutor::new()).build_http();
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("http://{}{path}", gw.addr))
+        .header("content-type", "application/json")
+        .header("accept-encoding", "gzip");
+    if let Some(k) = key {
+        req = req.header("authorization", format!("Bearer {k}"));
+    }
+    client
+        .request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn chat(gw: &Gw, body: &str) -> Response<Incoming> {
+    send(gw, "POST", "/main/v1/chat/completions", Some(KEY), body).await
+}
+
+async fn text(resp: Response<Incoming>) -> String {
+    String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn counted() -> Tokens {
+    Tokens::Counted(Usage {
+        input: 11,
+        output: 3,
+        cached: Some(5),
+    })
+}
+
+// --- Busy answers -------------------------------------------------------------
+
+#[tokio::test]
+async fn busy_answers_pass_through_unchanged_and_once() {
+    for (model, status, body, after) in [
+        ("busy429", 429, BUSY_429, "7"),
+        ("busy503", 503, BUSY_503, "3"),
+    ] {
+        let up = upstream().await;
+        let mut gw = gateway(&[up.addr]).await;
+        let resp = chat(&gw, &format!(r#"{{"model":"{model}","messages":[]}}"#)).await;
+        assert_eq!(resp.status(), status);
+        assert_eq!(resp.headers()["retry-after"], after);
+        assert_eq!(text(resp).await, body, "the body byte for byte");
+        assert_eq!(up.seen().len(), 1, "{model}: no retry");
+        let r = gw.record().await;
+        assert_eq!((r.status, r.tokens), (status, Tokens::None));
+    }
+}
+
+#[tokio::test]
+async fn a_busy_answer_does_not_move_to_the_next_server() {
+    let first = upstream().await;
+    let second = upstream().await;
+    let gw = gateway(&[first.addr, second.addr]).await;
+    let resp = chat(&gw, r#"{"model":"busy503"}"#).await;
+    assert_eq!(resp.status(), 503);
+    assert!(second.seen().is_empty());
+}
+
+#[tokio::test]
+async fn other_headers_of_the_answer_pass_too() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"busy429"}"#).await;
+    assert_eq!(resp.headers()["x-upstream"], "mesh");
+    assert_eq!(resp.headers()["content-type"], "application/json");
+}
+
+// --- Answers and counting -----------------------------------------------------
+
+#[tokio::test]
+async fn a_json_answer_passes_unchanged_and_is_counted() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"chat","messages":[{"role":"user","content":"a private prompt"}]}"#;
+    let resp = chat(&gw, body).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    assert_eq!(
+        up.seen()[0].body,
+        body.as_bytes(),
+        "the request byte for byte"
+    );
+    let r = gw.record().await;
+    assert_eq!(r.caller, "factory-a");
+    assert_eq!(r.pool, "main");
+    assert_eq!(r.model.as_deref(), Some("chat"));
+    assert!(!r.stream);
+    assert_eq!(r.tokens, counted());
+    let line = serde_json::to_string(&r).unwrap();
+    assert!(
+        !line.contains("private prompt") && !line.contains("ok"),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_asked_for_usage_passes_byte_for_byte() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"chat","stream":true,"stream_options":{"include_usage":true}}"#;
+    let resp = chat(&gw, body).await;
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+    assert_eq!(text(resp).await, events(true).concat());
+    assert_eq!(up.seen()[0].body, body.as_bytes());
+    let r = gw.record().await;
+    assert!(r.stream);
+    assert_eq!(r.tokens, counted());
+}
+
+#[tokio::test]
+async fn a_stream_that_did_not_ask_is_counted_and_does_not_see_the_usage_chunk() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"chat","stream":true,"messages":[]}"#).await;
+    assert_eq!(text(resp).await, events(false).concat());
+    assert_eq!(
+        String::from_utf8(up.seen()[0].body.to_vec()).unwrap(),
+        r#"{"model":"chat","stream":true,"messages":[],"stream_options":{"include_usage":true}}"#
+    );
+    assert_eq!(gw.record().await.tokens, counted());
+}
+
+#[tokio::test]
+async fn usage_that_never_comes_is_unknown_not_zero() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"nousage","stream":true}"#).await;
+    assert_eq!(text(resp).await, events(false).concat());
+    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+}
+
+#[tokio::test]
+async fn a_stream_the_server_cuts_off_is_unknown() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"cut","stream":true}"#).await;
+    let got = text(resp).await;
+    assert_eq!(got, events(false)[..2].concat());
+    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+}
+
+#[tokio::test]
+async fn a_caller_that_hangs_up_mid_stream_is_unknown() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+    up.gate.notify_one();
+    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+}
+
+#[tokio::test]
+async fn a_stream_is_not_buffered() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    // The server holds its second chunk until the first has arrived here.
+    let first = timeout(Duration::from_secs(5), body.frame())
+        .await
+        .expect("the first chunk before the rest is sent")
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    assert_eq!(first, events(false)[0]);
+    up.gate.notify_one();
+    let mut rest = Vec::new();
+    while let Some(f) = body.frame().await {
+        rest.extend_from_slice(&f.unwrap().into_data().unwrap());
+    }
+    assert_eq!(
+        String::from_utf8(rest).unwrap(),
+        events(false)[1..].concat()
+    );
+}
+
+// --- Keys -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_callers_key_is_swapped_for_the_servers_token() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    chat(&gw, r#"{"model":"chat"}"#).await;
+    let seen = &up.seen()[0];
+    assert_eq!(seen.headers["authorization"], format!("Bearer {TOKEN}"));
+    for (_, v) in &seen.headers {
+        assert!(
+            !v.to_str().unwrap_or("").contains(KEY),
+            "the caller's key went on"
+        );
+    }
+    assert!(seen.headers.get("accept-encoding").is_none());
+    assert_eq!(seen.path, "/v1/chat/completions");
+}
+
+#[tokio::test]
+async fn a_server_without_a_token_gets_no_authorization() {
+    let first = closed().await;
+    let up = upstream().await;
+    let gw = gateway(&[first, up.addr]).await;
+    chat(&gw, r#"{"model":"chat"}"#).await;
+    assert!(up.seen()[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn no_key_a_wrong_key_or_another_pools_key_is_refused() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    for key in [None, Some("wrong"), Some(OTHER_POOL_KEY), Some("")] {
+        let resp = send(&gw, "POST", "/main/v1/chat/completions", key, "{}").await;
+        assert_eq!(resp.status(), 401, "{key:?}");
+        let v: Value = serde_json::from_str(&text(resp).await).unwrap();
+        assert_eq!(v["error"]["type"], "gateway");
+    }
+    assert!(up.seen().is_empty());
+    gw.no_record().await;
+}
+
+#[tokio::test]
+async fn paths_that_are_not_a_pools() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    for path in [
+        "/nowhere/v1/chat/completions",
+        "/main/v2/x",
+        "/main/v1/",
+        "/main",
+        "/",
+    ] {
+        let resp = send(&gw, "POST", path, Some(KEY), "{}").await;
+        assert_eq!(resp.status(), 404, "{path}");
+    }
+    assert!(up.seen().is_empty());
+}
+
+// --- Failover -------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_moves_to_the_next() {
+    let up = upstream().await;
+    let mut gw = gateway(&[closed().await, up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    assert_eq!(gw.record().await.tokens, counted());
+}
+
+#[tokio::test]
+async fn no_server_reached_is_the_gateways_502() {
+    let mut gw = gateway(&[closed().await, closed().await]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    assert_eq!(resp.status(), 502);
+    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(v["error"]["type"], "gateway");
+    let r = gw.record().await;
+    assert_eq!((r.status, r.tokens), (502, Tokens::None));
+}
+
+// --- The energy panel -----------------------------------------------------------
+
+#[tokio::test]
+async fn cluster_is_passed_through_read_only_and_not_counted() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, CLUSTER);
+    assert_eq!(up.seen()[0].method, "GET");
+    gw.no_record().await;
+
+    let resp = send(&gw, "POST", "/main/v1/cluster", Some(KEY), "{}").await;
+    assert_eq!(resp.status(), 405);
+    let resp = send(&gw, "GET", "/main/v1/cluster", None, "").await;
+    assert_eq!(resp.status(), 401);
+    assert_eq!(up.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn the_query_string_goes_on() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    send(&gw, "GET", "/main/v1/models?limit=2", Some(KEY), "").await;
+    assert_eq!(up.seen()[0].path, "/v1/models?limit=2");
+}
+
+#[tokio::test]
+async fn records_are_written_as_lines() {
+    let dir = std::env::temp_dir().join(format!("gateway-records-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("records.jsonl");
+    let _ = std::fs::remove_file(&path);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn({
+        let path = path.clone();
+        async move { gateway::records::write(&path, rx).await }
+    });
+    let r = Record {
+        time: chrono::Utc::now(),
+        caller: "a".into(),
+        pool: "main".into(),
+        model: None,
+        status: 200,
+        stream: false,
+        tokens: Tokens::Unknown,
+    };
+    tx.send(r.clone()).unwrap();
+    tx.send(r.clone()).unwrap();
+    drop(tx);
+    writer.await.unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Record> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines, vec![r.clone(), r]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
