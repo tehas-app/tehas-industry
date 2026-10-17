@@ -1,6 +1,6 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
-//! `tehas status --json` and `tehas limit --json`, and the arguments of
-//! `tehas limit set`. The shapes are tehas's, in its
+//! `tehas status --json`, `tehas limit --json` and `tehas drain --json`, and
+//! the arguments of `tehas limit set`. The shapes are tehas's, in its
 //! `docs/specs/2026-10-17-factories.md`.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -197,8 +197,8 @@ pub struct Hold {
     pub text: String,
 }
 
-/// Room left under each of the factory's own caps. A cap the last poll did
-/// not read is none.
+/// Room left under each of the factory's caps. A cap the last poll did not
+/// read is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
@@ -208,10 +208,16 @@ pub struct Room {
     pub max_awaiting: Option<u32>,
     #[serde(default)]
     pub slice: Option<u32>,
+    /// Room under the limit: its cycles less those running, 0 when it
+    /// expired or cannot be read, none without a limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 impl Room {
-    /// The tightest cap reported, or none when none was.
+    /// The tightest of the factory's own caps, or none when none was
+    /// reported. Not the limit: industry sets that, and counting it here
+    /// would make a factory it holds look full by its own caps.
     pub fn least(&self) -> Option<u32> {
         [self.cycles, self.max_awaiting, self.slice]
             .into_iter()
@@ -230,6 +236,23 @@ pub struct LimitShow {
 }
 
 impl LimitShow {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// `tehas drain --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Drain {
+    pub api: V1,
+    /// No cycle runs.
+    pub drained: bool,
+    /// The issues whose cycles still run.
+    pub running: Vec<u64>,
+    pub limit: Limit,
+}
+
+impl Drain {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
