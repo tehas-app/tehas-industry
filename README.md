@@ -19,8 +19,10 @@ What industry does:
   counts token spend per project and, later, limits it.
 - Scales: more machines when there is more work.
 
-tehas itself knows nothing of this. It reads an allowance file and writes a
-demand file; industry does the rest. tehas still runs on its own with
+tehas itself knows nothing of this. Industry drives each factory through
+the factory API, the same commands a person types (`tehas status --json`,
+`tehas limit`, `tehas drain`, `tehas export`), so a factory is as much at
+home standing alone as in an industry. tehas still runs on its own with
 `install.sh`.
 
 Status: design. See `docs/specs/2026-10-17-industry.md`.
