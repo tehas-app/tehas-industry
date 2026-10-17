@@ -316,3 +316,29 @@ fn limit_set_refuses_no_expiry_and_a_reason_tehas_would_change() {
     }
     assert!(set(1, true, 90, Some(&"x".repeat(200))).args().is_some());
 }
+
+// --- host/docs/api.md (tehas PR #317) ---------------------------------------
+
+#[test]
+fn api_md_api_example_is_not_yet_manageable() {
+    let api = Api::parse(include_str!("fixtures/api-md-api.json")).unwrap();
+    assert_eq!(api.fixer, None);
+    // tehas #299 alone has no limit: industry waits for #301.
+    assert!(matches!(
+        api.check_manageable(),
+        Err(Error::Missing("limit"))
+    ));
+}
+
+#[test]
+fn api_md_status_example() {
+    let s = Status::parse(include_str!("fixtures/api-md-status.json")).unwrap();
+    assert!(s.is_paused());
+    assert_eq!(s.limit.state, LimitState::None);
+    assert_eq!(s.hold.unwrap().why, "pause");
+    let room = s.room.unwrap();
+    assert_eq!(
+        (room.cycles, room.max_awaiting, room.slice),
+        (Some(0), None, Some(2))
+    );
+}
