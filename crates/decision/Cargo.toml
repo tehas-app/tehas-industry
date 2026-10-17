@@ -1,0 +1,11 @@
+[package]
+name = "decision"
+version = "0.1.0"
+description = "The priority decision: which factory in a pool may start how many cycles"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -28,3 +28,9 @@ priority between them. tehas is a separate product in its own repository.
 
 Plain and direct prose, short sentences, no em dashes, no hype. Comments
 explain why, and only when the code does not say it.
+
+## The gate
+
+`scripts/verify.sh` must pass before a pull request is opened: the format,
+clippy with every warning an error, and every test. Only the owner changes
+the gate. A change that needs it changed says so and leaves it to them.
