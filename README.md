@@ -1,0 +1,24 @@
+# tehas-industry
+
+tehas-industry (industry for short) owns several tehas factories, one per
+project. Together they form an industry.
+
+A tehas factory turns GitHub issues into reviewed pull requests for one
+project. Industry runs many of them, on one machine or on a Kubernetes
+cluster, and decides which project's work starts next.
+
+What industry does:
+
+- Creates, upgrades and drains factories. Each factory is a plain tehas
+  install on a machine of its own.
+- Shares the model servers between projects by priority, with a waiting
+  limit so low-priority projects still get work done, and all-hands for the
+  one project that needs everything.
+- Puts each project's dashboard at a name of its own, behind a GitHub login.
+- Scales: more machines when there is more work.
+
+tehas itself knows nothing of this. It reads an allowance file and writes a
+demand file; industry does the rest. tehas still runs on its own with
+`install.sh`.
+
+Status: design. See `docs/specs/2026-10-17-industry.md`.
