@@ -1,0 +1,351 @@
+//! Industry's settings fail closed: each malformed or missing setting is a
+//! problem, and every problem is listed.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use decision::Priority;
+use settings::{Settings, is_name, is_tag, load, secrets_in_env, secrets_in_models};
+
+const INDUSTRY: &str = r#"
+[pool.main]
+ceiling = 4
+
+[pool.slow]
+ceiling = 1
+max_wait = 3600
+
+[size.small]
+cpus = 4
+memory_gib = 8
+concurrency = 1
+"#;
+
+const FACTORY: &str = r#"
+tag = "v0.8.0"
+pool = "main"
+size = "small"
+priority = "high"
+"#;
+
+const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n# TEHAS_SECRET=commented out\n";
+const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
+
+/// A repository in a directory of its own, removed when dropped.
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new() -> Repo {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "industry-settings-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Repo(dir);
+        r.write("industry.toml", INDUSTRY);
+        r
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let p = self.0.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.0.join(path)).unwrap();
+    }
+
+    /// A factory with good files.
+    fn factory(&self, name: &str) -> &Self {
+        self.write(&format!("factories/{name}/factory.toml"), FACTORY);
+        self.write(&format!("factories/{name}/instance.env"), ENV);
+        self.write(&format!("factories/{name}/models.json"), MODELS);
+        self
+    }
+
+    fn load(&self) -> Result<Settings, Vec<String>> {
+        load(&self.0).map_err(|p| p.0)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The load fails, and one problem says `says`.
+fn refused(repo: &Repo, says: &str) {
+    match repo.load() {
+        Ok(_) => panic!("accepted; expected {says:?}"),
+        Err(problems) => assert!(
+            problems.iter().any(|p| p.contains(says)),
+            "{says:?} not in {problems:#?}"
+        ),
+    }
+}
+
+// --- What a good repository gives -------------------------------------------
+
+#[test]
+fn good_settings() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    repo.write(
+        "factories/acme-api/factory.toml",
+        "tag = \"v0.9.0-rc.1\"\npool = \"slow\"\nsize = \"small\"\n",
+    );
+    repo.write("factories/acme-api/settings.json", "{}");
+    let s = repo.load().unwrap();
+
+    assert_eq!(s.pools["main"].ceiling, 4);
+    assert_eq!(s.pools["main"].max_wait, 86_400, "the default");
+    assert_eq!(
+        s.pools["slow"].decision(),
+        decision::Pool {
+            ceiling: 1,
+            max_wait: 3600
+        }
+    );
+    assert_eq!(s.sizes["small"].concurrency, 1);
+
+    let web = &s.factories["acme-web"];
+    assert_eq!(web.name, "acme-web");
+    assert_eq!(web.dir, repo.path().join("factories/acme-web"));
+    assert_eq!(
+        (web.tag.as_str(), web.pool.as_str(), web.size.as_str()),
+        ("v0.8.0", "main", "small")
+    );
+    assert_eq!(web.priority, Priority::High);
+    assert_eq!(
+        s.factories["acme-api"].priority,
+        Priority::Normal,
+        "the default"
+    );
+}
+
+#[test]
+fn no_factories_directory_is_no_factories() {
+    let s = Repo::new().load().unwrap();
+    assert!(s.factories.is_empty());
+}
+
+// --- industry.toml ----------------------------------------------------------
+
+#[test]
+fn industry_toml_missing_or_malformed() {
+    let repo = Repo::new();
+    repo.remove("industry.toml");
+    refused(&repo, "industry.toml");
+    repo.write("industry.toml", "[pool.main\n");
+    refused(&repo, "industry.toml");
+    repo.write("industry.toml", "[pool.main]\nceiling = 4\nextra = 1\n");
+    refused(&repo, "unknown field");
+    repo.write("industry.toml", "[pool.main]\nmax_wait = 10\n");
+    refused(&repo, "ceiling");
+    repo.write("industry.toml", "[pool.main]\nceiling = -1\n");
+    refused(&repo, "industry.toml");
+}
+
+#[test]
+fn pool_and_size_values() {
+    let repo = Repo::new();
+    repo.write("industry.toml", "[pool.main]\nceiling = 0\n");
+    refused(&repo, "ceiling 0");
+    repo.write("industry.toml", "[pool.main]\nceiling = 1\nmax_wait = 0\n");
+    refused(&repo, "max_wait");
+    repo.write("industry.toml", "[pool.Main]\nceiling = 1\n");
+    refused(&repo, "not a name");
+    repo.write(
+        "industry.toml",
+        "[size.big]\ncpus = 0\nmemory_gib = 1\nconcurrency = 1\n",
+    );
+    refused(&repo, "at least 1");
+    repo.write("industry.toml", "[size.big]\ncpus = 1\nmemory_gib = 1\n");
+    refused(&repo, "concurrency");
+}
+
+// --- factories/<project>/ ---------------------------------------------------
+
+#[test]
+fn a_factory_misses_a_file() {
+    for f in ["factory.toml", "instance.env", "models.json"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.remove(&format!("factories/acme-web/{f}"));
+        refused(&repo, &format!("factories/acme-web/{f}: missing"));
+    }
+}
+
+#[test]
+fn a_factory_has_a_file_it_should_not() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/factory.tml", FACTORY);
+    refused(&repo, "factory.tml: not a file a factory has");
+}
+
+#[test]
+fn names_of_factories() {
+    for bad in ["Acme", "acme_web", "-acme", "acme-"] {
+        let repo = Repo::new();
+        repo.factory(bad);
+        refused(&repo, "not a project name");
+    }
+    let repo = Repo::new();
+    repo.write("factories/stray.txt", "");
+    refused(&repo, "not a directory");
+}
+
+#[test]
+fn factory_toml_values() {
+    let cases = [
+        ("tag = \"v0.8.0\"", "tag = \"main\"", "not a release tag"),
+        ("tag = \"v0.8.0\"", "tag = \"0.8.0\"", "not a release tag"),
+        (
+            "pool = \"main\"",
+            "pool = \"nowhere\"",
+            "pool \"nowhere\" is not in industry.toml",
+        ),
+        (
+            "size = \"small\"",
+            "size = \"huge\"",
+            "size \"huge\" is not in industry.toml",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"urgent\"",
+            "not high, normal or low",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nceiling = 3",
+            "unknown field",
+        ),
+        ("tag = \"v0.8.0\"\n", "", "missing field `tag`"),
+    ];
+    for (from, to, says) in cases {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &FACTORY.replacen(from, to, 1),
+        );
+        refused(&repo, says);
+    }
+}
+
+#[test]
+fn every_problem_is_listed() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &FACTORY.replace("v0.8.0", "latest"),
+    );
+    repo.remove("factories/acme-api/models.json");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+}
+
+// --- No secrets (rule 5) ----------------------------------------------------
+
+#[test]
+fn a_secret_in_instance_env_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}GH_TOKEN=ghp_x\n"),
+    );
+    refused(&repo, "GH_TOKEN looks like a secret");
+}
+
+#[test]
+fn which_variables_look_like_secrets() {
+    let env = "TEHAS_REPO=a/b\nGH_TOKEN=x\nexport TEHAS_MODEL_KEY_MAIN=k\n  DB_PASSWORD=p\n\
+               #COMMENTED_TOKEN=x\nTEHAS_KEYBOARD=1\nNOT A VAR=1\nAPI_SECRET =s\n";
+    assert_eq!(
+        secrets_in_env(env),
+        [
+            "GH_TOKEN",
+            "TEHAS_MODEL_KEY_MAIN",
+            "DB_PASSWORD",
+            "API_SECRET"
+        ]
+    );
+}
+
+#[test]
+fn a_key_in_models_json_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/models.json",
+        r#"{"providers":{"local":{"apiKey":"sk-live-0123456789"}}}"#,
+    );
+    refused(&repo, "local.apiKey must be $TEHAS_MODEL_KEY_<NAME>");
+    repo.write("factories/acme-web/models.json", "{not json");
+    refused(&repo, "models.json");
+}
+
+#[test]
+fn which_api_keys_are_allowed() {
+    let models = r#"{"providers":{
+        "a":{"apiKey":"$TEHAS_MODEL_KEY_MAIN","backupApiKey":"${TEHAS_MODEL_KEY_FLEET}"},
+        "b":{"apiKey":"unused"},
+        "c":{"apiKey":"$OTHER_VAR"},
+        "d":{"apiKey":"abcdefghijklmnopq"},
+        "e":{"apiKey":"sk-1"},
+        "f":{"backupApiKey":7},
+        "g":{}
+    }}"#;
+    assert_eq!(
+        secrets_in_models(models).unwrap(),
+        ["c.apiKey", "d.apiKey", "e.apiKey", "f.backupApiKey"]
+    );
+    assert!(secrets_in_models("{}").unwrap().is_empty());
+}
+
+#[test]
+fn settings_json_must_be_json() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/settings.json", "{oops");
+    refused(&repo, "settings.json");
+}
+
+// --- Names and tags ---------------------------------------------------------
+
+#[test]
+fn names_and_tags() {
+    for good in ["a", "acme-web", "x1", &"a".repeat(63)] {
+        assert!(is_name(good), "{good}");
+    }
+    for bad in ["", "A", "a_b", "-a", "a-", "a.b", &"a".repeat(64)] {
+        assert!(!is_name(bad), "{bad}");
+    }
+    for good in ["v0.8.0", "v10.20.30", "v1.0.0-rc.1", "v1.0.0-beta-2"] {
+        assert!(is_tag(good), "{good}");
+    }
+    for bad in [
+        "0.8.0",
+        "v0.8",
+        "v0.8.0.1",
+        "v0.x.0",
+        "v0.8.0-",
+        "v0.8.0-a b",
+        "main",
+        "",
+    ] {
+        assert!(!is_tag(bad), "{bad}");
+    }
+}
