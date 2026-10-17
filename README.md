@@ -15,6 +15,8 @@ What industry does:
   limit so low-priority projects still get work done, and all-hands for the
   one project that needs everything.
 - Puts each project's dashboard at a name of its own, behind a GitHub login.
+- Gives the factories one model gateway: it holds the real model tokens,
+  counts token spend per project and, later, limits it.
 - Scales: more machines when there is more work.
 
 tehas itself knows nothing of this. It reads an allowance file and writes a
