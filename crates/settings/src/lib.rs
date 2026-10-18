@@ -31,6 +31,17 @@
 //! pool = "main"
 //! size = "small"
 //! priority = "high"      # high, normal or low; optional, normal by default
+//! public = true          # optional; the dashboard without the login (front)
+//! ```
+//!
+//! The front proxy's part of `industry.toml` is optional for every other
+//! command, and read by [`front`]:
+//!
+//! ```toml
+//! [front]
+//! domain = "example.org"         # dashboards at <project>.example.org
+//! listen = "127.0.0.1:8400"      # plain HTTP; Caddy in front holds the certificates
+//! client_id = "Ov23liExample"    # the GitHub OAuth app's id; its secret is not here
 //! ```
 //!
 //! Anything missing or malformed is refused, with every problem listed, so a
@@ -133,6 +144,15 @@ struct IndustryFile {
     pool: BTreeMap<String, PoolFile>,
     #[serde(default)]
     size: BTreeMap<String, Size>,
+    front: Option<FrontFile>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrontFile {
+    domain: String,
+    listen: String,
+    client_id: String,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +181,7 @@ struct FactoryFile {
     pool: String,
     size: String,
     priority: Option<String>,
+    public: Option<bool>,
 }
 
 /// A name that can be a DNS label: the project's name is its dashboard's
@@ -405,6 +426,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
+    if let Some(f) = &file.front {
+        problems.extend(front_problems(f));
+    }
+
     let mut factories = BTreeMap::new();
     let dir = root.join("factories");
     let entries = match std::fs::read_dir(&dir) {
@@ -574,5 +599,171 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
+    })
+}
+
+/// The name the sign-in service answers at, `login.<domain>`. No project
+/// may take it.
+pub const LOGIN_NAME: &str = "login";
+
+/// What the front proxy needs: industry.toml's `[front]` and, per factory,
+/// its repository and whether its dashboard is public.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Front {
+    pub domain: String,
+    pub listen: std::net::SocketAddr,
+    /// The GitHub OAuth app's client id. Not a secret: every visitor sees it.
+    pub client_id: String,
+    pub factories: BTreeMap<String, Exposed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exposed {
+    /// `owner/name`, from the factory's `TEHAS_REPO`: who may read it gets in.
+    pub repo: String,
+    pub public: bool,
+}
+
+/// A domain as tehas takes `TEHAS_DOMAIN`: lowercase labels, at least two.
+pub fn is_domain(s: &str) -> bool {
+    s.len() <= 253 && s.split('.').count() >= 2 && s.split('.').all(is_name)
+}
+
+/// A GitHub OAuth app's client id: letters, digits and dots.
+pub fn is_client_id(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+}
+
+/// `owner/name`, as tehas takes `TEHAS_REPO`.
+pub fn is_repo(s: &str) -> bool {
+    let ok = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    s.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
+}
+
+fn front_problems(f: &FrontFile) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !is_domain(&f.domain) {
+        problems.push(format!(
+            "industry.toml: front domain {:?} is not a domain such as example.org",
+            f.domain
+        ));
+    }
+    if f.listen.parse::<std::net::SocketAddr>().is_err() {
+        problems.push(format!(
+            "industry.toml: front listen {:?} is not an address and port",
+            f.listen
+        ));
+    }
+    if !is_client_id(&f.client_id) {
+        problems.push(format!(
+            "industry.toml: front client_id {:?} is not an OAuth app's client id",
+            f.client_id
+        ));
+    }
+    problems
+}
+
+/// The value an `instance.env` gives `name`, without quotes, if it sets it.
+fn env_value(text: &str, name: &str) -> Option<String> {
+    assignments(text)
+        .filter(|(n, _)| *n == name)
+        .last()
+        .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
+}
+
+/// Why a factory's `instance.env` cannot be served by the front proxy at
+/// `domain`, if it cannot.
+pub fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    match env_value(text, "TEHAS_REPO") {
+        Some(r) if is_repo(&r) => {}
+        Some(r) => problems.push(format!("TEHAS_REPO {r:?} is not owner/name")),
+        None => problems.push("TEHAS_REPO is not set; the login checks who may read it".into()),
+    }
+    let want = format!("{project}.{domain}");
+    match env_value(text, "TEHAS_DOMAIN") {
+        Some(d) if d == want => {}
+        Some(d) => problems.push(format!(
+            "TEHAS_DOMAIN is {d:?}; the front proxy serves this factory at {want:?}"
+        )),
+        None => problems.push(format!(
+            "TEHAS_DOMAIN is not set; the front proxy serves this factory at {want:?}"
+        )),
+    }
+    // The machine's address is Incus's to give, and may change; only a
+    // dashboard on every address of the machine is sure to be reached.
+    match env_value(text, "TEHAS_HOST_ADDR") {
+        Some(a) if a == "0.0.0.0" => {}
+        Some(a) => problems.push(format!(
+            "TEHAS_HOST_ADDR is {a:?}; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
+        )),
+        None => problems.push(
+            "TEHAS_HOST_ADDR is not set; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
+                .into(),
+        ),
+    }
+    problems
+}
+
+/// Read what the front proxy needs from the repository at `root`. Every
+/// other setting is checked too, as [`load`] does.
+pub fn front(root: &Path) -> Result<Front, Problems> {
+    let settings = load(root);
+    let mut problems = match &settings {
+        Ok(_) => Vec::new(),
+        Err(p) => p.0.clone(),
+    };
+    let file: Option<IndustryFile> = std::fs::read_to_string(root.join("industry.toml"))
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok());
+    let Some(f) = file.and_then(|f| f.front) else {
+        problems.push("industry.toml: no [front]".to_owned());
+        return Err(Problems(problems));
+    };
+    let Ok(settings) = settings else {
+        return Err(Problems(problems));
+    };
+    let mut factories = BTreeMap::new();
+    for (name, factory) in &settings.factories {
+        let at = format!("factories/{name}");
+        if name == LOGIN_NAME {
+            problems.push(format!(
+                "{at}: {LOGIN_NAME}.{} is the sign-in service's name; pick another project name",
+                f.domain
+            ));
+        }
+        let env = std::fs::read_to_string(factory.dir.join("instance.env"))
+            .map_err(|e| problems.push(format!("{at}/instance.env: {e}")))
+            .unwrap_or_default();
+        for p in front_env_problems(&env, name, &f.domain) {
+            problems.push(format!("{at}/instance.env: {p}"));
+        }
+        let public = std::fs::read_to_string(factory.dir.join("factory.toml"))
+            .ok()
+            .and_then(|t| toml::from_str::<FactoryFile>(&t).ok())
+            .and_then(|t| t.public)
+            .unwrap_or(false);
+        factories.insert(
+            name.clone(),
+            Exposed {
+                repo: env_value(&env, "TEHAS_REPO").unwrap_or_default(),
+                public,
+            },
+        );
+    }
+    if !problems.is_empty() {
+        return Err(Problems(problems));
+    }
+    Ok(Front {
+        listen: f.listen.parse().expect("checked by load"),
+        domain: f.domain,
+        client_id: f.client_id,
+        factories,
     })
 }
