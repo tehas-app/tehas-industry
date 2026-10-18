@@ -48,8 +48,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   put back. Review it and open a pull request
   --repo          this repository: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks
-  --secrets       industry's tokens, outside this repository: <project>.env,
-                  mode 600, becomes the factory's ~/.config/tehas/env
+  --secrets       industry's tokens, outside this repository, each file mode
+                  600: industry.env for every factory, and <project>.env for
+                  one, whose names win. Together they become the factory's
+                  ~/.config/tehas/env
   --once          one turn, then exit
   --json          the snapshot as the loop wrote it";
 

@@ -9,8 +9,8 @@
 //! directory, the tokens and tehas's two commands are applied each time, as
 //! tehas runs them.
 
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -462,11 +462,19 @@ pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
     })
 }
 
-/// The factory's tokens: `<secrets>/<project>.env`, a file only its owner
-/// can read, kept outside this repository (rule 5).
-pub fn env_file(secrets: &Path, repo: &Path, name: &str) -> Result<PathBuf, String> {
-    let path = secrets.join(format!("{name}.env"));
-    let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// The tokens every factory gets, in industry's secrets.
+pub const SHARED: &str = "industry.env";
+
+/// A tokens file in `secrets`, or none when there is none. One that is
+/// there must be a file only its owner can read, outside this repository
+/// (rule 5).
+fn tokens_file(secrets: &Path, repo: &Path, file: &str) -> Result<Option<PathBuf>, String> {
+    let path = secrets.join(file);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     if !meta.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
@@ -485,7 +493,52 @@ pub fn env_file(secrets: &Path, repo: &Path, name: &str) -> Result<PathBuf, Stri
             path.display()
         ));
     }
-    Ok(at)
+    Ok(Some(at))
+}
+
+/// The name a `KEY=value` line sets, with or without `export`.
+fn sets(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("export ").unwrap_or(line);
+    let (name, _) = line.split_once('=')?;
+    let name = name.trim();
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then_some(name)
+}
+
+/// The shared tokens with the factory's own over them: a line of `shared`
+/// that sets a name `own` sets too is left out.
+pub fn merge_tokens(shared: &str, own: &str) -> String {
+    let overridden: Vec<&str> = own.lines().filter_map(sets).collect();
+    let mut out: String = shared
+        .lines()
+        .filter(|l| sets(l).is_none_or(|n| !overridden.contains(&n)))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(own);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// The factory's tokens: `<secrets>/industry.env`, which every factory
+/// gets, with `<secrets>/<project>.env` over it. At least one must be there.
+pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {
+    let shared = tokens_file(secrets, repo, SHARED)?;
+    let own = tokens_file(secrets, repo, &format!("{name}.env"))?;
+    if shared.is_none() && own.is_none() {
+        return Err(format!(
+            "no tokens: put them in {}/{SHARED}, or {}/{name}.env for this factory alone",
+            secrets.display(),
+            secrets.display()
+        ));
+    }
+    let read = |p: Option<PathBuf>| match p {
+        Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())),
+        None => Ok(String::new()),
+    };
+    Ok(merge_tokens(&read(shared)?, &read(own)?))
 }
 
 /// Make or bring up to date the machine of factory `name`.
@@ -524,7 +577,7 @@ pub fn install<R: Runner>(
         platform,
         image,
     } = &settings.backend;
-    let env = env_file(secrets, repo, name)?;
+    let tokens = tokens(secrets, repo, name)?;
     let instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()
         .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
@@ -543,6 +596,16 @@ pub fn install<R: Runner>(
     let instance_dir = work.0.join("instance-dir");
     std::fs::write(&instance_dir, format!("{}\n", instance_on_machine(user)))
         .map_err(|e| format!("{}: {e}", instance_dir.display()))?;
+    // Only the owner can read the merged tokens, in a directory only the
+    // owner can enter, removed when the run ends.
+    let env = work.0.join("env");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&env)
+        .and_then(|mut file| file.write_all(tokens.as_bytes()))
+        .map_err(|e| format!("{}: {e}", env.display()))?;
     let repo_env = f.dir.join("instance.env");
     let env_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;

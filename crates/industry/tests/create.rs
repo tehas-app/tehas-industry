@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Ids, Machine, Runner, Sources, Step, create, env_file, install_steps, instance_env,
-    machine_steps, run_steps,
+    Ids, Machine, Runner, SHARED, Sources, Step, create, install_steps, instance_env,
+    machine_steps, merge_tokens, run_steps, tokens,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -459,24 +459,69 @@ fn an_unknown_factory_touches_nothing() {
 // --- The tokens file --------------------------------------------------------
 
 #[test]
-fn the_tokens_file_is_private_and_outside_the_repository() {
-    let d = Dirs::new();
-    assert!(env_file(&d.secrets, &d.repo, "acme-web").is_ok());
+fn shared_tokens_with_the_factorys_own_over_them() {
+    assert_eq!(
+        merge_tokens(
+            "# every factory\nGH_TOKEN=shared\nexport TEHAS_MODEL_KEY_MAIN=m\n",
+            "GH_TOKEN=own"
+        ),
+        "# every factory\nexport TEHAS_MODEL_KEY_MAIN=m\nGH_TOKEN=own\n"
+    );
+    assert_eq!(merge_tokens("A=1\n", ""), "A=1\n");
+    assert_eq!(merge_tokens("", "B=2\n"), "B=2\n");
+}
 
-    let e = env_file(&d.secrets, &d.repo, "other").unwrap_err();
-    assert!(e.contains("other.env"), "{e}");
+#[test]
+fn the_tokens_come_from_the_shared_file_the_factorys_or_both() {
+    let d = Dirs::new();
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
+        format!("GH_TOKEN={TOKEN}\n"),
+        "the factory's own alone"
+    );
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(&shared, "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
+        format!("TEHAS_MODEL_KEY_MAIN=m\nGH_TOKEN={TOKEN}\n"),
+        "the factory's own over the shared"
+    );
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "other").unwrap(),
+        "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n",
+        "the shared alone"
+    );
+}
+
+#[test]
+fn the_tokens_files_are_private_and_outside_the_repository() {
+    let d = Dirs::new();
+    let e = tokens(&d.secrets, &d.repo, "other").unwrap_err();
+    assert!(e.contains("industry.env") && e.contains("other.env"), "{e}");
 
     let env = d.secrets.join("acme-web.env");
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let e = env_file(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
     assert!(e.contains("chmod 600"), "{e}");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(&shared, "").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    assert!(
+        e.contains("industry.env") && e.contains("chmod 600"),
+        "a bad shared file counts too: {e}"
+    );
+    std::fs::remove_file(&shared).unwrap();
 
     let inside = d.repo.join("secrets");
     std::fs::create_dir_all(&inside).unwrap();
     let env = inside.join("acme-web.env");
     std::fs::write(&env, "").unwrap();
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let e = env_file(&inside, &d.repo, "acme-web").unwrap_err();
+    let e = tokens(&inside, &d.repo, "acme-web").unwrap_err();
     assert!(e.contains("inside the repository"), "{e}");
 
     let fake = Fake::default();
