@@ -14,6 +14,8 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
+//! platform = "git@github.com:janit/tehas.git"  # cloned here, at the tag
+//! image = "images:ubuntu/26.04"                # optional, this is the default
 //!
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
@@ -22,7 +24,7 @@
 //! [size.small]
 //! cpus = 4
 //! memory_gib = 8
-//! concurrency = 1        # the factory's TEHAS_TICKET_CONCURRENCY
+//! concurrency = 1        # the factory's TEHAS_TICKET_CONCURRENCY, set by industry
 //!
 //! # factories/<project>/factory.toml
 //! tag = "v0.8.0"
@@ -66,7 +68,15 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// One Incus system container per factory, named after the project.
-    Incus { user: String },
+    Incus {
+        user: String,
+        /// The tehas platform repository, as git on this machine reaches
+        /// it. Industry clones it and pushes the checkout in, so the
+        /// factory's machine needs no access to it.
+        platform: String,
+        /// The Incus image a new machine starts from.
+        image: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +140,12 @@ struct IndustryFile {
 struct BackendFile {
     kind: String,
     user: String,
+    platform: String,
+    image: Option<String>,
 }
+
+/// The image tehas's bootstrap.sh supports: Ubuntu 26.04.
+pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +185,26 @@ pub fn is_user(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// Where git can clone the platform from: a URL or a path, never one that
+/// carries a password (rule 5), and nothing git would read as an option.
+pub fn is_platform(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    match s.split_once("://") {
+        Some((_, rest)) => {
+            let authority = rest.split('/').next().unwrap_or("");
+            !authority.contains('@')
+                || authority
+                    .split('@')
+                    .next()
+                    .is_some_and(|u| !u.contains(':'))
+        }
+        None => true,
+    }
+}
+
 /// A release tag: `vX.Y.Z`, with an optional `-pre.release` part.
 pub fn is_tag(s: &str) -> bool {
     let Some(rest) = s.strip_prefix('v') else {
@@ -204,20 +239,46 @@ fn priority(s: &str) -> Option<Priority> {
 /// `~/.config/tehas/env`, which industry writes from its own secrets.
 const SECRET_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE", "KEY"];
 
+/// The variables an `instance.env` sets, each with its value as written.
+fn assignments(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let (name, value) = line.split_once('=')?;
+        let name = name.trim();
+        let is_var =
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        (is_var && !line.starts_with('#')).then_some((name, value.trim()))
+    })
+}
+
 /// The secrets an `instance.env` sets, by variable name.
 pub fn secrets_in_env(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let (name, _) = line.split_once('=')?;
-            let name = name.trim();
-            let is_var =
-                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            let secret = name
-                .split('_')
-                .any(|part| SECRET_WORDS.contains(&part.to_ascii_uppercase().as_str()));
-            (is_var && secret && !line.starts_with('#')).then(|| name.to_owned())
+    assignments(text)
+        .filter(|(name, _)| {
+            name.split('_')
+                .any(|part| SECRET_WORDS.contains(&part.to_ascii_uppercase().as_str()))
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// Why an `instance.env` cannot run at a size with `concurrency` cycles, if
+/// it cannot. The size sets `TEHAS_TICKET_CONCURRENCY`, and tehas refuses it
+/// above 1 together with `TEHAS_CONCURRENCY` above 1.
+pub fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
+    assignments(text)
+        .filter_map(|(name, value)| match name {
+            "TEHAS_TICKET_CONCURRENCY" => Some(
+                "TEHAS_TICKET_CONCURRENCY is set by the factory's size in industry.toml; take it out"
+                    .to_owned(),
+            ),
+            "TEHAS_CONCURRENCY" if concurrency > 1 && value.trim_matches(['"', '\'']) != "1" => {
+                Some(format!(
+                    "TEHAS_CONCURRENCY is {value} and the size runs {concurrency} cycles; tehas takes only one of them above 1"
+                ))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -288,7 +349,24 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                     b.user
                 ));
             }
-            Some(Backend::Incus { user: b.user })
+            if !is_platform(&b.platform) {
+                problems.push(format!(
+                    "industry.toml: backend platform {:?} is not a git URL or path without a password",
+                    b.platform
+                ));
+            }
+            let image = b.image.unwrap_or_else(|| IMAGE_DEFAULT.to_owned());
+            if image.is_empty() || image.starts_with('-') || image.chars().any(char::is_whitespace)
+            {
+                problems.push(format!(
+                    "industry.toml: backend image {image:?} is not an image name"
+                ));
+            }
+            Some(Backend::Incus {
+                user: b.user,
+                platform: b.platform,
+                image,
+            })
         }
     };
 
@@ -419,8 +497,9 @@ fn factory(
         }
     };
 
-    if let Some(env) = text("instance.env", &mut problems) {
-        for name in secrets_in_env(&env) {
+    let env = text("instance.env", &mut problems);
+    if let Some(env) = &env {
+        for name in secrets_in_env(env) {
             problems.push(format!(
                 "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
             ));
@@ -465,11 +544,16 @@ fn factory(
             file.pool
         ));
     }
-    if !sizes.contains_key(&file.size) {
-        problems.push(format!(
+    match sizes.get(&file.size) {
+        None => problems.push(format!(
             "{at}/factory.toml: size {:?} is not in industry.toml",
             file.size
-        ));
+        )),
+        Some(size) => {
+            for why in concurrency_in_env(env.as_deref().unwrap_or(""), size.concurrency) {
+                problems.push(format!("{at}/instance.env: {why}"));
+            }
+        }
     }
     let prio = match file.priority.as_deref() {
         None => Priority::Normal,
