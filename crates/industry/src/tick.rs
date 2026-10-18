@@ -227,9 +227,9 @@ fn clear(log: &mut Vec<String>, memory: &mut Memory, name: &str) {
     }
 }
 
-/// An allowance in a few words, for the log.
-pub fn allowance_text(a: &Allowance) -> String {
-    let why = match a.why {
+/// Why a factory got its allowance, in a few words.
+pub fn why_text(why: Why) -> &'static str {
+    match why {
         Why::Down => "down",
         Why::Paused => "paused",
         Why::NothingWaiting => "nothing waiting",
@@ -239,10 +239,15 @@ pub fn allowance_text(a: &Allowance) -> String {
         Why::WaitingLimit => "given after the waiting limit",
         Why::Priority => "held for priority",
         Why::PoolFull => "the pool is full",
-    };
+    }
+}
+
+/// An allowance in a few words, for the log.
+pub fn allowance_text(a: &Allowance) -> String {
     format!(
-        "{} cycles, plan {}, {why}",
+        "{} cycles, plan {}, {}",
         a.cycles,
-        if a.plan { "on" } else { "off" }
+        if a.plan { "on" } else { "off" },
+        why_text(a.why)
     )
 }

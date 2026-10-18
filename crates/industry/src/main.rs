@@ -12,12 +12,15 @@ use industry::tick::{Memory, tick};
 use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
+       industry status --state DIR [--json]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
+  status          the pools and factories as the loop left them on its last
+                  turn: what each is allowed and why
   factory create  make the factory's machine, or bring it up to date: the
                   container, its instance directory and tokens, then tehas's
                   bootstrap.sh and install.sh. Safe to run again
@@ -31,7 +34,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   --state         a directory of the loop's own: its lock and its held clocks
   --secrets       industry's tokens, outside this repository: <project>.env,
                   mode 600, becomes the factory's ~/.config/tehas/env
-  --once          one turn, then exit";
+  --once          one turn, then exit
+  --json          the snapshot as the loop wrote it";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -49,6 +53,10 @@ enum Args {
         state: PathBuf,
         once: bool,
     },
+    Status {
+        state: PathBuf,
+        json: bool,
+    },
     Factory {
         op: Op,
         name: String,
@@ -63,6 +71,20 @@ fn args() -> Option<Args> {
     let command = it.next()?;
     let factory = match command.as_str() {
         "loop" => None,
+        "status" => {
+            let (mut state, mut json) = (None, false);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--json" => json = true,
+                    _ => return None,
+                }
+            }
+            return Some(Args::Status {
+                state: state?,
+                json,
+            });
+        }
         "factory" => {
             let op = match it.next()?.as_str() {
                 "create" => Op::Create,
@@ -134,6 +156,7 @@ async fn main() -> ExitCode {
     };
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
+        Args::Status { state, json } => status(&state, json),
         Args::Factory {
             op,
             name,
@@ -198,6 +221,28 @@ async fn factory(
     }
 }
 
+fn status(state: &Path, json: bool) -> ExitCode {
+    let snapshot = match industry::load_status(state) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&e);
+            return ExitCode::from(1);
+        }
+    };
+    if json {
+        match serde_json::to_string_pretty(&snapshot) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                log(&e.to_string());
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        println!("{}", industry::status::render(&snapshot, now()));
+    }
+    ExitCode::SUCCESS
+}
+
 async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
     if let Err(code) = first_settings(repo) {
         return code;
@@ -254,10 +299,15 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         };
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
-        for line in tick(&backend, &current, &mut memory, now()).await {
+        let t = now();
+        for line in tick(&backend, &current, &mut memory, t).await {
             log(&line);
         }
         if let Err(e) = industry::save(state, &memory.saved) {
+            log(&format!("{}: {e}", state.display()));
+        }
+        let snapshot = industry::status::snapshot(&current, &memory, t);
+        if let Err(e) = industry::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }
         if once {
