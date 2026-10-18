@@ -1,6 +1,7 @@
 //! The `industry` command: the loop that shares each pool between its
-//! factories (spec, "The loop"), and making, draining, starting, stopping
-//! and destroying a factory's machine.
+//! factories (spec, "The loop"); making, upgrading, draining, starting,
+//! stopping and destroying a factory's machine; and changing the settings
+//! files.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,9 +14,14 @@ use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--json]
-       industry factory create <project> --repo DIR --secrets DIR
+       industry factory create|upgrade <project> --repo DIR --secrets DIR
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
+       industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
+                --pool NAME --size NAME [--priority high|normal|low]
+       industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
+                [--size NAME] [--priority high|normal|low]
+       industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -24,12 +30,22 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory create  make the factory's machine, or bring it up to date: the
                   container, its instance directory and tokens, then tehas's
                   bootstrap.sh and install.sh. Safe to run again
+  factory upgrade move the factory to the tag in its factory.toml: drain,
+                  put a checkout at that tag in place, install again,
+                  check the tag, undrain. A factory drained before stays
+                  drained, and one that fails stays drained
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
   factory start   start the factory's machine
   factory stop    stop the machine of a drained factory with no cycle running
   factory destroy delete a stopped machine, and with it its disk
+  factory add     make factories/<project>/ from a tehas instance directory
+  factory set     change a factory's factory.toml
+  pool set        change a pool in industry.toml, or add one
+                  These three change files in --repo only, keeping their
+                  comments. A change that leaves the settings malformed is
+                  put back. Review it and open a pull request
   --repo          this repository: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks
   --secrets       industry's tokens, outside this repository: <project>.env,
@@ -40,6 +56,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Create,
+    Upgrade,
     Drain,
     Undrain,
     Start,
@@ -47,7 +64,27 @@ enum Op {
     Destroy,
 }
 
+enum Edit {
+    Add {
+        name: String,
+        instance: PathBuf,
+    },
+    Set {
+        name: String,
+    },
+    Pool {
+        name: String,
+        ceiling: Option<u32>,
+        max_wait: Option<i64>,
+    },
+}
+
 enum Args {
+    Edit {
+        edit: Edit,
+        repo: PathBuf,
+        change: industry::edit::FactoryChange,
+    },
     Loop {
         repo: PathBuf,
         state: PathBuf,
@@ -85,9 +122,15 @@ fn args() -> Option<Args> {
                 json,
             });
         }
+        "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
         "factory" => {
-            let op = match it.next()?.as_str() {
+            let sub = it.next()?;
+            if sub == "add" || sub == "set" {
+                return edit_args(Some(sub), it.next()?, it);
+            }
+            let op = match sub.as_str() {
                 "create" => Op::Create,
+                "upgrade" => Op::Upgrade,
                 "drain" => Op::Drain,
                 "undrain" => Op::Undrain,
                 "start" => Op::Start,
@@ -107,7 +150,9 @@ fn args() -> Option<Args> {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
             "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
             "--once" if op.is_none() => once = true,
-            "--secrets" if op == Some(Op::Create) => secrets = Some(PathBuf::from(it.next()?)),
+            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade)) => {
+                secrets = Some(PathBuf::from(it.next()?))
+            }
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -119,7 +164,7 @@ fn args() -> Option<Args> {
             once,
         },
         Some((op, name)) => {
-            if op == Op::Create && secrets.is_none() {
+            if matches!(op, Op::Create | Op::Upgrade) && secrets.is_none() {
                 return None;
             }
             Args::Factory {
@@ -130,6 +175,49 @@ fn args() -> Option<Args> {
                 delete_disk,
             }
         }
+    })
+}
+
+/// The arguments of `factory add`, `factory set` (`sub`) and `pool set`.
+fn edit_args(
+    sub: Option<String>,
+    name: String,
+    mut it: impl Iterator<Item = String>,
+) -> Option<Args> {
+    let mut change = industry::edit::FactoryChange::default();
+    let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
+    let factory = sub.is_some();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repo" => repo = Some(PathBuf::from(it.next()?)),
+            "--instance" if sub.as_deref() == Some("add") => {
+                instance = Some(PathBuf::from(it.next()?))
+            }
+            "--tag" if factory => change.tag = Some(it.next()?),
+            "--pool" if factory => change.pool = Some(it.next()?),
+            "--size" if factory => change.size = Some(it.next()?),
+            "--priority" if factory => change.priority = Some(it.next()?),
+            "--ceiling" if !factory => ceiling = Some(it.next()?.parse().ok()?),
+            "--max-wait" if !factory => max_wait = Some(it.next()?.parse().ok()?),
+            _ => return None,
+        }
+    }
+    let edit = match sub.as_deref() {
+        Some("add") => Edit::Add {
+            name,
+            instance: instance?,
+        },
+        Some(_) => Edit::Set { name },
+        None => Edit::Pool {
+            name,
+            ceiling,
+            max_wait,
+        },
+    };
+    Some(Args::Edit {
+        edit,
+        repo: repo?,
+        change,
     })
 }
 
@@ -157,6 +245,7 @@ async fn main() -> ExitCode {
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
         Args::Status { state, json } => status(&state, json),
+        Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
             name,
@@ -206,6 +295,10 @@ async fn factory(
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)
                 .map(|()| say("installed; install.sh --check passed"))
         }
+        Op::Upgrade => {
+            let secrets = secrets.unwrap_or(Path::new(""));
+            lifecycle::upgrade(&runner, &backend, &s, repo, secrets, name, &mut say).await
+        }
         Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
         Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,
         Op::Start => lifecycle::start(&runner, name, &mut say),
@@ -217,6 +310,45 @@ async fn factory(
         Err(e) => {
             log(&format!("{name}: stopped: {e}"));
             ExitCode::from(1)
+        }
+    }
+}
+
+fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChange) -> ExitCode {
+    let done = match edit {
+        Edit::Add { name, instance } => {
+            industry::edit::add(repo, name, instance, change).map(|left| {
+                for file in left {
+                    log(&format!(
+                        "{name}: not copied: {file}, not a file a factory has"
+                    ));
+                }
+                log(&format!(
+                    "{name}: added in {}/factories/{name}",
+                    repo.display()
+                ));
+            })
+        }
+        Edit::Set { name } => industry::edit::set(repo, name, change)
+            .map(|path| log(&format!("{name}: changed {}", path.display()))),
+        Edit::Pool {
+            name,
+            ceiling,
+            max_wait,
+        } => industry::edit::pool_set(repo, name, *ceiling, *max_wait)
+            .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
+    };
+    match done {
+        Ok(()) => {
+            log("review it with git diff and open a pull request");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            for line in e.lines() {
+                log(line);
+            }
+            // 78, as for any malformed setting: nothing was changed.
+            ExitCode::from(78)
         }
     }
 }

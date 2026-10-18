@@ -212,6 +212,15 @@ pub struct Sources<'a> {
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
     pub env: &'a Path,
+    /// Put this checkout in place of the one on the machine, for an
+    /// upgrade. Otherwise one there already is kept.
+    pub replace_platform: bool,
+}
+
+/// Where an upgrade stages the new checkout and keeps the old one: beside
+/// `~/tehas`, not in it, as `install.sh` owns what is in it.
+pub fn staging(user: &str) -> String {
+    format!("/home/{user}/tehas-upgrade")
 }
 
 /// The directory the instance goes to on the machine.
@@ -276,32 +285,60 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         incus(what, args)
     };
 
-    let mut steps = vec![
+    let push_checkout = |what: &str, to: &str| {
         incus(
-            "make ~/tehas",
-            root(&[
-                "install",
-                "-d",
-                "-o",
-                m.user,
-                "-g",
-                m.user,
-                &format!("{home}/tehas"),
-            ]),
-        ),
-        Step {
+            what,
+            vec![
+                "file".into(),
+                "push".into(),
+                "--recursive".into(),
+                src.platform.display().to_string(),
+                format!("{}{to}/", m.name),
+            ],
+        )
+    };
+    let staging = staging(m.user);
+    let platform_steps = if src.replace_platform {
+        vec![
+            incus(
+                "clear the staging directory",
+                root(&["rm", "-rf", "--", &staging]),
+            ),
+            incus(
+                "make the staging directory",
+                root(&["install", "-d", "-o", m.user, "-g", m.user, &staging]),
+            ),
+            push_checkout("push the new platform checkout", &staging),
+            incus(
+                "set the old checkout aside",
+                root(&["mv", "-T", &platform, &format!("{staging}/old")]),
+            ),
+            incus(
+                "put the new checkout in place",
+                root(&["mv", "-T", &format!("{staging}/platform"), &platform]),
+            ),
+        ]
+    } else {
+        vec![Step {
             unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
-            ..incus(
-                "push the platform checkout",
-                vec![
-                    "file".into(),
-                    "push".into(),
-                    "--recursive".into(),
-                    src.platform.display().to_string(),
-                    format!("{}{home}/tehas/", m.name),
-                ],
-            )
-        },
+            ..push_checkout("push the platform checkout", &format!("{home}/tehas"))
+        }]
+    };
+
+    let mut steps = vec![incus(
+        "make ~/tehas",
+        root(&[
+            "install",
+            "-d",
+            "-o",
+            m.user,
+            "-g",
+            m.user,
+            &format!("{home}/tehas"),
+        ]),
+    )];
+    steps.extend(platform_steps);
+    steps.extend([
         incus(
             "give the checkout to the factory user",
             root(&["chown", "-R", &owner, &platform]),
@@ -322,7 +359,7 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
                 &instance,
             ]),
         ),
-    ];
+    ]);
     for f in src.instance_files {
         let from = if f == "instance.env" {
             src.instance_env.to_path_buf()
@@ -460,6 +497,20 @@ pub fn create<R: Runner>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    install(runner, settings, repo, secrets, name, false, say)
+}
+
+/// `create`, and with `replace_platform` the checkout at the factory's tag
+/// put in place of the one on the machine.
+pub fn install<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    name: &str,
+    replace_platform: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
     let f = settings
         .factories
         .get(name)
@@ -529,6 +580,7 @@ pub fn create<R: Runner>(
         instance_env: &instance_env_file,
         instance_dir: &instance_dir,
         env: &env,
+        replace_platform,
     };
     run_steps(runner, &install_steps(&m, ids, &src), say)
 }

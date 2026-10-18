@@ -173,6 +173,7 @@ fn sources<'a>(files: &'a [String]) -> Sources<'a> {
         instance_env: Path::new("/tmp/x/instance.env"),
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
+        replace_platform: false,
     }
 }
 
