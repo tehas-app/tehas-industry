@@ -1,0 +1,237 @@
+//! One turn of the loop (spec, "The loop"): ask every factory for its
+//! status, decide each pool, and set the limits that changed or are due.
+//!
+//! The clock comes in, and what to keep comes back in `Memory`: the caller
+//! saves it and sleeps.
+
+use std::collections::BTreeMap;
+
+use control::{Answer, Sent, limit_to_send, observe};
+use decision::{Allowance, Seconds, State, Why};
+use factory_api::{Api, Status};
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use settings::Settings;
+
+use crate::backend::{Backend, Output};
+
+/// What the loop keeps between turns.
+#[derive(Debug, Default)]
+pub struct Memory {
+    pub saved: Saved,
+    /// The last limit each factory took.
+    pub sent: BTreeMap<String, Sent>,
+    /// The factories that passed `tehas api --json`. The check is made
+    /// again for every other factory each turn, and once per factory after
+    /// a restart.
+    pub managed: BTreeMap<String, bool>,
+    /// The last problem logged for each factory, so a factory that stays
+    /// down is logged once.
+    pub problem: BTreeMap<String, String>,
+    /// The last allowance logged for each factory.
+    pub allowed: BTreeMap<String, Allowance>,
+}
+
+/// What survives a restart of the loop.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    /// Each pool's decision state: the held clocks.
+    pub pools: BTreeMap<String, State>,
+    /// Each factory's running cycles from its last answer, so a factory
+    /// that does not answer after a restart still counts them.
+    pub running: BTreeMap<String, u32>,
+}
+
+/// Run one turn at `now`. Returns the lines to log.
+pub async fn tick<B: Backend + Sync>(
+    backend: &B,
+    settings: &Settings,
+    memory: &mut Memory,
+    now: Seconds,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    let names: Vec<&str> = settings.factories.keys().map(String::as_str).collect();
+
+    // When industry first meets a factory it asks what the factory speaks,
+    // and manages none that lacks what it needs.
+    let unchecked: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| memory.managed.get(*n) != Some(&true))
+        .collect();
+    let api = join_all(
+        unchecked
+            .iter()
+            .map(|n| ask(backend, n, &["api", "--json"])),
+    )
+    .await;
+    for (name, answer) in unchecked.iter().zip(api) {
+        let checked = answer.and_then(|text| {
+            let api = Api::parse(&text).map_err(|e| e.to_string())?;
+            api.check_manageable().map_err(|e| e.to_string())
+        });
+        if let Err(e) = &checked {
+            note(&mut log, memory, name, format!("not managed: {e}"));
+        }
+        memory.managed.insert((*name).to_owned(), checked.is_ok());
+    }
+
+    // Only a managed factory's status is read; any other counts as down.
+    let managed: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| memory.managed.get(*n) == Some(&true))
+        .collect();
+    let answers = join_all(
+        managed
+            .iter()
+            .map(|n| ask(backend, n, &["status", "--json"])),
+    )
+    .await;
+    let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
+    for (name, answer) in managed.iter().zip(answers) {
+        match answer.and_then(|text| Status::parse(&text).map_err(|e| e.to_string())) {
+            Ok(s) => {
+                if s.stale {
+                    note(&mut log, memory, name, "stale".to_owned());
+                } else {
+                    clear(&mut log, memory, name);
+                }
+                statuses.insert(name, s);
+            }
+            Err(e) => note(&mut log, memory, name, format!("no status: {e}")),
+        }
+    }
+
+    // Decide each pool.
+    let mut allowances: BTreeMap<String, Allowance> = BTreeMap::new();
+    for (pool_name, pool) in &settings.pools {
+        let factories: Vec<decision::Factory> = settings
+            .factories
+            .values()
+            .filter(|f| &f.pool == pool_name)
+            .map(|f| {
+                let known = memory.saved.running.get(&f.name).copied().unwrap_or(0);
+                let answer = match statuses.get(f.name.as_str()) {
+                    Some(s) => Answer::Status(s),
+                    None => Answer::None,
+                };
+                observe(&f.name, f.priority, answer, known)
+            })
+            .collect();
+        for f in &factories {
+            memory.saved.running.insert(f.name.clone(), f.running);
+        }
+        let previous = memory
+            .saved
+            .pools
+            .get(pool_name)
+            .cloned()
+            .unwrap_or_default();
+        let decision = decision::decide(&pool.decision(), &factories, &previous, now);
+        memory.saved.pools.insert(pool_name.clone(), decision.state);
+        allowances.extend(decision.allowances);
+    }
+
+    // Forget what belongs to factories and pools that are gone.
+    let known = |n: &String| settings.factories.contains_key(n);
+    memory.saved.running.retain(|n, _| known(n));
+    memory
+        .saved
+        .pools
+        .retain(|p, _| settings.pools.contains_key(p));
+    memory.managed.retain(|n, _| known(n));
+    memory.sent.retain(|n, _| known(n));
+    memory.problem.retain(|n, _| known(n));
+    memory.allowed.retain(|n, _| known(n));
+
+    for (name, a) in &allowances {
+        if memory.allowed.get(name) != Some(a) {
+            log.push(format!("{name}: {}", allowance_text(a)));
+            memory.allowed.insert(name.clone(), *a);
+        }
+    }
+
+    // Set the limits that changed or are due. A factory that is not managed
+    // gets none: it did not say it takes one.
+    let due: Vec<(&String, factory_api::LimitSet)> = allowances
+        .iter()
+        .filter(|(n, _)| memory.managed.get(*n) == Some(&true))
+        .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
+        .collect();
+    let results = join_all(due.iter().map(|(name, limit)| async move {
+        match limit.args() {
+            Some(args) => backend.run(name, &args).await.map_err(|e| e.to_string()),
+            None => Err("tehas would refuse this limit".to_owned()),
+        }
+    }))
+    .await;
+    for ((name, limit), result) in due.iter().zip(results) {
+        match result {
+            Ok(out) if out.ok() => {
+                memory.sent.insert(
+                    (*name).clone(),
+                    Sent {
+                        cycles: limit.cycles,
+                        plan: limit.plan,
+                        at: now,
+                    },
+                );
+            }
+            // Not recorded as sent, so it is tried again next turn. Until
+            // then the factory keeps its last limit, which expires.
+            Ok(out) => {
+                memory.sent.remove(*name);
+                log.push(format!("{name}: limit not set: {}", out.failure()));
+            }
+            Err(e) => {
+                memory.sent.remove(*name);
+                log.push(format!("{name}: limit not set: {e}"));
+            }
+        }
+    }
+    log
+}
+
+/// Run `tehas <args>` and return its standard output when it exits 0.
+async fn ask<B: Backend>(backend: &B, name: &str, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    let out: Output = backend.run(name, &args).await.map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(out.failure());
+    }
+    String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+}
+
+fn note(log: &mut Vec<String>, memory: &mut Memory, name: &str, problem: String) {
+    if memory.problem.get(name) != Some(&problem) {
+        log.push(format!("{name}: {problem}"));
+        memory.problem.insert(name.to_owned(), problem);
+    }
+}
+
+fn clear(log: &mut Vec<String>, memory: &mut Memory, name: &str) {
+    if memory.problem.remove(name).is_some() {
+        log.push(format!("{name}: answers again"));
+    }
+}
+
+/// An allowance in a few words, for the log.
+pub fn allowance_text(a: &Allowance) -> String {
+    let why = match a.why {
+        Why::Down => "down",
+        Why::Paused => "paused",
+        Why::NothingWaiting => "nothing waiting",
+        Why::AtOwnLimit => "at its own limits",
+        Why::AllHands => "another factory is all-hands",
+        Why::Given => "given",
+        Why::WaitingLimit => "given after the waiting limit",
+        Why::Priority => "held for priority",
+        Why::PoolFull => "the pool is full",
+    };
+    format!(
+        "{} cycles, plan {}, {why}",
+        a.cycles,
+        if a.plan { "on" } else { "off" }
+    )
+}

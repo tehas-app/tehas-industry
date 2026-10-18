@@ -63,8 +63,12 @@ impl<'de> Deserialize<'de> for V1 {
 #[serde(rename_all = "camelCase")]
 pub struct Api {
     pub api: V1,
-    pub tehas: String,
-    pub commit: String,
+    /// The release tag; none when installed from a checkout with no tag.
+    #[serde(default)]
+    pub tehas: Option<String>,
+    /// The commit; none when not installed from a git checkout.
+    #[serde(default)]
+    pub commit: Option<String>,
     pub repo: String,
     pub features: Vec<String>,
     /// `TEHAS_FIXER_LOGIN`, or none.
