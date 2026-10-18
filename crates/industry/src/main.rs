@@ -1,6 +1,6 @@
 //! The `industry` command: the loop that shares each pool between its
-//! factories (spec, "The loop"), and making, draining, starting, stopping
-//! and destroying a factory's machine.
+//! factories (spec, "The loop"), and making, upgrading, draining, starting,
+//! stopping and destroying a factory's machine.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,7 +13,7 @@ use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--json]
-       industry factory create <project> --repo DIR --secrets DIR
+       industry factory create|upgrade <project> --repo DIR --secrets DIR
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
 
@@ -24,6 +24,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory create  make the factory's machine, or bring it up to date: the
                   container, its instance directory and tokens, then tehas's
                   bootstrap.sh and install.sh. Safe to run again
+  factory upgrade move the factory to the tag in its factory.toml: drain,
+                  put a checkout at that tag in place, install again,
+                  check the tag, undrain. A factory drained before stays
+                  drained, and one that fails stays drained
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
@@ -40,6 +44,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Create,
+    Upgrade,
     Drain,
     Undrain,
     Start,
@@ -88,6 +93,7 @@ fn args() -> Option<Args> {
         "factory" => {
             let op = match it.next()?.as_str() {
                 "create" => Op::Create,
+                "upgrade" => Op::Upgrade,
                 "drain" => Op::Drain,
                 "undrain" => Op::Undrain,
                 "start" => Op::Start,
@@ -107,7 +113,9 @@ fn args() -> Option<Args> {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
             "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
             "--once" if op.is_none() => once = true,
-            "--secrets" if op == Some(Op::Create) => secrets = Some(PathBuf::from(it.next()?)),
+            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade)) => {
+                secrets = Some(PathBuf::from(it.next()?))
+            }
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -119,7 +127,7 @@ fn args() -> Option<Args> {
             once,
         },
         Some((op, name)) => {
-            if op == Op::Create && secrets.is_none() {
+            if matches!(op, Op::Create | Op::Upgrade) && secrets.is_none() {
                 return None;
             }
             Args::Factory {
@@ -205,6 +213,10 @@ async fn factory(
             let secrets = secrets.unwrap_or(Path::new(""));
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)
                 .map(|()| say("installed; install.sh --check passed"))
+        }
+        Op::Upgrade => {
+            let secrets = secrets.unwrap_or(Path::new(""));
+            lifecycle::upgrade(&runner, &backend, &s, repo, secrets, name, &mut say).await
         }
         Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
         Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,

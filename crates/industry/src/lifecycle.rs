@@ -1,12 +1,15 @@
-//! `drain`, `undrain`, `start`, `stop` and `destroy` on the `incus` backend
-//! (spec, "Backends"). A drain is tehas's own, `tehas drain`, and never
-//! stops a cycle (AGENTS.md rule 3). The machine is stopped or destroyed
-//! only once its factory is drained and no cycle runs.
+//! `drain`, `undrain`, `upgrade`, `start`, `stop` and `destroy` on the
+//! `incus` backend (spec, "Backends"). A drain is tehas's own, `tehas
+//! drain`, and never stops a cycle (AGENTS.md rule 3). The machine is
+//! upgraded, stopped or destroyed only once its factory is drained and no
+//! cycle runs.
 
-use factory_api::{Drain, LimitShow, Status};
+use std::path::Path;
+
+use factory_api::{Api, Drain, LimitShow, Status};
 
 use crate::backend::{Backend, Output};
-use crate::create::Runner;
+use crate::create::{Runner, install, staging};
 
 /// How long one `tehas drain --wait` waits, under the backend's timeout.
 pub const DRAIN_WAIT: u32 = 15;
@@ -64,6 +67,35 @@ fn issues(running: &[u64]) -> String {
         .join(", ")
 }
 
+/// A limit the factory holds until it is cleared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    No,
+    Drain,
+    /// A person's, with its reason.
+    Person(String),
+}
+
+async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
+    let out = tehas(backend, name, &["limit", "--json"]).await?;
+    if !out.ok() {
+        return Err(format!("tehas limit: {}", out.failure()));
+    }
+    let shown = LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
+        .map_err(|e| format!("tehas limit: {e}"))?;
+    Ok(match shown.limit.reason {
+        _ if !shown.limit.lasts() => Held::No,
+        Some(r) if r == DRAINING => Held::Drain,
+        r => Held::Person(r.unwrap_or_else(|| "no reason".to_owned())),
+    })
+}
+
+fn person(reason: &str) -> String {
+    format!(
+        "it holds a limit a person set until cleared ({reason:?}); a drain would replace it, so clear it on the factory first"
+    )
+}
+
 /// Drain the factory and wait until no cycle runs. The drain lasts until
 /// `undrain`, so stopping this command leaves it in place.
 pub async fn drain<B: Backend>(
@@ -71,6 +103,9 @@ pub async fn drain<B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    if let Held::Person(reason) = held(backend, name).await? {
+        return Err(person(&reason));
+    }
     let wait = DRAIN_WAIT.to_string();
     let mut last: Option<Vec<u64>> = None;
     loop {
@@ -102,28 +137,102 @@ pub async fn undrain<B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let out = tehas(backend, name, &["limit", "--json"]).await?;
-    if !out.ok() {
-        return Err(format!("tehas limit: {}", out.failure()));
+    match held(backend, name).await? {
+        Held::No => {
+            say("not drained");
+            Ok(())
+        }
+        Held::Person(reason) => Err(format!(
+            "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
+        )),
+        Held::Drain => {
+            let out = tehas(backend, name, &["limit", "clear"]).await?;
+            if !out.ok() {
+                return Err(format!("tehas limit clear: {}", out.failure()));
+            }
+            say("undrained: the loop sets its limits again");
+            Ok(())
+        }
     }
-    let shown = LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("tehas limit: {e}"))?;
-    if !shown.limit.lasts() {
-        say("not drained");
+}
+
+/// The release tag the factory runs, from `tehas api --json`.
+async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<String>, String> {
+    let out = tehas(backend, name, &["api", "--json"]).await?;
+    if !out.ok() {
+        return Err(format!("tehas api: {}", out.failure()));
+    }
+    let api =
+        Api::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("tehas api: {e}"))?;
+    Ok(api.tehas)
+}
+
+/// Move the factory to the tag in its `factory.toml`: drain, put a checkout
+/// at that tag in place, run tehas's install again as `create` does, check
+/// the factory reports the tag, then undrain. A factory drained before the
+/// upgrade stays drained. Any failure leaves it drained, and says where it
+/// stopped.
+pub async fn upgrade<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let f = settings
+        .factories
+        .get(name)
+        .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
+    let settings::Backend::Incus { user, .. } = &settings.backend;
+    let from = installed_tag(backend, name).await?;
+    if from.as_deref() == Some(f.tag.as_str()) {
+        say(&format!("already at {}", f.tag));
         return Ok(());
     }
-    if shown.limit.reason.as_deref() != Some(DRAINING) {
+    let before = held(backend, name).await?;
+    if let Held::Person(reason) = &before {
+        return Err(person(reason));
+    }
+    say(&format!(
+        "upgrade from {} to {}",
+        from.as_deref().unwrap_or("an untagged checkout"),
+        f.tag
+    ));
+    drain(backend, name, say).await?;
+    install(runner, settings, repo, secrets, name, true, say)
+        .map_err(|e| format!("{e}; the factory stays drained"))?;
+    let now = installed_tag(backend, name).await?;
+    if now.as_deref() != Some(f.tag.as_str()) {
         return Err(format!(
-            "its limit lasts until cleared but is not a drain ({:?}); a person set it, so clear it on the factory",
-            shown.limit.reason.as_deref().unwrap_or("no reason")
+            "after the install tehas reports {}, not {}; the factory stays drained",
+            now.as_deref().unwrap_or("no tag"),
+            f.tag
         ));
     }
-    let out = tehas(backend, name, &["limit", "clear"]).await?;
+    let staged = staging(user);
+    let out = runner
+        .ask(
+            "incus",
+            &["exec", name, "--", "rm", "-rf", "--", &staged].map(str::to_owned),
+        )
+        .map_err(|e| e.to_string())?;
     if !out.ok() {
-        return Err(format!("tehas limit clear: {}", out.failure()));
+        say(&format!(
+            "the old checkout in {staged} was not removed: {}",
+            out.failure()
+        ));
     }
-    say("undrained: the loop sets its limits again");
-    Ok(())
+    if before == Held::Drain {
+        say(&format!(
+            "at {}; it was drained before, so it stays drained",
+            f.tag
+        ));
+        return Ok(());
+    }
+    say(&format!("at {}", f.tag));
+    undrain(backend, name, say).await
 }
 
 /// Fail unless the factory holds a drain and no cycle runs.
