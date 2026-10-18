@@ -387,6 +387,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]
