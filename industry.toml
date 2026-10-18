@@ -1,0 +1,19 @@
+# industry's settings: how factories are reached, the pools and the sizes.
+# Each factory is in factories/<project>/.
+
+[backend]
+kind = "incus"
+user = "tehas"
+# The tehas platform repository as this machine reaches it. Industry clones
+# it at a factory's tag and pushes the checkout in.
+platform = "/home/janit/work/tehas"
+
+# One pool on this machine. The fleet model servers are shared with
+# tehas-tehas, which industry does not manage, so one cycle at a time.
+[pool.main]
+ceiling = 1
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
