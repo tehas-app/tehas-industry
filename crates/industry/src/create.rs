@@ -177,6 +177,8 @@ pub struct Sources<'a> {
     pub instance: &'a Path,
     /// The files of it tehas reads: all but `factory.toml`.
     pub instance_files: &'a [String],
+    /// `instance.env` as pushed, with the size's concurrency.
+    pub instance_env: &'a Path,
     /// A one-line file naming the instance directory on the machine.
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
@@ -293,9 +295,14 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         ),
     ];
     for f in src.instance_files {
+        let from = if f == "instance.env" {
+            src.instance_env.to_path_buf()
+        } else {
+            src.instance.join(f)
+        };
         steps.push(incus(
             &format!("push {f}"),
-            push(&src.instance.join(f), &format!("{instance}/{f}"), "0600"),
+            push(&from, &format!("{instance}/{f}"), "0600"),
         ));
     }
     steps.extend([
@@ -328,6 +335,20 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         as_user("install.sh --check", &["./install.sh", "--check"]),
     ]);
     steps
+}
+
+/// The factory's `instance.env` with its size's concurrency. tehas sources
+/// the file as shell, so the last line wins; settings refuse the variable in
+/// the repository's copy, so there is no other to win over.
+pub fn instance_env(text: &str, concurrency: u32) -> String {
+    let mut out = text.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "# Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY={concurrency}\n"
+    ));
+    out
 }
 
 /// Run `steps` in order. Stops at the first that fails and says which.
@@ -442,6 +463,15 @@ pub fn create<R: Runner>(
     let instance_dir = work.0.join("instance-dir");
     std::fs::write(&instance_dir, format!("{}\n", instance_on_machine(user)))
         .map_err(|e| format!("{}: {e}", instance_dir.display()))?;
+    let repo_env = f.dir.join("instance.env");
+    let env_text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let instance_env_file = work.0.join("instance.env");
+    std::fs::write(
+        &instance_env_file,
+        instance_env(&env_text, size.concurrency),
+    )
+    .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
     say(&format!("clone the platform at {}", f.tag));
     let clone: Vec<String> = [
         "clone",
@@ -467,6 +497,7 @@ pub fn create<R: Runner>(
         platform: &checkout,
         instance: &f.dir,
         instance_files: &instance_files,
+        instance_env: &instance_env_file,
         instance_dir: &instance_dir,
         env: &env,
     };

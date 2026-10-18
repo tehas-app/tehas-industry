@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Ids, Machine, Runner, Sources, Step, create, env_file, install_steps, machine_steps, run_steps,
+    Ids, Machine, Runner, Sources, Step, create, env_file, install_steps, instance_env,
+    machine_steps, run_steps,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -147,6 +148,7 @@ fn sources<'a>(files: &'a [String]) -> Sources<'a> {
         platform: Path::new("/tmp/x/platform"),
         instance: Path::new("/repo/factories/acme-web"),
         instance_files: files,
+        instance_env: Path::new("/tmp/x/instance.env"),
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
     }
@@ -176,6 +178,12 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         find("push the tokens"),
         "file push /secrets/acme-web.env acme-web/home/tehas/.config/tehas/env \
          --uid 1001 --gid 1002 --mode 0600"
+    );
+    assert_eq!(
+        find("push instance.env"),
+        "file push /tmp/x/instance.env \
+         acme-web/home/tehas/.config/tehas/instance/instance.env --uid 1001 --gid 1002 --mode 0600",
+        "the copy with the size's concurrency, not the repository's"
     );
     assert_eq!(
         find("push models.json"),
@@ -463,6 +471,19 @@ fn the_tokens_file_is_private_and_outside_the_repository() {
 }
 
 #[test]
+fn instance_env_gets_the_size_concurrency_last() {
+    assert_eq!(
+        instance_env("TEHAS_REPO=acme/web", 3),
+        "TEHAS_REPO=acme/web\n# Set by industry from the factory's size.\n\
+         TEHAS_TICKET_CONCURRENCY=3\n"
+    );
+    assert_eq!(
+        instance_env("", 1),
+        "# Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY=1\n"
+    );
+}
+
+#[test]
 fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     let d = Dirs::new();
     let fake = Fake::default();
@@ -483,7 +504,14 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     assert!(!ran("incus launch") && !ran("incus start"));
     assert!(!ran("incus exec acme-web -- useradd"));
     assert!(!ran("incus file push --recursive"), "the checkout is kept");
-    assert!(calls.iter().any(|c| c.contains("instance/instance.env")));
+    let pushed = calls
+        .iter()
+        .find(|c| c.contains("instance/instance.env"))
+        .unwrap();
+    assert!(
+        !pushed.contains("factories/acme-web/instance.env"),
+        "the copy with the size's concurrency: {pushed}"
+    );
     assert!(calls.iter().any(|c| c.contains(".config/tehas/env --uid")));
     assert!(calls.last().unwrap().ends_with("./install.sh --check"));
 }
