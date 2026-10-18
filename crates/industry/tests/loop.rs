@@ -500,3 +500,70 @@ fn stderr_is_kept_to_its_first_line() {
     assert_eq!(first_line(&[b'x'; 500]).len(), 200);
     assert_eq!(first_line(b""), "");
 }
+
+// --- industry status --------------------------------------------------------
+
+#[tokio::test]
+async fn the_status_shows_each_factory_its_allowance_and_why() {
+    let fake = Fake::default()
+        .with("high", machine())
+        .with("lowly", machine());
+    fake.set("lowly", |m| m.status = failed(78, "tehas: no instance"));
+    let s = settings(1, &[("high", Priority::High), ("lowly", Priority::Low)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T);
+
+    let high = &snap.pools[0].factories[0];
+    assert_eq!(
+        (
+            high.name.as_str(),
+            high.cycles,
+            high.why.as_deref(),
+            high.limit_at
+        ),
+        ("high", Some(1), Some("given"), Some(T))
+    );
+    let lowly = &snap.pools[0].factories[1];
+    assert_eq!(lowly.why.as_deref(), Some("down"));
+    assert_eq!(lowly.limit_at, None, "no status, no limit");
+
+    assert_eq!(
+        industry::status::render(&snap, T + 5),
+        "last turn 5 s ago\n\
+         pool main: 0 of 1 cycles running, max wait 86400 s\n\
+         \x20 high   high    0 running  allowed 1, plan on: given\n\
+         \x20 lowly  low     0 running  allowed 0, plan on: down\n\
+         \x20        no status: exit 78: tehas: no instance"
+    );
+}
+
+#[test]
+fn an_old_snapshot_says_the_loop_may_have_stopped() {
+    let snap = industry::status::Snapshot {
+        at: T,
+        pools: Vec::new(),
+    };
+    let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1);
+    assert!(text.contains("the loop may have stopped"), "{text}");
+    assert!(!industry::status::render(&snap, T + 30).contains("stopped"));
+}
+
+#[tokio::test]
+async fn the_snapshot_is_saved_and_read_back() {
+    let d = dir();
+    assert!(
+        industry::load_status(&d)
+            .unwrap_err()
+            .contains("has the loop run here"),
+        "no file"
+    );
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T);
+    industry::save_status(&d, &snap).unwrap();
+    assert_eq!(industry::load_status(&d).unwrap(), snap);
+    std::fs::remove_dir_all(&d).unwrap();
+}

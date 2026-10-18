@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod create;
 pub mod lifecycle;
+pub mod status;
 pub mod tick;
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -56,10 +57,29 @@ pub fn load(dir: &Path) -> Result<Saved, String> {
 
 /// Save `saved` in `dir`, whole or not at all.
 pub fn save(dir: &Path, saved: &Saved) -> io::Result<()> {
-    let path = dir.join(SAVED);
-    let tmp = dir.join(format!("{SAVED}.tmp"));
+    write_whole(dir, SAVED, saved)
+}
+
+/// Save the turn's snapshot for `industry status`.
+pub fn save_status(dir: &Path, snapshot: &status::Snapshot) -> io::Result<()> {
+    write_whole(dir, status::STATUS, snapshot)
+}
+
+/// The last snapshot the loop saved in `dir`.
+pub fn load_status(dir: &Path) -> Result<status::Snapshot, String> {
+    let path = dir.join(status::STATUS);
+    let text = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => format!("{}: none; has the loop run here?", path.display()),
+        _ => format!("{}: {e}", path.display()),
+    })?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_whole<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
     let mut file = File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec_pretty(saved)?)?;
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
     file.sync_all()?;
     std::fs::rename(&tmp, &path)
 }
