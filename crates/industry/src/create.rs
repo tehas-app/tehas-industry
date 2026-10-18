@@ -112,6 +112,14 @@ impl Machine<'_> {
 
 /// Make the container and the user, and wait for systemd. Each only when
 /// missing.
+/// Machines on one bridge reach each other directly, past the host's
+/// firewall. With port isolation a factory's machine reaches only the host
+/// and the outside: a cycle in one factory cannot read another's dashboard,
+/// previews or Protolab, which listen without a login on the machine's
+/// address for the front proxy on the host.
+const ISOLATION: &str = "security.port_isolation=true";
+const ISOLATED: &str = "eth0,security.port_isolation=true";
+
 pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
     let cpus = m.cpus.to_string();
     let memory = format!("limits.memory={}GiB", m.memory_gib);
@@ -137,6 +145,8 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
                 &cpu,
                 "-c",
                 &memory,
+                "--device",
+                ISOLATED,
             ],
         )
         .unless(&["info", m.name]),
@@ -159,6 +169,25 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
                 .collect::<Vec<_>>(),
         )
         .unless(&id),
+        // A machine made before isolation, or by hand, gets it too. Its
+        // network device comes from the profile until it is overridden,
+        // and only its own device can be read.
+        Step::incus(
+            "give the machine its own network device",
+            &["config", "device", "override", m.name, "eth0", ISOLATION],
+        )
+        .unless(&[
+            "config",
+            "device",
+            "get",
+            m.name,
+            "eth0",
+            "security.port_isolation",
+        ]),
+        Step::incus(
+            "isolate it from the other machines",
+            &["config", "device", "set", m.name, "eth0", ISOLATION],
+        ),
     ]
 }
 

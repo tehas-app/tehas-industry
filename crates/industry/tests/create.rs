@@ -129,7 +129,7 @@ fn the_container_is_a_nested_system_container_of_the_factorys_size() {
         args(&steps[0]),
         "launch images:ubuntu/26.04 acme-web -c security.nesting=true \
          -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true \
-         -c limits.cpu=4 -c limits.memory=8GiB"
+         -c limits.cpu=4 -c limits.memory=8GiB --device eth0,security.port_isolation=true"
     );
     assert_eq!(steps[0].unless.as_ref().unwrap().join(" "), "info acme-web");
     assert_eq!(
@@ -141,6 +141,28 @@ fn the_container_is_a_nested_system_container_of_the_factorys_size() {
         "exec acme-web -- id -u tehas"
     );
     assert!(steps[2].wait_only, "a degraded systemd still lets it go on");
+}
+
+#[test]
+fn every_machine_is_isolated_from_the_others() {
+    let steps = machine_steps(&machine());
+    let find = |what: &str| steps.iter().find(|s| s.what == what).unwrap();
+    let own = find("give the machine its own network device");
+    assert_eq!(
+        args(own),
+        "config device override acme-web eth0 security.port_isolation=true"
+    );
+    assert_eq!(
+        own.unless.as_ref().unwrap().join(" "),
+        "config device get acme-web eth0 security.port_isolation",
+        "only a device from the profile is overridden; a second override fails"
+    );
+    let set = find("isolate it from the other machines");
+    assert_eq!(
+        args(set),
+        "config device set acme-web eth0 security.port_isolation=true"
+    );
+    assert!(set.unless.is_none(), "applied on every run");
 }
 
 fn sources<'a>(files: &'a [String]) -> Sources<'a> {
