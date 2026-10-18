@@ -423,6 +423,7 @@ impl Dirs {
                     priority: decision::Priority::Normal,
                 },
             )]),
+            gateway: None,
         };
         Dirs {
             root,

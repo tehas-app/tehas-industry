@@ -12,8 +12,21 @@ platform = "/home/janit/work/tehas"
 # tehas-tehas, which industry does not manage, so one cycle at a time.
 [pool.main]
 ceiling = 1
+# Tried in order by the gateway. The tokens are in industry's secrets.
+servers = [
+  { url = "https://llm.256.fi/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+  { url = "https://fleet.256.fi/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
+]
 
 [size.small]
 cpus = 4
 memory_gib = 16
 concurrency = 1
+
+# The model gateway on this machine, on the Incus bridge's address, which
+# every factory's machine reaches. A factory without a models.json of its
+# own gets industry's models.json, pointed here, with a key of its own.
+[gateway]
+listen = "10.77.0.1:8480"
+url = "http://10.77.0.1:8480"
+records = "/home/janit/.local/state/industry/gateway-records.jsonl"

@@ -133,3 +133,124 @@ fn the_rest_of_the_file() {
     assert!(parse("listen = \"127.0.0.1:1\"\nrecords = \"/tmp/r\"\npool = []").is_err());
     assert!(parse("").is_err());
 }
+
+// --- From industry's settings -----------------------------------------------
+
+/// Two factories in pool main: one uses industry's models, the other has
+/// its own `models.json` and so is no caller.
+fn industry(dir: &std::path::Path) -> settings::Settings {
+    use std::collections::BTreeMap;
+    let factory = |name: &str| {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        settings::Factory {
+            name: name.to_owned(),
+            dir: d,
+            tag: "v0.8.0".to_owned(),
+            pool: "main".to_owned(),
+            size: "small".to_owned(),
+            priority: decision::Priority::Normal,
+        }
+    };
+    let web = factory("acme-web");
+    let own = factory("acme-own");
+    std::fs::write(own.dir.join("models.json"), "{}").unwrap();
+    settings::Settings {
+        backend: settings::Backend::Incus {
+            user: "tehas".to_owned(),
+            platform: "/srv/tehas".to_owned(),
+            image: settings::IMAGE_DEFAULT.to_owned(),
+        },
+        pools: BTreeMap::from([(
+            "main".to_owned(),
+            settings::Pool {
+                ceiling: 1,
+                max_wait: 86_400,
+            },
+        )]),
+        sizes: BTreeMap::new(),
+        factories: BTreeMap::from([("acme-web".to_owned(), web), ("acme-own".to_owned(), own)]),
+        gateway: Some(settings::Gateway {
+            listen: "10.77.0.1:8480".parse().unwrap(),
+            url: "http://10.77.0.1:8480".to_owned(),
+            records: "/tmp/records.jsonl".into(),
+            servers: BTreeMap::from([(
+                "main".to_owned(),
+                vec![settings::Server {
+                    url: "https://llm.example/v1".to_owned(),
+                    token_env: Some("INDUSTRY_MODEL_TOKEN_MAIN".to_owned()),
+                }],
+            )]),
+            models: "{}".to_owned(),
+        }),
+    }
+}
+
+fn industry_env(var: &str) -> Option<String> {
+    match var {
+        "INDUSTRY_MODEL_TOKEN_MAIN" => Some(TOKEN.into()),
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB" => Some(KEY_A.into()),
+        _ => None,
+    }
+}
+
+fn scratch() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "gateway-settings-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn industry_settings_give_the_pools_and_the_factories_as_callers() {
+    let dir = scratch();
+    let c = Config::from_settings(&industry(&dir), industry_env).unwrap();
+    assert_eq!(c.listen.to_string(), "10.77.0.1:8480");
+    assert_eq!(
+        c.pools["main"].servers[0].token.as_ref().unwrap().expose(),
+        TOKEN
+    );
+    let caller = c.caller(KEY_A).unwrap();
+    assert_eq!(
+        (caller.name.as_str(), caller.pool.as_str()),
+        ("acme-web", "main")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_factory_using_industrys_models_needs_its_key() {
+    let dir = scratch();
+    let e = Config::from_settings(&industry(&dir), |v| match v {
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB" => None,
+        v => industry_env(v),
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB is not set"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("ACME_OWN"),
+        "a factory with its own models is no caller"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_gateway_section_is_refused() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.gateway = None;
+    assert!(
+        Config::from_settings(&s, industry_env)
+            .unwrap_err()
+            .contains("no [gateway]")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -606,3 +606,130 @@ fn the_other_settings_are_checked_for_the_front_too() {
     repo.remove("factories/acme-web/models.json");
     front_refused(&repo, "factories/acme-web/models.json: missing");
 }
+
+// --- The model gateway ------------------------------------------------------
+
+/// industry.toml with a gateway and model servers for both pools.
+fn with_gateway(repo: &Repo) {
+    repo.write(
+        "industry.toml",
+        &(INDUSTRY
+            .replace(
+                "[pool.main]\nceiling = 4\n",
+                "[pool.main]\nceiling = 4\nservers = [\n  { url = \"https://llm.example/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" },\n  { url = \"http://fleet.example/v1\" },\n]\n",
+            )
+            .replace(
+                "max_wait = 3600\n",
+                "max_wait = 3600\nservers = [{ url = \"http://slow.example/v1\" }]\n",
+            )
+            + "\n[gateway]\nlisten = \"10.77.0.1:8480\"\nurl = \"http://10.77.0.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n"),
+    );
+    repo.write("models.json", MODELS);
+}
+
+#[test]
+fn a_gateway_gives_its_models_to_a_factory_without_its_own() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web").factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    let s = repo.load().unwrap();
+    let g = s.gateway.unwrap();
+    assert_eq!(g.url, "http://10.77.0.1:8480", "no trailing slash");
+    assert_eq!(g.listen.to_string(), "10.77.0.1:8480");
+    assert_eq!(g.servers["main"].len(), 2);
+    assert_eq!(
+        g.servers["main"][0].token_env.as_deref(),
+        Some("INDUSTRY_MODEL_TOKEN_MAIN")
+    );
+    assert_eq!(g.models, MODELS);
+    assert!(
+        s.factories["acme-web"].has_own_models(),
+        "its own: the override"
+    );
+    assert!(!s.factories["acme-api"].has_own_models());
+}
+
+#[test]
+fn without_a_gateway_a_factory_needs_its_own_models() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.remove("factories/acme-web/models.json");
+    refused(&repo, "no [gateway] to give the factory industry's");
+}
+
+#[test]
+fn gateway_settings_fail_closed() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.remove("models.json");
+    refused(&repo, "models.json: No such file");
+
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "models.json",
+        r#"{"providers":{"x":{"baseUrl":"https://a/v1","apiKey":"sk-real-token-here"}}}"#,
+    );
+    refused(
+        &repo,
+        "models.json: x.apiKey must be $TEHAS_MODEL_KEY_<NAME>",
+    );
+
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("servers = [{ url = \"http://slow.example/v1\" }]\n", ""),
+    );
+    refused(&repo, "pool slow names no model servers for the gateway");
+
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("INDUSTRY_MODEL_TOKEN_MAIN", "TEHAS_MODEL_KEY_MAIN"),
+    );
+    refused(
+        &repo,
+        "token_env \"TEHAS_MODEL_KEY_MAIN\" must be INDUSTRY_<NAME>",
+    );
+
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("https://llm.example/v1", "https://user:pw@llm.example/v1"),
+    );
+    refused(&repo, "is not an http(s) URL without a user or a query");
+}
+
+#[test]
+fn model_servers_without_a_gateway_are_refused() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &INDUSTRY.replace(
+            "[pool.main]\nceiling = 4\n",
+            "[pool.main]\nceiling = 4\nservers = [{ url = \"http://fleet.example/v1\" }]\n",
+        ),
+    );
+    refused(&repo, "there is no [gateway] to serve them");
+}
+
+#[test]
+fn gateway_key_names() {
+    assert_eq!(
+        settings::gateway_key_env("tehas-lab"),
+        "INDUSTRY_GATEWAY_KEY_TEHAS_LAB"
+    );
+    assert!(settings::is_industry_env("INDUSTRY_MODEL_TOKEN_MAIN"));
+    assert!(!settings::is_industry_env("INDUSTRY_"));
+    assert!(!settings::is_industry_env("TEHAS_MODEL_KEY_MAIN"));
+}

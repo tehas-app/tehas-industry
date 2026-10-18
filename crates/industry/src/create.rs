@@ -208,6 +208,9 @@ pub struct Sources<'a> {
     pub instance_files: &'a [String],
     /// `instance.env` as pushed, with the size's concurrency.
     pub instance_env: &'a Path,
+    /// `models.json` as pushed when industry writes it, pointed at the
+    /// gateway; none when the factory has its own.
+    pub models: Option<&'a Path>,
     /// A one-line file naming the instance directory on the machine.
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
@@ -361,10 +364,10 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         ),
     ]);
     for f in src.instance_files {
-        let from = if f == "instance.env" {
-            src.instance_env.to_path_buf()
-        } else {
-            src.instance.join(f)
+        let from = match (f.as_str(), src.models) {
+            ("instance.env", _) => src.instance_env.to_path_buf(),
+            (settings::MODELS, Some(models)) => models.to_path_buf(),
+            _ => src.instance.join(f),
         };
         steps.push(incus(
             &format!("push {f}"),
@@ -522,6 +525,68 @@ pub fn merge_tokens(shared: &str, own: &str) -> String {
     out
 }
 
+/// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`:
+/// those are industry's own, the real model tokens and every factory's
+/// gateway key among them. A factory that goes through the gateway gets
+/// its own key as `TEHAS_MODEL_KEY_GATEWAY` and no other model token.
+pub fn factory_tokens(tokens: &str, name: &str, via_gateway: bool) -> Result<String, String> {
+    let key_env = settings::gateway_key_env(name);
+    let key = tokens
+        .lines()
+        .filter(|l| sets(l) == Some(key_env.as_str()))
+        .filter_map(|l| l.split_once('='))
+        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
+        .next_back();
+    let mut out: String = tokens
+        .lines()
+        .filter(|l| match sets(l) {
+            Some(n) if settings::is_industry_env(n) => false,
+            Some(n) if via_gateway && n.starts_with("TEHAS_MODEL_KEY_") => false,
+            _ => true,
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if via_gateway {
+        let key =
+            key.ok_or_else(|| format!("no gateway key: set {key_env} in industry's secrets"))?;
+        if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!(
+                "{key_env}: a gateway key is at least {} characters with no spaces",
+                settings::GATEWAY_KEY_MIN
+            ));
+        }
+        out.push_str(&format!("{}={key}\n", settings::GATEWAY_KEY));
+    }
+    Ok(out)
+}
+
+/// Industry's `models.json` for a factory in `pool`: every provider at the
+/// gateway's endpoint for the pool, with the factory's gateway key. No
+/// backup endpoint: failover between a pool's servers is the gateway's.
+pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
+    let providers = v
+        .get_mut("providers")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?;
+    for p in providers.values_mut() {
+        let p = p
+            .as_object_mut()
+            .ok_or_else(|| format!("{}: a provider is not an object", settings::MODELS))?;
+        p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
+        p.insert(
+            "apiKey".into(),
+            format!("${}", settings::GATEWAY_KEY).into(),
+        );
+        p.remove("backupBaseUrl");
+        p.remove("backupApiKey");
+    }
+    let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
 /// The factory's tokens: `<secrets>/industry.env`, which every factory
 /// gets, with `<secrets>/<project>.env` over it. At least one must be there.
 pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {
@@ -577,12 +642,25 @@ pub fn install<R: Runner>(
         platform,
         image,
     } = &settings.backend;
-    let tokens = tokens(secrets, repo, name)?;
-    let instance_files: Vec<String> = settings::FACTORY_FILES
+    let via_gateway = !f.has_own_models();
+    let models = match (&settings.gateway, via_gateway) {
+        (_, false) => None,
+        (Some(g), true) => Some(gateway_models(&g.models, &g.url, &f.pool)?),
+        (None, true) => {
+            return Err(format!(
+                "{name} has no models.json and industry.toml has no [gateway]"
+            ));
+        }
+    };
+    let tokens = factory_tokens(&tokens(secrets, repo, name)?, name, via_gateway)?;
+    let mut instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()
         .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
         .map(str::to_owned)
         .collect();
+    if via_gateway {
+        instance_files.push(settings::MODELS.to_owned());
+    }
     let m = Machine {
         name,
         user,
@@ -606,6 +684,14 @@ pub fn install<R: Runner>(
         .open(&env)
         .and_then(|mut file| file.write_all(tokens.as_bytes()))
         .map_err(|e| format!("{}: {e}", env.display()))?;
+    let models_file = match &models {
+        Some(text) => {
+            let path = work.0.join(settings::MODELS);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(path)
+        }
+        None => None,
+    };
     let repo_env = f.dir.join("instance.env");
     let env_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -641,6 +727,7 @@ pub fn install<R: Runner>(
         instance: &f.dir,
         instance_files: &instance_files,
         instance_env: &instance_env_file,
+        models: models_file.as_deref(),
         instance_dir: &instance_dir,
         env: &env,
         replace_platform,
