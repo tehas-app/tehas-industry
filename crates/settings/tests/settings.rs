@@ -460,3 +460,149 @@ fn names_and_tags() {
         assert!(!is_tag(bad), "{bad}");
     }
 }
+
+// --- The front proxy's settings ----------------------------------------------
+
+const FRONT: &str = "\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n";
+const FRONT_ENV: &str =
+    "TEHAS_REPO=acme/web\nTEHAS_DOMAIN=acme-web.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n";
+
+fn front_repo() -> Repo {
+    let repo = Repo::new();
+    repo.write("industry.toml", &format!("{INDUSTRY}{FRONT}"));
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/instance.env", FRONT_ENV);
+    repo
+}
+
+fn front_refused(repo: &Repo, says: &str) {
+    match settings::front(repo.path()) {
+        Ok(_) => panic!("accepted; expected {says:?}"),
+        Err(p) => assert!(
+            p.0.iter().any(|p| p.contains(says)),
+            "{says:?} not in {:#?}",
+            p.0
+        ),
+    }
+}
+
+#[test]
+fn good_front_settings() {
+    let repo = front_repo();
+    repo.factory("tehas-tehas");
+    repo.write(
+        "factories/tehas-tehas/instance.env",
+        "TEHAS_REPO=janit/tehas\nTEHAS_DOMAIN=\"tehas-tehas.example.org\"\nTEHAS_HOST_ADDR=0.0.0.0\n",
+    );
+    repo.write(
+        "factories/tehas-tehas/factory.toml",
+        &format!("{FACTORY}public = true\n"),
+    );
+    let f = settings::front(repo.path()).unwrap();
+    assert_eq!(f.domain, "example.org");
+    assert_eq!(f.listen, "127.0.0.1:8400".parse().unwrap());
+    assert_eq!(f.client_id, "Ov23liExample");
+    assert_eq!(
+        f.factories["acme-web"],
+        settings::Exposed {
+            repo: "acme/web".into(),
+            public: false
+        },
+        "private by default"
+    );
+    assert!(f.factories["tehas-tehas"].public);
+    assert!(
+        repo.load().is_ok(),
+        "the other commands take [front] and public"
+    );
+}
+
+#[test]
+fn the_front_needs_its_section() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    front_refused(&repo, "no [front]");
+}
+
+#[test]
+fn a_malformed_front_section_stops_every_command() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}\n[front]\ndomain = \"Example\"\nlisten = \"localhost\"\nclient_id = \"a b\"\n"
+        ),
+    );
+    refused(&repo, "front domain \"Example\" is not a domain");
+    refused(
+        &repo,
+        "front listen \"localhost\" is not an address and port",
+    );
+    refused(
+        &repo,
+        "front client_id \"a b\" is not an OAuth app's client id",
+    );
+
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:1\"\n"),
+    );
+    refused(&repo, "client_id");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{FRONT}client_secret = \"x\"\n"),
+    );
+    refused(&repo, "client_secret");
+}
+
+#[test]
+fn public_is_true_or_false() {
+    let repo = front_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}public = \"yes\"\n"),
+    );
+    refused(&repo, "public");
+    front_refused(&repo, "public");
+}
+
+#[test]
+fn a_factory_must_be_reachable_at_its_name() {
+    let repo = front_repo();
+    repo.write("factories/acme-web/instance.env", "TEHAS_CONTROL_ISSUE=1\n");
+    front_refused(&repo, "TEHAS_REPO is not set");
+    front_refused(
+        &repo,
+        "TEHAS_DOMAIN is not set; the front proxy serves this factory at \"acme-web.example.org\"",
+    );
+    front_refused(&repo, "TEHAS_HOST_ADDR is not set");
+
+    repo.write(
+        "factories/acme-web/instance.env",
+        "TEHAS_REPO=acme\nTEHAS_DOMAIN=example.org\nTEHAS_HOST_ADDR=127.0.0.1\n",
+    );
+    front_refused(&repo, "TEHAS_REPO \"acme\" is not owner/name");
+    front_refused(&repo, "TEHAS_DOMAIN is \"example.org\"");
+    front_refused(&repo, "TEHAS_HOST_ADDR is \"127.0.0.1\"; set it to 0.0.0.0");
+}
+
+#[test]
+fn no_project_takes_the_sign_in_services_name() {
+    let repo = front_repo();
+    repo.factory("login");
+    repo.write(
+        "factories/login/instance.env",
+        "TEHAS_REPO=acme/login\nTEHAS_DOMAIN=login.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n",
+    );
+    front_refused(
+        &repo,
+        "factories/login: login.example.org is the sign-in service's name",
+    );
+}
+
+#[test]
+fn the_other_settings_are_checked_for_the_front_too() {
+    let repo = front_repo();
+    repo.remove("factories/acme-web/models.json");
+    front_refused(&repo, "factories/acme-web/models.json: missing");
+}
