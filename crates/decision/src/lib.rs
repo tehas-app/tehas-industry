@@ -8,6 +8,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Unix time, or a duration, in seconds.
 pub type Seconds = i64;
 
@@ -54,15 +56,16 @@ pub struct Report {
     pub last_start: Option<Seconds>,
 }
 
-/// What the decision keeps between calls.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What the decision keeps between calls. The loop saves it, so a
+/// restarted loop keeps the held clocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// The clock of the call that made this state.
     pub at: Option<Seconds>,
     pub factories: BTreeMap<String, FactoryState>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactoryState {
     /// How long the factory has been held for priority.
     pub held: Seconds,

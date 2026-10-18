@@ -5,9 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
-use settings::{Settings, is_name, is_tag, load, secrets_in_env, secrets_in_models};
+use settings::{
+    Backend, Settings, is_name, is_tag, is_user, load, secrets_in_env, secrets_in_models,
+};
 
 const INDUSTRY: &str = r#"
+[backend]
+kind = "incus"
+user = "tehas"
+
 [pool.main]
 ceiling = 4
 
@@ -106,6 +112,12 @@ fn good_settings() {
     repo.write("factories/acme-api/settings.json", "{}");
     let s = repo.load().unwrap();
 
+    assert_eq!(
+        s.backend,
+        Backend::Incus {
+            user: "tehas".to_owned()
+        }
+    );
     assert_eq!(s.pools["main"].ceiling, 4);
     assert_eq!(s.pools["main"].max_wait, 86_400, "the default");
     assert_eq!(
@@ -153,6 +165,25 @@ fn industry_toml_missing_or_malformed() {
     refused(&repo, "ceiling");
     repo.write("industry.toml", "[pool.main]\nceiling = -1\n");
     refused(&repo, "industry.toml");
+}
+
+#[test]
+fn the_backend_is_required_and_checked() {
+    let repo = Repo::new();
+    repo.write("industry.toml", "[pool.main]\nceiling = 1\n");
+    refused(&repo, "no [backend]");
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"docker\"\nuser = \"tehas\"\n",
+    );
+    refused(&repo, "not incus");
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas; reboot\"\n",
+    );
+    refused(&repo, "not a plain account name");
+    repo.write("industry.toml", "[backend]\nkind = \"incus\"\n");
+    refused(&repo, "missing field `user`");
 }
 
 #[test]
@@ -332,6 +363,12 @@ fn names_and_tags() {
     }
     for bad in ["", "A", "a_b", "-a", "a-", "a.b", &"a".repeat(64)] {
         assert!(!is_name(bad), "{bad}");
+    }
+    for good in ["tehas", "_t", "a-1"] {
+        assert!(is_user(good), "{good}");
+    }
+    for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
+        assert!(!is_user(bad), "{bad}");
     }
     for good in ["v0.8.0", "v10.20.30", "v1.0.0-rc.1", "v1.0.0-beta-2"] {
         assert!(is_tag(good), "{good}");

@@ -31,8 +31,8 @@ fn unix(rfc3339: &str) -> i64 {
 #[test]
 fn api_parses_the_spec_example() {
     let api = Api::parse(API_JSON).unwrap();
-    assert_eq!(api.tehas, "v0.8.0");
-    assert_eq!(api.commit, "cb6912a");
+    assert_eq!(api.tehas.as_deref(), Some("v0.8.0"));
+    assert_eq!(api.commit.as_deref(), Some("cb6912a"));
     assert_eq!(api.repo, "janit/tehas");
     assert_eq!(api.fixer.as_deref(), Some("tehas-fixer"));
     assert!(api.has("fixer-grant"));
@@ -48,6 +48,23 @@ fn api_fixer_null_or_left_out_is_none() {
     }))
     .unwrap();
     assert_eq!(out.fixer, None);
+}
+
+#[test]
+fn an_install_with_no_tag_or_commit_is_still_managed() {
+    // api.md: tehas is null from a checkout with no tag, commit null when
+    // not from a git checkout.
+    for field in ["tehas", "commit"] {
+        let null = Api::parse(&changed(API_JSON, |v| v[field] = Value::Null)).unwrap();
+        null.check_manageable().unwrap();
+        let out = Api::parse(&changed(API_JSON, |v| {
+            v.as_object_mut().unwrap().remove(field);
+        }))
+        .unwrap();
+        out.check_manageable().unwrap();
+    }
+    let api = Api::parse(&changed(API_JSON, |v| v["tehas"] = Value::Null)).unwrap();
+    assert_eq!(api.tehas, None);
 }
 
 #[test]

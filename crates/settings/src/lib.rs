@@ -11,6 +11,10 @@
 //!
 //! ```toml
 //! # industry.toml
+//! [backend]
+//! kind = "incus"         # how factories' machines are reached; incus only, so far
+//! user = "tehas"         # the factory's user on its machine
+//!
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
 //! max_wait = 86400       # seconds; optional, this is the default
@@ -52,9 +56,17 @@ const REQUIRED: [&str; 3] = ["factory.toml", "instance.env", "models.json"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub backend: Backend,
     pub pools: BTreeMap<String, Pool>,
     pub sizes: BTreeMap<String, Size>,
     pub factories: BTreeMap<String, Factory>,
+}
+
+/// How industry reaches a factory's machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// One Incus system container per factory, named after the project.
+    Incus { user: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,10 +118,18 @@ impl std::error::Error for Problems {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IndustryFile {
+    backend: Option<BackendFile>,
     #[serde(default)]
     pool: BTreeMap<String, PoolFile>,
     #[serde(default)]
     size: BTreeMap<String, Size>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackendFile {
+    kind: String,
+    user: String,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +157,17 @@ pub fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
+}
+
+/// A plain account name, as tehas's bootstrap.sh takes one. It goes into a
+/// command line, so nothing else is taken.
+pub fn is_user(s: &str) -> bool {
+    s.len() <= 32
+        && s.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 /// A release tag: `vX.Y.Z`, with an optional `-pre.release` part.
@@ -239,6 +270,28 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
 
+    let backend = match file.backend {
+        None => {
+            problems.push("industry.toml: no [backend]".to_owned());
+            None
+        }
+        Some(b) => {
+            if b.kind != "incus" {
+                problems.push(format!(
+                    "industry.toml: backend kind {:?} is not incus",
+                    b.kind
+                ));
+            }
+            if !is_user(&b.user) {
+                problems.push(format!(
+                    "industry.toml: backend user {:?} is not a plain account name",
+                    b.user
+                ));
+            }
+            Some(Backend::Incus { user: b.user })
+        }
+    };
+
     let mut pools = BTreeMap::new();
     for (name, p) in file.pool {
         if !is_name(&name) {
@@ -313,14 +366,14 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
-    if problems.is_empty() {
-        Ok(Settings {
+    match backend {
+        Some(backend) if problems.is_empty() => Ok(Settings {
+            backend,
             pools,
             sizes: file.size,
             factories,
-        })
-    } else {
-        Err(Problems(problems))
+        }),
+        _ => Err(Problems(problems)),
     }
 }
 

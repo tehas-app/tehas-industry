@@ -1,0 +1,452 @@
+//! The loop against a fake backend: what it asks each factory, what it
+//! decides and which limits it sets.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use decision::Priority;
+use industry::backend::{Backend, Incus, Output, first_line};
+use industry::tick::{Memory, Saved, tick};
+use serde_json::{Value, json};
+use settings::Settings;
+
+const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
+const API: &str = include_str!("../../factory-api/tests/fixtures/api.json");
+
+/// A factory as the fake backend answers for it.
+#[derive(Clone)]
+struct Machine {
+    api: Output,
+    status: Output,
+    limit: Output,
+}
+
+fn ok(json: &Value) -> Output {
+    Output {
+        status: Some(0),
+        stdout: json.to_string().into_bytes(),
+        stderr: String::new(),
+    }
+}
+
+fn failed(status: i32, stderr: &str) -> Output {
+    Output {
+        status: Some(status),
+        stdout: Vec::new(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+fn status(change: impl FnOnce(&mut Value)) -> Output {
+    let mut v: Value = serde_json::from_str(STATUS).unwrap();
+    // No cycle running and one issue waiting, so a factory wants one slot.
+    v["running"] = json!([]);
+    v["demand"]["waiting"] = json!(1);
+    change(&mut v);
+    ok(&v)
+}
+
+fn machine() -> Machine {
+    Machine {
+        api: ok(&serde_json::from_str(API).unwrap()),
+        status: status(|_| {}),
+        limit: ok(&json!({})),
+    }
+}
+
+#[derive(Default)]
+struct Fake {
+    machines: Mutex<BTreeMap<String, Machine>>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Fake {
+    fn with(self, name: &str, m: Machine) -> Self {
+        self.machines.lock().unwrap().insert(name.to_owned(), m);
+        self
+    }
+
+    fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
+        change(self.machines.lock().unwrap().get_mut(name).unwrap());
+    }
+
+    /// The calls since the last take, as "factory: args".
+    fn take(&self) -> Vec<String> {
+        let mut calls: Vec<String> = self
+            .calls
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(f, a)| format!("{f}: {}", a.join(" ")))
+            .collect();
+        calls.sort();
+        calls
+    }
+}
+
+impl Backend for Fake {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((factory.to_owned(), args.to_vec()));
+        let machines = self.machines.lock().unwrap();
+        let Some(m) = machines.get(factory) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such container"));
+        };
+        Ok(match args[0].as_str() {
+            "api" => m.api.clone(),
+            "status" => m.status.clone(),
+            "limit" => m.limit.clone(),
+            other => panic!("unexpected tehas {other}"),
+        })
+    }
+}
+
+fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
+    let pools = BTreeMap::from([(
+        "main".to_owned(),
+        settings::Pool {
+            ceiling,
+            max_wait: 86_400,
+        },
+    )]);
+    let factories = factories
+        .iter()
+        .map(|(name, priority)| {
+            (
+                (*name).to_owned(),
+                settings::Factory {
+                    name: (*name).to_owned(),
+                    dir: PathBuf::from(format!("factories/{name}")),
+                    tag: "v0.8.0".to_owned(),
+                    pool: "main".to_owned(),
+                    size: "small".to_owned(),
+                    priority: *priority,
+                },
+            )
+        })
+        .collect();
+    Settings {
+        backend: settings::Backend::Incus {
+            user: "tehas".to_owned(),
+        },
+        pools,
+        sizes: BTreeMap::new(),
+        factories,
+    }
+}
+
+fn limit(cycles: u32, reason: &str) -> String {
+    format!("limit set --cycles {cycles} --plan on --for 90 --reason industry: {reason}")
+}
+
+const T: i64 = 1_800_000_000;
+
+#[tokio::test]
+async fn priority_gets_the_slot_and_both_get_a_limit() {
+    let fake = Fake::default()
+        .with("high", machine())
+        .with("normal", machine());
+    let s = settings(1, &[("high", Priority::High), ("normal", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(
+        fake.take(),
+        [
+            "high: api --json".to_owned(),
+            format!("high: {}", limit(1, "room given")),
+            "high: status --json".to_owned(),
+            "normal: api --json".to_owned(),
+            format!("normal: {}", limit(0, "held for a higher-priority project")),
+            "normal: status --json".to_owned(),
+        ]
+    );
+    assert_eq!(
+        log,
+        [
+            "high: 1 cycles, plan on, given",
+            "normal: 0 cycles, plan on, held for priority"
+        ]
+    );
+    assert_eq!(
+        m.saved.running,
+        BTreeMap::from([("high".into(), 0), ("normal".into(), 0)])
+    );
+    assert!(m.saved.pools["main"].factories.contains_key("normal"));
+}
+
+#[tokio::test]
+async fn the_same_limit_is_refreshed_each_minute_not_each_turn() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    fake.take();
+
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(fake.take(), ["a: status --json"], "api is asked once");
+
+    tick(&fake, &s, &mut m, T + 60).await;
+    assert_eq!(
+        fake.take(),
+        [
+            "a: limit set --cycles 1 --plan on --for 90 --reason industry: room given",
+            "a: status --json"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
+    let mut api: Value = serde_json::from_str(API).unwrap();
+    api["features"] = json!(["status"]);
+    let fake = Fake::default().with(
+        "old",
+        Machine {
+            api: ok(&api),
+            ..machine()
+        },
+    );
+    let s = settings(1, &[("old", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(fake.take(), ["old: api --json"], "no status, no limit");
+    assert_eq!(
+        log,
+        [
+            "old: not managed: the factory lacks \"limit\"",
+            "old: 0 cycles, plan on, down"
+        ]
+    );
+
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(log.is_empty(), "logged once: {log:?}");
+    assert_eq!(fake.take(), ["old: api --json"], "asked again each turn");
+
+    fake.set("old", |m| m.api = ok(&serde_json::from_str(API).unwrap()));
+    tick(&fake, &s, &mut m, T + 60).await;
+    assert_eq!(
+        fake.take(),
+        [
+            "old: api --json",
+            "old: limit set --cycles 1 --plan on --for 90 --reason industry: room given",
+            "old: status --json"
+        ],
+        "managed once it has limit"
+    );
+}
+
+#[tokio::test]
+async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
+    let fake = Fake::default()
+        .with("busy", machine())
+        .with("other", machine());
+    fake.set("busy", |m| {
+        m.status = status(|v| {
+            v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        });
+    });
+    let s = settings(
+        1,
+        &[("busy", Priority::Normal), ("other", Priority::Normal)],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert_eq!(m.saved.running["busy"], 1);
+    fake.take();
+
+    fake.set("busy", |m| {
+        m.status = failed(78, "tehas: instance.env is missing")
+    });
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        log.contains(&"busy: no status: exit 78: tehas: instance.env is missing".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"busy: 1 cycles, plan on, down".to_owned()),
+        "{log:?}"
+    );
+    assert_eq!(m.saved.running["busy"], 1, "still counted");
+    assert!(
+        !fake
+            .take()
+            .iter()
+            .any(|c| c.starts_with("other: limit set --cycles 1")),
+        "the busy factory's cycle still fills the pool"
+    );
+
+    let log = tick(&fake, &s, &mut m, T + 60).await;
+    assert!(
+        !log.iter().any(|l| l.contains("no status")),
+        "logged once: {log:?}"
+    );
+
+    fake.set("busy", |m| m.status = status(|_| {}));
+    let log = tick(&fake, &s, &mut m, T + 90).await;
+    assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
+}
+
+#[tokio::test]
+async fn a_stale_factory_is_down() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.status = status(|v| v["stale"] = json!(true)));
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
+    assert!(fake.take().contains(
+        &"a: limit set --cycles 0 --plan on --for 90 --reason industry: no fresh status from this factory"
+            .to_owned()
+    ));
+}
+
+#[tokio::test]
+async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(m.sent.is_empty());
+    fake.take();
+
+    fake.set("a", |m| m.limit = ok(&json!({})));
+    tick(&fake, &s, &mut m, T + 30).await;
+    assert!(fake.take().iter().any(|c| c.starts_with("a: limit set")));
+    assert_eq!(m.sent["a"].at, T + 30);
+}
+
+#[tokio::test]
+async fn no_container_is_no_answer() {
+    let fake = Fake::default();
+    let s = settings(1, &[("gone", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(
+        log,
+        [
+            "gone: not managed: no such container",
+            "gone: 0 cycles, plan on, down"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_factory_taken_out_of_the_settings_is_forgotten() {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let mut m = Memory::default();
+    tick(
+        &fake,
+        &settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]),
+        &mut m,
+        T,
+    )
+    .await;
+    tick(
+        &fake,
+        &settings(2, &[("a", Priority::Normal)]),
+        &mut m,
+        T + 30,
+    )
+    .await;
+    assert!(!m.saved.running.contains_key("b"));
+    assert!(!m.saved.pools["main"].factories.contains_key("b"));
+    assert!(!m.sent.contains_key("b") && !m.managed.contains_key("b"));
+}
+
+// --- On disk ----------------------------------------------------------------
+
+fn dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "industry-loop-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[tokio::test]
+async fn what_is_saved_comes_back() {
+    let d = dir();
+    assert_eq!(industry::load(&d).unwrap(), Saved::default(), "no file");
+    let fake = Fake::default().with("a", machine());
+    let mut m = Memory::default();
+    tick(&fake, &settings(1, &[("a", Priority::Normal)]), &mut m, T).await;
+    industry::save(&d, &m.saved).unwrap();
+    assert_eq!(industry::load(&d).unwrap(), m.saved);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_malformed_saved_file_is_refused() {
+    let d = dir();
+    std::fs::write(d.join(industry::SAVED), "{not json").unwrap();
+    let e = industry::load(&d).unwrap_err();
+    assert!(e.contains("move it away"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn only_one_loop_holds_the_lock() {
+    let d = dir();
+    let first = industry::lock(&d).unwrap();
+    let e = industry::lock(&d).unwrap_err();
+    assert!(e.contains("another loop holds"), "{e}");
+    drop(first);
+    industry::lock(&d).unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+// --- incus ------------------------------------------------------------------
+
+#[test]
+fn incus_runs_tehas_as_the_factory_user_without_a_shell() {
+    let incus = Incus {
+        user: "tehas".to_owned(),
+    };
+    let args = incus.args(
+        "acme-web",
+        &["limit", "set", "--reason", "industry: room given; $(x)"].map(str::to_owned),
+    );
+    assert_eq!(
+        args,
+        [
+            "exec",
+            "acme-web",
+            "--cwd",
+            "/home/tehas",
+            "--",
+            "runuser",
+            "-u",
+            "tehas",
+            "--",
+            "/home/tehas/tehas/bin/tehas",
+            "limit",
+            "set",
+            "--reason",
+            "industry: room given; $(x)",
+        ]
+    );
+}
+
+#[test]
+fn stderr_is_kept_to_its_first_line() {
+    assert_eq!(first_line(b"\n  tehas: bad\nmore\n"), "tehas: bad");
+    assert_eq!(first_line(&[b'x'; 500]).len(), 200);
+    assert_eq!(first_line(b""), "");
+}
