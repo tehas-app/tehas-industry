@@ -1,0 +1,9 @@
+# Bring the deployed checkout to the merged main. Fast-forward only: a
+# checkout that cannot be moved is left as it is, and the loop keeps reading
+# it.
+[Unit]
+Description=industry: pull the deployed checkout
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/git -C %h/.local/share/industry/repo pull --ff-only --quiet

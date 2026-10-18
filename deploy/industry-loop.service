@@ -1,0 +1,13 @@
+# The loop that sets every factory's limit. It reaches the factories through
+# Incus, so the user manager needs the incus-admin group. If it stops, the
+# limits expire and the factories start nothing.
+[Unit]
+Description=industry loop
+
+[Service]
+ExecStart=%h/.local/bin/industry loop --repo %h/.local/share/industry/repo --state %h/.local/state/industry/loop
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
