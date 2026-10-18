@@ -1,13 +1,19 @@
-//! Drain, undrain, start, stop and destroy against a fake Incus and a fake
-//! factory: what each asks, what it refuses, and that no cycle is stopped.
+//! Drain, undrain, upgrade, start, stop and destroy against a fake Incus and
+//! a fake factory: what each asks, what it refuses, and that no cycle is
+//! stopped.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use industry::backend::{Backend, Output};
 use industry::create::Runner;
-use industry::lifecycle::{DRAIN_WAIT, Machine, destroy, drain, machine, start, stop, undrain};
+use industry::lifecycle::{
+    DRAIN_WAIT, Machine, destroy, drain, machine, start, stop, undrain, upgrade,
+};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
@@ -103,6 +109,22 @@ fn drained_limit() -> Value {
     json!({"state": "ok", "cycles": 0, "plan": false})
 }
 
+fn limit_shown(json: &str) -> Output {
+    out(0, json, "")
+}
+
+fn no_limit() -> Output {
+    limit_shown(r#"{"api":1,"state":"none"}"#)
+}
+
+fn a_drain() -> Output {
+    limit_shown(r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#)
+}
+
+fn a_persons_limit() -> Output {
+    limit_shown(r#"{"api":1,"state":"ok","cycles":1,"plan":false,"reason":"quiet weekend"}"#)
+}
+
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
@@ -140,6 +162,7 @@ fn an_unclear_machine_state_is_an_error_not_missing() {
 #[tokio::test]
 async fn drain_asks_again_until_no_cycle_runs() {
     let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer(
         "tehas@a drain",
         &[
@@ -153,10 +176,9 @@ async fn drain_asks_again_until_no_cycle_runs() {
     drain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
-    assert_eq!(
-        f.calls(),
-        vec![format!("tehas@a drain --wait {DRAIN_WAIT} --json"); 4]
-    );
+    let mut expected = vec!["tehas@a limit --json".to_owned()];
+    expected.extend(vec![format!("tehas@a drain --wait {DRAIN_WAIT} --json"); 4]);
+    assert_eq!(f.calls(), expected);
     assert_eq!(
         said,
         [
@@ -171,9 +193,19 @@ async fn drain_asks_again_until_no_cycle_runs() {
 #[tokio::test]
 async fn a_drain_that_fails_stops() {
     let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[out(78, "", "tehas: no instance")]);
     let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("exit 78"), "{e}");
+}
+
+#[tokio::test]
+async fn drain_does_not_replace_a_persons_limit() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[a_persons_limit()]);
+    let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
+    assert!(e.contains("quiet weekend"), "{e}");
+    assert!(!f.ran("tehas@a drain"));
 }
 
 // --- Undrain ----------------------------------------------------------------
@@ -328,4 +360,228 @@ fn destroy_deletes_only_a_stopped_machine() {
     f.answer("incus query", &[out(1, "", "Error: Instance not found")]);
     destroy(&f, "a", true, &mut quiet()).unwrap();
     assert!(!f.ran("incus delete"));
+}
+
+// --- Upgrade ----------------------------------------------------------------
+
+/// A repository with one factory at `tag`, and its tokens outside it.
+struct Dirs {
+    root: PathBuf,
+    repo: PathBuf,
+    secrets: PathBuf,
+    settings: settings::Settings,
+}
+
+impl Dirs {
+    fn new(tag: &str) -> Dirs {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "industry-lifecycle-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let secrets = root.join("secrets");
+        let dir = repo.join("factories/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(dir.join("instance.env"), "TEHAS_REPO=acme/a\n").unwrap();
+        std::fs::write(dir.join("models.json"), "{}").unwrap();
+        let env = secrets.join("a.env");
+        std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let settings = settings::Settings {
+            backend: settings::Backend::Incus {
+                user: "tehas".to_owned(),
+                platform: "/srv/tehas".to_owned(),
+                image: settings::IMAGE_DEFAULT.to_owned(),
+            },
+            pools: BTreeMap::from([(
+                "main".to_owned(),
+                settings::Pool {
+                    ceiling: 1,
+                    max_wait: 86_400,
+                },
+            )]),
+            sizes: BTreeMap::from([(
+                "small".to_owned(),
+                settings::Size {
+                    cpus: 4,
+                    memory_gib: 8,
+                    concurrency: 1,
+                },
+            )]),
+            factories: BTreeMap::from([(
+                "a".to_owned(),
+                settings::Factory {
+                    name: "a".to_owned(),
+                    dir,
+                    tag: tag.to_owned(),
+                    pool: "main".to_owned(),
+                    size: "small".to_owned(),
+                    priority: decision::Priority::Normal,
+                },
+            )]),
+        };
+        Dirs {
+            root,
+            repo,
+            secrets,
+            settings,
+        }
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn api(tag: &str) -> Output {
+    out(
+        0,
+        &json!({"api": 1, "tehas": tag, "repo": "acme/a", "features": ["status", "limit", "drain"]})
+            .to_string(),
+        "",
+    )
+}
+
+/// A machine that is there, at `from`, and reports `to` once installed.
+fn upgradable(from: &str, to: &str) -> Fake {
+    let f = Fake::default();
+    f.answer("tehas@a api --json", &[api(from), api(to)]);
+    f.answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    f.answer("incus exec a -- id -u tehas", &[out(0, "1001\n", "")]);
+    f.answer("incus exec a -- id -g tehas", &[out(0, "1001\n", "")]);
+    f
+}
+
+async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let r = upgrade(
+        f,
+        f,
+        &d.settings,
+        &d.repo,
+        &d.secrets,
+        "a",
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .await;
+    (r, said)
+}
+
+/// The calls match `steps` in this order, each found by a part of it.
+fn in_order(calls: &[String], steps: &[&str]) {
+    let mut from = 0;
+    for step in steps {
+        let at = calls[from..]
+            .iter()
+            .position(|c| c.contains(step))
+            .unwrap_or_else(|| panic!("{step} not after call {from} in {calls:#?}"));
+        from += at + 1;
+    }
+}
+
+#[tokio::test]
+async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "git clone --quiet --branch v0.9.0",
+            "-- rm -rf -- /home/tehas/tehas-upgrade",
+            "incus file push --recursive",
+            "-- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
+            "-- mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform",
+            "./install.sh --check",
+            "tehas@a api --json",
+            "-- rm -rf -- /home/tehas/tehas-upgrade",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("incus file push --recursive")
+                && c.ends_with("a/home/tehas/tehas-upgrade/")),
+        "staged beside ~/tehas, not in it: {calls:#?}"
+    );
+    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+}
+
+#[tokio::test]
+async fn upgrade_at_the_tag_already_does_nothing() {
+    let d = Dirs::new("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.8.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert_eq!(f.calls(), ["tehas@a api --json"]);
+    assert_eq!(said, ["already at v0.8.0"]);
+}
+
+#[tokio::test]
+async fn a_factory_drained_before_stays_drained() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(!f.ran("tehas@a limit clear"));
+    assert!(said.iter().any(|l| l.contains("stays drained")), "{said:?}");
+}
+
+#[tokio::test]
+async fn upgrade_refuses_a_persons_limit() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer("tehas@a limit --json", &[a_persons_limit()]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    assert!(r.unwrap_err().contains("quiet weekend"));
+    assert!(!f.ran("tehas@a drain") && !f.ran("git clone"));
+}
+
+#[tokio::test]
+async fn a_failed_install_leaves_the_factory_drained() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus -- runuser -u tehas -- \
+         ./install.sh --check",
+        &[out(1, "", "")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("install.sh --check") && e.contains("stays drained"),
+        "{e}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+    assert_eq!(
+        f.calls()
+            .iter()
+            .filter(|c| c.contains("rm -rf -- /home/tehas/tehas-upgrade"))
+            .count(),
+        1,
+        "only the clearing before; the old checkout is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.8.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let e = r.unwrap_err();
+    assert!(e.contains("reports v0.8.0, not v0.9.0"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"));
 }
