@@ -1,8 +1,9 @@
-//! The `industry` command's parts: the backends, one turn of the loop, and
-//! what the loop keeps on disk.
+//! The `industry` command's parts: the backends, a factory's machine, one
+//! turn of the loop, and what the loop keeps on disk.
 
 pub mod backend;
 pub mod create;
+pub mod lifecycle;
 pub mod tick;
 
 use std::fs::{File, OpenOptions, TryLockError};

@@ -94,6 +94,13 @@ pub async fn tick<B: Backend + Sync>(
             Ok(s) => {
                 if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
+                } else if s.limit.lasts() {
+                    note(
+                        &mut log,
+                        memory,
+                        name,
+                        "held until cleared, by a drain or a person; no limit sent".to_owned(),
+                    );
                 } else {
                     clear(&mut log, memory, name);
                 }
@@ -153,10 +160,14 @@ pub async fn tick<B: Backend + Sync>(
     }
 
     // Set the limits that changed or are due. A factory that is not managed
-    // gets none: it did not say it takes one.
+    // gets none: it did not say it takes one. Nor does one whose status was
+    // not read this turn, as it may hold a drain that a limit would undo;
+    // its last limit expires and it starts nothing. Nor one that holds a
+    // limit until cleared.
     let due: Vec<(&String, factory_api::LimitSet)> = allowances
         .iter()
         .filter(|(n, _)| memory.managed.get(*n) == Some(&true))
+        .filter(|(n, _)| statuses.get(n.as_str()).is_some_and(|s| !s.limit.lasts()))
         .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
         .collect();
     let results = join_all(due.iter().map(|(name, limit)| async move {

@@ -164,6 +164,14 @@ pub struct Limit {
     pub reason: Option<String>,
 }
 
+impl Limit {
+    /// Set until cleared, by `tehas drain` or by a person. Industry's own
+    /// limits always expire, so the loop leaves such a factory alone.
+    pub fn lasts(&self) -> bool {
+        self.state == LimitState::Ok && self.until.is_none()
+    }
+}
+
 /// A state industry does not know fails the parse: a new state would be a
 /// new meaning, which version 1 does not allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
