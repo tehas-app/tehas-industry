@@ -27,7 +27,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 /// A caller's key is at least this long, so it cannot be guessed.
-pub const KEY_MIN: usize = 32;
+pub const KEY_MIN: usize = settings::GATEWAY_KEY_MIN;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,6 +136,52 @@ impl Config {
     /// Parse the file's text, reading each secret it names with `env`.
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
         let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        Config::build(file, env)
+    }
+
+    /// The gateway industry's settings describe: `[gateway]`, each pool's
+    /// model servers, and as callers the factories that use industry's
+    /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`.
+    pub fn from_settings(
+        settings: &settings::Settings,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Config, String> {
+        let g = settings
+            .gateway
+            .as_ref()
+            .ok_or("industry.toml has no [gateway]")?;
+        let file = File {
+            listen: g.listen.to_string(),
+            records: g.records.clone(),
+            pools: g
+                .servers
+                .iter()
+                .map(|(name, servers)| PoolFile {
+                    name: name.clone(),
+                    servers: servers
+                        .iter()
+                        .map(|s| ServerFile {
+                            url: s.url.clone(),
+                            token_env: s.token_env.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            callers: settings
+                .factories
+                .values()
+                .filter(|f| !f.has_own_models())
+                .map(|f| CallerFile {
+                    name: f.name.clone(),
+                    pool: f.pool.clone(),
+                    key_env: settings::gateway_key_env(&f.name),
+                })
+                .collect(),
+        };
+        Config::build(file, env)
+    }
+
+    fn build(file: File, env: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
         let listen = file
             .listen
             .parse()

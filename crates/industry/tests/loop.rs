@@ -139,6 +139,7 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
         pools,
         sizes: BTreeMap::new(),
         factories,
+        gateway: None,
     }
 }
 

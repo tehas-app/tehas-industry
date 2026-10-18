@@ -215,6 +215,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
+ "decision",
  "http-body",
  "http-body-util",
  "hyper",
@@ -222,6 +223,7 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
+ "settings",
  "sha2",
  "tokio",
  "toml",

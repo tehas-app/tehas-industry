@@ -48,6 +48,8 @@ struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// The `slow` stream waits on this between its first and second chunk.
     gate: Arc<Notify>,
+    /// A front proxy whose model server is down: 502 to everything.
+    down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Upstream {
@@ -116,6 +118,9 @@ async fn answer(
         Ok(b.body(Full::new(Bytes::from(text.to_owned())).boxed())
             .unwrap())
     };
+    if up.down.load(std::sync::atomic::Ordering::SeqCst) {
+        return full(502, "Bad Gateway", &[]);
+    }
     if parts.uri.path().ends_with("/cluster") {
         return full(200, CLUSTER, &[]);
     }
@@ -166,6 +171,7 @@ async fn upstream() -> Upstream {
         addr: listener.local_addr().unwrap(),
         seen: Arc::default(),
         gate: Arc::new(Notify::new()),
+        down: Arc::default(),
     };
     let u = up.clone();
     tokio::spawn(async move {
@@ -340,6 +346,29 @@ async fn a_busy_answer_does_not_move_to_the_next_server() {
     let resp = chat(&gw, r#"{"model":"busy503"}"#).await;
     assert_eq!(resp.status(), 503);
     assert!(second.seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_server_whose_proxy_answers_502_is_passed_over() {
+    let first = upstream().await;
+    first.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let second = upstream().await;
+    let mut gw = gateway(&[first.addr, second.addr]).await;
+    let resp = chat(&gw, r#"{"model":"m","messages":[]}"#).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    assert_eq!((first.seen().len(), second.seen().len()), (1, 1));
+    assert_eq!(gw.record().await.status, 200);
+}
+
+#[tokio::test]
+async fn a_502_from_the_last_server_passes_through() {
+    let only = upstream().await;
+    only.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut gw = gateway(&[only.addr]).await;
+    let resp = chat(&gw, r#"{"model":"m","messages":[]}"#).await;
+    assert_eq!(resp.status(), 502);
+    assert_eq!(gw.record().await.status, 502);
 }
 
 #[tokio::test]

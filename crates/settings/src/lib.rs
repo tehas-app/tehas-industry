@@ -65,7 +65,13 @@ pub const FACTORY_FILES: [&str; 4] = [
     "models.json",
     "settings.json",
 ];
-const REQUIRED: [&str; 3] = ["factory.toml", "instance.env", "models.json"];
+/// `models.json` is not among them: a factory without one gets industry's,
+/// pointed at the model gateway.
+const REQUIRED: [&str; 2] = ["factory.toml", "instance.env"];
+
+/// Industry's own `models.json`, beside `industry.toml`: the models every
+/// factory gets unless it has its own.
+pub const MODELS: &str = "models.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -73,6 +79,56 @@ pub struct Settings {
     pub pools: BTreeMap<String, Pool>,
     pub sizes: BTreeMap<String, Size>,
     pub factories: BTreeMap<String, Factory>,
+    /// The model gateway, when industry runs one.
+    pub gateway: Option<Gateway>,
+}
+
+/// The model gateway (spec, "The model gateway"): one endpoint per pool in
+/// front of that pool's model servers. The real model tokens stay in
+/// industry; each factory gets a key of its own for the gateway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gateway {
+    pub listen: std::net::SocketAddr,
+    /// The gateway as the factories' machines reach it, without the pool.
+    pub url: String,
+    /// Where it appends what each request used.
+    pub records: PathBuf,
+    /// Each pool's model servers, in the order they are tried.
+    pub servers: BTreeMap<String, Vec<Server>>,
+    /// Industry's `models.json`, as written.
+    pub models: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub url: String,
+    /// The variable in industry's secrets that holds its token, if it
+    /// takes one.
+    pub token_env: Option<String>,
+}
+
+/// The variable in industry's secrets holding factory `name`'s key for
+/// the gateway.
+pub fn gateway_key_env(name: &str) -> String {
+    format!(
+        "INDUSTRY_GATEWAY_KEY_{}",
+        name.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+/// A gateway key is at least this long, so it cannot be guessed.
+pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// The variable a factory reads its gateway key from.
+pub const GATEWAY_KEY: &str = "TEHAS_MODEL_KEY_GATEWAY";
+
+impl Factory {
+    /// It has a `models.json` of its own, so it does not go through the
+    /// gateway by default.
+    pub fn has_own_models(&self) -> bool {
+        self.dir.join(MODELS).is_file()
+    }
 }
 
 /// How industry reaches a factory's machine.
@@ -145,6 +201,15 @@ struct IndustryFile {
     #[serde(default)]
     size: BTreeMap<String, Size>,
     front: Option<FrontFile>,
+    gateway: Option<GatewayFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayFile {
+    listen: String,
+    url: String,
+    records: PathBuf,
 }
 
 #[derive(Clone, Deserialize)]
@@ -172,6 +237,8 @@ pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 struct PoolFile {
     ceiling: u32,
     max_wait: Option<i64>,
+    #[serde(default)]
+    servers: Vec<Server>,
 }
 
 #[derive(Deserialize)]
@@ -392,6 +459,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     };
 
     let mut pools = BTreeMap::new();
+    let mut servers = BTreeMap::new();
     for (name, p) in file.pool {
         if !is_name(&name) {
             problems.push(format!("industry.toml: pool {name:?} is not a name"));
@@ -406,6 +474,12 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             problems.push(format!(
                 "industry.toml: pool {name}: max_wait must be at least 1 second"
             ));
+        }
+        for server in &p.servers {
+            problems.extend(server_problems(&name, server));
+        }
+        if !p.servers.is_empty() {
+            servers.insert(name.clone(), p.servers);
         }
         pools.insert(
             name,
@@ -429,6 +503,18 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     if let Some(f) = &file.front {
         problems.extend(front_problems(f));
     }
+    let gateway = match file.gateway {
+        Some(g) => gateway(root, g, &pools, servers, &mut problems),
+        None => {
+            if !servers.is_empty() {
+                problems.push(
+                    "industry.toml: pools name model servers and there is no [gateway] to serve them"
+                        .to_owned(),
+                );
+            }
+            None
+        }
+    };
 
     let mut factories = BTreeMap::new();
     let dir = root.join("factories");
@@ -463,6 +549,11 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
         match factory(&name, &at, &path, &pools, &file.size) {
             Ok(f) => {
+                if gateway.is_none() && !f.has_own_models() {
+                    problems.push(format!(
+                        "{at}/{MODELS}: missing, and industry.toml has no [gateway] to give the factory industry's"
+                    ));
+                }
                 factories.insert(name, f);
             }
             Err(mut p) => problems.append(&mut p),
@@ -475,6 +566,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             pools,
             sizes: file.size,
             factories,
+            gateway,
         }),
         _ => Err(Problems(problems)),
     }
@@ -530,7 +622,8 @@ fn factory(
             ));
         }
     }
-    if let Some(models) = text("models.json", &mut problems) {
+    let own_models = present.iter().any(|p| p == MODELS);
+    if let Some(models) = own_models.then(|| text(MODELS, &mut problems)).flatten() {
         match secrets_in_models(&models) {
             Ok(keys) => {
                 for k in keys {
@@ -599,6 +692,120 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
+    })
+}
+
+/// A model server's URL: http(s), with a host, and no user or query, so no
+/// token rides in it.
+pub fn is_server_url(s: &str) -> bool {
+    let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !s.contains('?')
+        && !s.contains('#')
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
+/// named so is ever pushed to a factory.
+pub fn is_industry_env(s: &str) -> bool {
+    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+fn server_problems(pool: &str, server: &Server) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !is_server_url(&server.url) {
+        problems.push(format!(
+            "industry.toml: pool {pool}: server {:?} is not an http(s) URL without a user or a query",
+            server.url
+        ));
+    }
+    if let Some(var) = &server.token_env
+        && !is_industry_env(var)
+    {
+        problems.push(format!(
+            "industry.toml: pool {pool}: token_env {var:?} must be INDUSTRY_<NAME>, a variable in industry's secrets"
+        ));
+    }
+    problems
+}
+
+fn gateway(
+    root: &Path,
+    g: GatewayFile,
+    pools: &BTreeMap<String, Pool>,
+    servers: BTreeMap<String, Vec<Server>>,
+    problems: &mut Vec<String>,
+) -> Option<Gateway> {
+    let listen = g.listen.parse::<std::net::SocketAddr>();
+    if listen.is_err() {
+        problems.push(format!(
+            "industry.toml: gateway listen {:?} is not an address and port",
+            g.listen
+        ));
+    }
+    let url = g.url.trim_end_matches('/').to_owned();
+    if !is_server_url(&url) {
+        problems.push(format!(
+            "industry.toml: gateway url {:?} is not an http(s) URL without a user or a query",
+            g.url
+        ));
+    }
+    for name in pools.keys() {
+        if !servers.contains_key(name) {
+            problems.push(format!(
+                "industry.toml: pool {name} names no model servers for the gateway"
+            ));
+        }
+    }
+    let models = match std::fs::read_to_string(root.join(MODELS)) {
+        Ok(text) => {
+            match secrets_in_models(&text) {
+                Ok(keys) => {
+                    for k in keys {
+                        problems.push(format!(
+                            "{MODELS}: {k} must be $TEHAS_MODEL_KEY_<NAME> or a placeholder word"
+                        ));
+                    }
+                }
+                Err(e) => problems.push(format!("{MODELS}: {e}")),
+            }
+            let providers = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("providers")
+                        .and_then(|p| p.as_object())
+                        .map(|p| p.len())
+                });
+            if providers.is_none_or(|n| n == 0) {
+                problems.push(format!("{MODELS}: no providers"));
+            }
+            text
+        }
+        Err(e) => {
+            problems.push(format!(
+                "{MODELS}: {e}; with a [gateway], industry's models.json is the factories' default"
+            ));
+            String::new()
+        }
+    };
+    Some(Gateway {
+        listen: listen.ok()?,
+        url,
+        records: g.records,
+        servers,
+        models,
     })
 }
 

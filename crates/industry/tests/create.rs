@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Ids, Machine, Runner, Sources, Step, create, env_file, install_steps, instance_env,
-    machine_steps, run_steps,
+    Ids, Machine, Runner, SHARED, Sources, Step, create, factory_tokens, gateway_models,
+    install_steps, instance_env, machine_steps, merge_tokens, run_steps, tokens,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -171,6 +171,7 @@ fn sources<'a>(files: &'a [String]) -> Sources<'a> {
         instance: Path::new("/repo/factories/acme-web"),
         instance_files: files,
         instance_env: Path::new("/tmp/x/instance.env"),
+        models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         replace_platform: false,
@@ -333,6 +334,7 @@ impl Dirs {
                     priority: Priority::Normal,
                 },
             )]),
+            gateway: None,
         }
     }
 }
@@ -459,24 +461,69 @@ fn an_unknown_factory_touches_nothing() {
 // --- The tokens file --------------------------------------------------------
 
 #[test]
-fn the_tokens_file_is_private_and_outside_the_repository() {
-    let d = Dirs::new();
-    assert!(env_file(&d.secrets, &d.repo, "acme-web").is_ok());
+fn shared_tokens_with_the_factorys_own_over_them() {
+    assert_eq!(
+        merge_tokens(
+            "# every factory\nGH_TOKEN=shared\nexport TEHAS_MODEL_KEY_MAIN=m\n",
+            "GH_TOKEN=own"
+        ),
+        "# every factory\nexport TEHAS_MODEL_KEY_MAIN=m\nGH_TOKEN=own\n"
+    );
+    assert_eq!(merge_tokens("A=1\n", ""), "A=1\n");
+    assert_eq!(merge_tokens("", "B=2\n"), "B=2\n");
+}
 
-    let e = env_file(&d.secrets, &d.repo, "other").unwrap_err();
-    assert!(e.contains("other.env"), "{e}");
+#[test]
+fn the_tokens_come_from_the_shared_file_the_factorys_or_both() {
+    let d = Dirs::new();
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
+        format!("GH_TOKEN={TOKEN}\n"),
+        "the factory's own alone"
+    );
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(&shared, "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
+        format!("TEHAS_MODEL_KEY_MAIN=m\nGH_TOKEN={TOKEN}\n"),
+        "the factory's own over the shared"
+    );
+    assert_eq!(
+        tokens(&d.secrets, &d.repo, "other").unwrap(),
+        "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n",
+        "the shared alone"
+    );
+}
+
+#[test]
+fn the_tokens_files_are_private_and_outside_the_repository() {
+    let d = Dirs::new();
+    let e = tokens(&d.secrets, &d.repo, "other").unwrap_err();
+    assert!(e.contains("industry.env") && e.contains("other.env"), "{e}");
 
     let env = d.secrets.join("acme-web.env");
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let e = env_file(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
     assert!(e.contains("chmod 600"), "{e}");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(&shared, "").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    assert!(
+        e.contains("industry.env") && e.contains("chmod 600"),
+        "a bad shared file counts too: {e}"
+    );
+    std::fs::remove_file(&shared).unwrap();
 
     let inside = d.repo.join("secrets");
     std::fs::create_dir_all(&inside).unwrap();
     let env = inside.join("acme-web.env");
     std::fs::write(&env, "").unwrap();
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let e = env_file(&inside, &d.repo, "acme-web").unwrap_err();
+    let e = tokens(&inside, &d.repo, "acme-web").unwrap_err();
     assert!(e.contains("inside the repository"), "{e}");
 
     let fake = Fake::default();
@@ -537,4 +584,110 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     );
     assert!(calls.iter().any(|c| c.contains(".config/tehas/env --uid")));
     assert!(calls.last().unwrap().ends_with("./install.sh --check"));
+}
+
+// --- Through the model gateway ----------------------------------------------
+
+const GATEWAY_KEY: &str = "gk-0123456789abcdef0123456789abcdef";
+
+#[test]
+fn a_factory_never_gets_industrys_own_tokens() {
+    let tokens = format!(
+        "GH_TOKEN=gh\nINDUSTRY_MODEL_TOKEN_MAIN=real\nINDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n\
+         INDUSTRY_GATEWAY_KEY_OTHER={GATEWAY_KEY}x\nTEHAS_MODEL_KEY_MAIN=direct\n"
+    );
+    assert_eq!(
+        factory_tokens(&tokens, "acme-web", true).unwrap(),
+        format!("GH_TOKEN=gh\nTEHAS_MODEL_KEY_GATEWAY={GATEWAY_KEY}\n"),
+        "through the gateway: its own key, no model token, no other factory's key"
+    );
+    assert_eq!(
+        factory_tokens(&tokens, "acme-web", false).unwrap(),
+        "GH_TOKEN=gh\nTEHAS_MODEL_KEY_MAIN=direct\n",
+        "with its own models: its model tokens, still nothing of industry's"
+    );
+}
+
+#[test]
+fn a_factory_through_the_gateway_needs_a_good_key() {
+    let e = factory_tokens("GH_TOKEN=gh\n", "acme-web", true).unwrap_err();
+    assert!(e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB"), "{e}");
+    let e = factory_tokens("INDUSTRY_GATEWAY_KEY_ACME_WEB=short\n", "acme-web", true).unwrap_err();
+    assert!(e.contains("at least 32"), "{e}");
+}
+
+#[test]
+fn industrys_models_point_at_the_gateway_for_the_pool() {
+    let models = r#"{"providers":{"fleet":{"api":"openai-completions","baseUrl":"https://llm.example/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_MAIN","backupBaseUrl":"https://b/v1","backupApiKey":"$TEHAS_MODEL_KEY_B",
+        "models":[{"id":"m"}]}}}"#;
+    let out: serde_json::Value =
+        serde_json::from_str(&gateway_models(models, "http://10.77.0.1:8480", "main").unwrap())
+            .unwrap();
+    let fleet = &out["providers"]["fleet"];
+    assert_eq!(fleet["baseUrl"], "http://10.77.0.1:8480/main/v1");
+    assert_eq!(fleet["apiKey"], "$TEHAS_MODEL_KEY_GATEWAY");
+    assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
+    assert_eq!(
+        fleet["models"][0]["id"], "m",
+        "the models as industry lists them"
+    );
+}
+
+#[test]
+fn create_pushes_industrys_models_when_the_factory_has_none() {
+    let d = Dirs::new();
+    std::fs::remove_file(d.repo.join("factories/acme-web/models.json")).unwrap();
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(
+        &shared,
+        format!("INDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = d.settings();
+    s.gateway = Some(settings::Gateway {
+        listen: "10.77.0.1:8480".parse().unwrap(),
+        url: "http://10.77.0.1:8480".to_owned(),
+        records: "/tmp/r.jsonl".into(),
+        servers: BTreeMap::new(),
+        models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
+    });
+    let fake = fresh_machine();
+    create(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        &mut |_: &str| {},
+    )
+    .unwrap();
+    let calls = fake.calls();
+    let pushed = calls
+        .iter()
+        .find(|c| c.contains("instance/models.json"))
+        .expect("models.json pushed");
+    assert!(
+        !pushed.contains("factories/acme-web"),
+        "industry's, written for the factory: {pushed}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(GATEWAY_KEY)),
+        "the key is in a file, never a command line"
+    );
+
+    // Without a gateway, a factory without models.json is refused first.
+    let fake = fresh_machine();
+    let e = create(
+        &fake,
+        &d.settings(),
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("no [gateway]"), "{e}");
+    assert!(fake.calls().is_empty());
 }

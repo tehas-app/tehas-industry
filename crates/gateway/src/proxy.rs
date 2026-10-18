@@ -131,7 +131,8 @@ impl Gateway {
             .map(|q| format!("?{q}"))
             .unwrap_or_default();
         let mut answer = None;
-        for server in &pool.servers {
+        let last = pool.servers.len() - 1;
+        for (i, server) in pool.servers.iter().enumerate() {
             let uri = format!("{}/{rest}{query}", server.url);
             let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
             let headers = out.headers_mut().expect("a new request");
@@ -156,6 +157,11 @@ impl Gateway {
                 }
             };
             match self.client.request(out).await {
+                // A proxy in front of a server that is down: the request
+                // never reached a model, so the next server may serve it.
+                // Busy answers (429, 503) and a timeout (504), which may
+                // have run, are passed through as they are.
+                Ok(resp) if resp.status() == StatusCode::BAD_GATEWAY && i < last => continue,
                 Ok(resp) => {
                     answer = Some(resp);
                     break;
