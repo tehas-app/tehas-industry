@@ -1,5 +1,5 @@
-//! The `industry` command. So far one subcommand: the loop that shares each
-//! pool between its factories (spec, "The loop").
+//! The `industry` command: the loop that shares each pool between its
+//! factories (spec, "The loop"), and making a factory's machine.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,37 +10,61 @@ use industry::tick::{Memory, tick};
 use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
+       industry factory create <project> --repo DIR --secrets DIR
 
-  loop     every 30 seconds, read each factory's status, decide each pool
-           and set the factories' limits
-  --repo   this repository: industry.toml and factories/
-  --state  a directory of the loop's own: its lock and its held clocks
-  --once   one turn, then exit";
+  loop            every 30 seconds, read each factory's status, decide each
+                  pool and set the factories' limits
+  factory create  make the factory's machine, or bring it up to date: the
+                  container, its instance directory and tokens, then tehas's
+                  bootstrap.sh and install.sh. Safe to run again
+  --repo          this repository: industry.toml and factories/
+  --state         a directory of the loop's own: its lock and its held clocks
+  --secrets       industry's tokens, outside this repository: <project>.env,
+                  mode 600, becomes the factory's ~/.config/tehas/env
+  --once          one turn, then exit";
 
-struct Args {
-    repo: PathBuf,
-    state: PathBuf,
-    once: bool,
+enum Args {
+    Loop {
+        repo: PathBuf,
+        state: PathBuf,
+        once: bool,
+    },
+    Create {
+        name: String,
+        repo: PathBuf,
+        secrets: PathBuf,
+    },
 }
 
 fn args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
-    if it.next().as_deref() != Some("loop") {
-        return None;
-    }
-    let (mut repo, mut state, mut once) = (None, None, false);
+    let command = it.next()?;
+    let name = match command.as_str() {
+        "loop" => None,
+        "factory" if it.next().as_deref() == Some("create") => Some(it.next()?),
+        _ => return None,
+    };
+    let (mut repo, mut state, mut secrets, mut once) = (None, None, None, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
-            "--state" => state = Some(PathBuf::from(it.next()?)),
-            "--once" => once = true,
+            "--state" if name.is_none() => state = Some(PathBuf::from(it.next()?)),
+            "--once" if name.is_none() => once = true,
+            "--secrets" if name.is_some() => secrets = Some(PathBuf::from(it.next()?)),
             _ => return None,
         }
     }
-    Some(Args {
-        repo: repo?,
-        state: state?,
-        once,
+    Some(match name {
+        None => Args::Loop {
+            repo: repo?,
+            state: state?,
+            once,
+        },
+        Some(name) => Args::Create {
+            name,
+            repo: repo?,
+            secrets: secrets?,
+        },
     })
 }
 
@@ -65,26 +89,61 @@ async fn main() -> ExitCode {
         // 64: a bad argument, as in tehas.
         return ExitCode::from(64);
     };
-    // 78: missing or malformed settings, as in tehas. Checked before
-    // anything touches a factory.
-    if let Err(problems) = settings(&args.repo) {
+    match args {
+        Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
+        Args::Create {
+            name,
+            repo,
+            secrets,
+        } => create(&name, &repo, &secrets),
+    }
+}
+
+/// Settings, or exit 78 as tehas does for missing or malformed ones: checked
+/// before anything touches a factory.
+fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
+    settings(repo).map_err(|problems| {
         for p in problems.lines() {
             log(p);
         }
+        ExitCode::from(78)
+    })
+}
+
+fn create(name: &str, repo: &Path, secrets: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let mut say = |line: &str| log(&format!("{name}: {line}"));
+    match industry::create::create(&industry::create::System, &s, repo, secrets, name, &mut say) {
+        Ok(()) => {
+            log(&format!("{name}: installed; install.sh --check passed"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            log(&format!("{name}: stopped: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
+    if let Err(code) = first_settings(repo) {
+        return code;
+    }
+    if let Err(e) = std::fs::create_dir_all(state) {
+        log(&format!("{}: {e}", state.display()));
         return ExitCode::from(78);
     }
-    if let Err(e) = std::fs::create_dir_all(&args.state) {
-        log(&format!("{}: {e}", args.state.display()));
-        return ExitCode::from(78);
-    }
-    let _lock = match industry::lock(&args.state) {
+    let _lock = match industry::lock(state) {
         Ok(l) => l,
         Err(e) => {
             log(&e);
             return ExitCode::from(1);
         }
     };
-    let mut memory = match industry::load(&args.state) {
+    let mut memory = match industry::load(state) {
         Ok(saved) => Memory {
             saved,
             ..Memory::default()
@@ -110,28 +169,28 @@ async fn main() -> ExitCode {
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
         // and the ones held expire.
-        let current = match settings(&args.repo) {
+        let current = match settings(repo) {
             Ok(s) => s,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
                 for p in problems.lines() {
                     log(p);
                 }
-                if args.once {
+                if once {
                     return ExitCode::from(78);
                 }
                 continue;
             }
         };
-        let Backend::Incus { user } = &current.backend;
+        let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         for line in tick(&backend, &current, &mut memory, now()).await {
             log(&line);
         }
-        if let Err(e) = industry::save(&args.state, &memory.saved) {
-            log(&format!("{}: {e}", args.state.display()));
+        if let Err(e) = industry::save(state, &memory.saved) {
+            log(&format!("{}: {e}", state.display()));
         }
-        if args.once {
+        if once {
             return ExitCode::SUCCESS;
         }
     }

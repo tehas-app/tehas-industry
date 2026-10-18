@@ -14,6 +14,8 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
+//! platform = "git@github.com:janit/tehas.git"  # cloned here, at the tag
+//! image = "images:ubuntu/26.04"                # optional, this is the default
 //!
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
@@ -66,7 +68,15 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// One Incus system container per factory, named after the project.
-    Incus { user: String },
+    Incus {
+        user: String,
+        /// The tehas platform repository, as git on this machine reaches
+        /// it. Industry clones it and pushes the checkout in, so the
+        /// factory's machine needs no access to it.
+        platform: String,
+        /// The Incus image a new machine starts from.
+        image: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +140,12 @@ struct IndustryFile {
 struct BackendFile {
     kind: String,
     user: String,
+    platform: String,
+    image: Option<String>,
 }
+
+/// The image tehas's bootstrap.sh supports: Ubuntu 26.04.
+pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +183,26 @@ pub fn is_user(s: &str) -> bool {
             .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Where git can clone the platform from: a URL or a path, never one that
+/// carries a password (rule 5), and nothing git would read as an option.
+pub fn is_platform(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    match s.split_once("://") {
+        Some((_, rest)) => {
+            let authority = rest.split('/').next().unwrap_or("");
+            !authority.contains('@')
+                || authority
+                    .split('@')
+                    .next()
+                    .is_some_and(|u| !u.contains(':'))
+        }
+        None => true,
+    }
 }
 
 /// A release tag: `vX.Y.Z`, with an optional `-pre.release` part.
@@ -288,7 +323,24 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                     b.user
                 ));
             }
-            Some(Backend::Incus { user: b.user })
+            if !is_platform(&b.platform) {
+                problems.push(format!(
+                    "industry.toml: backend platform {:?} is not a git URL or path without a password",
+                    b.platform
+                ));
+            }
+            let image = b.image.unwrap_or_else(|| IMAGE_DEFAULT.to_owned());
+            if image.is_empty() || image.starts_with('-') || image.chars().any(char::is_whitespace)
+            {
+                problems.push(format!(
+                    "industry.toml: backend image {image:?} is not an image name"
+                ));
+            }
+            Some(Backend::Incus {
+                user: b.user,
+                platform: b.platform,
+                image,
+            })
         }
     };
 

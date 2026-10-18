@@ -2,6 +2,7 @@
 //! what the loop keeps on disk.
 
 pub mod backend;
+pub mod create;
 pub mod tick;
 
 use std::fs::{File, OpenOptions, TryLockError};

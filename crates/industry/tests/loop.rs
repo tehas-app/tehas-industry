@@ -133,6 +133,8 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
     Settings {
         backend: settings::Backend::Incus {
             user: "tehas".to_owned(),
+            platform: "/srv/tehas".to_owned(),
+            image: settings::IMAGE_DEFAULT.to_owned(),
         },
         pools,
         sizes: BTreeMap::new(),

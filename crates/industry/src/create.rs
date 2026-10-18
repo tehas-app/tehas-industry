@@ -1,0 +1,498 @@
+//! `create` on the `incus` backend (spec, "Backends"): a system container
+//! for one factory, with its instance directory and tokens, then tehas's own
+//! two commands, `bootstrap.sh` and `install.sh` (tehas `host/docs/host.md`,
+//! "Installing a factory").
+//!
+//! The steps are worked out first, then run in order, and the first that
+//! fails stops the rest. Running it again is safe: the container, the user
+//! and the platform checkout are made only when missing, and the instance
+//! directory, the tokens and tehas's two commands are applied each time, as
+//! tehas runs them.
+
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::backend::{Output, first_line};
+
+/// One command, with what it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub what: String,
+    pub program: &'static str,
+    pub args: Vec<String>,
+    /// Skip the step when this incus command exits 0: what it makes is
+    /// there already.
+    pub unless: Option<Vec<String>>,
+    /// Its exit status does not count: it only waits.
+    pub wait_only: bool,
+}
+
+impl Step {
+    fn incus(what: &str, args: &[&str]) -> Step {
+        Step {
+            what: what.to_owned(),
+            program: "incus",
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            unless: None,
+            wait_only: false,
+        }
+    }
+
+    fn unless(mut self, args: &[&str]) -> Step {
+        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
+        self
+    }
+}
+
+/// Runs a program. Real, or a fake in the tests.
+pub trait Runner {
+    /// Run quietly and return what it printed.
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
+    /// Run with its output on the terminal, for the long steps.
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
+}
+
+pub struct System;
+
+impl Runner for System {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        Ok(Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: first_line(&out.stderr),
+        })
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let status = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        Ok(Output {
+            status: status.code(),
+            ..Output::default()
+        })
+    }
+}
+
+/// What a factory's machine is made from.
+pub struct Machine<'a> {
+    pub name: &'a str,
+    pub user: &'a str,
+    pub image: &'a str,
+    pub cpus: u32,
+    pub memory_gib: u32,
+}
+
+impl Machine<'_> {
+    fn home(&self) -> String {
+        format!("/home/{}", self.user)
+    }
+
+    fn platform(&self) -> String {
+        format!("{}/tehas/platform", self.home())
+    }
+
+    /// `incus exec` as root.
+    fn root(&self, args: &[&str]) -> Vec<String> {
+        let mut out = vec!["exec", self.name, "--"];
+        out.extend_from_slice(args);
+        out.into_iter().map(str::to_owned).collect()
+    }
+}
+
+/// Make the container and the user, and wait for systemd. Each only when
+/// missing.
+pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
+    let cpus = m.cpus.to_string();
+    let memory = format!("limits.memory={}GiB", m.memory_gib);
+    let cpu = format!("limits.cpu={cpus}");
+    let id = m.root(&["id", "-u", m.user]);
+    let id: Vec<&str> = id.iter().map(String::as_str).collect();
+    vec![
+        // Nesting, and the two system calls Docker in a container needs
+        // answered by the host, give the factory its own Docker daemon.
+        Step::incus(
+            "make the container",
+            &[
+                "launch",
+                m.image,
+                m.name,
+                "-c",
+                "security.nesting=true",
+                "-c",
+                "security.syscalls.intercept.mknod=true",
+                "-c",
+                "security.syscalls.intercept.setxattr=true",
+                "-c",
+                &cpu,
+                "-c",
+                &memory,
+            ],
+        )
+        .unless(&["info", m.name]),
+        Step::incus("start it", &["start", m.name]).unless(&["exec", m.name, "--", "true"]),
+        Step {
+            wait_only: true,
+            ..Step::incus(
+                "wait for systemd",
+                &m.root(&["systemctl", "is-system-running", "--wait"])
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            )
+        },
+        Step::incus(
+            "make the factory user",
+            &m.root(&["useradd", "--create-home", "--shell", "/bin/bash", m.user])
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )
+        .unless(&id),
+    ]
+}
+
+/// The user's numeric ids on the machine, for the files pushed to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Where the factory's files come from on this machine.
+pub struct Sources<'a> {
+    /// A checkout of the platform at the factory's tag.
+    pub platform: &'a Path,
+    /// `factories/<project>/`.
+    pub instance: &'a Path,
+    /// The files of it tehas reads: all but `factory.toml`.
+    pub instance_files: &'a [String],
+    /// A one-line file naming the instance directory on the machine.
+    pub instance_dir: &'a Path,
+    /// The factory's tokens: its `~/.config/tehas/env`.
+    pub env: &'a Path,
+}
+
+/// The directory the instance goes to on the machine.
+pub fn instance_on_machine(user: &str) -> String {
+    format!("/home/{user}/.config/tehas/instance")
+}
+
+/// Put the platform, the instance and the tokens in place, then run tehas's
+/// own install, as root and then as the factory's user.
+pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> {
+    let home = m.home();
+    let platform = m.platform();
+    let config = format!("{home}/.config/tehas");
+    let instance = instance_on_machine(m.user);
+    let owner = format!("{}:{}", m.user, m.user);
+    let uid = ids.uid.to_string();
+    let gid = ids.gid.to_string();
+    let root = |args: &[&str]| m.root(args);
+    let push = |from: &Path, to: &str, mode: &str| {
+        vec![
+            "file".into(),
+            "push".into(),
+            from.display().to_string(),
+            format!("{}{to}", m.name),
+            "--uid".into(),
+            uid.clone(),
+            "--gid".into(),
+            gid.clone(),
+            "--mode".into(),
+            mode.into(),
+        ]
+    };
+    let incus = |what: &str, args: Vec<String>| Step {
+        what: what.to_owned(),
+        program: "incus",
+        args,
+        unless: None,
+        wait_only: false,
+    };
+    // As the factory's user, with its systemd user manager reachable: the
+    // install enables the dispatcher's timer.
+    let runtime = format!("/run/user/{}", ids.uid);
+    let as_user = |what: &str, cmd: &[&str]| {
+        let mut args: Vec<String> = [
+            "exec",
+            m.name,
+            "--cwd",
+            &platform,
+            "--env",
+            &format!("XDG_RUNTIME_DIR={runtime}"),
+            "--env",
+            &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
+            "--",
+            "runuser",
+            "-u",
+            m.user,
+            "--",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        args.extend(cmd.iter().map(|a| (*a).to_owned()));
+        incus(what, args)
+    };
+
+    let mut steps = vec![
+        incus(
+            "make ~/tehas",
+            root(&[
+                "install",
+                "-d",
+                "-o",
+                m.user,
+                "-g",
+                m.user,
+                &format!("{home}/tehas"),
+            ]),
+        ),
+        Step {
+            unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
+            ..incus(
+                "push the platform checkout",
+                vec![
+                    "file".into(),
+                    "push".into(),
+                    "--recursive".into(),
+                    src.platform.display().to_string(),
+                    format!("{}{home}/tehas/", m.name),
+                ],
+            )
+        },
+        incus(
+            "give the checkout to the factory user",
+            root(&["chown", "-R", &owner, &platform]),
+        ),
+        incus(
+            "make ~/.config/tehas",
+            root(&[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "-o",
+                m.user,
+                "-g",
+                m.user,
+                &format!("{home}/.config"),
+                &config,
+                &instance,
+            ]),
+        ),
+    ];
+    for f in src.instance_files {
+        steps.push(incus(
+            &format!("push {f}"),
+            push(&src.instance.join(f), &format!("{instance}/{f}"), "0600"),
+        ));
+    }
+    steps.extend([
+        incus(
+            "point tehas at the instance",
+            push(src.instance_dir, &format!("{config}/instance-dir"), "0600"),
+        ),
+        incus(
+            "push the tokens",
+            push(src.env, &format!("{config}/env"), "0600"),
+        ),
+        Step {
+            args: [
+                "exec",
+                m.name,
+                "--cwd",
+                &platform,
+                "--",
+                "./bootstrap.sh",
+                "root",
+                m.user,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            ..incus("bootstrap.sh root", Vec::new())
+        },
+        as_user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
+        as_user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
+        as_user("install.sh", &["./install.sh"]),
+        as_user("install.sh --check", &["./install.sh", "--check"]),
+    ]);
+    steps
+}
+
+/// Run `steps` in order. Stops at the first that fails and says which.
+pub fn run_steps<R: Runner>(
+    runner: &R,
+    steps: &[Step],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    for step in steps {
+        if let Some(check) = &step.unless {
+            let there = runner.ask("incus", check).is_ok_and(|o| o.ok());
+            if there {
+                say(&format!("{}: already done", step.what));
+                continue;
+            }
+        }
+        say(&step.what);
+        let out = runner
+            .run(step.program, &step.args)
+            .map_err(|e| format!("{}: {e}", step.what))?;
+        if !out.ok() && !step.wait_only {
+            return Err(format!("{}: {}", step.what, out.failure()));
+        }
+    }
+    Ok(())
+}
+
+/// The user's ids on the machine.
+pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
+    let read = |flag: &str| -> Result<u32, String> {
+        let out = runner
+            .ask("incus", &m.root(&["id", flag, m.user]))
+            .map_err(|e| e.to_string())?;
+        if !out.ok() {
+            return Err(format!("id {flag} {}: {}", m.user, out.failure()));
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| format!("id {flag} {}: not a number", m.user))
+    };
+    Ok(Ids {
+        uid: read("-u")?,
+        gid: read("-g")?,
+    })
+}
+
+/// The factory's tokens: `<secrets>/<project>.env`, a file only its owner
+/// can read, kept outside this repository (rule 5).
+pub fn env_file(secrets: &Path, repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = secrets.join(format!("{name}.env"));
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a file", path.display()));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{}: readable by others; chmod 600 it",
+            path.display()
+        ));
+    }
+    let (Ok(at), Ok(repo)) = (path.canonicalize(), repo.canonicalize()) else {
+        return Err(format!("{}: cannot resolve the path", path.display()));
+    };
+    if at.starts_with(&repo) {
+        return Err(format!(
+            "{}: inside the repository; tokens are kept outside it",
+            path.display()
+        ));
+    }
+    Ok(at)
+}
+
+/// Make or bring up to date the machine of factory `name`.
+pub fn create<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let f = settings
+        .factories
+        .get(name)
+        .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
+    let size = settings
+        .sizes
+        .get(&f.size)
+        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    let settings::Backend::Incus {
+        user,
+        platform,
+        image,
+    } = &settings.backend;
+    let env = env_file(secrets, repo, name)?;
+    let instance_files: Vec<String> = settings::FACTORY_FILES
+        .into_iter()
+        .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
+        .map(str::to_owned)
+        .collect();
+    let m = Machine {
+        name,
+        user,
+        image,
+        cpus: size.cpus,
+        memory_gib: size.memory_gib,
+    };
+
+    let work = Scratch::new(name).map_err(|e| format!("a scratch directory: {e}"))?;
+    let checkout = work.0.join("platform");
+    let instance_dir = work.0.join("instance-dir");
+    std::fs::write(&instance_dir, format!("{}\n", instance_on_machine(user)))
+        .map_err(|e| format!("{}: {e}", instance_dir.display()))?;
+    say(&format!("clone the platform at {}", f.tag));
+    let clone: Vec<String> = [
+        "clone",
+        "--quiet",
+        "--branch",
+        &f.tag,
+        "--",
+        platform,
+        &checkout.display().to_string(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let out = runner
+        .run("git", &clone)
+        .map_err(|e| format!("clone the platform: {e}"))?;
+    if !out.ok() {
+        return Err(format!("clone the platform: {}", out.failure()));
+    }
+
+    run_steps(runner, &machine_steps(&m), say)?;
+    let ids = ids(runner, &m)?;
+    let src = Sources {
+        platform: &checkout,
+        instance: &f.dir,
+        instance_files: &instance_files,
+        instance_dir: &instance_dir,
+        env: &env,
+    };
+    run_steps(runner, &install_steps(&m, ids, &src), say)
+}
+
+/// A directory of this run's own, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> io::Result<Scratch> {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "industry-create-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        // Made new, never one found there: it gets the tokens' neighbours.
+        std::fs::create_dir(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        Ok(Scratch(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

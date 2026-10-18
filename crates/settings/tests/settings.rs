@@ -6,13 +6,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, Settings, is_name, is_tag, is_user, load, secrets_in_env, secrets_in_models,
+    Backend, Settings, is_name, is_platform, is_tag, is_user, load, secrets_in_env,
+    secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
 [backend]
 kind = "incus"
 user = "tehas"
+platform = "git@github.com:janit/tehas.git"
 
 [pool.main]
 ceiling = 4
@@ -115,7 +117,9 @@ fn good_settings() {
     assert_eq!(
         s.backend,
         Backend::Incus {
-            user: "tehas".to_owned()
+            user: "tehas".to_owned(),
+            platform: "git@github.com:janit/tehas.git".to_owned(),
+            image: "images:ubuntu/26.04".to_owned(),
         }
     );
     assert_eq!(s.pools["main"].ceiling, 4);
@@ -174,16 +178,26 @@ fn the_backend_is_required_and_checked() {
     refused(&repo, "no [backend]");
     repo.write(
         "industry.toml",
-        "[backend]\nkind = \"docker\"\nuser = \"tehas\"\n",
+        "[backend]\nkind = \"docker\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\n",
     );
     refused(&repo, "not incus");
     repo.write(
         "industry.toml",
-        "[backend]\nkind = \"incus\"\nuser = \"tehas; reboot\"\n",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas; reboot\"\nplatform = \"/srv/tehas\"\n",
     );
     refused(&repo, "not a plain account name");
     repo.write("industry.toml", "[backend]\nkind = \"incus\"\n");
     refused(&repo, "missing field `user`");
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"https://bot:ghp_x@github.com/janit/tehas.git\"\n",
+    );
+    refused(&repo, "without a password");
+    repo.write(
+        "industry.toml",
+        "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\nimage = \"--force\"\n",
+    );
+    refused(&repo, "not an image name");
 }
 
 #[test]
@@ -363,6 +377,22 @@ fn names_and_tags() {
     }
     for bad in ["", "A", "a_b", "-a", "a-", "a.b", &"a".repeat(64)] {
         assert!(!is_name(bad), "{bad}");
+    }
+    for good in [
+        "git@github.com:janit/tehas.git",
+        "https://github.com/janit/tehas.git",
+        "ssh://git@github.com/janit/tehas.git",
+        "/srv/git/tehas",
+    ] {
+        assert!(is_platform(good), "{good}");
+    }
+    for bad in [
+        "",
+        "--upload-pack=x",
+        "https://bot:ghp_x@github.com/janit/tehas.git",
+        "/srv/a b",
+    ] {
+        assert!(!is_platform(bad), "{bad}");
     }
     for good in ["tehas", "_t", "a-1"] {
         assert!(is_user(good), "{good}");
