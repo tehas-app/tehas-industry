@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod create;
+pub mod edit;
 pub mod lifecycle;
 pub mod status;
 pub mod tick;

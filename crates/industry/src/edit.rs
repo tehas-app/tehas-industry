@@ -1,0 +1,213 @@
+//! `industry factory add`, `industry factory set` and `industry pool set`
+//! (spec, "Commands"): they change this repository's settings files and
+//! nothing else. The change is then reviewed and merged like any other, so
+//! no command here touches a machine.
+//!
+//! Each edit keeps the file's comments and layout, and is checked by loading
+//! the settings again: a change that leaves them malformed is put back.
+
+use std::path::{Path, PathBuf};
+
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+
+/// What `add` and `set` write to a factory's `factory.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactoryChange {
+    pub tag: Option<String>,
+    pub pool: Option<String>,
+    pub size: Option<String>,
+    pub priority: Option<String>,
+}
+
+impl FactoryChange {
+    fn is_empty(&self) -> bool {
+        *self == FactoryChange::default()
+    }
+}
+
+fn parse(text: &str, what: &str) -> Result<DocumentMut, String> {
+    text.parse::<DocumentMut>()
+        .map_err(|e| format!("{what}: {e}"))
+}
+
+/// Set `key` to `v`, keeping the comments around the key and the old value.
+fn put(table: &mut dyn TableLike, key: &str, v: impl Into<Value>) {
+    let mut v = v.into();
+    match table.get_mut(key) {
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *v.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(v);
+        }
+        None => {
+            table.insert(key, Item::Value(v));
+        }
+    }
+}
+
+/// `factory.toml` with `change` applied.
+pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String> {
+    let mut doc = parse(text, "factory.toml")?;
+    for (key, v) in [
+        ("tag", &change.tag),
+        ("pool", &change.pool),
+        ("size", &change.size),
+        ("priority", &change.priority),
+    ] {
+        if let Some(v) = v {
+            put(doc.as_table_mut(), key, v.as_str());
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// `industry.toml` with pool `name` set. A new pool needs its ceiling.
+pub fn edit_pool(
+    text: &str,
+    name: &str,
+    ceiling: Option<u32>,
+    max_wait: Option<i64>,
+) -> Result<String, String> {
+    let mut doc = parse(text, "industry.toml")?;
+    let pools = doc
+        .entry("pool")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or("industry.toml: pool is not a table")?;
+    if !pools.contains_key(name) && ceiling.is_none() {
+        return Err(format!("no pool {name}; a new pool needs --ceiling"));
+    }
+    let pool = pools
+        .entry(name)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| format!("industry.toml: pool.{name} is not a table"))?;
+    if let Some(c) = ceiling {
+        put(pool, "ceiling", i64::from(c));
+    }
+    if let Some(w) = max_wait {
+        put(pool, "max_wait", w);
+    }
+    Ok(doc.to_string())
+}
+
+/// The settings must load before a change, so a change is never blamed for
+/// a problem that was there already.
+fn load_before(repo: &Path) -> Result<(), String> {
+    settings::load(repo)
+        .map(|_| ())
+        .map_err(|p| format!("the settings are malformed already; fix these first:\n{p}"))
+}
+
+/// Write `text` to `path` and load the settings; put the old text back if
+/// they no longer load.
+fn write_checked(repo: &Path, path: &Path, text: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(p) = settings::load(repo) {
+        std::fs::write(path, old).map_err(|e| {
+            format!(
+                "{}: {e}; and the change left the settings malformed",
+                path.display()
+            )
+        })?;
+        return Err(format!("not changed; it would leave:\n{p}"));
+    }
+    Ok(())
+}
+
+/// Change factory `name`'s `factory.toml`.
+pub fn set(repo: &Path, name: &str, change: &FactoryChange) -> Result<PathBuf, String> {
+    if change.is_empty() {
+        return Err("nothing to set: --tag, --pool, --size or --priority".to_owned());
+    }
+    load_before(repo)?;
+    if !settings::is_name(name) {
+        return Err(format!("{name:?} is not a project name"));
+    }
+    let path = repo.join("factories").join(name).join("factory.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_checked(repo, &path, &edit_factory(&text, change)?)?;
+    Ok(path)
+}
+
+/// Make `factories/<name>/` from a tehas instance directory and a new
+/// `factory.toml`. Returns the files it did not copy.
+pub fn add(
+    repo: &Path,
+    name: &str,
+    instance: &Path,
+    change: &FactoryChange,
+) -> Result<Vec<String>, String> {
+    if change.tag.is_none() || change.pool.is_none() || change.size.is_none() {
+        return Err("a new factory needs --tag, --pool and --size".to_owned());
+    }
+    load_before(repo)?;
+    if !settings::is_name(name) {
+        return Err(format!(
+            "{name:?} is not a project name (lowercase letters, digits and -)"
+        ));
+    }
+    let dir = repo.join("factories").join(name);
+    if dir.exists() {
+        return Err(format!("{} is there already", dir.display()));
+    }
+    let entries =
+        std::fs::read_dir(instance).map_err(|e| format!("{}: {e}", instance.display()))?;
+    let mut copy = Vec::new();
+    let mut left = Vec::new();
+    for e in entries {
+        let e = e.map_err(|e| format!("{}: {e}", instance.display()))?;
+        let file = e.file_name().to_string_lossy().into_owned();
+        if file != "factory.toml"
+            && settings::FACTORY_FILES.contains(&file.as_str())
+            && e.path().is_file()
+        {
+            copy.push(file);
+        } else {
+            left.push(file);
+        }
+    }
+    left.sort();
+
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let made = (|| {
+        for file in &copy {
+            std::fs::copy(instance.join(file), dir.join(file))
+                .map_err(|e| format!("{file}: {e}"))?;
+        }
+        std::fs::write(dir.join("factory.toml"), edit_factory("", change)?)
+            .map_err(|e| format!("factory.toml: {e}"))?;
+        settings::load(repo).map_err(|p| format!("not added; it would leave:\n{p}"))
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    Ok(left)
+}
+
+/// Set pool `name` in `industry.toml`, or add it.
+pub fn pool_set(
+    repo: &Path,
+    name: &str,
+    ceiling: Option<u32>,
+    max_wait: Option<i64>,
+) -> Result<PathBuf, String> {
+    if ceiling.is_none() && max_wait.is_none() {
+        return Err("nothing to set: --ceiling or --max-wait".to_owned());
+    }
+    load_before(repo)?;
+    if !settings::is_name(name) {
+        return Err(format!("{name:?} is not a pool name"));
+    }
+    let path = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_checked(repo, &path, &edit_pool(&text, name, ceiling, max_wait)?)?;
+    Ok(path)
+}
