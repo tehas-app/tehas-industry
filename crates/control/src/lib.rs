@@ -40,7 +40,9 @@ pub fn observe(name: &str, priority: Priority, answer: Answer<'_>, known_running
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
     let report = match s.all_hands {
         Some(all_hands) if !s.stale => Some(Report {
-            paused: s.is_paused(),
+            // A limit that lasts until cleared starts nothing more, as a
+            // pause does, and the loop does not replace it.
+            paused: s.is_paused() || s.limit.lasts(),
             all_hands,
             // The queue unread is nothing known to be waiting.
             waiting: s.demand.map_or(0, |d| d.waiting),

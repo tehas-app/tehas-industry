@@ -311,6 +311,54 @@ async fn a_stale_factory_is_down() {
 }
 
 #[tokio::test]
+async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
+    let fake = Fake::default()
+        .with("held", machine())
+        .with("other", machine());
+    fake.set("held", |m| {
+        m.status = status(|v| {
+            v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+        });
+    });
+    let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.contains(&"held: held until cleared, by a drain or a person; no limit sent".to_owned()),
+        "{log:?}"
+    );
+    let calls = fake.take();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("held: limit")),
+        "the drain is not undone: {calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("other: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+
+    let log = tick(&fake, &s, &mut m, T + 90).await;
+    assert!(
+        !log.iter().any(|l| l.starts_with("held: held")),
+        "logged once"
+    );
+    assert!(!fake.take().iter().any(|c| c.starts_with("held: limit")));
+}
+
+#[tokio::test]
+async fn a_factory_whose_status_was_not_read_gets_no_limit() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(
+        !fake.take().iter().any(|c| c.starts_with("a: limit")),
+        "it may hold a drain; its last limit expires"
+    );
+}
+
+#[tokio::test]
 async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));

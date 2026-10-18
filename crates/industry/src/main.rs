@@ -1,27 +1,47 @@
 //! The `industry` command: the loop that shares each pool between its
-//! factories (spec, "The loop"), and making a factory's machine.
+//! factories (spec, "The loop"), and making, draining, starting, stopping
+//! and destroying a factory's machine.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use industry::backend::Incus;
+use industry::lifecycle;
 use industry::tick::{Memory, tick};
 use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry factory create <project> --repo DIR --secrets DIR
+       industry factory drain|undrain|start|stop <project> --repo DIR
+       industry factory destroy <project> --repo DIR --delete-disk
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
   factory create  make the factory's machine, or bring it up to date: the
                   container, its instance directory and tokens, then tehas's
                   bootstrap.sh and install.sh. Safe to run again
+  factory drain   start nothing more and wait until no cycle runs. The drain
+                  holds until undrain, also if this command is stopped
+  factory undrain clear the drain; the loop sets the factory's limits again
+  factory start   start the factory's machine
+  factory stop    stop the machine of a drained factory with no cycle running
+  factory destroy delete a stopped machine, and with it its disk
   --repo          this repository: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks
   --secrets       industry's tokens, outside this repository: <project>.env,
                   mode 600, becomes the factory's ~/.config/tehas/env
   --once          one turn, then exit";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Create,
+    Drain,
+    Undrain,
+    Start,
+    Stop,
+    Destroy,
+}
 
 enum Args {
     Loop {
@@ -29,42 +49,65 @@ enum Args {
         state: PathBuf,
         once: bool,
     },
-    Create {
+    Factory {
+        op: Op,
         name: String,
         repo: PathBuf,
-        secrets: PathBuf,
+        secrets: Option<PathBuf>,
+        delete_disk: bool,
     },
 }
 
 fn args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let command = it.next()?;
-    let name = match command.as_str() {
+    let factory = match command.as_str() {
         "loop" => None,
-        "factory" if it.next().as_deref() == Some("create") => Some(it.next()?),
+        "factory" => {
+            let op = match it.next()?.as_str() {
+                "create" => Op::Create,
+                "drain" => Op::Drain,
+                "undrain" => Op::Undrain,
+                "start" => Op::Start,
+                "stop" => Op::Stop,
+                "destroy" => Op::Destroy,
+                _ => return None,
+            };
+            Some((op, it.next()?))
+        }
         _ => return None,
     };
-    let (mut repo, mut state, mut secrets, mut once) = (None, None, None, false);
+    let op = factory.as_ref().map(|(op, _)| *op);
+    let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
+        (None, None, None, false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
-            "--state" if name.is_none() => state = Some(PathBuf::from(it.next()?)),
-            "--once" if name.is_none() => once = true,
-            "--secrets" if name.is_some() => secrets = Some(PathBuf::from(it.next()?)),
+            "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
+            "--once" if op.is_none() => once = true,
+            "--secrets" if op == Some(Op::Create) => secrets = Some(PathBuf::from(it.next()?)),
+            "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
     }
-    Some(match name {
+    Some(match factory {
         None => Args::Loop {
             repo: repo?,
             state: state?,
             once,
         },
-        Some(name) => Args::Create {
-            name,
-            repo: repo?,
-            secrets: secrets?,
-        },
+        Some((op, name)) => {
+            if op == Op::Create && secrets.is_none() {
+                return None;
+            }
+            Args::Factory {
+                op,
+                name,
+                repo: repo?,
+                secrets,
+                delete_disk,
+            }
+        }
     })
 }
 
@@ -91,11 +134,13 @@ async fn main() -> ExitCode {
     };
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
-        Args::Create {
+        Args::Factory {
+            op,
             name,
             repo,
             secrets,
-        } => create(&name, &repo, &secrets),
+            delete_disk,
+        } => factory(op, &name, &repo, secrets.as_deref(), delete_disk).await,
     }
 }
 
@@ -110,17 +155,42 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     })
 }
 
-fn create(name: &str, repo: &Path, secrets: &Path) -> ExitCode {
+async fn factory(
+    op: Op,
+    name: &str,
+    repo: &Path,
+    secrets: Option<&Path>,
+    delete_disk: bool,
+) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
     };
+    if !s.factories.contains_key(name) {
+        log(&format!(
+            "no factory {name} in {}/factories",
+            repo.display()
+        ));
+        return ExitCode::from(78);
+    }
+    let Backend::Incus { user, .. } = &s.backend;
+    let backend = Incus { user: user.clone() };
+    let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
-    match industry::create::create(&industry::create::System, &s, repo, secrets, name, &mut say) {
-        Ok(()) => {
-            log(&format!("{name}: installed; install.sh --check passed"));
-            ExitCode::SUCCESS
+    let done = match op {
+        Op::Create => {
+            let secrets = secrets.unwrap_or(Path::new(""));
+            industry::create::create(&runner, &s, repo, secrets, name, &mut say)
+                .map(|()| say("installed; install.sh --check passed"))
         }
+        Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
+        Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,
+        Op::Start => lifecycle::start(&runner, name, &mut say),
+        Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say).await,
+        Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log(&format!("{name}: stopped: {e}"));
             ExitCode::from(1)
