@@ -1,0 +1,2 @@
+# The fast gate, the same one a pull request must pass (AGENTS.md).
+bash scripts/verify.sh
