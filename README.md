@@ -28,3 +28,8 @@ home standing alone as in an industry. tehas still runs on its own with
 `install.sh`.
 
 Status: design. See `docs/specs/2026-10-17-industry.md`.
+
+## License
+
+Proprietary. Copyright (c) 2026 Jani Tarvainen. All rights reserved.
+See `LICENSE`.
