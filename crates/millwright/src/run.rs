@@ -1,4 +1,4 @@
-//! One run of bosslady: bring the tickets index up to date, read each
+//! One run of millwright: bring the tickets index up to date, read each
 //! factory's parked issues, ask the model about those it may decide, check
 //! the answer and carry it out on GitHub.
 
@@ -192,7 +192,7 @@ pub async fn run(
             &f.repo,
             ESCALATED,
             "c5def5",
-            "Bosslady left this issue to a person",
+            "Millwright left this issue to a person",
         );
     }
     for d in decided {

@@ -1,4 +1,4 @@
-//! The tickets index (spec, "What bosslady knows"): every project's issues,
+//! The tickets index (spec, "What millwright knows"): every project's issues,
 //! pull requests and comments, as GitHub gave them, with full-text search.
 //! It holds nothing GitHub does not, so a lost index is rebuilt.
 
@@ -98,7 +98,7 @@ pub struct Found {
     pub comments: Vec<Said>,
 }
 
-/// One of bosslady's past decisions, and what came of it.
+/// One of millwright's past decisions, and what came of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Past {
     pub issue: u64,
@@ -238,7 +238,7 @@ impl Index {
         let tx = self.db.transaction().map_err(sqlerr)?;
         for c in comments {
             // Who wrote it is checked when the index is read, against the
-            // bot and bosslady of that day.
+            // bot and millwright of that day.
             let sig = marker::park(&c.body, c.number).map(|p| p.sig);
             let decision = marker::decision(&c.body, c.number).map(|a| a.word());
             tx.execute(
@@ -402,7 +402,7 @@ impl Index {
         Ok(out)
     }
 
-    /// Bosslady's past decisions in `project` that started a cycle, newest
+    /// Millwright's past decisions in `project` that started a cycle, newest
     /// first, with what came after: a park by `bot`, or how the ticket ended.
     pub fn past(
         &self,

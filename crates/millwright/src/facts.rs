@@ -1,7 +1,7 @@
-//! What bosslady knows of one parked issue before the model reads, worked
+//! What millwright knows of one parked issue before the model reads, worked
 //! out from GitHub alone (spec, "Attach mode"). A pure function: the issue as
 //! GitHub gave it and the factory's settings in, the facts or why the issue
-//! is not bosslady's out.
+//! is not millwright's out.
 //!
 //! Times are GitHub's, `YYYY-MM-DDTHH:MM:SSZ`, which compare as text.
 
@@ -23,14 +23,14 @@ pub const BUSY: [&str; 4] = [
     "tehas:planning",
 ];
 
-/// The factory, as bosslady deals with it.
+/// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]
 pub struct Factory {
     pub project: String,
     pub repo: String,
     /// The account every agent and the dispatcher post as.
     pub bot: String,
-    /// Bosslady's account, the factory's `TEHAS_FIXER_LOGIN`.
+    /// Millwright's account, the factory's `TEHAS_FIXER_LOGIN`.
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
@@ -80,7 +80,7 @@ pub struct Issue {
     pub comments: Vec<Comment>,
 }
 
-/// Why an issue is not for bosslady now.
+/// Why an issue is not for millwright now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
     Control,
@@ -90,9 +90,9 @@ pub enum Skip {
     NotApproved,
     /// The body or title changed since that approval: the factory would refuse.
     Changed,
-    /// It waits for a person: bosslady escalated it or asked.
+    /// It waits for a person: millwright escalated it or asked.
     Waiting,
-    /// Bosslady decided since the last park, and nothing came of it yet.
+    /// Millwright decided since the last park, and nothing came of it yet.
     Decided,
 }
 
@@ -118,7 +118,7 @@ pub struct ParkAt {
     pub park: Park,
 }
 
-/// A person's reply to bosslady's question.
+/// A person's reply to millwright's question.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Answer {
     pub question: String,
@@ -128,12 +128,12 @@ pub struct Answer {
     pub text: String,
 }
 
-/// What bosslady may decide on one issue.
+/// What millwright may decide on one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Facts {
     pub number: u64,
     pub actions: Vec<Action>,
-    /// Bosslady's starts since the person's approval, and the limit.
+    /// Millwright's starts since the person's approval, and the limit.
     pub starts: u32,
     pub max: u32,
     /// The last park was a provider outage.
@@ -142,9 +142,9 @@ pub struct Facts {
     pub parks: Vec<ParkAt>,
     /// Why only a person may decide, when that is so.
     pub only_person: Option<String>,
-    /// The change bosslady asked for last on this issue.
+    /// The change millwright asked for last on this issue.
     pub last_change: Option<String>,
-    /// The questions bosslady asked on this issue before.
+    /// The questions millwright asked on this issue before.
     pub asked: Vec<String>,
     pub answer: Option<Answer>,
     /// The time the facts rest on: the last park, or the approval.
@@ -155,10 +155,10 @@ pub struct Facts {
 }
 
 /// Asked when the bot's park comment carries no marker.
-pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycle carries no park marker, so bosslady cannot tell how the cycle stopped, or whether it stopped the same way before. Should it start the issue again as it is, or does a person take it?";
+pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycle carries no park marker, so millwright cannot tell how the cycle stopped, or whether it stopped the same way before. Should it start the issue again as it is, or does a person take it?";
 pub const NO_PARK_OPTIONS: [&str; 2] = [
-    "Start it again as it is: reply so, and bosslady applies `tehas:ready`.",
-    "A person takes it: reply so, and bosslady leaves it.",
+    "Start it again as it is: reply so, and millwright applies `tehas:ready`.",
+    "A person takes it: reply so, and millwright leaves it.",
 ];
 
 pub enum Read {
@@ -172,8 +172,8 @@ struct Mine {
     body: String,
 }
 
-/// The comment authors whose answer may count: not the bot, not bosslady,
-/// after bosslady's last question on the issue. The caller asks GitHub which
+/// The comment authors whose answer may count: not the bot, not millwright,
+/// after millwright's last question on the issue. The caller asks GitHub which
 /// of them can write to the repository.
 pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
     let last_ask = issue
@@ -195,7 +195,7 @@ pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
         .collect()
 }
 
-/// The facts of `issue`, or why it is not bosslady's now. `writers` are the
+/// The facts of `issue`, or why it is not millwright's now. `writers` are the
 /// accounts with write access among [`answer_candidates`].
 pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if issue.number == f.control {
@@ -227,7 +227,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if edited || renamed {
         return Read::Skip(Skip::Changed);
     }
-    // Every tehas:ready of bosslady's counts, also one the factory refused:
+    // Every tehas:ready of millwright's counts, also one the factory refused:
     // counting high only leaves more to a person.
     let starts = issue
         .events
@@ -310,7 +310,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     };
     let only_person = if starts >= f.max_starts {
         Some(format!(
-            "bosslady has started {starts} cycles on it since a person approved it, the limit"
+            "millwright has started {starts} cycles on it since a person approved it, the limit"
         ))
     } else if same {
         Some("its last two cycles parked the same way".to_owned())

@@ -1,4 +1,4 @@
-//! GitHub, as bosslady reads and writes it: through `gh`, with the token in
+//! GitHub, as millwright reads and writes it: through `gh`, with the token in
 //! the environment of each call, never on a command line (rule 5).
 
 use std::io::Write;

@@ -51,7 +51,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bosslady"
+name = "millwright"
 version = "0.1.0"
 dependencies = [
  "bytes",
@@ -460,7 +460,7 @@ dependencies = [
 name = "industry"
 version = "0.1.0"
 dependencies = [
- "bosslady",
+ "millwright",
  "control",
  "decision",
  "factory-api",

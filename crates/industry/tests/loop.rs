@@ -140,7 +140,7 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
         sizes: BTreeMap::new(),
         factories,
         gateway: None,
-        bosslady: None,
+        millwright: None,
     }
 }
 

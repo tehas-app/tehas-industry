@@ -2,10 +2,10 @@
 //! turn of the loop, and what the loop keeps on disk.
 
 pub mod backend;
-pub mod bosslady;
 pub mod create;
 pub mod edit;
 pub mod lifecycle;
+pub mod millwright;
 pub mod status;
 pub mod tick;
 

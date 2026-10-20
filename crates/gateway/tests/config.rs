@@ -40,7 +40,7 @@ pool = "main"
 key_env = "KEY_A"
 
 [[caller]]
-name = "bosslady"
+name = "millwright"
 pool = "other"
 key_env = "KEY_B"
 "#;
@@ -96,10 +96,10 @@ fn two_callers_with_one_key() {
 #[test]
 fn names_pools_and_callers() {
     refused(("name = \"other\"", "name = \"main\""), "twice");
-    refused(("name = \"bosslady\"", "name = \"acme-web\""), "twice");
+    refused(("name = \"millwright\"", "name = \"acme-web\""), "twice");
     refused(("pool = \"other\"", "pool = \"nowhere\""), "no pool");
     refused(("name = \"main\"", "name = \"Main\""), "not a name");
-    refused(("name = \"bosslady\"", "name = \"../x\""), "not a name");
+    refused(("name = \"millwright\"", "name = \"../x\""), "not a name");
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             )]),
             models: "{}".to_owned(),
         }),
-        bosslady: None,
+        millwright: None,
     }
 }
 
@@ -257,11 +257,11 @@ fn no_gateway_section_is_refused() {
 }
 
 #[test]
-fn bosslady_is_a_caller_with_a_key_of_its_own() {
+fn millwright_is_a_caller_with_a_key_of_its_own() {
     let dir = scratch();
     let mut s = industry(&dir);
-    s.bosslady = Some(settings::Bosslady {
-        login: "acme-bosslady".into(),
+    s.millwright = Some(settings::Millwright {
+        login: "acme-millwright".into(),
         model: "m".into(),
         pool: "main".into(),
         tickets: "/srv/tickets.db".into(),
@@ -269,12 +269,12 @@ fn bosslady_is_a_caller_with_a_key_of_its_own() {
     });
     let key = "k".repeat(40);
     let env = |var: &str| match var {
-        "INDUSTRY_GATEWAY_KEY_BOSSLADY" => Some(key.clone()),
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT" => Some(key.clone()),
         v => industry_env(v),
     };
     let c = Config::from_settings(&s, env).unwrap();
-    assert_eq!(c.caller(&key).unwrap().name, "bosslady");
-    s.bosslady = None;
+    assert_eq!(c.caller(&key).unwrap().name, "millwright");
+    s.millwright = None;
     let c = Config::from_settings(&s, env).unwrap();
     assert!(c.caller(&key).is_none());
 }

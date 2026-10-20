@@ -14,7 +14,7 @@ use crate::usage::Usage;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub time: DateTime<Utc>,
-    /// The factory, or bosslady, whose key it was.
+    /// The factory, or millwright, whose key it was.
     pub caller: String,
     pub pool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
