@@ -1,0 +1,448 @@
+//! The tickets index (spec, "What bosslady knows"): every project's issues,
+//! pull requests and comments, as GitHub gave them, with full-text search.
+//! It holds nothing GitHub does not, so a lost index is rebuilt.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::marker;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS tickets (
+  project TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  pull INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  state TEXT NOT NULL,
+  state_reason TEXT,
+  merged INTEGER NOT NULL,
+  labels TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  closed_at TEXT,
+  PRIMARY KEY (project, number)
+);
+CREATE TABLE IF NOT EXISTS comments (
+  project TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  id INTEGER NOT NULL PRIMARY KEY,
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  body TEXT NOT NULL,
+  park_sig TEXT,
+  decision TEXT
+);
+CREATE INDEX IF NOT EXISTS comments_ticket ON comments (project, number, created_at);
+CREATE INDEX IF NOT EXISTS comments_sig ON comments (park_sig);
+CREATE TABLE IF NOT EXISTS cursors (
+  project TEXT NOT NULL,
+  what TEXT NOT NULL,
+  since TEXT NOT NULL,
+  PRIMARY KEY (project, what)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5 (
+  project UNINDEXED, number UNINDEXED, title, body
+);
+";
+
+/// An issue or pull request as the index keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub number: u64,
+    pub pull: bool,
+    pub title: String,
+    pub body: String,
+    /// `open` or `closed`.
+    pub state: String,
+    pub state_reason: Option<String>,
+    pub merged: bool,
+    pub labels: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub closed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketComment {
+    pub number: u64,
+    pub id: u64,
+    pub author: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub body: String,
+}
+
+/// A comment of a precedent, as the model reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Said {
+    pub id: u64,
+    pub by: String,
+    pub at: String,
+    pub text: String,
+}
+
+/// A past ticket that may guide a decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub project: String,
+    pub issue: u64,
+    pub title: String,
+    pub resolution: String,
+    pub closed_at: Option<String>,
+    /// `sig`: a park of it stopped the same way; `text`: its words match.
+    pub found_by: &'static str,
+    pub comments: Vec<Said>,
+}
+
+/// One of bosslady's past decisions, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Past {
+    pub issue: u64,
+    pub comment: u64,
+    pub action: String,
+    pub at: String,
+    pub then: String,
+}
+
+pub struct Index {
+    db: Connection,
+}
+
+fn sqlerr(e: rusqlite::Error) -> String {
+    format!("tickets index: {e}")
+}
+
+/// How a ticket ended, in words.
+fn resolution(pull: bool, state: &str, reason: Option<&str>, merged: bool, labels: &str) -> String {
+    let has = |l: &str| {
+        serde_json::from_str::<Vec<String>>(labels).is_ok_and(|v| v.iter().any(|x| x == l))
+    };
+    match (pull, state) {
+        (true, _) if merged => "merged",
+        (true, "closed") => "closed without merging",
+        (false, "closed") if has("tehas:shipped") => "shipped: a merged pull request closed it",
+        (false, "closed") if reason == Some("not_planned") => "closed as not planned",
+        (false, "closed") => "closed",
+        (_, _) if has("needs-human-attention") => "open, parked",
+        (true, _) if has("tehas:awaiting-merge") => "open, awaiting merge",
+        _ => "open",
+    }
+    .to_owned()
+}
+
+/// The words of `text` as an FTS5 query that matches any of them.
+fn query(text: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()) {
+        let w = w.to_lowercase();
+        if w.chars().count() >= 4 && !words.contains(&w) {
+            words.push(w);
+        }
+        if words.len() == 16 {
+            break;
+        }
+    }
+    (!words.is_empty()).then(|| {
+        words
+            .iter()
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    })
+}
+
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+impl Index {
+    pub fn open(path: &Path) -> Result<Index, String> {
+        let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        db.execute_batch(SCHEMA).map_err(sqlerr)?;
+        Ok(Index { db })
+    }
+
+    pub fn memory() -> Index {
+        let db = Connection::open_in_memory().expect("an in-memory database");
+        db.execute_batch(SCHEMA).expect("the schema");
+        Index { db }
+    }
+
+    /// Where the last sync of `what` of `project` got to.
+    pub fn cursor(&self, project: &str, what: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT since FROM cursors WHERE project = ?1 AND what = ?2",
+                params![project, what],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    pub fn set_cursor(&self, project: &str, what: &str, since: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO cursors (project, what, since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (project, what) DO UPDATE SET since = excluded.since",
+                params![project, what, since],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Write `tickets` of `project`, replacing what the index held of them.
+    pub fn put_tickets(&mut self, project: &str, tickets: &[Ticket]) -> Result<(), String> {
+        let tx = self.db.transaction().map_err(sqlerr)?;
+        for t in tickets {
+            let labels = serde_json::to_string(&t.labels).expect("strings");
+            tx.execute(
+                "INSERT INTO tickets (project, number, pull, title, body, state, state_reason, merged,
+                   labels, created_at, updated_at, closed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT (project, number) DO UPDATE SET pull = excluded.pull,
+                   title = excluded.title, body = excluded.body, state = excluded.state,
+                   state_reason = excluded.state_reason, merged = excluded.merged,
+                   labels = excluded.labels, created_at = excluded.created_at,
+                   updated_at = excluded.updated_at, closed_at = excluded.closed_at",
+                params![
+                    project, t.number, t.pull, t.title, t.body, t.state, t.state_reason, t.merged,
+                    labels, t.created_at, t.updated_at, t.closed_at
+                ],
+            )
+            .map_err(sqlerr)?;
+            tx.execute(
+                "DELETE FROM search WHERE project = ?1 AND number = ?2",
+                params![project, t.number],
+            )
+            .map_err(sqlerr)?;
+            tx.execute(
+                "INSERT INTO search (project, number, title, body) VALUES (?1, ?2, ?3, ?4)",
+                params![project, t.number, t.title, t.body],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// Write `comments` of `project`, replacing what the index held of them.
+    pub fn put_comments(
+        &mut self,
+        project: &str,
+        comments: &[TicketComment],
+    ) -> Result<(), String> {
+        let tx = self.db.transaction().map_err(sqlerr)?;
+        for c in comments {
+            // Who wrote it is checked when the index is read, against the
+            // bot and bosslady of that day.
+            let sig = marker::park(&c.body, c.number).map(|p| p.sig);
+            let decision = marker::decision(&c.body, c.number).map(|a| a.word());
+            tx.execute(
+                "INSERT INTO comments (project, number, id, author, created_at, updated_at, body,
+                   park_sig, decision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET project = excluded.project,
+                   number = excluded.number, author = excluded.author,
+                   created_at = excluded.created_at, updated_at = excluded.updated_at,
+                   body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision",
+                params![
+                    project, c.number, c.id, c.author, c.created_at, c.updated_at, c.body, sig,
+                    decision
+                ],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// The index holds this ticket of `project`, and the comment if one is named.
+    pub fn holds(&self, project: &str, issue: u64, comment: Option<u64>) -> Result<bool, String> {
+        let n: i64 = match comment {
+            None => self.db.query_row(
+                "SELECT count(*) FROM tickets WHERE project = ?1 AND number = ?2",
+                params![project, issue],
+                |r| r.get(0),
+            ),
+            Some(c) => self.db.query_row(
+                "SELECT count(*) FROM comments WHERE project = ?1 AND number = ?2 AND id = ?3",
+                params![project, issue, c],
+                |r| r.get(0),
+            ),
+        }
+        .map_err(sqlerr)?;
+        Ok(n > 0)
+    }
+
+    fn ticket(
+        &self,
+        project: &str,
+        issue: u64,
+        found_by: &'static str,
+    ) -> Result<Option<Found>, String> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT title, pull, state, state_reason, merged, labels, closed_at FROM tickets
+                 WHERE project = ?1 AND number = ?2",
+                params![project, issue],
+                |r| {
+                    let pull: bool = r.get(1)?;
+                    let state: String = r.get(2)?;
+                    let reason: Option<String> = r.get(3)?;
+                    let merged: bool = r.get(4)?;
+                    let labels: String = r.get(5)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        resolution(pull, &state, reason.as_deref(), merged, &labels),
+                        r.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        let Some((title, resolution, closed_at)) = row else {
+            return Ok(None);
+        };
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT id, author, created_at, body FROM comments WHERE project = ?1 AND number = ?2
+                 ORDER BY created_at DESC LIMIT 10",
+            )
+            .map_err(sqlerr)?;
+        let mut comments: Vec<Said> = stmt
+            .query_map(params![project, issue], |r| {
+                Ok(Said {
+                    id: r.get(0)?,
+                    by: r.get(1)?,
+                    at: r.get(2)?,
+                    text: cut(&r.get::<_, String>(3)?, 1500),
+                })
+            })
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?;
+        comments.reverse();
+        Ok(Some(Found {
+            project: project.to_owned(),
+            issue,
+            title,
+            resolution,
+            closed_at,
+            found_by,
+            comments,
+        }))
+    }
+
+    /// Past tickets of `project` that may guide a decision on `issue`: those
+    /// with a park of the same `sig` by `bot`, then those whose words match
+    /// `text`, newest first, at most `limit`.
+    pub fn precedent(
+        &self,
+        project: &str,
+        issue: u64,
+        sig: Option<&str>,
+        text: &str,
+        bot: &str,
+        limit: usize,
+    ) -> Result<Vec<Found>, String> {
+        let mut numbers: Vec<(u64, &'static str)> = Vec::new();
+        if let Some(sig) = sig {
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT c.number FROM comments c JOIN tickets t
+                       ON t.project = c.project AND t.number = c.number
+                     WHERE c.project = ?1 AND c.park_sig = ?2 AND c.author = ?3 AND c.number != ?4
+                     GROUP BY c.number ORDER BY max(t.updated_at) DESC LIMIT ?5",
+                )
+                .map_err(sqlerr)?;
+            let rows = stmt
+                .query_map(params![project, sig, bot, issue, limit as i64], |r| {
+                    r.get::<_, u64>(0)
+                })
+                .map_err(sqlerr)?;
+            for n in rows {
+                numbers.push((n.map_err(sqlerr)?, "sig"));
+            }
+        }
+        if let Some(q) = query(text) {
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT number FROM (
+                       SELECT s.number AS number, t.updated_at AS updated_at FROM search s
+                       JOIN tickets t ON t.project = s.project AND t.number = s.number
+                       WHERE search MATCH ?1 AND s.project = ?2 AND s.number != ?3 AND t.state = 'closed'
+                       ORDER BY bm25(search) LIMIT 40)
+                     ORDER BY updated_at DESC",
+                )
+                .map_err(sqlerr)?;
+            let rows = stmt
+                .query_map(params![q, project, issue], |r| r.get::<_, u64>(0))
+                .map_err(sqlerr)?;
+            for n in rows {
+                let n = n.map_err(sqlerr)?;
+                if !numbers.iter().any(|(m, _)| *m == n) {
+                    numbers.push((n, "text"));
+                }
+            }
+        }
+        numbers.truncate(limit);
+        let mut out = Vec::new();
+        for (n, by) in numbers {
+            if let Some(f) = self.ticket(project, n, by)? {
+                out.push(f);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Bosslady's past decisions in `project` that started a cycle, newest
+    /// first, with what came after: a park by `bot`, or how the ticket ended.
+    pub fn past(
+        &self,
+        project: &str,
+        me: &str,
+        bot: &str,
+        limit: usize,
+    ) -> Result<Vec<Past>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT c.number, c.id, c.decision, c.created_at,
+                   (SELECT count(*) FROM comments p WHERE p.project = c.project AND p.number = c.number
+                      AND p.author = ?3 AND p.park_sig IS NOT NULL AND p.created_at > c.created_at),
+                   t.pull, t.state, t.state_reason, t.merged, t.labels
+                 FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
+                 WHERE c.project = ?1 AND c.author = ?2 AND c.decision IN ('retry', 'change')
+                 ORDER BY c.created_at DESC LIMIT ?4",
+            )
+            .map_err(sqlerr)?;
+        let rows = stmt
+            .query_map(params![project, me, bot, limit as i64], |r| {
+                let parked: i64 = r.get(4)?;
+                let state: String = r.get(6)?;
+                let reason: Option<String> = r.get(7)?;
+                let labels: String = r.get(9)?;
+                let then = if parked > 0 {
+                    "parked again".to_owned()
+                } else {
+                    resolution(r.get(5)?, &state, reason.as_deref(), r.get(8)?, &labels)
+                };
+                Ok(Past {
+                    issue: r.get(0)?,
+                    comment: r.get(1)?,
+                    action: r.get(2)?,
+                    at: r.get(3)?,
+                    then,
+                })
+            })
+            .map_err(sqlerr)?;
+        rows.collect::<Result<_, _>>().map_err(sqlerr)
+    }
+}

@@ -424,6 +424,7 @@ impl Dirs {
                 },
             )]),
             gateway: None,
+            bosslady: None,
         };
         Dirs {
             root,

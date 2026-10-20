@@ -81,7 +81,50 @@ pub struct Settings {
     pub factories: BTreeMap<String, Factory>,
     /// The model gateway, when industry runs one.
     pub gateway: Option<Gateway>,
+    /// Bosslady, when industry runs it.
+    pub bosslady: Option<Bosslady>,
 }
+
+/// Bosslady's settings (spec, "Bosslady"): `[bosslady]` in industry.toml,
+/// and from each factory it decides for, what its `instance.env` says of
+/// the fixer's grant.
+///
+/// ```toml
+/// [bosslady]
+/// login = "acme-bosslady"         # its GitHub account, each factory's TEHAS_FIXER_LOGIN
+/// model = "qwen3.8-flash-next"    # a model of industry's models.json
+/// pool = "main"                   # the gateway pool its model calls go through
+/// tickets = "/srv/industry/archive/tickets.db"
+/// factories = ["acme-web"]        # the factories it decides for
+/// ```
+///
+/// Its token is `INDUSTRY_BOSSLADY_TOKEN` in industry's secrets, and its key
+/// for the gateway `INDUSTRY_GATEWAY_KEY_BOSSLADY`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bosslady {
+    pub login: String,
+    pub model: String,
+    pub pool: String,
+    pub tickets: PathBuf,
+    pub factories: BTreeMap<String, Decides>,
+}
+
+/// What bosslady needs of one factory, from its `instance.env`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decides {
+    pub repo: String,
+    pub control: u64,
+    pub allowed: Vec<String>,
+    /// `TEHAS_FIXER_MAX_RETRIES`, 2 unless the instance says otherwise.
+    pub max_starts: u32,
+    /// `TEHAS_WORK_IMAGES` or `TEHAS_WORK_FILES` is 1, so a change reaches a cycle.
+    pub gives_files: bool,
+}
+
+/// Bosslady's name as the gateway's caller.
+pub const BOSSLADY: &str = "bosslady";
+/// The variable in industry's secrets that holds bosslady's GitHub token.
+pub const BOSSLADY_TOKEN: &str = "INDUSTRY_BOSSLADY_TOKEN";
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
 /// front of that pool's model servers. The real model tokens stay in
@@ -202,6 +245,17 @@ struct IndustryFile {
     size: BTreeMap<String, Size>,
     front: Option<FrontFile>,
     gateway: Option<GatewayFile>,
+    bosslady: Option<BossladyFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BossladyFile {
+    login: String,
+    model: String,
+    pool: String,
+    tickets: PathBuf,
+    factories: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -560,6 +614,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
+    let bosslady = file
+        .bosslady
+        .and_then(|b| bosslady(b, gateway.as_ref(), &factories, &mut problems));
+
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
             backend,
@@ -567,6 +625,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             sizes: file.size,
             factories,
             gateway,
+            bosslady,
         }),
         _ => Err(Problems(problems)),
     }
@@ -806,6 +865,155 @@ fn gateway(
         records: g.records,
         servers,
         models,
+    })
+}
+
+/// A GitHub login: letters, digits and single hyphens, up to 39.
+pub fn is_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+}
+
+/// The ids of the models in a `models.json`.
+fn model_ids(models: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(models).unwrap_or_default();
+    v["providers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.values())
+        .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// What bosslady needs of a factory, from its `instance.env`, or why it
+/// cannot decide for it.
+pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
+    let mut problems = Vec::new();
+    let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
+    if !is_repo(&repo) {
+        problems.push(format!("TEHAS_REPO {repo:?} is not owner/name"));
+    }
+    let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
+    if control.is_none_or(|n| n == 0) {
+        problems.push("TEHAS_CONTROL_ISSUE is not an issue number".to_owned());
+    }
+    let allowed: Vec<String> = env_value(text, "TEHAS_ALLOWED_LABELERS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if allowed.is_empty() {
+        problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
+    }
+    if allowed.iter().any(|a| a == login) {
+        problems.push(format!(
+            "TEHAS_ALLOWED_LABELERS has {login}; bosslady works within the fixer's grant, never as a person"
+        ));
+    }
+    match env_value(text, "TEHAS_FIXER_LOGIN") {
+        Some(l) if l == login => {}
+        Some(l) => problems.push(format!(
+            "TEHAS_FIXER_LOGIN is {l:?}; set it to bosslady's login {login:?}"
+        )),
+        None => problems.push(format!(
+            "TEHAS_FIXER_LOGIN is not set; set it to bosslady's login {login:?}"
+        )),
+    }
+    let max_starts = match env_value(text, "TEHAS_FIXER_MAX_RETRIES") {
+        None => 2,
+        Some(v) => v.parse().unwrap_or_else(|_| {
+            problems.push(format!("TEHAS_FIXER_MAX_RETRIES {v:?} is not a number"));
+            0
+        }),
+    };
+    let on = |name: &str| env_value(text, name).is_some_and(|v| v == "1");
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Decides {
+        repo,
+        control: control.unwrap_or_default(),
+        allowed,
+        max_starts,
+        gives_files: on("TEHAS_WORK_IMAGES") || on("TEHAS_WORK_FILES"),
+    })
+}
+
+fn bosslady(
+    b: BossladyFile,
+    gateway: Option<&Gateway>,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<Bosslady> {
+    let start = problems.len();
+    if !is_login(&b.login) {
+        problems.push(format!(
+            "industry.toml: bosslady login {:?} is not a GitHub login",
+            b.login
+        ));
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [bosslady] needs a [gateway]: its model calls go through it".to_owned(),
+        ),
+        Some(g) => {
+            if !g.servers.contains_key(&b.pool) {
+                problems.push(format!(
+                    "industry.toml: bosslady pool {:?} is not a pool with model servers",
+                    b.pool
+                ));
+            }
+            if !model_ids(&g.models).contains(&b.model) {
+                problems.push(format!(
+                    "industry.toml: bosslady model {:?} is not a model in {MODELS}",
+                    b.model
+                ));
+            }
+        }
+    }
+    if !b.tickets.is_absolute() {
+        problems.push(format!(
+            "industry.toml: bosslady tickets {:?} is not an absolute path",
+            b.tickets
+        ));
+    }
+    if b.factories.is_empty() {
+        problems.push("industry.toml: bosslady factories is empty".to_owned());
+    }
+    if factories.contains_key(BOSSLADY) {
+        problems.push(format!(
+            "factories/{BOSSLADY}: {BOSSLADY} is bosslady's name at the gateway; pick another project name"
+        ));
+    }
+    let mut decides = BTreeMap::new();
+    for name in &b.factories {
+        let Some(f) = factories.get(name) else {
+            problems.push(format!(
+                "industry.toml: bosslady factory {name:?} is not in factories/"
+            ));
+            continue;
+        };
+        let at = format!("factories/{name}/instance.env");
+        match std::fs::read_to_string(f.dir.join("instance.env")) {
+            Err(e) => problems.push(format!("{at}: {e}")),
+            Ok(text) => match decides_in_env(&text, &b.login) {
+                Ok(d) => {
+                    decides.insert(name.clone(), d);
+                }
+                Err(p) => problems.extend(p.into_iter().map(|p| format!("{at}: {p}"))),
+            },
+        }
+    }
+    (problems.len() == start).then_some(Bosslady {
+        login: b.login,
+        model: b.model,
+        pool: b.pool,
+        tickets: b.tickets,
+        factories: decides,
     })
 }
 

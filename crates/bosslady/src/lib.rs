@@ -1,0 +1,17 @@
+//! Bosslady: decides on parked issues from outside the factories (spec,
+//! "Bosslady"). It reads GitHub and its own tickets index, asks a model
+//! through the gateway, and acts on GitHub as its own account within the
+//! fixer's grant tehas gives it.
+//!
+//! The rules are the script's, in pure functions with their own tests:
+//! [`facts::read`] says what bosslady may decide on an issue, and
+//! [`check::check`] holds the model's answer to that.
+
+pub mod check;
+pub mod comment;
+pub mod facts;
+pub mod github;
+pub mod marker;
+pub mod model;
+pub mod run;
+pub mod tickets;

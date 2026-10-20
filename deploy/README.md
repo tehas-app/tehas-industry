@@ -1,6 +1,6 @@
 # Running industry on one machine
 
-Three user services and a timer. They read a checkout of this repository
+Three user services and two timers. They read a checkout of this repository
 of their own, kept at the merged `main`, so a merged change to the settings
 reaches the loop within five minutes and no branch someone works on does.
 
@@ -9,6 +9,7 @@ reaches the loop within five minutes and no branch someone works on does.
 | `industry-gateway.service` | The model gateway, from `industry.toml`'s `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the deployed checkout, every five minutes |
+| `industry-bosslady.timer` | One run of bosslady, every hour, when `industry.toml` has `[bosslady]` |
 
 ## Paths
 
@@ -17,6 +18,7 @@ reaches the loop within five minutes and no branch someone works on does.
 | `~/.local/share/industry/repo` | The deployed checkout of this repository, on `main` |
 | `~/.config/industry/secrets/industry.env` | The tokens, mode 600 (`crates/industry`, `--secrets`) |
 | `~/.local/state/industry/loop` | The loop's lock, held clocks and status snapshot |
+| `~/.local/state/industry/bosslady` | Bosslady's lock |
 | `~/.local/bin/industry`, `~/.local/bin/industry-gateway` | The two programs |
 
 ## Install
@@ -49,3 +51,33 @@ ExecStart=/usr/bin/sg incus-admin -c "exec %h/.local/bin/industry loop --repo %h
 
 `industry status --state ~/.local/state/industry/loop` shows what the loop
 decided on its last turn.
+
+## Bosslady
+
+Off until `industry.toml` has `[bosslady]` (see `crates/settings`). To turn
+it on for a factory:
+
+1. Make a GitHub account of its own for bosslady: never the factory's bot,
+   never one of `TEHAS_ALLOWED_LABELERS`. Give it write access to the
+   product repository, so its labels and comments go through.
+2. Put its token in `~/.config/industry/secrets/industry.env` as
+   `INDUSTRY_BOSSLADY_TOKEN`, and a gateway key of 32 characters or more as
+   `INDUSTRY_GATEWAY_KEY_BOSSLADY`. Industry's names never reach a factory.
+3. In a pull request: `[bosslady]` in `industry.toml`, and in the factory's
+   `instance.env` `TEHAS_FIXER_LOGIN` set to bosslady's login. A `change`
+   reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
+   `TEHAS_WORK_FILES=1`; without them bosslady can retry, ask or leave to a
+   person, not change.
+4. After the merge: `industry factory create <project>` to put the new
+   `instance.env` on the factory, restart `industry-gateway.service` so it
+   takes bosslady's key, and enable the timer:
+
+```
+systemctl --user enable --now industry-bosslady.timer
+journalctl --user -u industry-bosslady.service
+```
+
+Each run writes one line per factory: how many issues waited, what the
+model was given and decided, and why the others were skipped. The first
+run reads every issue and comment of the repository into the tickets index;
+later runs read only what changed.

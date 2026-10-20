@@ -2,6 +2,7 @@
 //! turn of the loop, and what the loop keeps on disk.
 
 pub mod backend;
+pub mod bosslady;
 pub mod create;
 pub mod edit;
 pub mod lifecycle;
@@ -22,20 +23,33 @@ pub const SAVED: &str = "loop.json";
 /// Take the loop's lock in `dir`, or say who holds it. The lock lasts as
 /// long as the returned file is open.
 pub fn lock(dir: &Path) -> Result<File, String> {
-    let path = dir.join(LOCK);
+    lock_as(dir, LOCK).map_err(|e| match e {
+        Locked::Held(path) => format!("another loop holds {path}; only one may set limits"),
+        Locked::Failed(e) => e,
+    })
+}
+
+/// Why a lock was not taken.
+pub enum Locked {
+    /// Another process holds it, at this path.
+    Held(String),
+    Failed(String),
+}
+
+/// Take the lock `name` in `dir`. It lasts as long as the returned file is
+/// open.
+pub fn lock_as(dir: &Path, name: &str) -> Result<File, Locked> {
+    let path = dir.join(name);
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| Locked::Failed(format!("{}: {e}", path.display())))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "another loop holds {}; only one may set limits",
-            path.display()
-        )),
-        Err(TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+        Err(TryLockError::WouldBlock) => Err(Locked::Held(path.display().to_string())),
+        Err(TryLockError::Error(e)) => Err(Locked::Failed(format!("{}: {e}", path.display()))),
     }
 }
 
