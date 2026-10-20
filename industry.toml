@@ -14,7 +14,7 @@ platform = "/home/janit/work/tehas"
 ceiling = 1
 # Tried in order by the gateway. The tokens are in industry's secrets.
 servers = [
-  { url = "https://llm.256.fi/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+  { url = "https://b200-1.trailopeners.com/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
   { url = "https://fleet.256.fi/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
 ]
 
