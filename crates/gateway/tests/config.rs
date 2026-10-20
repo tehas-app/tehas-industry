@@ -40,7 +40,7 @@ pool = "main"
 key_env = "KEY_A"
 
 [[caller]]
-name = "fixer"
+name = "bosslady"
 pool = "other"
 key_env = "KEY_B"
 "#;
@@ -96,10 +96,10 @@ fn two_callers_with_one_key() {
 #[test]
 fn names_pools_and_callers() {
     refused(("name = \"other\"", "name = \"main\""), "twice");
-    refused(("name = \"fixer\"", "name = \"acme-web\""), "twice");
+    refused(("name = \"bosslady\"", "name = \"acme-web\""), "twice");
     refused(("pool = \"other\"", "pool = \"nowhere\""), "no pool");
     refused(("name = \"main\"", "name = \"Main\""), "not a name");
-    refused(("name = \"fixer\"", "name = \"../x\""), "not a name");
+    refused(("name = \"bosslady\"", "name = \"../x\""), "not a name");
 }
 
 #[test]

@@ -17,7 +17,7 @@ What industry does:
 - Puts each project's dashboard at a name of its own, behind a GitHub login.
 - Gives the factories one model gateway: it holds the real model tokens,
   counts token spend per project and, later, limits it.
-- Runs the fixer: decides on parked issues and stale pull requests and
+- Runs bosslady: decides on parked issues and stale pull requests and
   answers safe planning questions, with precedent from every project.
 - Scales: more machines when there is more work.
 

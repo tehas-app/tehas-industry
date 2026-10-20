@@ -13,7 +13,7 @@
 //!   { url = "http://fleet.example/v1" },
 //! ]
 //!
-//! [[caller]]                 # a factory, or the fixer
+//! [[caller]]                 # a factory, or bosslady
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
