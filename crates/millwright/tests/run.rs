@@ -4,11 +4,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use bosslady::facts::{self, Comment, Event, EventKind, Factory, Issue};
-use bosslady::github::GitHub;
-use bosslady::model::Model;
-use bosslady::run;
-use bosslady::tickets::{Index, Ticket, TicketComment};
+use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue};
+use millwright::github::GitHub;
+use millwright::model::Model;
+use millwright::run;
+use millwright::tickets::{Index, Ticket, TicketComment};
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -25,7 +25,7 @@ struct Hub {
 
 impl GitHub for Hub {
     fn login(&self) -> Result<String, String> {
-        Ok("acme-bosslady".into())
+        Ok("acme-millwright".into())
     }
     fn parked(&self, _repo: &str) -> Result<Vec<u64>, String> {
         Ok(self.issues.borrow().keys().copied().collect())
@@ -105,7 +105,7 @@ fn factory() -> Factory {
         project: "acme-web".into(),
         repo: "acme/web".into(),
         bot: "acme-bot".into(),
-        me: "acme-bosslady".into(),
+        me: "acme-millwright".into(),
         allowed: vec!["alice".into()],
         control: 1,
         max_starts: 2,

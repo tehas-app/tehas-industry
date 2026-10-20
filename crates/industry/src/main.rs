@@ -22,7 +22,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
                 [--size NAME] [--priority high|normal|low]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
-       industry bosslady --repo DIR --state DIR --secrets DIR
+       industry millwright --repo DIR --state DIR --secrets DIR
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -43,7 +43,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory destroy delete a stopped machine, and with it its disk
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml
-  bosslady        one run of bosslady: bring its tickets index up to date,
+  millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
   pool set        change a pool in industry.toml, or add one
@@ -52,7 +52,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   put back. Review it and open a pull request
   --repo          this repository: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
-                  For bosslady, a directory for its own lock
+                  For millwright, a directory for its own lock
   --secrets       industry's tokens, outside this repository, each file mode
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
@@ -101,7 +101,7 @@ enum Args {
         state: PathBuf,
         json: bool,
     },
-    Bosslady {
+    Millwright {
         repo: PathBuf,
         state: PathBuf,
         secrets: PathBuf,
@@ -134,7 +134,7 @@ fn args() -> Option<Args> {
                 json,
             });
         }
-        "bosslady" => {
+        "millwright" => {
             let (mut repo, mut state, mut secrets) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -144,7 +144,7 @@ fn args() -> Option<Args> {
                     _ => return None,
                 }
             }
-            return Some(Args::Bosslady {
+            return Some(Args::Millwright {
                 repo: repo?,
                 state: state?,
                 secrets: secrets?,
@@ -273,11 +273,11 @@ async fn main() -> ExitCode {
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
         Args::Status { state, json } => status(&state, json),
-        Args::Bosslady {
+        Args::Millwright {
             repo,
             state,
             secrets,
-        } => bosslady(&repo, &state, &secrets).await,
+        } => millwright(&repo, &state, &secrets).await,
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -347,7 +347,7 @@ async fn factory(
     }
 }
 
-async fn bosslady(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
+async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -356,11 +356,11 @@ async fn bosslady(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         log(&format!("{}: {e}", state.display()));
         return ExitCode::from(78);
     }
-    let _lock = match industry::lock_as(state, industry::bosslady::LOCK) {
+    let _lock = match industry::lock_as(state, industry::millwright::LOCK) {
         Ok(l) => l,
         Err(industry::Locked::Held(path)) => {
             log(&format!(
-                "bosslady: another run holds {path}; leaving it to that one"
+                "millwright: another run holds {path}; leaving it to that one"
             ));
             return ExitCode::SUCCESS;
         }
@@ -369,15 +369,15 @@ async fn bosslady(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut say = |line: &str| log(&format!("bosslady: {line}"));
-    match industry::bosslady::once(&s, repo, secrets, &mut say).await {
+    let mut say = |line: &str| log(&format!("millwright: {line}"));
+    match industry::millwright::once(&s, repo, secrets, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
-        Err(industry::bosslady::Stop::Settings(e)) => {
+        Err(industry::millwright::Stop::Settings(e)) => {
             say(&e);
             ExitCode::from(78)
         }
-        Err(industry::bosslady::Stop::Failed(e)) => {
+        Err(industry::millwright::Stop::Failed(e)) => {
             say(&format!("failed: {e}"));
             ExitCode::from(1)
         }

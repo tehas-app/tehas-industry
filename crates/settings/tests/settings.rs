@@ -734,30 +734,30 @@ fn gateway_key_names() {
     assert!(!settings::is_industry_env("TEHAS_MODEL_KEY_MAIN"));
 }
 
-// --- Bosslady ----------------------------------------------------------------
+// --- Millwright ----------------------------------------------------------------
 
-const BOSSLADY: &str = "\n[bosslady]\nlogin = \"acme-bosslady\"\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
-const BOSSLADY_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\nTEHAS_FIXER_LOGIN=acme-bosslady\n";
+const MILLWRIGHT: &str = "\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
+const MILLWRIGHT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\nTEHAS_FIXER_LOGIN=acme-millwright\n";
 const MODELS_WITH_IDS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]}}}"#;
 
-fn bosslady_repo() -> Repo {
+fn millwright_repo() -> Repo {
     let repo = Repo::new();
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{BOSSLADY}"));
+    repo.write("industry.toml", &format!("{text}{MILLWRIGHT}"));
     repo.write("models.json", MODELS_WITH_IDS);
     repo.factory("acme-web");
-    repo.write("factories/acme-web/instance.env", BOSSLADY_ENV);
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
     repo
 }
 
 #[test]
-fn good_bosslady_settings() {
-    let s = bosslady_repo().load().unwrap();
-    let b = s.bosslady.unwrap();
+fn good_millwright_settings() {
+    let s = millwright_repo().load().unwrap();
+    let b = s.millwright.unwrap();
     assert_eq!(
         (b.login.as_str(), b.model.as_str(), b.pool.as_str()),
-        ("acme-bosslady", "small-model", "main")
+        ("acme-millwright", "small-model", "main")
     );
     let d = &b.factories["acme-web"];
     assert_eq!(d.repo, "acme/web");
@@ -771,50 +771,50 @@ fn good_bosslady_settings() {
 }
 
 #[test]
-fn bosslady_reads_the_grant_from_the_instance() {
-    let repo = bosslady_repo();
+fn millwright_reads_the_grant_from_the_instance() {
+    let repo = millwright_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{BOSSLADY_ENV}TEHAS_FIXER_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
+        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
     );
-    let b = repo.load().unwrap().bosslady.unwrap();
+    let b = repo.load().unwrap().millwright.unwrap();
     assert_eq!(b.factories["acme-web"].max_starts, 3);
     assert!(b.factories["acme-web"].gives_files);
 }
 
 #[test]
-fn bosslady_must_be_the_factory_s_fixer_and_not_a_person() {
-    let repo = bosslady_repo();
+fn millwright_must_be_the_factory_s_fixer_and_not_a_person() {
+    let repo = millwright_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &BOSSLADY_ENV.replace("TEHAS_FIXER_LOGIN=acme-bosslady\n", ""),
+        &MILLWRIGHT_ENV.replace("TEHAS_FIXER_LOGIN=acme-millwright\n", ""),
     );
     refused(
         &repo,
-        "TEHAS_FIXER_LOGIN is not set; set it to bosslady's login",
+        "TEHAS_FIXER_LOGIN is not set; set it to millwright's login",
     );
     repo.write(
         "factories/acme-web/instance.env",
-        &BOSSLADY_ENV.replace("FIXER_LOGIN=acme-bosslady", "FIXER_LOGIN=someone"),
+        &MILLWRIGHT_ENV.replace("FIXER_LOGIN=acme-millwright", "FIXER_LOGIN=someone"),
     );
     refused(&repo, "TEHAS_FIXER_LOGIN is \"someone\"");
     repo.write(
         "factories/acme-web/instance.env",
-        &BOSSLADY_ENV.replace("alice bob", "alice acme-bosslady"),
+        &MILLWRIGHT_ENV.replace("alice bob", "alice acme-millwright"),
     );
     refused(&repo, "never as a person");
     repo.write(
         "factories/acme-web/instance.env",
-        &BOSSLADY_ENV.replace("TEHAS_ALLOWED_LABELERS=\"alice bob\"\n", ""),
+        &MILLWRIGHT_ENV.replace("TEHAS_ALLOWED_LABELERS=\"alice bob\"\n", ""),
     );
     refused(&repo, "TEHAS_ALLOWED_LABELERS is empty");
 }
 
 #[test]
-fn bosslady_s_settings_are_checked() {
+fn millwright_s_settings_are_checked() {
     let cases = [
         (
-            "login = \"acme-bosslady\"",
+            "login = \"acme-millwright\"",
             "login = \"-bad\"",
             "is not a GitHub login",
         ),
@@ -841,7 +841,7 @@ fn bosslady_s_settings_are_checked() {
         (
             "factories = [\"acme-web\"]",
             "factories = []",
-            "bosslady factories is empty",
+            "millwright factories is empty",
         ),
         (
             "factories = [\"acme-web\"]",
@@ -850,7 +850,7 @@ fn bosslady_s_settings_are_checked() {
         ),
     ];
     for (from, to, says) in cases {
-        let repo = bosslady_repo();
+        let repo = millwright_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
         repo.write("industry.toml", &text.replace(from, to));
         refused(&repo, says);
@@ -858,17 +858,17 @@ fn bosslady_s_settings_are_checked() {
 }
 
 #[test]
-fn bosslady_needs_the_gateway() {
+fn millwright_needs_the_gateway() {
     let repo = Repo::new();
-    repo.write("industry.toml", &format!("{INDUSTRY}{BOSSLADY}"));
+    repo.write("industry.toml", &format!("{INDUSTRY}{MILLWRIGHT}"));
     repo.factory("acme-web");
-    repo.write("factories/acme-web/instance.env", BOSSLADY_ENV);
-    refused(&repo, "[bosslady] needs a [gateway]");
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    refused(&repo, "[millwright] needs a [gateway]");
 }
 
 #[test]
-fn no_factory_takes_bosslady_s_name() {
-    let repo = bosslady_repo();
-    repo.factory("bosslady");
-    refused(&repo, "bosslady's name at the gateway");
+fn no_factory_takes_millwright_s_name() {
+    let repo = millwright_repo();
+    repo.factory("millwright");
+    refused(&repo, "millwright's name at the gateway");
 }

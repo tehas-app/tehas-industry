@@ -1,5 +1,5 @@
 //! The markers in comments: the bot's park marker (tehas `host/docs/operating.md`,
-//! "The fixer's grant") and bosslady's own, which tehas reads as the fixer's.
+//! "The fixer's grant") and millwright's own, which tehas reads as the fixer's.
 //! A marker proves nothing by itself: the caller checks who wrote the comment.
 
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ fn park_line(line: &str, issue: u64) -> Option<Park> {
     })
 }
 
-/// What bosslady decided. tehas reads `retry` and `change`; `person` and
+/// What millwright decided. tehas reads `retry` and `change`; `person` and
 /// `ask` are industry's, and tehas leaves them alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,7 +92,7 @@ impl Action {
     }
 }
 
-/// The first line of every comment bosslady writes. tehas's name for it.
+/// The first line of every comment millwright writes. tehas's name for it.
 pub fn line(issue: u64, action: Action) -> String {
     format!(
         "<!-- tehas:fixer issue={issue} action={} -->",
@@ -100,7 +100,7 @@ pub fn line(issue: u64, action: Action) -> String {
     )
 }
 
-/// The action of bosslady's comment on `issue`: its first line is the marker.
+/// The action of millwright's comment on `issue`: its first line is the marker.
 pub fn decision(body: &str, issue: u64) -> Option<Action> {
     let first = body.lines().next()?.trim_end();
     let inner = first

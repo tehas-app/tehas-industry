@@ -13,7 +13,7 @@
 //!   { url = "http://fleet.example/v1" },
 //! ]
 //!
-//! [[caller]]                 # a factory, or bosslady
+//! [[caller]]                 # a factory, or millwright
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
@@ -142,7 +142,7 @@ impl Config {
     /// The gateway industry's settings describe: `[gateway]`, each pool's
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
-    /// bosslady when industry runs it, with `INDUSTRY_GATEWAY_KEY_BOSSLADY`.
+    /// millwright when industry runs it, with `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -177,10 +177,10 @@ impl Config {
                     pool: f.pool.clone(),
                     key_env: settings::gateway_key_env(&f.name),
                 })
-                .chain(settings.bosslady.iter().map(|b| CallerFile {
-                    name: settings::BOSSLADY.to_owned(),
+                .chain(settings.millwright.iter().map(|b| CallerFile {
+                    name: settings::MILLWRIGHT.to_owned(),
                     pool: b.pool.clone(),
-                    key_env: settings::gateway_key_env(settings::BOSSLADY),
+                    key_env: settings::gateway_key_env(settings::MILLWRIGHT),
                 }))
                 .collect(),
         };

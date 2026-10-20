@@ -1,6 +1,6 @@
-# Bosslady's first loop, a reference
+# Millwright's first loop, a reference
 
-These files are bosslady's deciding loop as first built in bash inside
+These files are millwright's deciding loop as first built in bash inside
 tehas, where it was called the fixer, before the owner moved the deciding
 half here on 2026-10-17. They come from the tehas branch `fixer-loop`,
 commit `4a8991b`, and keep tehas's names. They are not run from here. Port
@@ -24,10 +24,10 @@ The loop ran on the factory's host and read its files. Industry may not
 | `state/cycles/<n>.history.jsonl` and `tehas_park_signature`: what makes two parks the same | `tehas history --json --issue N`: step, cap, park reason, failure, provider. The signature is industry's own |
 | `tehas_cycle_running`, `state/plan-<n>.json` | `tehas status --json` (`running`), and the `tehas:running` and `tehas:planning` labels |
 | `state/fix/<issue>.json`, its own past decisions | Industry's own store, across every factory |
-| `TEHAS_FIXER_TOKEN` in the factory's `~/.config/tehas/env` | Industry's secrets. No factory holds bosslady's token |
+| `TEHAS_FIXER_TOKEN` in the factory's `~/.config/tehas/env` | Industry's secrets. No factory holds millwright's token |
 | `PI_ENSEMBLE_SUBAGENT_*`, the sandbox image, `tehas.slice` | A sandbox of industry's own, its model calls through the model gateway |
 
 The contract it relied on, the marker
 `<!-- tehas:fixer issue=<n> action=retry|change|person -->` and the labels
 `tehas:ready` and `tehas:fixer-escalated`, stays as it is: tehas reads
-`retry` and `change` (see the spec, "Bosslady").
+`retry` and `change` (see the spec, "Millwright").

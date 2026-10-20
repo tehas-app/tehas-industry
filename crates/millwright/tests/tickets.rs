@@ -1,6 +1,6 @@
 //! The tickets index: what it keeps, and the precedent it finds.
 
-use bosslady::tickets::{Index, Ticket, TicketComment};
+use millwright::tickets::{Index, Ticket, TicketComment};
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -202,21 +202,21 @@ fn past_decisions_say_what_came_of_them() {
             comment(
                 3,
                 32,
-                "acme-bosslady",
+                "acme-millwright",
                 "2026-10-02T02:00:00Z",
                 "<!-- tehas:fixer issue=3 action=retry -->\nx",
             ),
             comment(
                 7,
                 71,
-                "acme-bosslady",
+                "acme-millwright",
                 "2026-10-06T00:00:00Z",
                 "<!-- tehas:fixer issue=7 action=change -->\nx",
             ),
             comment(
                 4,
                 41,
-                "acme-bosslady",
+                "acme-millwright",
                 "2026-10-04T00:00:00Z",
                 "<!-- tehas:fixer issue=4 action=person -->\nx",
             ),
@@ -230,7 +230,9 @@ fn past_decisions_say_what_came_of_them() {
         ],
     )
     .unwrap();
-    let past = i.past("acme-web", "acme-bosslady", "acme-bot", 10).unwrap();
+    let past = i
+        .past("acme-web", "acme-millwright", "acme-bot", 10)
+        .unwrap();
     let got: Vec<(u64, &str, &str)> = past
         .iter()
         .map(|p| (p.issue, p.action.as_str(), p.then.as_str()))
@@ -246,7 +248,7 @@ fn past_decisions_say_what_came_of_them() {
 
 #[test]
 fn an_index_on_disk_keeps_its_rows() {
-    let dir = std::env::temp_dir().join(format!("bosslady-tickets-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("millwright-tickets-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tickets.db");
     {

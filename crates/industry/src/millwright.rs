@@ -1,21 +1,21 @@
-//! `industry bosslady`: one run of bosslady over the factories it decides
-//! for (spec, "Bosslady"). The tokens come from industry's secrets: its own
+//! `industry millwright`: one run of millwright over the factories it decides
+//! for (spec, "Millwright"). The tokens come from industry's secrets: its own
 //! GitHub token and gateway key, and each factory's GitHub token only to
 //! learn who the factory's bot is.
 
 use std::path::Path;
 
-use bosslady::facts::Factory;
-use bosslady::github::{Gh, GitHub};
-use bosslady::model::Gateway;
-use bosslady::run;
-use bosslady::tickets::Index;
+use millwright::facts::Factory;
+use millwright::github::{Gh, GitHub};
+use millwright::model::Gateway;
+use millwright::run;
+use millwright::tickets::Index;
 use settings::Settings;
 
 use crate::create;
 
 /// The lock that lets only one run go at a time.
-pub const LOCK: &str = "bosslady.lock";
+pub const LOCK: &str = "millwright.lock";
 
 /// The value `tokens` gives `name`, without quotes.
 pub fn token(tokens: &str, name: &str) -> Option<String> {
@@ -47,21 +47,21 @@ pub async fn once(
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
     let b = s
-        .bosslady
+        .millwright
         .as_ref()
-        .ok_or_else(|| Stop::Settings("industry.toml has no [bosslady]".into()))?;
+        .ok_or_else(|| Stop::Settings("industry.toml has no [millwright]".into()))?;
     let g = s
         .gateway
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".into()))?;
-    let own = create::tokens(secrets, repo, settings::BOSSLADY).map_err(Stop::Settings)?;
-    let gh_token = token(&own, settings::BOSSLADY_TOKEN).ok_or_else(|| {
+    let own = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
+    let gh_token = token(&own, settings::MILLWRIGHT_TOKEN).ok_or_else(|| {
         Stop::Settings(format!(
             "{} is not in industry's secrets",
-            settings::BOSSLADY_TOKEN
+            settings::MILLWRIGHT_TOKEN
         ))
     })?;
-    let key_env = settings::gateway_key_env(settings::BOSSLADY);
+    let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
     let key = token(&own, &key_env)
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
 
@@ -69,8 +69,8 @@ pub async fn once(
     let me = gh.login().map_err(Stop::Failed)?;
     if me != b.login {
         return Err(Stop::Settings(format!(
-            "{} is the token of {me:?}, not of bosslady's login {:?}",
-            settings::BOSSLADY_TOKEN,
+            "{} is the token of {me:?}, not of millwright's login {:?}",
+            settings::MILLWRIGHT_TOKEN,
             b.login
         )));
     }
@@ -84,7 +84,7 @@ pub async fn once(
         let bot = Gh::new(bot_token).login().map_err(Stop::Failed)?;
         if bot == me {
             return Err(Stop::Settings(format!(
-                "{name}: the factory's bot is {bot}, bosslady's own account; bosslady must be an account of its own"
+                "{name}: the factory's bot is {bot}, millwright's own account; millwright must be an account of its own"
             )));
         }
         factories.push(Factory {

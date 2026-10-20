@@ -1,5 +1,5 @@
 [Unit]
-Description=industry: run bosslady every hour
+Description=industry: run millwright every hour
 
 [Timer]
 OnBootSec=10min

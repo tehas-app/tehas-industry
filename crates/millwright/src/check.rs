@@ -1,5 +1,5 @@
 //! The model's answer, checked against what the script knows (spec,
-//! "Bosslady"): the script holds the rules, not the model. A pure function.
+//! "Millwright"): the script holds the rules, not the model. A pure function.
 //!
 //! A decision of the wrong shape, for an issue that is not waiting, or after
 //! the first for its issue is dropped. One the script may not carry out
@@ -102,7 +102,7 @@ fn valid(g: &Given) -> Option<Action> {
 
 fn to_person(mut d: Decision, why: String) -> Decision {
     d.note = Some(format!(
-        "Bosslady would have chosen {}, but {why}. Its reason: {}",
+        "Millwright would have chosen {}, but {why}. Its reason: {}",
         d.action.word(),
         d.why
     ));
@@ -120,7 +120,7 @@ pub fn script_ask(f: &Facts) -> Option<Decision> {
     Some(Decision {
         issue: f.number,
         action: Action::Ask,
-        why: "The facts bosslady reads are incomplete, so it asks rather than guess.".into(),
+        why: "The facts millwright reads are incomplete, so it asks rather than guess.".into(),
         change: None,
         note: None,
         question: q,

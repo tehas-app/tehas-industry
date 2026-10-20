@@ -1,4 +1,4 @@
-//! The model, through industry's gateway under bosslady's own key (spec,
+//! The model, through industry's gateway under millwright's own key (spec,
 //! "Why in industry"). One chat request, no tools: the model reads what it
 //! is given and answers with text, so it has no token, repository or
 //! network.

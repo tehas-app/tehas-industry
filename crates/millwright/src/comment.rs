@@ -1,4 +1,4 @@
-//! The comment bosslady writes for a decision, and what it reads back from
+//! The comment millwright writes for a decision, and what it reads back from
 //! its own earlier ones. The model's text goes in with every mention broken
 //! and every HTML comment shown, under a marker the dispatcher reads.
 
@@ -37,7 +37,7 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
     let mut out = vec![
         marker::line(d.issue, d.action),
         format!(
-            "_Bosslady, read by the model `{model}`. A model decided this from the earlier cycles of this issue and past tickets; a person can overrule it._"
+            "_Millwright, read by the model `{model}`. A model decided this from the earlier cycles of this issue and past tickets; a person can overrule it._"
         ),
         String::new(),
     ];
@@ -102,13 +102,13 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
     out.push(
         match d.action {
             Action::Retry | Action::Change => {
-                "Bosslady applies `tehas:ready` now; the dispatcher starts the cycle within the fixer's grant."
+                "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the fixer's grant."
             }
             Action::Person => {
-                "To hand it back to bosslady, take `tehas:fixer-escalated` off. To start a cycle, apply `tehas:ready`."
+                "To hand it back to millwright, take `tehas:fixer-escalated` off. To start a cycle, apply `tehas:ready`."
             }
             Action::Ask => {
-                "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and bosslady carries it into the next cycle. Or edit the body and apply `tehas:ready` yourself."
+                "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and millwright carries it into the next cycle. Or edit the body and apply `tehas:ready` yourself."
             }
         }
         .to_owned(),
@@ -116,7 +116,7 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
     out.join("\n")
 }
 
-/// The quoted block under `head` in one of bosslady's comments.
+/// The quoted block under `head` in one of millwright's comments.
 fn block(body: &str, head: &str) -> Option<String> {
     let mut lines = body.lines().skip_while(|l| l.trim_end() != head).skip(1);
     let mut got = Vec::new();
@@ -132,12 +132,12 @@ fn block(body: &str, head: &str) -> Option<String> {
     (!got.is_empty()).then(|| got.join("\n"))
 }
 
-/// The change an earlier comment of bosslady's asked for.
+/// The change an earlier comment of millwright's asked for.
 pub fn change_of(body: &str) -> Option<String> {
     block(body, CHANGE_HEAD)
 }
 
-/// The question an earlier comment of bosslady's asked.
+/// The question an earlier comment of millwright's asked.
 pub fn question_of(body: &str) -> Option<String> {
     block(body, QUESTION_HEAD)
 }

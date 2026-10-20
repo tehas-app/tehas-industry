@@ -335,7 +335,7 @@ impl Dirs {
                 },
             )]),
             gateway: None,
-            bosslady: None,
+            millwright: None,
         }
     }
 }

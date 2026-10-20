@@ -81,27 +81,27 @@ pub struct Settings {
     pub factories: BTreeMap<String, Factory>,
     /// The model gateway, when industry runs one.
     pub gateway: Option<Gateway>,
-    /// Bosslady, when industry runs it.
-    pub bosslady: Option<Bosslady>,
+    /// Millwright, when industry runs it.
+    pub millwright: Option<Millwright>,
 }
 
-/// Bosslady's settings (spec, "Bosslady"): `[bosslady]` in industry.toml,
+/// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
 /// the fixer's grant.
 ///
 /// ```toml
-/// [bosslady]
-/// login = "acme-bosslady"         # its GitHub account, each factory's TEHAS_FIXER_LOGIN
+/// [millwright]
+/// login = "acme-millwright"         # its GitHub account, each factory's TEHAS_FIXER_LOGIN
 /// model = "qwen3.8-flash-next"    # a model of industry's models.json
 /// pool = "main"                   # the gateway pool its model calls go through
 /// tickets = "/srv/industry/archive/tickets.db"
 /// factories = ["acme-web"]        # the factories it decides for
 /// ```
 ///
-/// Its token is `INDUSTRY_BOSSLADY_TOKEN` in industry's secrets, and its key
-/// for the gateway `INDUSTRY_GATEWAY_KEY_BOSSLADY`.
+/// Its token is `INDUSTRY_MILLWRIGHT_TOKEN` in industry's secrets, and its key
+/// for the gateway `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bosslady {
+pub struct Millwright {
     pub login: String,
     pub model: String,
     pub pool: String,
@@ -109,7 +109,7 @@ pub struct Bosslady {
     pub factories: BTreeMap<String, Decides>,
 }
 
-/// What bosslady needs of one factory, from its `instance.env`.
+/// What millwright needs of one factory, from its `instance.env`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decides {
     pub repo: String,
@@ -121,10 +121,10 @@ pub struct Decides {
     pub gives_files: bool,
 }
 
-/// Bosslady's name as the gateway's caller.
-pub const BOSSLADY: &str = "bosslady";
-/// The variable in industry's secrets that holds bosslady's GitHub token.
-pub const BOSSLADY_TOKEN: &str = "INDUSTRY_BOSSLADY_TOKEN";
+/// Millwright's name as the gateway's caller.
+pub const MILLWRIGHT: &str = "millwright";
+/// The variable in industry's secrets that holds millwright's GitHub token.
+pub const MILLWRIGHT_TOKEN: &str = "INDUSTRY_MILLWRIGHT_TOKEN";
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
 /// front of that pool's model servers. The real model tokens stay in
@@ -245,12 +245,12 @@ struct IndustryFile {
     size: BTreeMap<String, Size>,
     front: Option<FrontFile>,
     gateway: Option<GatewayFile>,
-    bosslady: Option<BossladyFile>,
+    millwright: Option<MillwrightFile>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BossladyFile {
+struct MillwrightFile {
     login: String,
     model: String,
     pool: String,
@@ -614,9 +614,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
-    let bosslady = file
-        .bosslady
-        .and_then(|b| bosslady(b, gateway.as_ref(), &factories, &mut problems));
+    let millwright = file
+        .millwright
+        .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -625,7 +625,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             sizes: file.size,
             factories,
             gateway,
-            bosslady,
+            millwright,
         }),
         _ => Err(Problems(problems)),
     }
@@ -889,7 +889,7 @@ fn model_ids(models: &str) -> Vec<String> {
         .collect()
 }
 
-/// What bosslady needs of a factory, from its `instance.env`, or why it
+/// What millwright needs of a factory, from its `instance.env`, or why it
 /// cannot decide for it.
 pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
     let mut problems = Vec::new();
@@ -911,16 +911,16 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
     }
     if allowed.iter().any(|a| a == login) {
         problems.push(format!(
-            "TEHAS_ALLOWED_LABELERS has {login}; bosslady works within the fixer's grant, never as a person"
+            "TEHAS_ALLOWED_LABELERS has {login}; millwright works within the fixer's grant, never as a person"
         ));
     }
     match env_value(text, "TEHAS_FIXER_LOGIN") {
         Some(l) if l == login => {}
         Some(l) => problems.push(format!(
-            "TEHAS_FIXER_LOGIN is {l:?}; set it to bosslady's login {login:?}"
+            "TEHAS_FIXER_LOGIN is {l:?}; set it to millwright's login {login:?}"
         )),
         None => problems.push(format!(
-            "TEHAS_FIXER_LOGIN is not set; set it to bosslady's login {login:?}"
+            "TEHAS_FIXER_LOGIN is not set; set it to millwright's login {login:?}"
         )),
     }
     let max_starts = match env_value(text, "TEHAS_FIXER_MAX_RETRIES") {
@@ -943,33 +943,34 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
     })
 }
 
-fn bosslady(
-    b: BossladyFile,
+fn millwright(
+    b: MillwrightFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
     problems: &mut Vec<String>,
-) -> Option<Bosslady> {
+) -> Option<Millwright> {
     let start = problems.len();
     if !is_login(&b.login) {
         problems.push(format!(
-            "industry.toml: bosslady login {:?} is not a GitHub login",
+            "industry.toml: millwright login {:?} is not a GitHub login",
             b.login
         ));
     }
     match gateway {
         None => problems.push(
-            "industry.toml: [bosslady] needs a [gateway]: its model calls go through it".to_owned(),
+            "industry.toml: [millwright] needs a [gateway]: its model calls go through it"
+                .to_owned(),
         ),
         Some(g) => {
             if !g.servers.contains_key(&b.pool) {
                 problems.push(format!(
-                    "industry.toml: bosslady pool {:?} is not a pool with model servers",
+                    "industry.toml: millwright pool {:?} is not a pool with model servers",
                     b.pool
                 ));
             }
             if !model_ids(&g.models).contains(&b.model) {
                 problems.push(format!(
-                    "industry.toml: bosslady model {:?} is not a model in {MODELS}",
+                    "industry.toml: millwright model {:?} is not a model in {MODELS}",
                     b.model
                 ));
             }
@@ -977,23 +978,23 @@ fn bosslady(
     }
     if !b.tickets.is_absolute() {
         problems.push(format!(
-            "industry.toml: bosslady tickets {:?} is not an absolute path",
+            "industry.toml: millwright tickets {:?} is not an absolute path",
             b.tickets
         ));
     }
     if b.factories.is_empty() {
-        problems.push("industry.toml: bosslady factories is empty".to_owned());
+        problems.push("industry.toml: millwright factories is empty".to_owned());
     }
-    if factories.contains_key(BOSSLADY) {
+    if factories.contains_key(MILLWRIGHT) {
         problems.push(format!(
-            "factories/{BOSSLADY}: {BOSSLADY} is bosslady's name at the gateway; pick another project name"
+            "factories/{MILLWRIGHT}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
         ));
     }
     let mut decides = BTreeMap::new();
     for name in &b.factories {
         let Some(f) = factories.get(name) else {
             problems.push(format!(
-                "industry.toml: bosslady factory {name:?} is not in factories/"
+                "industry.toml: millwright factory {name:?} is not in factories/"
             ));
             continue;
         };
@@ -1008,7 +1009,7 @@ fn bosslady(
             },
         }
     }
-    (problems.len() == start).then_some(Bosslady {
+    (problems.len() == start).then_some(Millwright {
         login: b.login,
         model: b.model,
         pool: b.pool,

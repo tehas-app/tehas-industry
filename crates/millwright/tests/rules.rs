@@ -1,13 +1,13 @@
-//! The rules bosslady holds, not the model: what it may decide on an issue
+//! The rules millwright holds, not the model: what it may decide on an issue
 //! (facts) and what of the model's answer it carries out (check). Each case
 //! is a rule; most come from the prototype's tests.
 
 use std::collections::BTreeSet;
 
-use bosslady::check::{self, Decision, Precedent};
-use bosslady::comment;
-use bosslady::facts::{self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip};
-use bosslady::marker::{self, Action};
+use millwright::check::{self, Decision, Precedent};
+use millwright::comment;
+use millwright::facts::{self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip};
+use millwright::marker::{self, Action};
 
 const SIG_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SIG_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -17,7 +17,7 @@ fn factory() -> Factory {
         project: "acme-web".into(),
         repo: "acme/web".into(),
         bot: "acme-bot".into(),
-        me: "acme-bosslady".into(),
+        me: "acme-millwright".into(),
         allowed: vec!["alice".into()],
         control: 1,
         max_starts: 2,
@@ -93,7 +93,7 @@ fn mine(issue: u64, action: Action, minute: u32, id: u64, extra: &Decision) -> C
     d.action = action;
     said(
         id,
-        "acme-bosslady",
+        "acme-millwright",
         minute,
         &comment::render(&d, "acme/web", "m"),
     )
@@ -141,7 +141,7 @@ fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
 }
 
 #[test]
-fn bosslady_s_marker_is_its_comment_s_first_line() {
+fn millwright_s_marker_is_its_comment_s_first_line() {
     assert_eq!(
         marker::decision("<!-- tehas:fixer issue=7 action=ask -->\ntext", 7),
         Some(Action::Ask)
@@ -226,7 +226,7 @@ fn a_fresh_park_may_be_retried_changed_left_or_asked_about() {
 }
 
 #[test]
-fn the_control_issue_and_issues_not_parked_or_busy_are_not_bosslady_s() {
+fn the_control_issue_and_issues_not_parked_or_busy_are_not_millwright_s() {
     let mut i = parked();
     i.number = 1;
     assert_eq!(skip(&i), Skip::Control);
@@ -244,11 +244,11 @@ fn the_control_issue_and_issues_not_parked_or_busy_are_not_bosslady_s() {
 }
 
 #[test]
-fn an_issue_no_allowed_person_approved_is_not_bosslady_s() {
+fn an_issue_no_allowed_person_approved_is_not_millwright_s() {
     let mut i = parked();
     i.events = vec![labeled(facts::READY, "mallory", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
-    i.events = vec![labeled(facts::READY, "acme-bosslady", 1)];
+    i.events = vec![labeled(facts::READY, "acme-millwright", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
     i.events.clear();
     assert_eq!(skip(&i), Skip::NotApproved);
@@ -283,7 +283,7 @@ fn a_rename_counts_only_from_outside_the_allowed_list() {
 #[test]
 fn after_one_start_a_plain_retry_is_no_longer_allowed() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
     i.comments
         .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
     i.comments
@@ -296,8 +296,8 @@ fn after_one_start_a_plain_retry_is_no_longer_allowed() {
 #[test]
 fn at_the_limit_only_a_person_decides() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
-    i.events.push(labeled(facts::READY, "acme-bosslady", 32));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 32));
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
     i.comments
@@ -310,8 +310,8 @@ fn at_the_limit_only_a_person_decides() {
 #[test]
 fn a_person_s_new_approval_counts_the_starts_from_none() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
-    i.events.push(labeled(facts::READY, "acme-bosslady", 32));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 32));
     i.events.push(labeled(facts::READY, "alice", 40));
     i.comments
         .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
@@ -425,7 +425,7 @@ fn a_question_waits_for_an_answer_from_a_writer() {
 #[test]
 fn the_last_change_is_read_back_for_the_sameness_check() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
     i.comments
         .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
     i.comments
@@ -529,7 +529,7 @@ fn a_retry_after_an_outage_needs_no_precedent() {
 #[test]
 fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
     let f = decide(&i);
@@ -549,7 +549,7 @@ fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
 #[test]
 fn a_change_that_repeats_the_last_goes_to_a_person() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
     i.comments
         .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
     i.comments
