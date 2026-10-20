@@ -1,0 +1,364 @@
+//! What bosslady knows of one parked issue before the model reads, worked
+//! out from GitHub alone (spec, "Attach mode"). A pure function: the issue as
+//! GitHub gave it and the factory's settings in, the facts or why the issue
+//! is not bosslady's out.
+//!
+//! Times are GitHub's, `YYYY-MM-DDTHH:MM:SSZ`, which compare as text.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+
+use crate::comment;
+use crate::marker::{self, Action, Park};
+
+pub const PARKED: &str = "needs-human-attention";
+pub const READY: &str = "tehas:ready";
+pub const ESCALATED: &str = "tehas:fixer-escalated";
+/// A cycle or a planning session owns the issue, or a start is asked for.
+pub const BUSY: [&str; 4] = [
+    "tehas:running",
+    "tehas:ready",
+    "tehas:plan",
+    "tehas:planning",
+];
+
+/// The factory, as bosslady deals with it.
+#[derive(Clone, Debug)]
+pub struct Factory {
+    pub project: String,
+    pub repo: String,
+    /// The account every agent and the dispatcher post as.
+    pub bot: String,
+    /// Bosslady's account, the factory's `TEHAS_FIXER_LOGIN`.
+    pub me: String,
+    /// `TEHAS_ALLOWED_LABELERS`.
+    pub allowed: Vec<String>,
+    pub control: u64,
+    /// `TEHAS_FIXER_MAX_RETRIES`.
+    pub max_starts: u32,
+    /// The factory gives a cycle images or files, so a change reaches it.
+    pub gives_files: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Labeled(String),
+    Unlabeled(String),
+    Renamed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub kind: EventKind,
+    pub actor: String,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Comment {
+    pub id: u64,
+    pub author: String,
+    pub at: String,
+    pub edited_at: Option<String>,
+    pub editor: Option<String>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    pub open: bool,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    /// When the body was last edited, if ever.
+    pub edited_at: Option<String>,
+    /// Oldest first.
+    pub events: Vec<Event>,
+    /// Oldest first.
+    pub comments: Vec<Comment>,
+}
+
+/// Why an issue is not for bosslady now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skip {
+    Control,
+    NotParked,
+    Busy(String),
+    /// No allowed person applied `tehas:ready` to it: nobody asked for work.
+    NotApproved,
+    /// The body or title changed since that approval: the factory would refuse.
+    Changed,
+    /// It waits for a person: bosslady escalated it or asked.
+    Waiting,
+    /// Bosslady decided since the last park, and nothing came of it yet.
+    Decided,
+}
+
+impl Skip {
+    pub fn word(&self) -> &'static str {
+        match self {
+            Skip::Control => "control",
+            Skip::NotParked => "not-parked",
+            Skip::Busy(_) => "busy",
+            Skip::NotApproved => "not-approved",
+            Skip::Changed => "changed",
+            Skip::Waiting => "waiting",
+            Skip::Decided => "decided",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ParkAt {
+    pub at: String,
+    pub comment: u64,
+    #[serde(flatten)]
+    pub park: Park,
+}
+
+/// A person's reply to bosslady's question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    pub question: String,
+    pub by: String,
+    pub at: String,
+    pub comment: u64,
+    pub text: String,
+}
+
+/// What bosslady may decide on one issue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Facts {
+    pub number: u64,
+    pub actions: Vec<Action>,
+    /// Bosslady's starts since the person's approval, and the limit.
+    pub starts: u32,
+    pub max: u32,
+    /// The last park was a provider outage.
+    pub outage: bool,
+    /// Oldest first.
+    pub parks: Vec<ParkAt>,
+    /// Why only a person may decide, when that is so.
+    pub only_person: Option<String>,
+    /// The change bosslady asked for last on this issue.
+    pub last_change: Option<String>,
+    /// The questions bosslady asked on this issue before.
+    pub asked: Vec<String>,
+    pub answer: Option<Answer>,
+    /// The time the facts rest on: the last park, or the approval.
+    pub since: String,
+    /// A question the script asks without the model, when the facts
+    /// themselves are unclear.
+    pub script_question: Option<String>,
+}
+
+/// Asked when the bot's park comment carries no marker.
+pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycle carries no park marker, so bosslady cannot tell how the cycle stopped, or whether it stopped the same way before. Should it start the issue again as it is, or does a person take it?";
+pub const NO_PARK_OPTIONS: [&str; 2] = [
+    "Start it again as it is: reply so, and bosslady applies `tehas:ready`.",
+    "A person takes it: reply so, and bosslady leaves it.",
+];
+
+pub enum Read {
+    Skip(Skip),
+    Decide(Box<Facts>),
+}
+
+struct Mine {
+    at: String,
+    action: Action,
+    body: String,
+}
+
+/// The comment authors whose answer may count: not the bot, not bosslady,
+/// after bosslady's last question on the issue. The caller asks GitHub which
+/// of them can write to the repository.
+pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
+    let last_ask = issue
+        .comments
+        .iter()
+        .filter(|c| {
+            c.author == f.me && marker::decision(&c.body, issue.number) == Some(Action::Ask)
+        })
+        .map(|c| c.at.clone())
+        .next_back();
+    let Some(at) = last_ask else {
+        return BTreeSet::new();
+    };
+    issue
+        .comments
+        .iter()
+        .filter(|c| c.at > at && c.author != f.bot && c.author != f.me)
+        .map(|c| c.author.clone())
+        .collect()
+}
+
+/// The facts of `issue`, or why it is not bosslady's now. `writers` are the
+/// accounts with write access among [`answer_candidates`].
+pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
+    if issue.number == f.control {
+        return Read::Skip(Skip::Control);
+    }
+    if !issue.open || !issue.labels.iter().any(|l| l == PARKED) {
+        return Read::Skip(Skip::NotParked);
+    }
+    if let Some(l) = issue.labels.iter().find(|l| BUSY.contains(&l.as_str())) {
+        return Read::Skip(Skip::Busy(l.clone()));
+    }
+
+    // The person's approval the grant rests on: the newest tehas:ready from
+    // an allowed labeller.
+    let approved = issue
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Labeled(READY.into()) && f.allowed.contains(&e.actor));
+    let Some(approved) = approved else {
+        return Read::Skip(Skip::NotApproved);
+    };
+    // The grant needs the body the person approved: any edit since breaks it.
+    // A rename counts only from outside the allowed list, as in tehas.
+    let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
+    let renamed = issue.events.iter().any(|e| {
+        e.kind == EventKind::Renamed && e.at > approved.at && !f.allowed.contains(&e.actor)
+    });
+    if edited || renamed {
+        return Read::Skip(Skip::Changed);
+    }
+    // Every tehas:ready of bosslady's counts, also one the factory refused:
+    // counting high only leaves more to a person.
+    let starts = issue
+        .events
+        .iter()
+        .filter(|e| {
+            e.kind == EventKind::Labeled(READY.into()) && e.actor == f.me && e.at > approved.at
+        })
+        .count() as u32;
+
+    let parks: Vec<ParkAt> = issue
+        .comments
+        .iter()
+        .filter(|c| c.author == f.bot)
+        .filter_map(|c| {
+            marker::park(&c.body, issue.number).map(|park| ParkAt {
+                at: c.at.clone(),
+                comment: c.id,
+                park,
+            })
+        })
+        .collect();
+    let since = parks
+        .last()
+        .map_or_else(|| approved.at.clone(), |p| p.at.clone());
+
+    let mine: Vec<Mine> = issue
+        .comments
+        .iter()
+        .filter(|c| c.author == f.me)
+        .filter_map(|c| {
+            marker::decision(&c.body, issue.number).map(|action| Mine {
+                at: c.at.clone(),
+                action,
+                body: c.body.clone(),
+            })
+        })
+        .collect();
+    let escalated = issue.labels.iter().any(|l| l == ESCALATED);
+    let last = mine.iter().rev().find(|m| m.at > since);
+
+    let mut answer = None;
+    if let Some(m) = last {
+        match m.action {
+            // A start should follow; one that did not is a person's to see.
+            Action::Retry | Action::Change => return Read::Skip(Skip::Decided),
+            Action::Person if escalated => return Read::Skip(Skip::Waiting),
+            Action::Ask => {
+                answer = issue
+                    .comments
+                    .iter()
+                    .find(|c| {
+                        c.at > m.at
+                            && writers.contains(&c.author)
+                            && c.author != f.bot
+                            && c.author != f.me
+                    })
+                    .map(|c| Answer {
+                        question: comment::question_of(&m.body).unwrap_or_default(),
+                        by: c.author.clone(),
+                        at: c.at.clone(),
+                        comment: c.id,
+                        text: c.body.clone(),
+                    });
+                if answer.is_none() && escalated {
+                    return Read::Skip(Skip::Waiting);
+                }
+            }
+            // Escalated, then a person took the label off: handed back.
+            Action::Person => {}
+        }
+    } else if escalated {
+        // Escalated by a person or by an earlier park: a person decides.
+        return Read::Skip(Skip::Waiting);
+    }
+    let last_park = parks.last();
+    let outage = last_park.is_some_and(|p| p.park.provider);
+    let same = parks.len() >= 2 && {
+        let (a, b) = (&parks[parks.len() - 2].park, &parks[parks.len() - 1].park);
+        !a.provider && !b.provider && a.sig == b.sig
+    };
+    let only_person = if starts >= f.max_starts {
+        Some(format!(
+            "bosslady has started {starts} cycles on it since a person approved it, the limit"
+        ))
+    } else if same {
+        Some("its last two cycles parked the same way".to_owned())
+    } else {
+        None
+    };
+    let mut actions = Vec::new();
+    if only_person.is_none() {
+        if starts == 0 {
+            actions.push(Action::Retry);
+        }
+        if f.gives_files {
+            actions.push(Action::Change);
+        }
+    }
+    actions.push(Action::Person);
+    if only_person.is_none() && answer.is_none() {
+        actions.push(Action::Ask);
+    }
+
+    let asked: Vec<String> = mine
+        .iter()
+        .filter(|m| m.action == Action::Ask)
+        .filter_map(|m| comment::question_of(&m.body))
+        .collect();
+    let script_question = (parks.is_empty()
+        && answer.is_none()
+        && !asked
+            .iter()
+            .any(|q| comment::norm(q) == comment::norm(NO_PARK_QUESTION)))
+    .then(|| NO_PARK_QUESTION.to_owned());
+
+    Read::Decide(Box::new(Facts {
+        number: issue.number,
+        actions,
+        starts,
+        max: f.max_starts,
+        outage,
+        parks,
+        only_person,
+        last_change: mine
+            .iter()
+            .rev()
+            .filter(|m| m.action == Action::Change)
+            .find_map(|m| comment::change_of(&m.body)),
+        asked,
+        answer,
+        since,
+        script_question,
+    }))
+}

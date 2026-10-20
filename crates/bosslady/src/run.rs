@@ -1,0 +1,228 @@
+//! One run of bosslady: bring the tickets index up to date, read each
+//! factory's parked issues, ask the model about those it may decide, check
+//! the answer and carry it out on GitHub.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+
+use crate::check::{self, Decision, Plan};
+use crate::comment;
+use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read};
+use crate::github::GitHub;
+use crate::marker::Action;
+use crate::model::{self, Model};
+use crate::tickets::Index;
+
+/// The most issues the model reads in one run, per factory.
+pub const READ_MAX: usize = 10;
+const PRECEDENT_PER_ISSUE: usize = 8;
+const PAST_MAX: usize = 30;
+const PROMPT: &str = include_str!("prompt.md");
+
+/// Bring the index up to date with `repo` of `project`, from where the last
+/// sync got to. A cursor is moved only once its rows are written.
+pub fn sync(
+    gh: &impl GitHub,
+    index: &mut Index,
+    project: &str,
+    repo: &str,
+) -> Result<(usize, usize), String> {
+    let since = index.cursor(project, "tickets")?;
+    let tickets = gh.tickets(repo, since.as_deref())?;
+    index.put_tickets(project, &tickets)?;
+    if let Some(last) = tickets.iter().map(|t| t.updated_at.as_str()).max() {
+        index.set_cursor(project, "tickets", last)?;
+    }
+    let since = index.cursor(project, "comments")?;
+    let comments = gh.comments(repo, since.as_deref())?;
+    index.put_comments(project, &comments)?;
+    if let Some(last) = comments.iter().map(|c| c.updated_at.as_str()).max() {
+        index.set_cursor(project, "comments", last)?;
+    }
+    Ok((tickets.len(), comments.len()))
+}
+
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn writers(gh: &impl GitHub, f: &Factory, issue: &Issue) -> BTreeSet<String> {
+    facts::answer_candidates(issue, f)
+        .into_iter()
+        .filter(|l| gh.can_write(&f.repo, l))
+        .collect()
+}
+
+/// What one issue gives the model.
+fn input(f: &Factory, issue: &Issue, x: &Facts, index: &Index) -> Result<Value, String> {
+    let sig = x.parks.last().map(|p| p.park.sig.as_str());
+    let text = format!("{} {}", issue.title, cut(&issue.body, 1000));
+    let precedent = index.precedent(
+        &f.project,
+        issue.number,
+        sig,
+        &text,
+        &f.bot,
+        PRECEDENT_PER_ISSUE,
+    )?;
+    let start = issue.comments.len().saturating_sub(30);
+    let comments: Vec<Value> = issue.comments[start..]
+        .iter()
+        .map(|c| json!({"id": c.id, "by": c.author, "at": c.at, "text": cut(&c.body, 3000)}))
+        .collect();
+    Ok(json!({
+        "number": issue.number,
+        "title": issue.title,
+        "labels": issue.labels,
+        "body": cut(&issue.body, 8000),
+        "comments": comments,
+        "parks": x.parks,
+        "allowed": {"actions": x.actions, "starts": x.starts, "max": x.max, "outage": x.outage},
+        "only_person": x.only_person,
+        "asked_before": x.asked,
+        "answer": x.answer,
+        "precedent": precedent,
+    }))
+}
+
+/// What a run did for one factory, for the log.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub skipped: BTreeMap<&'static str, usize>,
+    pub waiting: usize,
+    pub plan: Plan,
+    pub done: Vec<(u64, Action)>,
+    /// Issues that changed while the model read, left for the next run.
+    pub changed: Vec<u64>,
+}
+
+impl Report {
+    pub fn line(&self, project: &str) -> String {
+        let count = |a: Action| self.done.iter().filter(|(_, b)| *b == a).count();
+        let mut line = format!(
+            "{project}: waiting={} read={} given={} invalid={} demoted={} over={} retry={} change={} person={} ask={}",
+            self.waiting,
+            self.plan.read,
+            self.plan.given,
+            self.plan.invalid,
+            self.plan.demoted,
+            self.plan.over,
+            count(Action::Retry),
+            count(Action::Change),
+            count(Action::Person),
+            count(Action::Ask),
+        );
+        if !self.done.is_empty() {
+            let issues: Vec<String> = self.done.iter().map(|(n, _)| format!("#{n}")).collect();
+            line.push_str(&format!(" issues={}", issues.join(",")));
+        }
+        for n in &self.changed {
+            line.push_str(&format!(" changed=#{n}"));
+        }
+        for (why, n) in &self.skipped {
+            line.push_str(&format!(" {why}={n}"));
+        }
+        line
+    }
+}
+
+/// One run for factory `f`.
+pub async fn run(
+    gh: &impl GitHub,
+    model: &impl Model,
+    index: &Index,
+    f: &Factory,
+) -> Result<Report, String> {
+    let mut report = Report::default();
+    let mut read: Vec<(Issue, Facts)> = Vec::new();
+    for n in gh.parked(&f.repo)? {
+        let issue = gh.issue(&f.repo, n)?;
+        let w = writers(gh, f, &issue);
+        match facts::read(&issue, f, &w) {
+            Read::Skip(s) => *report.skipped.entry(s.word()).or_default() += 1,
+            Read::Decide(x) => read.push((issue, *x)),
+        }
+    }
+    report.waiting = read.len();
+    read.sort_by(|a, b| a.1.since.cmp(&b.1.since));
+
+    // A question the facts raise is the script's to ask; the model reads the rest.
+    let mut decided: Vec<Decision> = read
+        .iter()
+        .filter_map(|(_, x)| check::script_ask(x))
+        .collect();
+    let for_model: Vec<&(Issue, Facts)> = read
+        .iter()
+        .filter(|(_, x)| x.script_question.is_none())
+        .take(READ_MAX)
+        .collect();
+    if !for_model.is_empty() {
+        let issues = for_model
+            .iter()
+            .map(|(i, x)| input(f, i, x, index))
+            .collect::<Result<Vec<_>, _>>()?;
+        let past = index.past(&f.project, &f.me, &f.bot, PAST_MAX)?;
+        let given = json!({"project": f.project, "issues": issues, "decisions": past});
+        let ask = format!(
+            "{}\n\n## The input\n\n```json\n{}\n```\n",
+            PROMPT.replace("@MAX@", &check::APPLY_MAX.to_string()),
+            serde_json::to_string_pretty(&given).expect("JSON")
+        );
+        let answer = model.ask(&ask).await?;
+        let object = model::object(&answer).ok_or("the model's answer holds no JSON object")?;
+        let facts: Vec<Facts> = for_model.iter().map(|(_, x)| x.clone()).collect();
+        let plan = check::check(object, &facts, |p| {
+            index.holds(&f.project, p.issue, p.comment).unwrap_or(false)
+        })
+        .map_err(|e| format!("the model's decisions: {e}"))?;
+        decided.extend(plan.apply.iter().cloned());
+        report.plan = Plan {
+            apply: Vec::new(),
+            ..plan
+        };
+    }
+    decided.truncate(check::APPLY_MAX);
+
+    if decided
+        .iter()
+        .any(|d| matches!(d.action, Action::Person | Action::Ask))
+    {
+        gh.make_label(
+            &f.repo,
+            ESCALATED,
+            "c5def5",
+            "Bosslady left this issue to a person",
+        );
+    }
+    for d in decided {
+        let Some((_, before)) = read.iter().find(|(i, _)| i.number == d.issue) else {
+            continue;
+        };
+        // The model may have taken half an hour, and a person may have acted since.
+        let now = gh.issue(&f.repo, d.issue)?;
+        let w = writers(gh, f, &now);
+        let same = match facts::read(&now, f, &w) {
+            Read::Decide(x) => {
+                x.since == before.since && x.starts == before.starts && x.answer == before.answer
+            }
+            Read::Skip(_) => false,
+        };
+        if !same {
+            report.changed.push(d.issue);
+            continue;
+        }
+        gh.comment(
+            &f.repo,
+            d.issue,
+            &comment::render(&d, &f.repo, model.name()),
+        )?;
+        let label = match d.action {
+            Action::Retry | Action::Change => READY,
+            Action::Person | Action::Ask => ESCALATED,
+        };
+        gh.add_label(&f.repo, d.issue, label)?;
+        report.done.push((d.issue, d.action));
+    }
+    Ok(report)
+}

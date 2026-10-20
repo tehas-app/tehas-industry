@@ -1,0 +1,9 @@
+# One run of bosslady: its tickets index, then each of its factories'
+# parked issues. It stops with 78 when [bosslady] is missing or malformed,
+# before it touches GitHub.
+[Unit]
+Description=industry: one run of bosslady
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/industry bosslady --repo %h/.local/share/industry/repo --state %h/.local/state/industry/bosslady --secrets %h/.config/industry/secrets

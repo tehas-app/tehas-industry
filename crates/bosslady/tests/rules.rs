@@ -1,0 +1,668 @@
+//! The rules bosslady holds, not the model: what it may decide on an issue
+//! (facts) and what of the model's answer it carries out (check). Each case
+//! is a rule; most come from the prototype's tests.
+
+use std::collections::BTreeSet;
+
+use bosslady::check::{self, Decision, Precedent};
+use bosslady::comment;
+use bosslady::facts::{self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip};
+use bosslady::marker::{self, Action};
+
+const SIG_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SIG_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn factory() -> Factory {
+    Factory {
+        project: "acme-web".into(),
+        repo: "acme/web".into(),
+        bot: "acme-bot".into(),
+        me: "acme-bosslady".into(),
+        allowed: vec!["alice".into()],
+        control: 1,
+        max_starts: 2,
+        gives_files: true,
+    }
+}
+
+fn t(minute: u32) -> String {
+    format!("2026-10-20T10:{minute:02}:00Z")
+}
+
+fn labeled(label: &str, actor: &str, minute: u32) -> Event {
+    Event {
+        kind: EventKind::Labeled(label.into()),
+        actor: actor.into(),
+        at: t(minute),
+    }
+}
+
+fn said(id: u64, author: &str, minute: u32, body: &str) -> Comment {
+    Comment {
+        id,
+        author: author.into(),
+        at: t(minute),
+        edited_at: None,
+        editor: None,
+        body: body.into(),
+    }
+}
+
+fn park(issue: u64, sig: &str, provider: bool) -> String {
+    format!(
+        "The cycle stopped.\n<!-- tehas:park issue={issue} step=gate kind=test provider={} sig={sig} -->",
+        if provider { 1 } else { 0 }
+    )
+}
+
+/// Issue 7: alice approved it at :01, the cycle parked at :10.
+fn parked() -> Issue {
+    Issue {
+        number: 7,
+        open: true,
+        title: "Add the export button".into(),
+        body: "Add a button that exports the table as CSV.".into(),
+        labels: vec![facts::PARKED.into()],
+        edited_at: None,
+        events: vec![labeled(facts::READY, "alice", 1)],
+        comments: vec![said(100, "acme-bot", 10, &park(7, SIG_A, false))],
+    }
+}
+
+fn decide(issue: &Issue) -> Facts {
+    decide_with(issue, &BTreeSet::new())
+}
+
+fn decide_with(issue: &Issue, writers: &BTreeSet<String>) -> Facts {
+    match facts::read(issue, &factory(), writers) {
+        Read::Decide(f) => *f,
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+}
+
+fn skip(issue: &Issue) -> Skip {
+    match facts::read(issue, &factory(), &BTreeSet::new()) {
+        Read::Skip(s) => s,
+        Read::Decide(f) => panic!("decided: {f:?}"),
+    }
+}
+
+fn mine(issue: u64, action: Action, minute: u32, id: u64, extra: &Decision) -> Comment {
+    let mut d = extra.clone();
+    d.issue = issue;
+    d.action = action;
+    said(
+        id,
+        "acme-bosslady",
+        minute,
+        &comment::render(&d, "acme/web", "m"),
+    )
+}
+
+fn decision(action: Action) -> Decision {
+    Decision {
+        issue: 7,
+        action,
+        why: "Because.".into(),
+        change: Some("Run the migration first.".into()),
+        note: Some("Decide the scope.".into()),
+        question: "Should the export include hidden columns?".into(),
+        options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
+        precedent: vec![Precedent {
+            issue: 3,
+            comment: None,
+        }],
+        demoted: None,
+    }
+}
+
+// --- Markers -----------------------------------------------------------------
+
+#[test]
+fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
+    let p = marker::park(&park(7, SIG_A, true), 7).unwrap();
+    assert_eq!(
+        (p.step.as_str(), p.kind.as_str(), p.provider),
+        ("gate", "test", true)
+    );
+    assert_eq!(p.sig, SIG_A);
+    assert_eq!(marker::park(&park(7, SIG_A, false), 8), None);
+    for bad in [
+        "<!-- tehas:park issue=7 step=gate kind=test provider=2 sig=aaaa -->".to_owned(),
+        format!("<!-- tehas:park issue=7 step=Gate kind=test provider=0 sig={SIG_A} -->"),
+        format!("<!-- tehas:park issue=7 step=gate kind=test provider=2 sig={SIG_A} -->"),
+        format!("<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} extra -->"),
+        format!("text <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->"),
+    ] {
+        assert_eq!(marker::park(&bad, 7), None, "{bad}");
+    }
+    let empty = format!("<!-- tehas:park issue=7 step= kind= provider=0 sig={SIG_A} -->");
+    assert_eq!(marker::park(&empty, 7).unwrap().step, "");
+}
+
+#[test]
+fn bosslady_s_marker_is_its_comment_s_first_line() {
+    assert_eq!(
+        marker::decision("<!-- tehas:fixer issue=7 action=ask -->\ntext", 7),
+        Some(Action::Ask)
+    );
+    assert_eq!(
+        marker::decision("<!-- tehas:fixer issue=7 action=ask -->", 8),
+        None
+    );
+    assert_eq!(
+        marker::decision("hi\n<!-- tehas:fixer issue=7 action=retry -->", 7),
+        None
+    );
+    assert_eq!(
+        marker::decision("<!-- tehas:fixer issue=7 action=merge -->", 7),
+        None
+    );
+}
+
+// --- Comments ----------------------------------------------------------------
+
+#[test]
+fn a_comment_starts_with_the_marker_tehas_reads() {
+    for a in [Action::Retry, Action::Change, Action::Person, Action::Ask] {
+        let body = comment::render(&decision(a), "acme/web", "m");
+        assert_eq!(marker::decision(&body, 7), Some(a));
+        assert!(body.contains("**Precedent:** #3"));
+    }
+}
+
+#[test]
+fn the_model_s_text_pings_nobody_and_hides_nothing() {
+    let mut d = decision(Action::Change);
+    d.why = "Ask @alice <!-- hidden -->".into();
+    d.change = Some("Tell @bob.".into());
+    let body = comment::render(&d, "acme/web", "m");
+    assert!(!body.contains("@alice") && !body.contains("@bob"));
+    assert!(body.contains("@\u{200b}alice"));
+    assert_eq!(body.matches("<!--").count(), 1, "only the marker: {body}");
+}
+
+#[test]
+fn a_change_and_a_question_are_read_back_from_the_comment() {
+    let mut d = decision(Action::Change);
+    d.change = Some("First line.\n\nThird line.".into());
+    let body = comment::render(&d, "acme/web", "m");
+    assert_eq!(
+        comment::change_of(&body).as_deref(),
+        Some("First line.\n\nThird line.")
+    );
+    let body = comment::render(&decision(Action::Ask), "acme/web", "m");
+    assert_eq!(
+        comment::question_of(&body).as_deref(),
+        Some("Should the export include hidden columns?")
+    );
+    assert!(body.contains("- Yes, all columns.\n- No, visible ones only."));
+}
+
+#[test]
+fn a_precedent_comment_links_to_it() {
+    let mut d = decision(Action::Retry);
+    d.precedent = vec![Precedent {
+        issue: 3,
+        comment: Some(55),
+    }];
+    let body = comment::render(&d, "acme/web", "m");
+    assert!(body.contains("https://github.com/acme/web/issues/3#issuecomment-55"));
+}
+
+// --- Facts -------------------------------------------------------------------
+
+#[test]
+fn a_fresh_park_may_be_retried_changed_left_or_asked_about() {
+    let f = decide(&parked());
+    assert_eq!(
+        f.actions,
+        [Action::Retry, Action::Change, Action::Person, Action::Ask]
+    );
+    assert_eq!((f.starts, f.max, f.outage), (0, 2, false));
+    assert_eq!(f.parks.len(), 1);
+    assert_eq!(f.since, t(10));
+    assert_eq!(f.script_question, None);
+}
+
+#[test]
+fn the_control_issue_and_issues_not_parked_or_busy_are_not_bosslady_s() {
+    let mut i = parked();
+    i.number = 1;
+    assert_eq!(skip(&i), Skip::Control);
+    let mut i = parked();
+    i.labels.clear();
+    assert_eq!(skip(&i), Skip::NotParked);
+    let mut i = parked();
+    i.open = false;
+    assert_eq!(skip(&i), Skip::NotParked);
+    for busy in facts::BUSY {
+        let mut i = parked();
+        i.labels.push(busy.into());
+        assert_eq!(skip(&i), Skip::Busy(busy.into()));
+    }
+}
+
+#[test]
+fn an_issue_no_allowed_person_approved_is_not_bosslady_s() {
+    let mut i = parked();
+    i.events = vec![labeled(facts::READY, "mallory", 1)];
+    assert_eq!(skip(&i), Skip::NotApproved);
+    i.events = vec![labeled(facts::READY, "acme-bosslady", 1)];
+    assert_eq!(skip(&i), Skip::NotApproved);
+    i.events.clear();
+    assert_eq!(skip(&i), Skip::NotApproved);
+}
+
+#[test]
+fn a_body_edited_since_the_approval_breaks_the_grant() {
+    let mut i = parked();
+    i.edited_at = Some(t(5));
+    assert_eq!(skip(&i), Skip::Changed);
+    i.edited_at = Some(t(0));
+    decide(&i);
+}
+
+#[test]
+fn a_rename_counts_only_from_outside_the_allowed_list() {
+    let mut i = parked();
+    i.events.push(Event {
+        kind: EventKind::Renamed,
+        actor: "alice".into(),
+        at: t(5),
+    });
+    decide(&i);
+    i.events.push(Event {
+        kind: EventKind::Renamed,
+        actor: "mallory".into(),
+        at: t(6),
+    });
+    assert_eq!(skip(&i), Skip::Changed);
+}
+
+#[test]
+fn after_one_start_a_plain_retry_is_no_longer_allowed() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.comments
+        .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide(&i);
+    assert_eq!(f.starts, 1);
+    assert_eq!(f.actions, [Action::Change, Action::Person, Action::Ask]);
+}
+
+#[test]
+fn at_the_limit_only_a_person_decides() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-bosslady", 32));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.comments
+        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    let f = decide(&i);
+    assert_eq!(f.actions, [Action::Person]);
+    assert!(f.only_person.unwrap().contains("the limit"));
+}
+
+#[test]
+fn a_person_s_new_approval_counts_the_starts_from_none() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.events.push(labeled(facts::READY, "acme-bosslady", 32));
+    i.events.push(labeled(facts::READY, "alice", 40));
+    i.comments
+        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    assert_eq!(decide(&i).starts, 0);
+}
+
+#[test]
+fn two_parks_the_same_way_in_a_row_are_a_person_s() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "alice", 15));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_A, false)));
+    let f = decide(&i);
+    assert_eq!(f.actions, [Action::Person]);
+    assert_eq!(
+        f.only_person.as_deref(),
+        Some("its last two cycles parked the same way")
+    );
+}
+
+#[test]
+fn a_provider_outage_is_never_the_same_way() {
+    let mut i = parked();
+    i.comments = vec![
+        said(100, "acme-bot", 10, &park(7, SIG_A, true)),
+        said(102, "acme-bot", 30, &park(7, SIG_A, true)),
+    ];
+    let f = decide(&i);
+    assert!(f.outage);
+    assert!(f.actions.contains(&Action::Retry));
+}
+
+#[test]
+fn only_the_bot_s_park_markers_count() {
+    let mut i = parked();
+    i.comments = vec![said(100, "mallory", 10, &park(7, SIG_A, false))];
+    let f = decide(&i);
+    assert!(f.parks.is_empty());
+    assert_eq!(f.script_question.as_deref(), Some(facts::NO_PARK_QUESTION));
+}
+
+#[test]
+fn a_factory_that_gives_no_files_gets_no_change() {
+    let mut fac = factory();
+    fac.gives_files = false;
+    let Read::Decide(f) = facts::read(&parked(), &fac, &BTreeSet::new()) else {
+        panic!()
+    };
+    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
+}
+
+#[test]
+fn a_retry_since_the_park_is_decided_until_the_next_park() {
+    let mut i = parked();
+    i.comments
+        .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
+    assert_eq!(skip(&i), Skip::Decided);
+}
+
+#[test]
+fn an_escalated_issue_waits_until_a_person_hands_it_back() {
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    i.comments
+        .push(mine(7, Action::Person, 12, 101, &decision(Action::Person)));
+    assert_eq!(skip(&i), Skip::Waiting);
+    i.labels.retain(|l| l != facts::ESCALATED);
+    decide(&i);
+}
+
+#[test]
+fn an_issue_a_person_escalated_is_not_read() {
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    assert_eq!(skip(&i), Skip::Waiting);
+}
+
+#[test]
+fn a_question_waits_for_an_answer_from_a_writer() {
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    i.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    assert_eq!(skip(&i), Skip::Waiting);
+
+    // The bot and outsiders do not answer.
+    i.comments
+        .push(said(102, "acme-bot", 13, "Visible ones only."));
+    i.comments.push(said(103, "mallory", 14, "All of them."));
+    let candidates = facts::answer_candidates(&i, &factory());
+    assert_eq!(candidates, BTreeSet::from(["mallory".to_owned()]));
+    assert_eq!(skip(&i), Skip::Waiting);
+
+    i.comments
+        .push(said(104, "carol", 15, "Visible ones only."));
+    let writers = BTreeSet::from(["carol".to_owned()]);
+    let f = decide_with(&i, &writers);
+    let a = f.answer.unwrap();
+    assert_eq!(
+        (a.by.as_str(), a.comment, a.text.as_str()),
+        ("carol", 104, "Visible ones only.")
+    );
+    assert_eq!(a.question, "Should the export include hidden columns?");
+    assert!(
+        !f.actions.contains(&Action::Ask),
+        "answered, so no second question"
+    );
+    assert_eq!(f.asked, ["Should the export include hidden columns?"]);
+}
+
+#[test]
+fn the_last_change_is_read_back_for_the_sameness_check() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.comments
+        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    assert_eq!(
+        decide(&i).last_change.as_deref(),
+        Some("Run the migration first.")
+    );
+}
+
+#[test]
+fn a_missing_park_marker_is_asked_about_once() {
+    let mut i = parked();
+    i.comments.clear();
+    let f = decide(&i);
+    assert_eq!(f.since, t(1));
+    let d = check::script_ask(&f).unwrap();
+    assert_eq!(d.action, Action::Ask);
+
+    // Asked, then handed back by a person: not asked again.
+    i.comments.push(mine(7, Action::Ask, 12, 101, &d));
+    assert_eq!(decide(&i).script_question, None);
+}
+
+// --- Check -------------------------------------------------------------------
+
+fn found(p: &Precedent) -> bool {
+    p.issue == 3 || (p.issue == 4 && p.comment == Some(40))
+}
+
+fn checked(answer: &str, f: &Facts) -> Vec<Decision> {
+    check::check(answer, std::slice::from_ref(f), found)
+        .unwrap()
+        .apply
+}
+
+#[test]
+fn an_answer_of_the_wrong_shape_is_refused() {
+    let f = decide(&parked());
+    assert!(check::check("[]", std::slice::from_ref(&f), found).is_err());
+    assert!(check::check("{\"decided\": []}", &[f], found).is_err());
+}
+
+#[test]
+fn a_retry_with_precedent_is_carried_out() {
+    let f = decide(&parked());
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky gate.", "precedent": [{"issue": 3}]}]}"#,
+        &f,
+    );
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        (d[0].action, d[0].demoted.as_deref()),
+        (Action::Retry, None)
+    );
+}
+
+#[test]
+fn a_decision_without_precedent_the_index_holds_goes_to_a_person() {
+    let f = decide(&parked());
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Looks transient.", "precedent": [{"issue": 99}, {"issue": 4, "comment": 41}]}]}"#,
+        &f,
+    );
+    assert_eq!(d[0].action, Action::Person);
+    assert_eq!(
+        d[0].demoted.as_deref(),
+        Some("it named no past ticket the factory could find")
+    );
+    assert!(
+        d[0].note
+            .as_deref()
+            .unwrap()
+            .contains("Its reason: Looks transient.")
+    );
+    assert!(d[0].precedent.is_empty());
+}
+
+#[test]
+fn an_issue_is_not_its_own_precedent() {
+    let f = decide(&parked());
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 7}]}]}"#,
+        &f,
+    );
+    assert_eq!(d[0].action, Action::Person);
+}
+
+#[test]
+fn a_retry_after_an_outage_needs_no_precedent() {
+    let mut i = parked();
+    i.comments = vec![said(100, "acme-bot", 10, &park(7, SIG_A, true))];
+    let f = decide(&i);
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Outage."}]}"#,
+        &f,
+    );
+    assert_eq!(d[0].action, Action::Retry);
+}
+
+#[test]
+fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide(&i);
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
+        &f,
+    );
+    assert_eq!(d[0].action, Action::Person);
+    assert!(
+        d[0].demoted
+            .as_deref()
+            .unwrap()
+            .contains("a second must change something")
+    );
+}
+
+#[test]
+fn a_change_that_repeats_the_last_goes_to_a_person() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-bosslady", 12));
+    i.comments
+        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide(&i);
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "change", "why": "x", "change": "run the MIGRATION first", "precedent": [{"issue": 3}]}]}"#,
+        &f,
+    );
+    assert_eq!(
+        d[0].demoted.as_deref(),
+        Some("its change repeats the last one, which did not work")
+    );
+}
+
+#[test]
+fn a_question_is_carried_out_once() {
+    let f = decide(&parked());
+    let ask = r#"{"decisions": [{"issue": 7, "action": "ask", "why": "Two readings.", "question": "Should the export include hidden columns?", "options": ["Yes.", "No."]}]}"#;
+    let d = checked(ask, &f);
+    assert_eq!((d[0].action, d[0].options.len()), (Action::Ask, 2));
+
+    let mut i = parked();
+    i.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    let f = decide(&i);
+    let d = checked(ask, &f);
+    assert_eq!(d[0].demoted.as_deref(), Some("it asked this before"));
+}
+
+#[test]
+fn a_question_needs_two_to_five_answers() {
+    let f = decide(&parked());
+    for options in [
+        "[\"Only one.\"]",
+        "[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"]",
+        "[\"a\", \"\"]",
+    ] {
+        let a = format!(
+            r#"{{"decisions": [{{"issue": 7, "action": "ask", "why": "x", "question": "q?", "options": {options}}}]}}"#
+        );
+        let plan = check::check(&a, std::slice::from_ref(&f), found).unwrap();
+        assert_eq!((plan.invalid, plan.apply.len()), (1, 0), "{options}");
+    }
+}
+
+#[test]
+fn an_answer_is_precedent_for_its_own_issue() {
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    i.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    i.comments
+        .push(said(104, "carol", 15, "Visible ones only."));
+    let f = decide_with(&i, &BTreeSet::from(["carol".to_owned()]));
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "change", "why": "Answered.", "change": "Export visible columns only.", "precedent": [{"issue": 7, "comment": 104}]}]}"#,
+        &f,
+    );
+    assert_eq!(
+        (d[0].action, d[0].demoted.as_deref()),
+        (Action::Change, None)
+    );
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "ask", "why": "x", "question": "Another?", "options": ["a", "b"]}]}"#,
+        &f,
+    );
+    assert_eq!(
+        d[0].demoted.as_deref(),
+        Some("a person answered its question already")
+    );
+}
+
+#[test]
+fn decisions_of_the_wrong_shape_or_for_other_issues_are_dropped_and_the_first_kept() {
+    let f = decide(&parked());
+    let plan = check::check(
+        r#"{"decisions": [
+            {"issue": 8, "action": "retry", "why": "x"},
+            {"issue": 7, "action": "merge", "why": "x"},
+            {"issue": 7, "action": "person", "why": ""},
+            {"issue": 7, "action": "person", "why": "x", "extra": 1},
+            {"issue": 7, "action": "change", "why": "x"},
+            {"issue": 7, "action": "person", "why": "First."},
+            {"issue": 7, "action": "person", "why": "Second."}
+        ]}"#,
+        &[f],
+        found,
+    )
+    .unwrap();
+    assert_eq!((plan.given, plan.invalid), (7, 5));
+    assert_eq!(plan.apply.len(), 1);
+    assert_eq!(plan.apply[0].why, "First.");
+}
+
+#[test]
+fn a_run_carries_out_at_most_five() {
+    let issues: Vec<Facts> = (10..17)
+        .map(|n| {
+            let mut i = parked();
+            i.number = n;
+            i.comments = vec![said(100 + n, "acme-bot", 10, &park(n, SIG_A, false))];
+            decide(&i)
+        })
+        .collect();
+    let all: Vec<String> = (10..17)
+        .map(|n| format!(r#"{{"issue": {n}, "action": "person", "why": "x"}}"#))
+        .collect();
+    let plan = check::check(
+        &format!("{{\"decisions\": [{}]}}", all.join(",")),
+        &issues,
+        found,
+    )
+    .unwrap();
+    assert_eq!((plan.apply.len(), plan.over), (check::APPLY_MAX, 2));
+}

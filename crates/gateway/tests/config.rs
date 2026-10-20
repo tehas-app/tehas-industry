@@ -183,6 +183,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             )]),
             models: "{}".to_owned(),
         }),
+        bosslady: None,
     }
 }
 
@@ -253,4 +254,27 @@ fn no_gateway_section_is_refused() {
             .contains("no [gateway]")
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn bosslady_is_a_caller_with_a_key_of_its_own() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.bosslady = Some(settings::Bosslady {
+        login: "acme-bosslady".into(),
+        model: "m".into(),
+        pool: "main".into(),
+        tickets: "/srv/tickets.db".into(),
+        factories: std::collections::BTreeMap::new(),
+    });
+    let key = "k".repeat(40);
+    let env = |var: &str| match var {
+        "INDUSTRY_GATEWAY_KEY_BOSSLADY" => Some(key.clone()),
+        v => industry_env(v),
+    };
+    let c = Config::from_settings(&s, env).unwrap();
+    assert_eq!(c.caller(&key).unwrap().name, "bosslady");
+    s.bosslady = None;
+    let c = Config::from_settings(&s, env).unwrap();
+    assert!(c.caller(&key).is_none());
 }
