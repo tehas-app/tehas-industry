@@ -444,10 +444,12 @@ dependencies = [
 name = "industry"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "control",
  "decision",
  "factory-api",
  "futures-util",
+ "gateway",
  "millwright",
  "serde",
  "serde_json",
