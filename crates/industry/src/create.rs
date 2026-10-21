@@ -264,8 +264,14 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         wait_only: false,
     };
     // As the factory's user, with its systemd user manager reachable: the
-    // install enables the dispatcher's timer.
+    // install enables the dispatcher's timer. runuser is no login, so the
+    // cargo that bootstrap.sh put in the user's home is named on PATH: the
+    // install builds tehas's programs with it.
     let runtime = format!("/run/user/{}", ids.uid);
+    let path = format!(
+        "PATH={}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        m.home()
+    );
     let as_user = |what: &str, cmd: &[&str]| {
         let mut args: Vec<String> = [
             "exec",
@@ -276,6 +282,8 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             &format!("XDG_RUNTIME_DIR={runtime}"),
             "--env",
             &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
+            "--env",
+            &path,
             "--",
             "runuser",
             "-u",

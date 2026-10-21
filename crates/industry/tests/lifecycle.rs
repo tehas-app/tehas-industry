@@ -557,7 +557,7 @@ async fn a_failed_install_leaves_the_factory_drained() {
     let f = upgradable("v0.8.0", "v0.9.0");
     f.answer(
         "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus -- runuser -u tehas -- \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -- runuser -u tehas -- \
          ./install.sh --check",
         &[out(1, "", "")],
     );

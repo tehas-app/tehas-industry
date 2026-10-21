@@ -231,7 +231,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         find("install.sh --check"),
         "exec acme-web --cwd /home/tehas/tehas/platform \
          --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
          -- runuser -u tehas -- ./install.sh --check"
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
@@ -409,7 +409,7 @@ fn a_failing_install_check_fails_the_create() {
     let fake = fresh_machine();
     let check = "incus exec acme-web --cwd /home/tehas/tehas/platform --env \
                  XDG_RUNTIME_DIR=/run/user/1001 --env \
-                 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus -- runuser -u tehas -- \
+                 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -- runuser -u tehas -- \
                  ./install.sh --check";
     fake.answer(check, 1, "");
     let e = create(
