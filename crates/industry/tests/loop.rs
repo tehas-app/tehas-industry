@@ -531,7 +531,7 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     assert_eq!(lowly.limit_at, None, "no status, no limit");
 
     assert_eq!(
-        industry::status::render(&snap, T + 5),
+        industry::status::render(&snap, T + 5, None),
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high   high    0 running  allowed 1, plan on: given\n\
@@ -546,9 +546,12 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         at: T,
         pools: Vec::new(),
     };
-    let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1);
+    let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");
-    assert!(!industry::status::render(&snap, T + 30).contains("stopped"));
+    assert!(
+        !industry::status::render(&snap, T + 30, None).contains("stopped"),
+        "no warning while the loop is within its periods"
+    );
 }
 
 #[tokio::test]

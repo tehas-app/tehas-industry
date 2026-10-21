@@ -96,15 +96,10 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
     Snapshot { at: now, pools }
 }
 
-/// The snapshot for a person, read at `now`. With `totals`, the gateway's
-/// token totals are added below the pools, as `usage::render` lays them out.
-pub fn render(s: &Snapshot, now: Seconds) -> String {
-    render_with(s, now, None)
-}
-
-/// The snapshot for a person, read at `now`, and the gateway's token totals
-/// for the day and the hour of `now` when the records file was read.
-pub fn render_with(s: &Snapshot, now: Seconds, totals: Option<&usage::Totals>) -> String {
+/// The snapshot for a person, read at `now`. With `usage`, the token totals
+/// are added below the pools in a block of their own, laid out by
+/// `usage::render`; the snapshot's own view does not depend on them.
+pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> String {
     let mut out = Vec::new();
     let age = now - s.at;
     out.push(format!("last turn {age} s ago"));
@@ -149,7 +144,7 @@ pub fn render_with(s: &Snapshot, now: Seconds, totals: Option<&usage::Totals>) -
             }
         }
     }
-    if let Some(totals) = totals {
+    if let Some(totals) = usage {
         out.push(String::new());
         out.push(usage::render(totals, width));
     }

@@ -1,11 +1,17 @@
 //! `industry status --records`: the gateway's records read and totalled for
 //! the day and the hour, with the requests whose usage could not be read
 //! kept apart from those that used no tokens.
+//!
+//! The fixtures are built from `gateway::records` and serialized the way the
+//! gateway writes them, so a field the gateway renames is a compile error
+//! here rather than a file that reads as no records.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, TimeZone, Utc};
+use gateway::records::{Record, Tokens};
+use gateway::usage::Usage;
 use industry::usage;
 use serde_json::Value;
 
@@ -16,8 +22,8 @@ fn now() -> DateTime<Utc> {
 
 /// The tokens of a record whose usage the gateway could not read, or had
 /// nothing to count.
-const UNKNOWN: &str = r#""usage":"unknown""#;
-const NONE: &str = r#""usage":"none""#;
+const UNKNOWN: Tokens = Tokens::Unknown;
+const NONE: Tokens = Tokens::None;
 
 /// One line of the gateway's records file, as the gateway writes it.
 fn line(
@@ -26,36 +32,60 @@ fn line(
     pool: &str,
     model: Option<&str>,
     status: u16,
-    tokens: &str,
+    tokens: Tokens,
 ) -> String {
-    let model = match model {
-        Some(m) => format!("\"model\":\"{m}\","),
-        None => String::new(),
-    };
-    let mut line = format!(
-        "{{\"time\":\"{time}\",\"caller\":\"{caller}\",\"pool\":\"{pool}\",{model}\"status\":{status},\"stream\":false,{tokens}"
-    );
-    line.push('}');
-    line
+    serde_json::to_string(&Record {
+        time: DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Utc),
+        caller: caller.to_owned(),
+        pool: pool.to_owned(),
+        model: model.filter(|m| !m.is_empty()).map(str::to_owned),
+        status,
+        stream: false,
+        tokens,
+    })
+    .expect("a record serializes")
+}
+
+/// A request the model server answered, with the tokens it reported.
+fn counted(
+    time: &str,
+    caller: &str,
+    pool: &str,
+    model: &str,
+    i: u64,
+    o: u64,
+    cached: Option<u64>,
+) -> String {
+    line(
+        time,
+        caller,
+        pool,
+        Some(model),
+        200,
+        Tokens::Counted(Usage {
+            input: i,
+            output: o,
+            cached,
+        }),
+    )
 }
 
 /// Counted, unknown (an answer that should have said and did not) and none
 /// (a busy answer), for two factories in two pools, in the hour of `now()`
 /// and in an earlier one of the same day.
 fn records() -> String {
-    let counted = |time: &str, caller: &str, pool: &str, model: &str, i: u64, o: u64| {
-        let cached = if i == 100 { ",\"cached\":40" } else { "" };
-        line(
-            time,
-            caller,
-            pool,
-            Some(model),
-            200,
-            &format!("\"usage\":\"counted\",\"input\":{i},\"output\":{o}{cached}"),
-        )
-    };
     let mut lines = vec![
-        counted("2026-10-17T13:05:00Z", "alpha", "main", "gpt", 100, 20),
+        counted(
+            "2026-10-17T13:05:00Z",
+            "alpha",
+            "main",
+            "gpt",
+            100,
+            20,
+            Some(40),
+        ),
         line(
             "2026-10-17T13:06:00Z",
             "alpha",
@@ -72,11 +102,11 @@ fn records() -> String {
             429,
             NONE,
         ),
-        counted("2026-10-17T13:08:00Z", "beta", "slow", "", 7, 3),
+        counted("2026-10-17T13:08:00Z", "beta", "slow", "", 7, 3, None),
         // The same day, an hour before: counts for the day, not the hour.
-        counted("2026-10-17T09:00:00Z", "alpha", "main", "gpt", 1, 1),
+        counted("2026-10-17T09:00:00Z", "alpha", "main", "gpt", 1, 1, None),
         // Another day: counts for neither span.
-        counted("2026-10-16T13:00:00Z", "beta", "slow", "gpt", 9, 9),
+        counted("2026-10-16T13:00:00Z", "beta", "slow", "gpt", 9, 9, None),
         // A line the gateway did not write, or that was cut off.
         "not JSON at all".to_owned(),
         String::new(),
@@ -88,6 +118,7 @@ fn records() -> String {
         "gpt",
         5,
         5,
+        None,
     ));
     lines.join("\n") + "\n"
 }
@@ -162,23 +193,25 @@ fn unknown_usage_is_counted_and_never_folded_into_zero() {
 fn a_line_that_does_not_parse_is_counted_and_reported() {
     let t = usage::totals(&records(), now());
     assert_eq!(t.unreadable, 1, "one bad line; the blank line is nothing");
+    let first = t
+        .first_error
+        .expect("the bad line is named, not just counted");
+    assert!(first.starts_with("line 7:"), "{first}");
 
     // The gateway appends one line at a time, so the file can end without a
     // newline and a cut-off write leaves a line that does not parse.
     let text = format!("{}\nxxx", records());
-    assert_eq!(usage::totals(&text, now()).unreadable, 2);
+    let t = usage::totals(&text, now());
+    assert_eq!(t.unreadable, 2);
+    assert!(
+        t.first_error.unwrap().starts_with("line 7:"),
+        "the first one is the one that is told"
+    );
 }
 
 #[test]
 fn a_day_with_no_records_says_so_rather_than_nothing() {
-    let text = line(
-        "2026-10-16T23:00:00Z",
-        "alpha",
-        "main",
-        Some("gpt"),
-        200,
-        r#""usage":"counted","input":1,"output":1"#,
-    );
+    let text = counted("2026-10-16T23:00:00Z", "alpha", "main", "gpt", 1, 1, None);
     let t = usage::totals(&format!("{text}\n"), now());
     assert!(t.day_totals.is_empty() && t.hour_totals.is_empty());
 
@@ -199,8 +232,65 @@ fn the_render_shows_each_factory_pool_and_model_once() {
          tokens this hour 2026-10-17T13:\n\
          \x20 alpha   main    gpt                   4 req  in 105  out 25  cached 40  1 unknown\n\
          \x20 beta    slow    -                     1 req  in 7  out 3  cached 0\n\
-         1 record line did not read"
+         1 record line did not read: line 7: expected ident at line 1 column 2"
     );
+}
+
+/// The records file is only what was appended to it, and `--records` names
+/// it on the command line. A name with an escape or a newline in it is
+/// printed as dots, so nothing in the file reaches the terminal as a
+/// control sequence or a row of its own.
+#[test]
+fn a_name_from_the_file_cannot_put_a_control_character_on_the_terminal() {
+    let esc = line(
+        "2026-10-17T13:00:00Z",
+        "alpha\u{1b}[2J",
+        "ma\nin",
+        Some("gpt\u{0}"),
+        200,
+        NONE,
+    );
+    let t = usage::totals(&format!("{esc}\n"), now());
+    assert_eq!(t.hour_totals.len(), 1, "the row is still counted");
+
+    let shown = usage::render(&t, 6);
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    assert!(shown.contains("alpha.[2J"), "{shown:?}");
+    assert!(shown.contains("ma.in"), "{shown:?}");
+    assert!(shown.contains("gpt."), "{shown:?}");
+    // Two headings and the one row: the row is counted, and its names make
+    // no row of their own, because a newline is printed as a dot.
+    assert_eq!(shown.lines().count(), 4, "{shown:?}");
+}
+
+/// The row skipped before it is parsed is skipped on the `"time"` field, so
+/// a name or a model that itself looks like a date cannot keep a row of the
+/// span out of the totals.
+#[test]
+fn a_name_that_looks_like_a_date_does_not_hide_a_row_of_the_span() {
+    let looks_like_a_day = counted(
+        "2026-10-17T13:00:00Z",
+        "2026-10-16",
+        "2026-10-17T13",
+        "2026-10-16T13:00:00Z",
+        4,
+        4,
+        None,
+    );
+    let t = usage::totals(&format!("{looks_like_a_day}\n"), now());
+    assert_eq!(t.day_totals.len(), 1, "the row of the day is counted");
+    assert_eq!(t.day_totals[0].requests, 1);
+    assert_eq!(
+        (t.day_totals[0].input, t.day_totals[0].output),
+        (4, 4),
+        "and totalled"
+    );
+
+    // A line with no time at all is still what it is: one that did not read,
+    // not a row of another span quietly left out.
+    let no_time = r#"{"caller":"alpha","pool":"main","status":200,"stream":false,"usage":"none"}"#;
+    let t = usage::totals(&format!("{no_time}\n"), now());
+    assert_eq!(t.unreadable, 1, "{t:?}");
 }
 
 #[test]
@@ -222,11 +312,40 @@ fn the_totals_are_read_from_the_file_the_gateway_writes() {
     // A directory is not a records file: the error names the path and what
     // the system said. Its name ends the path, so the message is checked by
     // the directory's own name.
-    let name = d.file_name().unwrap().to_str().unwrap().to_owned();
-    let not_a_file = usage::read(&d, now()).unwrap_err();
+    // The directory would read as no records at all, which is the answer
+    // this command never gives: the error names the path and says it is not
+    // a file.
+    let not_a_file = usage::read(&d.0, now()).unwrap_err();
+    let name =
+        d.0.file_name()
+            .expect("a dir has a name")
+            .to_string_lossy()
+            .into_owned();
     assert!(not_a_file.contains(&name), "{not_a_file}");
-    assert!(not_a_file.contains("directory"), "{not_a_file}");
-    let _ = std::fs::remove_dir_all(&d);
+    assert!(not_a_file.contains("not a file"), "{not_a_file}");
+}
+
+/// The gateway appends for its whole life and nothing prunes, so the file
+/// has no bound of its own. Past the bound the command says so: a total it
+/// did not count is not a total of zero.
+#[test]
+fn a_records_file_too_large_to_read_is_said_rather_than_read() {
+    let d = dir();
+    let path = d.join("big.jsonl");
+    let one = counted("2026-10-17T13:00:00Z", "alpha", "main", "gpt", 1, 1, None);
+    // The gateway's shape, repeated until it is more than the bound.
+    let text =
+        format!("{one}\n").repeat((usage::MAX_RECORDS_BYTES / (one.len() as u64 + 1)) as usize + 2);
+    std::fs::write(&path, text).unwrap();
+
+    let e = usage::read(&path, now()).unwrap_err();
+    assert!(e.contains("bytes is more than"), "{e}");
+
+    // Just under the bound it is read, and the rows of the day are counted.
+    std::fs::write(&path, format!("{one}\n").repeat(100)).unwrap();
+    let t = usage::read(&path, now()).unwrap();
+    assert_eq!(t.hour_totals.len(), 1);
+    assert_eq!(t.hour_totals[0].requests, 100);
 }
 
 #[test]
@@ -241,6 +360,74 @@ fn the_json_carries_the_same_totals_as_the_text() {
     assert_eq!(v["day_totals"][0]["unknown"], 1);
     assert_eq!(v["hour_totals"][1]["pool"], "slow");
     assert_eq!(v["hour_totals"][1]["model"], "-");
+}
+
+/// The `status --json --records` shape: the snapshot as the loop wrote it,
+/// with these totals beside it as `usage`.
+#[test]
+fn the_json_adds_usage_beside_the_snapshot() {
+    let snap = snapshot();
+    let plain: Value = serde_json::to_value(&snap).unwrap();
+
+    let t = usage::totals(&records(), now());
+    let merged = t.merged_with(&snap);
+
+    assert_eq!(
+        merged["at"], plain["at"],
+        "the snapshot as the loop wrote it"
+    );
+    assert_eq!(merged["pools"], plain["pools"]);
+    assert_eq!(merged["usage"], serde_json::to_value(&t).unwrap());
+    assert_eq!(
+        merged["usage"]["hour_totals"][0]["requests"], 4,
+        "the same totals the text shows"
+    );
+}
+
+/// The block of totals sits under the pools of its own, with the name column
+/// of the factories above it.
+#[test]
+fn the_totals_are_rendered_below_the_snapshot() {
+    let snap = snapshot();
+    let t = usage::totals(&records(), now());
+
+    let without = industry::status::render(&snap, T + 5, None);
+    let with = industry::status::render(&snap, T + 5, Some(&t));
+    assert_eq!(
+        with,
+        format!("{without}\n\n{}", usage::render(&t, 5)),
+        "the snapshot, one blank line, then the totals"
+    );
+}
+
+/// The snapshot of a pool with two factories, so the name column has a width
+/// to be.
+const T: i64 = 1_763_000_000;
+
+fn snapshot() -> industry::status::Snapshot {
+    industry::status::Snapshot {
+        at: T,
+        pools: vec![industry::status::Pool {
+            name: "main".to_owned(),
+            ceiling: 4,
+            max_wait: 86400,
+            factories: vec![factory("alpha"), factory("beta")],
+        }],
+    }
+}
+
+fn factory(name: &str) -> industry::status::Factory {
+    industry::status::Factory {
+        name: name.to_owned(),
+        priority: "high".to_owned(),
+        running: 0,
+        cycles: Some(1),
+        plan: Some(true),
+        why: Some("given".to_owned()),
+        held: 0,
+        problem: None,
+        limit_at: Some(T),
+    }
 }
 
 /// A row of the totals: what one factory used of one model in one pool.
@@ -265,7 +452,22 @@ fn group(
     }
 }
 
-fn dir() -> PathBuf {
+/// A directory of its own, removed when the test is done.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
     static N: AtomicU32 = AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
         "industry-usage-{}-{}",
@@ -274,5 +476,5 @@ fn dir() -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Dir(d)
 }

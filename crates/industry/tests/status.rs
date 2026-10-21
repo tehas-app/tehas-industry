@@ -1,0 +1,157 @@
+//! `industry status --records` at the command's own boundary: a records
+//! file that cannot be read stops the command, and a snapshot that is not
+//! there says so, so a script can tell the two apart by the exit code alone.
+
+use std::env::current_exe;
+use std::path::{Path, PathBuf};
+use std::process;
+
+/// The command. `cargo test` puts a test harness beside the bins of its own
+/// package in the profile directory, one level above this executable.
+fn industry() -> Result<PathBuf, String> {
+    let exe = current_exe().map_err(|e| e.to_string())?;
+    let deps = exe.parent().ok_or("the test binary has no directory")?;
+    let bin = deps
+        .parent()
+        .map(|profile| profile.join("industry"))
+        .ok_or("no profile directory beside the test binary")?;
+    if bin.is_file() {
+        Ok(bin)
+    } else {
+        Err(format!("{} is not there; is the bin built?", bin.display()))
+    }
+}
+
+/// Run the command and report its exit code, its output and its error.
+fn run(args: &[&Path]) -> (i32, String, String) {
+    let bin = industry().expect("the industry binary beside the test binary");
+    let out = process::Command::new(&bin)
+        .args(args)
+        .output()
+        .expect("the command runs");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+const SNAPSHOT: &str = r#"{"at":1763000000,"pools":[]}"#;
+
+#[test]
+fn a_records_file_that_is_not_there_exits_78_and_prints_nothing() {
+    let d = dir();
+    write(&d.0, "status.json", SNAPSHOT);
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--records"),
+        &d.0.join("nope.jsonl"),
+    ]);
+
+    assert_eq!(code, 78, "{err}");
+    assert!(out.is_empty(), "no snapshot without its totals: {out}");
+    assert!(err.contains("nope.jsonl"), "{err}");
+}
+
+/// The snapshot and the records fail for different reasons, and a script
+/// reads them apart: 1 for the loop's own file, 78 for the gateway's.
+#[test]
+fn a_missing_snapshot_and_a_missing_records_file_differ_by_exit_code() {
+    let d = dir();
+    let (_, _, err) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    assert!(err.contains("status.json"), "{err}");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    write(
+        &d.0,
+        "status.json",
+        &format!("{{\"at\":{now},\"pools\":[]}}"),
+    );
+    let (no_records, out, _) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    assert_eq!(no_records, 0, "the snapshot alone is a good report");
+    assert!(out.contains("last turn"), "{out}");
+
+    let (code, _, _) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--records"),
+        &d.0.join("nope.jsonl"),
+    ]);
+    assert_eq!(code, 78, "the records are the part that did not read");
+}
+
+/// `status --json --records` carries the totals as `usage` beside the
+/// snapshot; without `--records` it is the snapshot as the loop wrote it.
+#[test]
+fn the_json_carries_usage_only_with_the_records() {
+    let d = dir();
+    write(&d.0, "status.json", SNAPSHOT);
+
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let plain: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    assert_eq!(plain["at"], 1763000000);
+    assert!(
+        plain.get("usage").is_none(),
+        "no records, no usage: {plain}"
+    );
+
+    // A file of one record of this hour, so the totals are not empty.
+    let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let record = format!(
+        "{{\"time\":\"{stamp}\",\"caller\":\"acme-web\",\"pool\":\"main\",\"model\":\"gpt\",\"status\":200,\"stream\":false,\"usage\":\"counted\",\"input\":7,\"output\":8,\"cached\":1}}\n"
+    );
+    let records = write(&d.0, "records.jsonl", &record);
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--records"),
+        &records,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let with: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    assert_eq!(with["at"], plain["at"], "the snapshot unchanged");
+    assert_eq!(with["pools"], plain["pools"]);
+    assert_eq!(with["usage"]["day_totals"][0]["factory"], "acme-web");
+    assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
+}
+
+/// A directory of its own, removed when the test is done.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "industry-status-{}-{}",
+        process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}

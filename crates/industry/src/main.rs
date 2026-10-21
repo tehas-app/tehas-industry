@@ -60,7 +60,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   --records       the gateway's records file, `[gateway] records` in
                   industry.toml: with it, status adds the token totals for
                   today and this hour. As given: status does not read the
-                  settings for the path
+                  settings for the path. A file it cannot read exits 78,
+                  the way malformed settings do; a snapshot it cannot read
+                  exits 1
   --secrets       industry's tokens, outside this repository, each file mode
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
@@ -440,8 +442,10 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
 }
 
 /// The snapshot, and the gateway's token totals when `records` names the
-/// file. A file that cannot be read or whose totals do not come stops the
-/// command: totals that are missing are not totals of zero.
+/// file. A file that cannot be read stops the command: totals that are
+/// missing are not totals of zero. The clock is read once, so the age of the
+/// snapshot, the day and the hour of the totals are one instant. The two
+/// views are put together here, so `status` stays the snapshot's own view.
 fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     let snapshot = match industry::load_status(state) {
         Ok(s) => s,
@@ -450,54 +454,52 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let t = now();
+    let stamp = match utc_of(t) {
+        Ok(stamp) => stamp,
+        Err(code) => return code,
+    };
     let totals = match records {
-        Some(path) => match usage::read(path, utc_now()) {
+        Some(path) => match usage::read(path, stamp) {
             Ok(t) => Some(t),
             Err(e) => {
                 log(&e);
-                return ExitCode::from(1);
+                // 78, as for a setting industry cannot use: the snapshot is
+                // there and fine, the records are what did not read.
+                return ExitCode::from(78);
             }
         },
         None => None,
     };
-    if json {
-        match json_value(&snapshot, totals.as_ref()) {
-            Ok(text) => println!("{text}"),
-            Err(e) => {
-                log(&e.to_string());
-                return ExitCode::from(1);
-            }
-        }
+    let text = if json {
+        json_value(&snapshot, totals.as_ref())
     } else {
-        let text = industry::status::render_with(&snapshot, now(), totals.as_ref());
-        println!("{text}");
-    }
+        industry::status::render(&snapshot, t, totals.as_ref())
+    };
+    println!("{text}");
     ExitCode::SUCCESS
 }
 
 /// The snapshot as the loop wrote it, with the totals under `usage` when the
-/// records were read. The gateway's own types do not serialize, so industry
-/// builds the value.
-fn json_value(
-    snapshot: &industry::status::Snapshot,
-    totals: Option<&usage::Totals>,
-) -> Result<String, serde_json::Error> {
-    let Some(totals) = totals else {
-        return serde_json::to_string_pretty(snapshot);
-    };
-    let mut v = serde_json::to_value(snapshot)?;
-    if let Some(map) = v.as_object_mut() {
-        map.insert("usage".to_owned(), serde_json::to_value(totals)?);
+/// records were read. `usage::Totals` owns that shape.
+fn json_value(snapshot: &industry::status::Snapshot, totals: Option<&usage::Totals>) -> String {
+    match totals {
+        Some(t) => t.merged_with(snapshot),
+        None => serde_json::to_value(snapshot).expect("a snapshot is JSON"),
     }
-    serde_json::to_string_pretty(&v)
+    .to_string()
 }
 
-/// The gateway stamps its records in UTC, and the spans are cut in UTC, so
-/// the day and the hour come from the same clock as the file.
-fn utc_now() -> DateTime<Utc> {
-    Utc.timestamp_opt(now(), 0)
-        .single()
-        .unwrap_or_else(Utc::now)
+/// The clock of `now()` as a UTC instant. The gateway stamps its records in
+/// UTC and the spans are cut in UTC, so the day and the hour come from the
+/// same reading as the snapshot's age. A clock outside the range chrono can
+/// name stops the command rather than reading the clock again and reporting
+/// two different instants.
+fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
+    Utc.timestamp_opt(t, 0).single().ok_or_else(|| {
+        log("the clock is out of range: no day or hour to total");
+        ExitCode::from(78)
+    })
 }
 
 async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
