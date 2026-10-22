@@ -58,12 +58,13 @@ loginctl enable-linger "$USER"
 The programs are installed again by hand after a change to the code: the
 timer moves the settings, not the binaries.
 
-The settings checkout is a subdirectory of its repository when the
-repository holds more than the settings. Point the units at it with a
-drop-in on each of the four services:
+The settings directory is a subdirectory of the checkout when the
+repository holds more than the settings. Point the units at it with one
+drop-in. systemd (246 or later) applies an `industry-.service.d` drop-in to
+every `industry-*.service`:
 
 ```
-# ~/.config/systemd/user/industry-loop.service.d/settings.conf
+# ~/.config/systemd/user/industry-.service.d/settings.conf
 [Service]
 Environment=INDUSTRY_SETTINGS=%h/.local/share/industry/settings/industry
 ```
@@ -131,9 +132,8 @@ restart. The loop does not read them.
 
 ## Millwright
 
-Off until the settings' `industry.toml` has `[millwright]` (see `crates/settings`).
-To turn
-it on for a factory:
+Off until the settings' `industry.toml` has `[millwright]` (see
+`crates/settings`). To turn it on for a factory:
 
 1. Make a GitHub account of its own for millwright: never the factory's bot,
    never one of `TEHAS_ALLOWED_LABELERS`. Give it write access to the

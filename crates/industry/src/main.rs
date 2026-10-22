@@ -66,7 +66,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   settings for the path. A file it cannot read exits 78,
                   the way malformed settings do; a snapshot it cannot read
                   exits 1
-  --secrets       industry's tokens, outside this repository, each file mode
+  --secrets       industry's tokens, outside the settings directory, each file mode
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
                   ~/.config/tehas/env
