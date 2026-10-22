@@ -289,6 +289,20 @@ async fn stop_stops_a_drained_machine() {
 }
 
 #[tokio::test]
+async fn stop_reads_a_status_that_exits_1() {
+    let f = Fake::default();
+    f.answer("incus query", &[state("Running")]);
+    let drained = status(drained_limit());
+    f.answer(
+        "tehas@a status --json",
+        &[out(1, &String::from_utf8(drained.stdout).unwrap(), "")],
+    );
+    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    stop(&f, &f, "a", &mut quiet()).await.unwrap();
+    assert_eq!(f.calls().last().unwrap(), "incus stop a");
+}
+
+#[tokio::test]
 async fn stop_refuses_a_factory_that_is_not_drained() {
     let f = Fake::default();
     f.answer("incus query", &[state("Running")]);

@@ -7,6 +7,7 @@ use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 
+use factory_api::Status;
 use tokio::process::Command;
 
 /// What a command gave back.
@@ -22,6 +23,22 @@ pub struct Output {
 impl Output {
     pub fn ok(&self) -> bool {
         self.status == Some(0)
+    }
+
+    /// `tehas status --json` prints its object and exits 1 when the status is
+    /// stale or the state is `fail`: the command ran, the answer is "not
+    /// yet". Any other exit prints no object.
+    pub fn status(&self) -> Result<Status, String> {
+        if !matches!(self.status, Some(0 | 1)) {
+            return Err(self.failure());
+        }
+        let text = std::str::from_utf8(&self.stdout).map_err(|_| "not UTF-8".to_owned())?;
+        match Status::parse(text) {
+            Ok(status) => Ok(status),
+            // Exit 1 with no object is a plain refusal; its message helps more.
+            Err(_) if self.status == Some(1) => Err(self.failure()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Why it did not succeed, in a few words for the log.
