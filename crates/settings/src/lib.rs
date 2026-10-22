@@ -14,7 +14,10 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
-//! platform = "git@github.com:janit/tehas.git"  # cloned here, at the tag
+//! release_repo = "tehas-app/tehas"  # optional, this is the default: factories are
+//!                        # installed from that repository's signed releases
+//! platform = "git@github.com:janit/tehas.git"  # instead of release_repo: the
+//!                        # development path, a checkout cloned here at the tag
 //! image = "images:ubuntu/26.04"                # optional, this is the default
 //!
 //! [pool.main]
@@ -46,7 +49,9 @@
 //!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
-//! secret in an instance directory (rule 5).
+//! secret in an instance directory (rule 5). Each factory's `instance.env`
+//! must set what tehas requires of an instance, because `create` hands those
+//! values to `tehas setup` on a command line.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -163,8 +168,14 @@ pub fn gateway_key_env(name: &str) -> String {
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
-/// The variable a factory reads its gateway key from.
-pub const GATEWAY_KEY: &str = "TEHAS_MODEL_KEY_GATEWAY";
+/// The variable a factory reads the key of model provider `provider` from:
+/// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
+pub fn model_key_env(provider: &str) -> String {
+    format!(
+        "TEHAS_MODEL_KEY_{}",
+        provider.to_ascii_uppercase().replace('-', "_")
+    )
+}
 
 impl Factory {
     /// It has a `models.json` of its own, so it does not go through the
@@ -180,14 +191,29 @@ pub enum Backend {
     /// One Incus system container per factory, named after the project.
     Incus {
         user: String,
-        /// The tehas platform repository, as git on this machine reaches
-        /// it. Industry clones it and pushes the checkout in, so the
-        /// factory's machine needs no access to it.
-        platform: String,
         /// The Incus image a new machine starts from.
         image: String,
+        /// Where tehas comes from for a factory's machine.
+        source: Source,
     },
 }
+
+/// Where tehas comes from when a factory is made or upgraded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A signed release of `repo` (`owner/name` on GitHub), at the factory's
+    /// tag: its installer makes the machine a tehas host and `tehas setup`
+    /// starts the factory; `tehas update --to` moves it. The default.
+    Release { repo: String },
+    /// The tehas platform repository, as git on this machine reaches it.
+    /// Industry clones it at the tag and pushes the checkout in, then runs
+    /// `bootstrap.sh` and `install.sh` there. For developing tehas; a
+    /// release host has no checkout.
+    Checkout { platform: String },
+}
+
+/// Where tehas's releases are unless the backend names another repository.
+pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
@@ -279,7 +305,8 @@ struct FrontFile {
 struct BackendFile {
     kind: String,
     user: String,
-    platform: String,
+    platform: Option<String>,
+    release_repo: Option<String>,
     image: Option<String>,
 }
 
@@ -491,12 +518,32 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                     b.user
                 ));
             }
-            if !is_platform(&b.platform) {
-                problems.push(format!(
-                    "industry.toml: backend platform {:?} is not a git URL or path without a password",
-                    b.platform
-                ));
-            }
+            let source = match (b.platform, b.release_repo) {
+                (Some(_), Some(_)) => {
+                    problems.push(
+                        "industry.toml: backend names both platform and release_repo; factories come from one of them"
+                            .to_owned(),
+                    );
+                    None
+                }
+                (Some(platform), None) => {
+                    if !is_platform(&platform) {
+                        problems.push(format!(
+                            "industry.toml: backend platform {platform:?} is not a git URL or path without a password"
+                        ));
+                    }
+                    Some(Source::Checkout { platform })
+                }
+                (None, repo) => {
+                    let repo = repo.unwrap_or_else(|| RELEASE_REPO_DEFAULT.to_owned());
+                    if !is_repo(&repo) {
+                        problems.push(format!(
+                            "industry.toml: backend release_repo {repo:?} is not owner/name"
+                        ));
+                    }
+                    Some(Source::Release { repo })
+                }
+            };
             let image = b.image.unwrap_or_else(|| IMAGE_DEFAULT.to_owned());
             if image.is_empty() || image.starts_with('-') || image.chars().any(char::is_whitespace)
             {
@@ -504,10 +551,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                     "industry.toml: backend image {image:?} is not an image name"
                 ));
             }
-            Some(Backend::Incus {
+            source.map(|source| Backend::Incus {
                 user: b.user,
-                platform: b.platform,
                 image,
+                source,
             })
         }
     };
@@ -679,6 +726,9 @@ fn factory(
             problems.push(format!(
                 "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
             ));
+        }
+        if let Err(p) = instance_in_env(env) {
+            problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
         }
     }
     let own_models = present.iter().any(|p| p == MODELS);
@@ -865,6 +915,94 @@ fn gateway(
         records: g.records,
         servers,
         models,
+    })
+}
+
+/// What tehas requires every instance to set (`tehas_require_instance_settings`
+/// in its `lib/config.sh`), read from a factory's `instance.env`. `create`
+/// hands them to `tehas setup`, so each is checked as a command-line argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    /// `TEHAS_REPO`, `owner/name`.
+    pub repo: String,
+    /// `TEHAS_CONTROL_ISSUE`.
+    pub control: u64,
+    /// `TEHAS_ALLOWED_LABELERS`, the logins whose labels start work.
+    pub labellers: Vec<String>,
+    /// `PI_ENSEMBLE_SUBAGENT_PROVIDER`, a provider of the factory's `models.json`.
+    pub provider: String,
+    /// `PI_ENSEMBLE_SUBAGENT_MODEL`, a model that provider offers.
+    pub model: String,
+}
+
+/// A provider's name in `models.json`, as `tehas setup` takes one.
+pub fn is_provider(s: &str) -> bool {
+    s.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// A model id, as `tehas setup` takes one.
+pub fn is_model(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'.'
+                || b == b'_'
+                || b == b':'
+                || b == b'/'
+                || b == b'-'
+        })
+}
+
+/// The settings tehas requires, from an `instance.env`, or every one that is
+/// missing or malformed.
+pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
+    let mut problems = Vec::new();
+    let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
+    if !is_repo(&repo) {
+        problems.push(format!("TEHAS_REPO {repo:?} is not owner/name"));
+    }
+    let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
+    if control.is_none_or(|n| n == 0) {
+        problems.push("TEHAS_CONTROL_ISSUE is not an issue number".to_owned());
+    }
+    let labellers: Vec<String> = env_value(text, "TEHAS_ALLOWED_LABELERS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if labellers.is_empty() {
+        problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
+    }
+    for l in &labellers {
+        if !is_login(l) {
+            problems.push(format!(
+                "TEHAS_ALLOWED_LABELERS: {l:?} is not a GitHub login"
+            ));
+        }
+    }
+    let provider = env_value(text, "PI_ENSEMBLE_SUBAGENT_PROVIDER").unwrap_or_default();
+    if !is_provider(&provider) {
+        problems.push(format!(
+            "PI_ENSEMBLE_SUBAGENT_PROVIDER {provider:?} is not a provider name"
+        ));
+    }
+    let model = env_value(text, "PI_ENSEMBLE_SUBAGENT_MODEL").unwrap_or_default();
+    if !is_model(&model) {
+        problems.push(format!(
+            "PI_ENSEMBLE_SUBAGENT_MODEL {model:?} is not a model id"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Instance {
+        repo,
+        control: control.unwrap_or_default(),
+        labellers,
+        provider,
+        model,
     })
 }
 
@@ -1086,7 +1224,7 @@ fn front_problems(f: &FrontFile) -> Vec<String> {
 }
 
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.
-fn env_value(text: &str, name: &str) -> Option<String> {
+pub fn env_value(text: &str, name: &str) -> Option<String> {
     assignments(text)
         .filter(|(n, _)| *n == name)
         .last()

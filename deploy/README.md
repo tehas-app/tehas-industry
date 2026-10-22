@@ -21,6 +21,20 @@ reaches the loop within five minutes and no branch someone works on does.
 | `~/.local/state/industry/millwright` | Millwright's lock |
 | `~/.local/bin/industry`, `~/.local/bin/industry-gateway` | The two programs |
 
+## What the machine needs
+
+The host of a one-machine industry (tehas-app/tehas-industry-infra makes it):
+
+| On the host | For |
+| --- | --- |
+| Incus, with a bridge the factories' machines reach the gateway on (`[gateway] listen`), and the industry user in `incus-admin` | Each factory is an Incus system container |
+| `gh` | `industry factory create` downloads a factory's tehas release with it. It runs with the bot's `GH_TOKEN` from industry's secrets, so a private release repository is reachable without a login on the host |
+| `minisign` | `create` checks the release installer's signature against tehas's release key before it runs it |
+| Rust, with the toolchain `rust-toolchain.toml` names | `cargo install` of the two programs below |
+
+Nothing of tehas is on the host: no checkout, no `cargo` for tehas's programs.
+The release installer and `tehas setup` run inside each factory's machine.
+
 ## Install
 
 ```
@@ -36,6 +50,37 @@ loginctl enable-linger "$USER"
 
 The programs are installed again by hand after a change to the code: the
 timer moves the settings, not the binaries.
+
+## Factories come from releases
+
+`industry factory create <project>` makes a factory from the signed tehas
+release at the factory's tag (`industry.toml`, `[backend]`): it downloads the
+release and its installer, checks the installer's signature, pushes the files
+into the machine, runs the installer as root (which prepares the machine and
+places the release), pushes the instance directory and the tokens, then runs
+`tehas setup` as the factory's user with the values of `instance.env` and
+`install.sh --check`. `industry factory upgrade` is `tehas update --to <tag>`
+on the machine, then the same install again. A tag older than v0.10.0 has no
+installer and is refused before any machine is touched.
+
+The release is downloaded with the factory's own `GH_TOKEN` (the merged
+tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside
+the factory downloads with the same token. So each factory's bot needs read
+access to the release repository until it is public, besides push on its
+product. A factory with a bot of its own, such as nessie's todevbot, has it
+in `<project>.env`.
+
+Every factory's `instance.env` therefore sets what tehas requires of an
+instance: `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
+`PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
+refuse one that does not.
+
+A factory made from a checkout (the laptop's first two) cannot be upgraded by
+`tehas update --to`, which a checkout host refuses. On the industry's host they
+are made again from a release: drain and destroy the old machine, raise the tag
+in `factory.toml` to a release with an installer, and `create`. tehas's manual
+(`host/docs/host.md`, "Move a checkout host to releases") says how a host that
+must keep its disk moves instead.
 
 The loop runs Incus commands, so the user manager needs the `incus-admin`
 group. A manager started before the user joined the group does not have it

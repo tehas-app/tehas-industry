@@ -158,8 +158,10 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     settings::Settings {
         backend: settings::Backend::Incus {
             user: "tehas".to_owned(),
-            platform: "/srv/tehas".to_owned(),
             image: settings::IMAGE_DEFAULT.to_owned(),
+            source: settings::Source::Checkout {
+                platform: "/srv/tehas".to_owned(),
+            },
         },
         pools: BTreeMap::from([(
             "main".to_owned(),

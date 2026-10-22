@@ -9,7 +9,7 @@ use std::path::Path;
 use factory_api::{Api, Drain, LimitShow, Status};
 
 use crate::backend::{Backend, Output};
-use crate::create::{Runner, install, staging};
+use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 
 /// How long one `tehas drain --wait` waits, under the backend's timeout.
 pub const DRAIN_WAIT: u32 = 15;
@@ -167,11 +167,14 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
     Ok(api.tehas)
 }
 
-/// Move the factory to the tag in its `factory.toml`: drain, put a checkout
-/// at that tag in place, run tehas's install again as `create` does, check
-/// the factory reports the tag, then undrain. A factory drained before the
-/// upgrade stays drained. Any failure leaves it drained, and says where it
-/// stopped.
+/// Move the factory to the tag in its `factory.toml`: drain, move tehas to
+/// that tag, run tehas's install again as `create` does, check the factory
+/// reports the tag, then undrain. From a release the move is tehas's own
+/// `tehas update --to`, run on the machine as the factory's user, which
+/// downloads and checks the release itself; from a checkout, a checkout at
+/// that tag is put in place of the one on the machine. A factory drained
+/// before the upgrade stays drained. Any failure leaves it drained, and
+/// says where it stopped.
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
@@ -185,7 +188,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
         .factories
         .get(name)
         .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
-    let settings::Backend::Incus { user, .. } = &settings.backend;
+    let settings::Backend::Incus {
+        user,
+        image,
+        source,
+    } = &settings.backend;
     let from = installed_tag(backend, name).await?;
     if from.as_deref() == Some(f.tag.as_str()) {
         say(&format!("already at {}", f.tag));
@@ -201,6 +208,40 @@ pub async fn upgrade<R: Runner, B: Backend>(
         f.tag
     ));
     drain(backend, name, say).await?;
+    if let settings::Source::Release { .. } = source {
+        // The size is only for the Machine; nothing here changes it.
+        let size = settings
+            .sizes
+            .get(&f.size)
+            .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+        let m = create::Machine {
+            name,
+            user,
+            image,
+            cpus: size.cpus,
+            memory_gib: size.memory_gib,
+        };
+        let ids = ids(runner, &m).map_err(|e| format!("{e}; the factory stays drained"))?;
+        // tehas update downloads the release with gh, signed in by the bot's
+        // GH_TOKEN. A login shell has it from ~/.config/tehas/env through
+        // env.sh; runuser is no login, so the step reads that file first, as
+        // env.sh does. The file is the user's own, mode 600, so nothing is
+        // on the command line; the user and the tag are checked names.
+        let home = m.home();
+        let script = format!(
+            "set -a; . {home}/.config/tehas/env; set +a; exec {}/bin/tehas update --to {}",
+            m.current(),
+            f.tag
+        );
+        let step = as_user(
+            &m,
+            ids,
+            &home,
+            &format!("tehas update --to {}", f.tag),
+            &["sh", "-c", &script],
+        );
+        run_steps(runner, &[step], say).map_err(|e| format!("{e}; the factory stays drained"))?;
+    }
     install(runner, settings, repo, secrets, name, true, say)
         .map_err(|e| format!("{e}; the factory stays drained"))?;
     let now = installed_tag(backend, name).await?;
@@ -211,18 +252,20 @@ pub async fn upgrade<R: Runner, B: Backend>(
             f.tag
         ));
     }
-    let staged = staging(user);
-    let out = runner
-        .ask(
-            "incus",
-            &["exec", name, "--", "rm", "-rf", "--", &staged].map(str::to_owned),
-        )
-        .map_err(|e| e.to_string())?;
-    if !out.ok() {
-        say(&format!(
-            "the old checkout in {staged} was not removed: {}",
-            out.failure()
-        ));
+    if let settings::Source::Checkout { .. } = source {
+        let staged = staging(user);
+        let out = runner
+            .ask(
+                "incus",
+                &["exec", name, "--", "rm", "-rf", "--", &staged].map(str::to_owned),
+            )
+            .map_err(|e| e.to_string())?;
+        if !out.ok() {
+            say(&format!(
+                "the old checkout in {staged} was not removed: {}",
+                out.failure()
+            ));
+        }
     }
     if before == Held::Drain {
         say(&format!(

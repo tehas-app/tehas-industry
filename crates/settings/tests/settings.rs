@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, Settings, concurrency_in_env, is_name, is_platform, is_tag, is_user, load,
-    secrets_in_env, secrets_in_models,
+    Backend, Instance, Settings, Source, concurrency_in_env, instance_in_env, is_name, is_platform,
+    is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -36,7 +36,8 @@ size = "small"
 priority = "high"
 "#;
 
-const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n# TEHAS_SECRET=commented out\n";
+const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# TEHAS_SECRET=commented out\n";
 const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
 
 /// A repository in a directory of its own, removed when dropped.
@@ -118,8 +119,10 @@ fn good_settings() {
         s.backend,
         Backend::Incus {
             user: "tehas".to_owned(),
-            platform: "git@github.com:janit/tehas.git".to_owned(),
             image: "images:ubuntu/26.04".to_owned(),
+            source: Source::Checkout {
+                platform: "git@github.com:janit/tehas.git".to_owned(),
+            },
         }
     );
     assert_eq!(s.pools["main"].ceiling, 4);
@@ -198,6 +201,107 @@ fn the_backend_is_required_and_checked() {
         "[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"/srv/tehas\"\nimage = \"--force\"\n",
     );
     refused(&repo, "not an image name");
+}
+
+#[test]
+fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
+    let repo = Repo::new();
+    let backend = |rest: &str| {
+        repo.write(
+            "industry.toml",
+            &format!(
+                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{rest}[pool.main]\nceiling = 1\n"
+            ),
+        );
+    };
+    let source = |s: &Settings| match &s.backend {
+        Backend::Incus { source, .. } => source.clone(),
+    };
+    backend("");
+    assert_eq!(
+        source(&repo.load().unwrap()),
+        Source::Release {
+            repo: "tehas-app/tehas".to_owned()
+        },
+        "the default: tehas's own releases"
+    );
+    backend("release_repo = \"acme/tehas-fork\"\n");
+    assert_eq!(
+        source(&repo.load().unwrap()),
+        Source::Release {
+            repo: "acme/tehas-fork".to_owned()
+        }
+    );
+    backend("release_repo = \"not a repo\"\n");
+    refused(&repo, "release_repo");
+    backend("platform = \"/srv/tehas\"\n");
+    assert_eq!(
+        source(&repo.load().unwrap()),
+        Source::Checkout {
+            platform: "/srv/tehas".to_owned()
+        },
+        "a checkout is the development path"
+    );
+    backend("platform = \"/srv/tehas\"\nrelease_repo = \"acme/tehas\"\n");
+    refused(&repo, "both platform and release_repo");
+}
+
+#[test]
+fn a_factorys_instance_env_sets_what_tehas_requires() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: TEHAS_ALLOWED_LABELERS",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: PI_ENSEMBLE_SUBAGENT_PROVIDER",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: PI_ENSEMBLE_SUBAGENT_MODEL",
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        "TEHAS_REPO=acme/web\nTEHAS_ALLOWED_LABELERS=\"alice\"\nPI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n",
+    );
+    refused(&repo, "TEHAS_CONTROL_ISSUE");
+}
+
+#[test]
+fn the_instance_is_read_from_instance_env() {
+    assert_eq!(
+        instance_in_env(ENV).unwrap(),
+        Instance {
+            repo: "acme/web".to_owned(),
+            control: 1,
+            labellers: vec!["alice".to_owned(), "bob".to_owned()],
+            provider: "local".to_owned(),
+            model: "small-model".to_owned(),
+        }
+    );
+    let e = instance_in_env(
+        "TEHAS_REPO=web\nTEHAS_CONTROL_ISSUE=0\nTEHAS_ALLOWED_LABELERS=\"a b;rm\"\n\
+         PI_ENSEMBLE_SUBAGENT_PROVIDER=Fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=\"m x\"\n",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.len(),
+        5,
+        "every problem, each value goes on a command line: {e:#?}"
+    );
+    assert!(e.iter().any(|p| p.contains("b;rm")), "{e:#?}");
+}
+
+#[test]
+fn a_providers_key_is_named_as_tehas_names_it() {
+    assert_eq!(model_key_env("fleet"), "TEHAS_MODEL_KEY_FLEET");
+    assert_eq!(model_key_env("b200-1"), "TEHAS_MODEL_KEY_B200_1");
 }
 
 #[test]
@@ -464,8 +568,9 @@ fn names_and_tags() {
 // --- The front proxy's settings ----------------------------------------------
 
 const FRONT: &str = "\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n";
-const FRONT_ENV: &str =
-    "TEHAS_REPO=acme/web\nTEHAS_DOMAIN=acme-web.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n";
+const FRONT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n\
+TEHAS_DOMAIN=acme-web.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n";
 
 fn front_repo() -> Repo {
     let repo = Repo::new();
@@ -492,7 +597,10 @@ fn good_front_settings() {
     repo.factory("tehas-tehas");
     repo.write(
         "factories/tehas-tehas/instance.env",
-        "TEHAS_REPO=janit/tehas\nTEHAS_DOMAIN=\"tehas-tehas.example.org\"\nTEHAS_HOST_ADDR=0.0.0.0\n",
+        &format!(
+            "{}TEHAS_DOMAIN=\"tehas-tehas.example.org\"\nTEHAS_HOST_ADDR=0.0.0.0\n",
+            ENV.replace("acme/web", "janit/tehas")
+        ),
     );
     repo.write(
         "factories/tehas-tehas/factory.toml",
@@ -569,8 +677,8 @@ fn public_is_true_or_false() {
 #[test]
 fn a_factory_must_be_reachable_at_its_name() {
     let repo = front_repo();
-    repo.write("factories/acme-web/instance.env", "TEHAS_CONTROL_ISSUE=1\n");
-    front_refused(&repo, "TEHAS_REPO is not set");
+    // What tehas requires, and nothing for the front.
+    repo.write("factories/acme-web/instance.env", ENV);
     front_refused(
         &repo,
         "TEHAS_DOMAIN is not set; the front proxy serves this factory at \"acme-web.example.org\"",
@@ -579,11 +687,18 @@ fn a_factory_must_be_reachable_at_its_name() {
 
     repo.write(
         "factories/acme-web/instance.env",
-        "TEHAS_REPO=acme\nTEHAS_DOMAIN=example.org\nTEHAS_HOST_ADDR=127.0.0.1\n",
+        &format!("{ENV}TEHAS_DOMAIN=example.org\nTEHAS_HOST_ADDR=127.0.0.1\n"),
     );
-    front_refused(&repo, "TEHAS_REPO \"acme\" is not owner/name");
     front_refused(&repo, "TEHAS_DOMAIN is \"example.org\"");
     front_refused(&repo, "TEHAS_HOST_ADDR is \"127.0.0.1\"; set it to 0.0.0.0");
+
+    // A repository that is not owner/name is every command's problem, found
+    // before the front's own checks.
+    repo.write(
+        "factories/acme-web/instance.env",
+        &FRONT_ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=acme"),
+    );
+    front_refused(&repo, "TEHAS_REPO \"acme\" is not owner/name");
 }
 
 #[test]
@@ -592,7 +707,9 @@ fn no_project_takes_the_sign_in_services_name() {
     repo.factory("login");
     repo.write(
         "factories/login/instance.env",
-        "TEHAS_REPO=acme/login\nTEHAS_DOMAIN=login.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n",
+        &FRONT_ENV
+            .replace("acme/web", "acme/login")
+            .replace("acme-web.example.org", "login.example.org"),
     );
     front_refused(
         &repo,
@@ -737,7 +854,8 @@ fn gateway_key_names() {
 // --- Millwright ----------------------------------------------------------------
 
 const MILLWRIGHT: &str = "\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
-const MILLWRIGHT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\nTEHAS_FIXER_LOGIN=acme-millwright\n";
+const MILLWRIGHT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\nTEHAS_FIXER_LOGIN=acme-millwright\n";
 const MODELS_WITH_IDS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]}}}"#;
 
 fn millwright_repo() -> Repo {

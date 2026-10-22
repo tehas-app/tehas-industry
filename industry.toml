@@ -4,9 +4,13 @@
 [backend]
 kind = "incus"
 user = "tehas"
-# The tehas platform repository as this machine reaches it. Industry clones
-# it at a factory's tag and pushes the checkout in.
-platform = "/home/janit/work/tehas"
+# Factories are installed from tehas's signed releases, from the repository
+# release_repo names (tehas-app/tehas unless set): the release's installer,
+# then `tehas setup`, and `tehas update --to` for an upgrade. A factory made
+# from a checkout of tehas instead, for developing tehas, names the checkout
+# as `platform` in place of release_repo. The first two factories were made
+# that way on the owner's laptop; they move to releases when they are made
+# again on the industry's host (deploy/README.md).
 
 # One pool on this machine. The fleet model servers are shared with
 # tehas-tehas, which industry does not manage, so one cycle at a time.
@@ -25,8 +29,10 @@ concurrency = 1
 
 # The model gateway on this machine, on the Incus bridge's address, which
 # every factory's machine reaches. A factory without a models.json of its
-# own gets industry's models.json, pointed here, with a key of its own.
+# own gets industry's models.json, pointed here, with a key of its own. The
+# path is the industry user's on the industry's host
+# (tehas-app/tehas-industry-infra: user `industry`).
 [gateway]
 listen = "10.77.0.1:8480"
 url = "http://10.77.0.1:8480"
-records = "/home/janit/.local/state/industry/gateway-records.jsonl"
+records = "/home/industry/.local/state/industry/gateway-records.jsonl"
