@@ -23,6 +23,11 @@ concurrency = 1
 "#;
 
 const FACTORY: &str = "# acme's web shop\ntag = \"v0.8.0\"\npool = \"main\"\nsize = \"small\"\n";
+/// What tehas requires of an instance.
+const WEB_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n";
+const API_ENV: &str = "TEHAS_REPO=acme/api\nTEHAS_CONTROL_ISSUE=2\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n";
 
 struct Repo {
     root: PathBuf,
@@ -42,12 +47,9 @@ impl Repo {
         let r = Repo { root };
         r.write("repo/industry.toml", INDUSTRY);
         r.write("repo/factories/acme-web/factory.toml", FACTORY);
-        r.write(
-            "repo/factories/acme-web/instance.env",
-            "TEHAS_REPO=acme/web\n",
-        );
+        r.write("repo/factories/acme-web/instance.env", WEB_ENV);
         r.write("repo/factories/acme-web/models.json", "{}");
-        r.write("instance/instance.env", "TEHAS_REPO=acme/api\n");
+        r.write("instance/instance.env", API_ENV);
         r.write("instance/models.json", "{}");
         r.write("instance/README", "notes");
         r
@@ -213,10 +215,7 @@ fn add_copies_the_instance_and_writes_factory_toml() {
     let s = loads(&r.repo());
     let f = &s.factories["acme-api"];
     assert_eq!(f.priority, decision::Priority::Low);
-    assert_eq!(
-        r.read("repo/factories/acme-api/instance.env"),
-        "TEHAS_REPO=acme/api\n"
-    );
+    assert_eq!(r.read("repo/factories/acme-api/instance.env"), API_ENV);
     assert!(!r.repo().join("factories/acme-api/README").exists());
 }
 
@@ -246,7 +245,7 @@ fn an_add_with_a_secret_is_taken_back() {
     let r = Repo::new();
     r.write(
         "instance/instance.env",
-        "TEHAS_REPO=acme/api\nGH_TOKEN=ghp_x\n",
+        &format!("{API_ENV}GH_TOKEN=ghp_x\n"),
     );
     let e = add(
         &r.repo(),

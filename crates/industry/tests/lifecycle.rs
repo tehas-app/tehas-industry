@@ -129,6 +129,9 @@ fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
 
+const PATH: &str = "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 // --- The machine's state ----------------------------------------------------
 
 #[test]
@@ -373,7 +376,27 @@ struct Dirs {
 }
 
 impl Dirs {
+    /// A factory made from a checkout, as the first ones were.
     fn new(tag: &str) -> Dirs {
+        Dirs::with(
+            tag,
+            settings::Source::Checkout {
+                platform: "/srv/tehas".to_owned(),
+            },
+        )
+    }
+
+    /// A factory made from a release, the default.
+    fn release(tag: &str) -> Dirs {
+        Dirs::with(
+            tag,
+            settings::Source::Release {
+                repo: "tehas-app/tehas".to_owned(),
+            },
+        )
+    }
+
+    fn with(tag: &str, source: settings::Source) -> Dirs {
         static N: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
             "industry-lifecycle-test-{}-{}",
@@ -386,16 +409,25 @@ impl Dirs {
         let dir = repo.join("factories/a");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
-        std::fs::write(dir.join("instance.env"), "TEHAS_REPO=acme/a\n").unwrap();
-        std::fs::write(dir.join("models.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("instance.env"),
+            "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"unused"}}}"#,
+        )
+        .unwrap();
         let env = secrets.join("a.env");
         std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
-                platform: "/srv/tehas".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),
+                source,
             },
             pools: BTreeMap::from([(
                 "main".to_owned(),
@@ -556,9 +588,11 @@ async fn a_failed_install_leaves_the_factory_drained() {
     let d = Dirs::new("v0.9.0");
     let f = upgradable("v0.8.0", "v0.9.0");
     f.answer(
-        "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -- runuser -u tehas -- \
-         ./install.sh --check",
+        &format!(
+            "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
+             ./install.sh --check"
+        ),
         &[out(1, "", "")],
     );
     let (r, _) = run_upgrade(&f, &d).await;
@@ -586,4 +620,74 @@ async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
     let e = r.unwrap_err();
     assert!(e.contains("reports v0.8.0, not v0.9.0"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
+}
+
+// --- Upgrade from a release ---------------------------------------------------
+
+const UPDATE: &str = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+    --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+
+#[tokio::test]
+async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "runuser -u tehas -- sh -c set -a; . /home/tehas/.config/tehas/env; set +a; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
+            "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labellers alice --control-issue 7",
+            "--cwd /home/tehas/tehas/current ",
+            "tehas@a api --json",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("--cwd /home/tehas/tehas/current ")
+                && c.ends_with("./install.sh --check")),
+        "the install runs from the release: {calls:#?}"
+    );
+    let update = calls
+        .iter()
+        .find(|c| c.contains("tehas update --to"))
+        .unwrap();
+    assert!(
+        update.starts_with(UPDATE),
+        "as the factory's user, with its units reachable: {update}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("git clone")
+            || c.starts_with("gh release download")
+            || c.contains("tehas-upgrade")
+            || c.contains("/install --version")),
+        "tehas downloads and checks the release itself: {calls:#?}"
+    );
+    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_failed_tehas_update_leaves_the_factory_drained() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &format!(
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- sh -c set -a; . /home/tehas/.config/tehas/env; set +a; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+        ),
+        &[out(1, "", "")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let e = r.unwrap_err();
+    assert!(
+        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        "{e}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+    assert!(!f.calls().iter().any(|c| c.contains("tehas setup")));
 }

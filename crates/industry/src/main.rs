@@ -29,12 +29,15 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   status          the pools and factories as the loop left them on its last
                   turn: what each is allowed and why
   factory create  make the factory's machine, or bring it up to date: the
-                  container, its instance directory and tokens, then tehas's
-                  bootstrap.sh and install.sh. Safe to run again
+                  container, tehas from its signed release at the factory's
+                  tag (or from a checkout, with [backend] platform), its
+                  instance directory and tokens, then tehas setup. Safe to
+                  run again
   factory upgrade move the factory to the tag in its factory.toml: drain,
-                  put a checkout at that tag in place, install again,
-                  check the tag, undrain. A factory drained before stays
-                  drained, and one that fails stays drained
+                  tehas update --to that tag (or a checkout at it put in
+                  place), install again, check the tag, undrain. A factory
+                  drained before stays drained, and one that fails stays
+                  drained
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again

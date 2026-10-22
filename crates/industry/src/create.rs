@@ -1,13 +1,26 @@
 //! `create` on the `incus` backend (spec, "Backends"): a system container
 //! for one factory, with its instance directory and tokens, then tehas's own
-//! two commands, `bootstrap.sh` and `install.sh` (tehas `host/docs/host.md`,
-//! "Installing a factory").
+//! commands on it.
+//!
+//! Where tehas comes from is the backend's [`settings::Source`]:
+//!
+//! - A **release** (the default): industry downloads the tag's signed release
+//!   and its installer here, checks the installer's signature with the key
+//!   every tehas release is signed with, pushes the files in and runs the
+//!   installer as root (tehas `host/release/install`: it checks the tarball,
+//!   makes the user and prepares the machine with that release's
+//!   `bootstrap.sh`). Then `tehas setup`, as the factory's user, with the
+//!   values of the factory's `instance.env` (tehas `host/docs/new-project.md`,
+//!   "The install").
+//! - A **checkout** of the platform repository: cloned at the tag and pushed
+//!   in, then `bootstrap.sh` and `install.sh` (tehas `host/docs/host.md`,
+//!   "Installing a factory"). For developing tehas.
 //!
 //! The steps are worked out first, then run in order, and the first that
 //! fails stops the rest. Running it again is safe: the container, the user
-//! and the platform checkout are made only when missing, and the instance
-//! directory, the tokens and tehas's two commands are applied each time, as
-//! tehas runs them.
+//! and tehas itself are made only when missing, and the instance directory,
+//! the tokens and tehas's own commands are applied each time, as tehas runs
+//! them.
 
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -23,6 +36,9 @@ pub struct Step {
     pub what: String,
     pub program: &'static str,
     pub args: Vec<String>,
+    /// Variables set for the command alone. A secret travels here, never in
+    /// `args` (AGENTS.md rule 5).
+    pub env: Vec<(String, String)>,
     /// Skip the step when this incus command exits 0: what it makes is
     /// there already.
     pub unless: Option<Vec<String>>,
@@ -31,14 +47,23 @@ pub struct Step {
 }
 
 impl Step {
-    fn incus(what: &str, args: &[&str]) -> Step {
+    fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
         Step {
             what: what.to_owned(),
-            program: "incus",
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            program,
+            args,
+            env: Vec::new(),
             unless: None,
             wait_only: false,
         }
+    }
+
+    fn incus(what: &str, args: &[&str]) -> Step {
+        Step::new(
+            what,
+            "incus",
+            args.iter().map(|a| (*a).to_owned()).collect(),
+        )
     }
 
     fn unless(mut self, args: &[&str]) -> Step {
@@ -53,6 +78,17 @@ pub trait Runner {
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output>;
     /// Run with its output on the terminal, for the long steps.
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output>;
+    /// `run`, with `env` set for the command. A runner that does not care
+    /// about the environment keeps `run`.
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let _ = env;
+        self.run(program, args)
+    }
 }
 
 pub struct System;
@@ -72,8 +108,18 @@ impl Runner for System {
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.run_env(program, args, &[])
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
         let status = Command::new(program)
             .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::null())
             .status()
             .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
@@ -94,16 +140,23 @@ pub struct Machine<'a> {
 }
 
 impl Machine<'_> {
-    fn home(&self) -> String {
+    pub fn home(&self) -> String {
         format!("/home/{}", self.user)
     }
 
+    /// The platform checkout on the machine (`Source::Checkout`).
     fn platform(&self) -> String {
         format!("{}/tehas/platform", self.home())
     }
 
+    /// The release in use on the machine (`Source::Release`): tehas's
+    /// `~/tehas/current`, a link to `versions/<tag>`.
+    pub fn current(&self) -> String {
+        format!("{}/tehas/current", self.home())
+    }
+
     /// `incus exec` as root.
-    fn root(&self, args: &[&str]) -> Vec<String> {
+    pub fn root(&self, args: &[&str]) -> Vec<String> {
         let mut out = vec!["exec", self.name, "--"];
         out.extend_from_slice(args);
         out.into_iter().map(str::to_owned).collect()
@@ -198,10 +251,195 @@ pub struct Ids {
     pub gid: u32,
 }
 
+/// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
+/// the one its installer carries. The installer checks the tarball with it;
+/// industry checks the installer. Never a key from the download.
+pub const RELEASE_KEY: &str = "untrusted comment: minisign public key FE1F47199BDF1A8A
+RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12
+";
+
+/// Where the release's files go on the machine, for the installer's `--from`.
+pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
+
+/// The files of a release industry needs: the tarball with its checksum and
+/// signature, which the installer checks, and the installer with its own
+/// signature, which industry checks.
+pub fn release_files(tag: &str) -> [String; 5] {
+    let tarball = format!("tehas-{tag}-linux-x86_64.tar.gz");
+    [
+        tarball.clone(),
+        format!("{tarball}.sha256"),
+        format!("{tarball}.minisig"),
+        "install".to_owned(),
+        "install.minisig".to_owned(),
+    ]
+}
+
+/// Download the release at `tag` from `repo` into `dir` and check the
+/// installer's signature against `key`, a file holding [`RELEASE_KEY`].
+/// `token` is the bot's, for a repository gh is not signed in to; it goes
+/// to gh in its environment, never on the command line.
+pub fn fetch_steps(
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    key: &Path,
+    token: Option<&str>,
+) -> Vec<Step> {
+    let [tarball, ..] = release_files(tag);
+    let dir_s = dir.display().to_string();
+    let mut download = Step::new(
+        &format!("download tehas {tag} from {repo}"),
+        "gh",
+        [
+            "release",
+            "download",
+            tag,
+            "-R",
+            repo,
+            "-p",
+            &format!("{tarball}*"),
+            "-p",
+            "install",
+            "-p",
+            "install.minisig",
+            "-D",
+            &dir_s,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    if let Some(t) = token {
+        download.env.push(("GH_TOKEN".to_owned(), t.to_owned()));
+    }
+    let check = Step::new(
+        "check the installer's signature",
+        "minisign",
+        [
+            "-q",
+            "-V",
+            "-p",
+            &key.display().to_string(),
+            "-m",
+            &dir.join("install").display().to_string(),
+            "-x",
+            &dir.join("install.minisig").display().to_string(),
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    vec![download, check]
+}
+
+/// Put the release's files on the machine and run its installer as root: it
+/// checks the tarball, makes the user and prepares the machine with that
+/// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
+/// with `~/tehas/current` pointing at it.
+pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Vec<Step> {
+    let install = format!("{RELEASE_DIR}/install");
+    vec![
+        Step::incus(
+            "clear the release directory on the machine",
+            &m.root(&["rm", "-rf", "--", RELEASE_DIR])
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        ),
+        // The installer apt-gets minisign before that release's bootstrap.sh
+        // refreshes the package index, and a fresh image has none.
+        Step::incus(
+            "refresh the package index",
+            &m.root(&["apt-get", "update", "-q"])
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        ),
+        Step::new(
+            "push the release",
+            "incus",
+            vec![
+                "file".into(),
+                "push".into(),
+                "--recursive".into(),
+                dir.display().to_string(),
+                format!("{}/var/tmp/", m.name),
+            ],
+        ),
+        Step::incus(
+            &format!("install tehas {tag}"),
+            &m.root(&[
+                "sh",
+                &install,
+                "--version",
+                tag,
+                "--from",
+                RELEASE_DIR,
+                m.user,
+            ])
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ),
+    ]
+}
+
+/// The incus command that exits 0 when the machine runs tehas `tag` from a
+/// release: `~/tehas/current` is the installer's link to it.
+pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
+    m.root(&[
+        "sh",
+        "-c",
+        &format!("test \"$(readlink -- {})\" = versions/{tag}", m.current()),
+    ])
+}
+
+/// What `tehas setup` is given: the factory's required settings, from its
+/// `instance.env`, and the model endpoint its `models.json` names for the
+/// provider. The token it needs is in the tokens file pushed before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub instance: settings::Instance,
+    pub endpoint: String,
+}
+
+impl Setup {
+    /// The arguments after `tehas`.
+    pub fn args(&self) -> Vec<String> {
+        let i = &self.instance;
+        [
+            "setup",
+            "--repo",
+            &i.repo,
+            "--labellers",
+            &i.labellers.join(" "),
+            "--control-issue",
+            &i.control.to_string(),
+            "--provider",
+            &i.provider,
+            "--model",
+            &i.model,
+            "--endpoint",
+            &self.endpoint,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+}
+
+/// Where tehas comes from, as files on this machine.
+pub enum From<'a> {
+    /// A checkout of the platform at the factory's tag. With `replace`, put
+    /// in place of the one on the machine, for an upgrade; otherwise one
+    /// there already is kept.
+    Checkout { platform: &'a Path, replace: bool },
+    /// The release's files, downloaded and checked here, and what
+    /// `tehas setup` is given once they are installed.
+    Release { setup: &'a Setup },
+}
+
 /// Where the factory's files come from on this machine.
 pub struct Sources<'a> {
-    /// A checkout of the platform at the factory's tag.
-    pub platform: &'a Path,
+    pub from: From<'a>,
     /// `factories/<project>/`.
     pub instance: &'a Path,
     /// The files of it tehas reads: all but `factory.toml`.
@@ -215,13 +453,10 @@ pub struct Sources<'a> {
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
     pub env: &'a Path,
-    /// Put this checkout in place of the one on the machine, for an
-    /// upgrade. Otherwise one there already is kept.
-    pub replace_platform: bool,
 }
 
-/// Where an upgrade stages the new checkout and keeps the old one: beside
-/// `~/tehas`, not in it, as `install.sh` owns what is in it.
+/// Where an upgrade from a checkout stages the new checkout and keeps the
+/// old one: beside `~/tehas`, not in it, as `install.sh` owns what is in it.
 pub fn staging(user: &str) -> String {
     format!("/home/{user}/tehas-upgrade")
 }
@@ -231,11 +466,48 @@ pub fn instance_on_machine(user: &str) -> String {
     format!("/home/{user}/.config/tehas/instance")
 }
 
-/// Put the platform, the instance and the tokens in place, then run tehas's
-/// own install, as root and then as the factory's user.
+/// A command as the factory's user, in `cwd`, with its systemd user manager
+/// reachable: tehas enables and restarts its units. runuser is no login, so
+/// the tools tehas's bootstrap puts in the user's home are named on PATH:
+/// `gh` and the pinned tools in `~/tehas/bin` and `~/.local/bin`, and the
+/// cargo that builds tehas's programs from a checkout in `~/.cargo/bin`.
+pub fn as_user(m: &Machine<'_>, ids: Ids, cwd: &str, what: &str, cmd: &[&str]) -> Step {
+    let runtime = format!("/run/user/{}", ids.uid);
+    let home = m.home();
+    let path = format!(
+        "PATH={home}/tehas/bin:{home}/.local/bin:{home}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    );
+    let mut args: Vec<String> = [
+        "exec",
+        m.name,
+        "--cwd",
+        cwd,
+        "--env",
+        &format!("XDG_RUNTIME_DIR={runtime}"),
+        "--env",
+        &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
+        "--env",
+        &path,
+        "--",
+        "runuser",
+        "-u",
+        m.user,
+        "--",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.extend(cmd.iter().map(|a| (*a).to_owned()));
+    Step::new(what, "incus", args)
+}
+
+/// Put tehas, the instance and the tokens in place, then run tehas's own
+/// commands: for a checkout `bootstrap.sh` and `install.sh`, as root and
+/// then as the factory's user; for a release `tehas setup` as the user, the
+/// release itself having been installed by [`release_steps`].
 pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> {
     let home = m.home();
     let platform = m.platform();
+    let current = m.current();
     let config = format!("{home}/.config/tehas");
     let instance = instance_on_machine(m.user);
     let owner = format!("{}:{}", m.user, m.user);
@@ -256,121 +528,86 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             mode.into(),
         ]
     };
-    let incus = |what: &str, args: Vec<String>| Step {
-        what: what.to_owned(),
-        program: "incus",
-        args,
-        unless: None,
-        wait_only: false,
-    };
-    // As the factory's user, with its systemd user manager reachable: the
-    // install enables the dispatcher's timer. runuser is no login, so the
-    // cargo that bootstrap.sh put in the user's home is named on PATH: the
-    // install builds tehas's programs with it.
-    let runtime = format!("/run/user/{}", ids.uid);
-    let path = format!(
-        "PATH={}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        m.home()
-    );
-    let as_user = |what: &str, cmd: &[&str]| {
-        let mut args: Vec<String> = [
-            "exec",
-            m.name,
-            "--cwd",
-            &platform,
-            "--env",
-            &format!("XDG_RUNTIME_DIR={runtime}"),
-            "--env",
-            &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
-            "--env",
-            &path,
-            "--",
-            "runuser",
-            "-u",
-            m.user,
-            "--",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        args.extend(cmd.iter().map(|a| (*a).to_owned()));
-        incus(what, args)
-    };
+    let incus = |what: &str, args: Vec<String>| Step::new(what, "incus", args);
 
-    let push_checkout = |what: &str, to: &str| {
-        incus(
-            what,
-            vec![
-                "file".into(),
-                "push".into(),
-                "--recursive".into(),
-                src.platform.display().to_string(),
-                format!("{}{to}/", m.name),
-            ],
-        )
-    };
-    let staging = staging(m.user);
-    let platform_steps = if src.replace_platform {
-        vec![
+    let mut steps = Vec::new();
+    if let From::Checkout {
+        platform: from,
+        replace,
+    } = &src.from
+    {
+        let push_checkout = |what: &str, to: &str| {
             incus(
-                "clear the staging directory",
-                root(&["rm", "-rf", "--", &staging]),
-            ),
-            incus(
-                "make the staging directory",
-                root(&["install", "-d", "-o", m.user, "-g", m.user, &staging]),
-            ),
-            push_checkout("push the new platform checkout", &staging),
-            incus(
-                "set the old checkout aside",
-                root(&["mv", "-T", &platform, &format!("{staging}/old")]),
-            ),
-            incus(
-                "put the new checkout in place",
-                root(&["mv", "-T", &format!("{staging}/platform"), &platform]),
-            ),
-        ]
-    } else {
-        vec![Step {
-            unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
-            ..push_checkout("push the platform checkout", &format!("{home}/tehas"))
-        }]
-    };
-
-    let mut steps = vec![incus(
-        "make ~/tehas",
-        root(&[
-            "install",
-            "-d",
-            "-o",
-            m.user,
-            "-g",
-            m.user,
-            &format!("{home}/tehas"),
-        ]),
-    )];
-    steps.extend(platform_steps);
-    steps.extend([
-        incus(
-            "give the checkout to the factory user",
-            root(&["chown", "-R", &owner, &platform]),
-        ),
-        incus(
-            "make ~/.config/tehas",
+                what,
+                vec![
+                    "file".into(),
+                    "push".into(),
+                    "--recursive".into(),
+                    from.display().to_string(),
+                    format!("{}{to}/", m.name),
+                ],
+            )
+        };
+        let staging = staging(m.user);
+        steps.push(incus(
+            "make ~/tehas",
             root(&[
                 "install",
                 "-d",
-                "-m",
-                "700",
                 "-o",
                 m.user,
                 "-g",
                 m.user,
-                &format!("{home}/.config"),
-                &config,
-                &instance,
+                &format!("{home}/tehas"),
             ]),
-        ),
-    ]);
+        ));
+        if *replace {
+            steps.extend([
+                incus(
+                    "clear the staging directory",
+                    root(&["rm", "-rf", "--", &staging]),
+                ),
+                incus(
+                    "make the staging directory",
+                    root(&["install", "-d", "-o", m.user, "-g", m.user, &staging]),
+                ),
+                push_checkout("push the new platform checkout", &staging),
+                incus(
+                    "set the old checkout aside",
+                    root(&["mv", "-T", &platform, &format!("{staging}/old")]),
+                ),
+                incus(
+                    "put the new checkout in place",
+                    root(&["mv", "-T", &format!("{staging}/platform"), &platform]),
+                ),
+            ]);
+        } else {
+            steps.push(Step {
+                unless: Some(root(&["test", "-d", &format!("{platform}/.git")])),
+                ..push_checkout("push the platform checkout", &format!("{home}/tehas"))
+            });
+        }
+        steps.push(incus(
+            "give the checkout to the factory user",
+            root(&["chown", "-R", &owner, &platform]),
+        ));
+    }
+    steps.push(incus(
+        "make ~/.config/tehas",
+        root(&[
+            "install",
+            "-d",
+            "-m",
+            "700",
+            "-o",
+            m.user,
+            "-g",
+            m.user,
+            &format!("{home}/.config"),
+            &config,
+            &instance,
+        ]),
+    ));
     for f in src.instance_files {
         let from = match (f.as_str(), src.models) {
             ("instance.env", _) => src.instance_env.to_path_buf(),
@@ -391,26 +628,51 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             "push the tokens",
             push(src.env, &format!("{config}/env"), "0600"),
         ),
-        Step {
-            args: [
-                "exec",
-                m.name,
-                "--cwd",
-                &platform,
-                "--",
-                "./bootstrap.sh",
-                "root",
-                m.user,
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-            ..incus("bootstrap.sh root", Vec::new())
-        },
-        as_user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
-        as_user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
-        as_user("install.sh", &["./install.sh"]),
-        as_user("install.sh --check", &["./install.sh", "--check"]),
     ]);
+    match &src.from {
+        From::Checkout { .. } => {
+            let user = |what: &str, cmd: &[&str]| as_user(m, ids, &platform, what, cmd);
+            steps.extend([
+                Step {
+                    args: [
+                        "exec",
+                        m.name,
+                        "--cwd",
+                        &platform,
+                        "--",
+                        "./bootstrap.sh",
+                        "root",
+                        m.user,
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                    ..incus("bootstrap.sh root", Vec::new())
+                },
+                user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
+                user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
+                user("install.sh", &["./install.sh"]),
+                user("install.sh --check", &["./install.sh", "--check"]),
+            ]);
+        }
+        From::Release { setup } => {
+            // tehas is not on the user's PATH before its first install, so
+            // the command is named by its path in the release.
+            let tehas = format!("{current}/bin/tehas");
+            let mut cmd = vec![tehas.as_str()];
+            let args = setup.args();
+            cmd.extend(args.iter().map(String::as_str));
+            steps.extend([
+                as_user(m, ids, &home, "tehas setup", &cmd),
+                as_user(
+                    m,
+                    ids,
+                    &current,
+                    "install.sh --check",
+                    &["./install.sh", "--check"],
+                ),
+            ]);
+        }
+    }
     steps
 }
 
@@ -444,7 +706,7 @@ pub fn run_steps<R: Runner>(
         }
         say(&step.what);
         let out = runner
-            .run(step.program, &step.args)
+            .run_env(step.program, &step.args, &step.env)
             .map_err(|e| format!("{}: {e}", step.what))?;
         if !out.ok() && !step.wait_only {
             return Err(format!("{}: {}", step.what, out.failure()));
@@ -517,6 +779,15 @@ fn sets(line: &str) -> Option<&str> {
         .then_some(name)
 }
 
+/// The value the last line setting `name` gives, without quotes.
+fn value_of(text: &str, name: &str) -> Option<String> {
+    text.lines()
+        .filter(|l| sets(l) == Some(name))
+        .filter_map(|l| l.split_once('='))
+        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
+        .next_back()
+}
+
 /// The shared tokens with the factory's own over them: a line of `shared`
 /// that sets a name `own` sets too is left out.
 pub fn merge_tokens(shared: &str, own: &str) -> String {
@@ -535,26 +806,27 @@ pub fn merge_tokens(shared: &str, own: &str) -> String {
 
 /// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`:
 /// those are industry's own, the real model tokens and every factory's
-/// gateway key among them. A factory that goes through the gateway gets
-/// its own key as `TEHAS_MODEL_KEY_GATEWAY` and no other model token.
-pub fn factory_tokens(tokens: &str, name: &str, via_gateway: bool) -> Result<String, String> {
+/// gateway key among them. A factory that goes through the gateway
+/// (`gateway` names the providers of industry's `models.json`) gets its own
+/// key under each provider's name, `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas
+/// reads a provider's key, and no other model token.
+pub fn factory_tokens(
+    tokens: &str,
+    name: &str,
+    gateway: Option<&[String]>,
+) -> Result<String, String> {
     let key_env = settings::gateway_key_env(name);
-    let key = tokens
-        .lines()
-        .filter(|l| sets(l) == Some(key_env.as_str()))
-        .filter_map(|l| l.split_once('='))
-        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
-        .next_back();
+    let key = value_of(tokens, &key_env);
     let mut out: String = tokens
         .lines()
         .filter(|l| match sets(l) {
             Some(n) if settings::is_industry_env(n) => false,
-            Some(n) if via_gateway && n.starts_with("TEHAS_MODEL_KEY_") => false,
+            Some(n) if gateway.is_some() && n.starts_with("TEHAS_MODEL_KEY_") => false,
             _ => true,
         })
         .map(|l| format!("{l}\n"))
         .collect();
-    if via_gateway {
+    if let Some(providers) = gateway {
         let key =
             key.ok_or_else(|| format!("no gateway key: set {key_env} in industry's secrets"))?;
         if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -563,14 +835,50 @@ pub fn factory_tokens(tokens: &str, name: &str, via_gateway: bool) -> Result<Str
                 settings::GATEWAY_KEY_MIN
             ));
         }
-        out.push_str(&format!("{}={key}\n", settings::GATEWAY_KEY));
+        for p in providers {
+            out.push_str(&format!("{}={key}\n", settings::model_key_env(p)));
+        }
     }
     Ok(out)
 }
 
+/// The bot's token in the factory's tokens, for the release download.
+pub fn github_token(tokens: &str) -> Option<String> {
+    value_of(tokens, "GH_TOKEN")
+}
+
+/// The providers a `models.json` names, in its order.
+pub fn providers(models: &str) -> Result<Vec<String>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
+    Ok(v.get("providers")
+        .and_then(|p| p.as_object())
+        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?
+        .keys()
+        .cloned()
+        .collect())
+}
+
+/// The endpoint `provider` has in a `models.json`: its `baseUrl`, which
+/// `tehas setup` checks offers the model.
+pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
+    v["providers"][provider]["baseUrl"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            format!(
+                "{}: provider {provider:?} has no baseUrl; PI_ENSEMBLE_SUBAGENT_PROVIDER names it",
+                settings::MODELS
+            )
+        })
+}
+
 /// Industry's `models.json` for a factory in `pool`: every provider at the
-/// gateway's endpoint for the pool, with the factory's gateway key. No
-/// backup endpoint: failover between a pool's servers is the gateway's.
+/// gateway's endpoint for the pool, its key the one tehas reads for that
+/// provider. No backup endpoint: failover between a pool's servers is the
+/// gateway's.
 pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
     let mut v: serde_json::Value =
         serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
@@ -578,14 +886,14 @@ pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, Str
         .get_mut("providers")
         .and_then(|p| p.as_object_mut())
         .ok_or_else(|| format!("{}: no providers", settings::MODELS))?;
-    for p in providers.values_mut() {
+    for (name, p) in providers.iter_mut() {
         let p = p
             .as_object_mut()
             .ok_or_else(|| format!("{}: a provider is not an object", settings::MODELS))?;
         p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
         p.insert(
             "apiKey".into(),
-            format!("${}", settings::GATEWAY_KEY).into(),
+            format!("${}", settings::model_key_env(name)).into(),
         );
         p.remove("backupBaseUrl");
         p.remove("backupApiKey");
@@ -626,15 +934,18 @@ pub fn create<R: Runner>(
     install(runner, settings, repo, secrets, name, false, say)
 }
 
-/// `create`, and with `replace_platform` the checkout at the factory's tag
-/// put in place of the one on the machine.
+/// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
+/// the checkout at the factory's tag is put in place of the one on the
+/// machine; from a release, `tehas update --to` has moved the machine already
+/// (lifecycle) and the install only applies the files and runs `tehas setup`
+/// again.
 pub fn install<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
     repo: &Path,
     secrets: &Path,
     name: &str,
-    replace_platform: bool,
+    upgrade: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -647,8 +958,8 @@ pub fn install<R: Runner>(
         .ok_or_else(|| format!("{name}: no size {}", f.size))?;
     let settings::Backend::Incus {
         user,
-        platform,
         image,
+        source,
     } = &settings.backend;
     let via_gateway = !f.has_own_models();
     let models = match (&settings.gateway, via_gateway) {
@@ -660,7 +971,12 @@ pub fn install<R: Runner>(
             ));
         }
     };
-    let tokens = factory_tokens(&tokens(secrets, repo, name)?, name, via_gateway)?;
+    let gateway_providers = match &models {
+        Some(text) => Some(providers(text)?),
+        None => None,
+    };
+    let all_tokens = tokens(secrets, repo, name)?;
+    let tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
     let mut instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()
         .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
@@ -678,7 +994,6 @@ pub fn install<R: Runner>(
     };
 
     let work = Scratch::new(name).map_err(|e| format!("a scratch directory: {e}"))?;
-    let checkout = work.0.join("platform");
     let instance_dir = work.0.join("instance-dir");
     std::fs::write(&instance_dir, format!("{}\n", instance_on_machine(user)))
         .map_err(|e| format!("{}: {e}", instance_dir.display()))?;
@@ -709,38 +1024,128 @@ pub fn install<R: Runner>(
         instance_env(&env_text, size.concurrency),
     )
     .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
-    say(&format!("clone the platform at {}", f.tag));
-    let clone: Vec<String> = [
-        "clone",
-        "--quiet",
-        "--branch",
-        &f.tag,
-        "--",
-        platform,
-        &checkout.display().to_string(),
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    let out = runner
-        .run("git", &clone)
-        .map_err(|e| format!("clone the platform: {e}"))?;
-    if !out.ok() {
-        return Err(format!("clone the platform: {}", out.failure()));
-    }
 
-    run_steps(runner, &machine_steps(&m), say)?;
-    let ids = ids(runner, &m)?;
-    let src = Sources {
-        platform: &checkout,
-        instance: &f.dir,
-        instance_files: &instance_files,
-        instance_env: &instance_env_file,
-        models: models_file.as_deref(),
-        instance_dir: &instance_dir,
-        env: &env,
-        replace_platform,
-    };
-    run_steps(runner, &install_steps(&m, ids, &src), say)
+    match source {
+        settings::Source::Checkout { platform } => {
+            let checkout = work.0.join("platform");
+            say(&format!("clone the platform at {}", f.tag));
+            let clone: Vec<String> = [
+                "clone",
+                "--quiet",
+                "--branch",
+                &f.tag,
+                "--",
+                platform,
+                &checkout.display().to_string(),
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            let out = runner
+                .run("git", &clone)
+                .map_err(|e| format!("clone the platform: {e}"))?;
+            if !out.ok() {
+                return Err(format!("clone the platform: {}", out.failure()));
+            }
+            run_steps(runner, &machine_steps(&m), say)?;
+            let ids = ids(runner, &m)?;
+            let src = Sources {
+                from: From::Checkout {
+                    platform: &checkout,
+                    replace: upgrade,
+                },
+                instance: &f.dir,
+                instance_files: &instance_files,
+                instance_env: &instance_env_file,
+                models: models_file.as_deref(),
+                instance_dir: &instance_dir,
+                env: &env,
+            };
+            run_steps(runner, &install_steps(&m, ids, &src), say)
+        }
+        settings::Source::Release { repo: release_repo } => {
+            // What tehas setup is given is checked before anything is
+            // downloaded or touched: each value goes on a command line.
+            let instance = settings::instance_in_env(&env_text)
+                .map_err(|p| format!("{}: {}", repo_env.display(), p.join("; ")))?;
+            let models_text = match &models {
+                Some(text) => text.clone(),
+                None => {
+                    let own = f.dir.join(settings::MODELS);
+                    std::fs::read_to_string(&own).map_err(|e| format!("{}: {e}", own.display()))?
+                }
+            };
+            let setup = Setup {
+                endpoint: endpoint(&models_text, &instance.provider)?,
+                instance,
+            };
+            // A machine already at the tag needs no download and no
+            // installer: tehas update moved it there, or an earlier create
+            // did. A machine that is not there yet answers no.
+            let installed = runner
+                .ask("incus", &at_tag(&m, &f.tag))
+                .is_ok_and(|o| o.ok());
+            let dir = work.0.join("tehas-release");
+            if !installed {
+                std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let key = work.0.join("minisign.pub");
+                std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
+                fetch_release(
+                    runner,
+                    release_repo,
+                    &f.tag,
+                    &dir,
+                    &key,
+                    github_token(&all_tokens).as_deref(),
+                    say,
+                )?;
+            }
+            run_steps(runner, &machine_steps(&m), say)?;
+            if installed {
+                say(&format!("tehas {} is installed", f.tag));
+            } else {
+                run_steps(runner, &release_steps(&m, &dir, &f.tag), say)?;
+            }
+            let ids = ids(runner, &m)?;
+            let src = Sources {
+                from: From::Release { setup: &setup },
+                instance: &f.dir,
+                instance_files: &instance_files,
+                instance_env: &instance_env_file,
+                models: models_file.as_deref(),
+                instance_dir: &instance_dir,
+                env: &env,
+            };
+            run_steps(runner, &install_steps(&m, ids, &src), say)
+        }
+    }
+}
+
+/// Download the release and check its installer, stopping before any
+/// machine is touched when the release lacks a file: a tag from before the
+/// installer existed cannot make a factory this way.
+fn fetch_release<R: Runner>(
+    runner: &R,
+    repo: &str,
+    tag: &str,
+    dir: &Path,
+    key: &Path,
+    token: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let [download, check] =
+        <[Step; 2]>::try_from(fetch_steps(repo, tag, dir, key, token)).expect("two steps");
+    run_steps(runner, &[download], say)?;
+    let missing: Vec<String> = release_files(tag)
+        .into_iter()
+        .filter(|f| !dir.join(f).is_file())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "the release {tag} of {repo} lacks {}; industry installs from a release with an installer (tehas v0.10.0 or later)",
+            missing.join(", ")
+        ));
+    }
+    run_steps(runner, &[check], say)
 }
 
 /// A directory of this run's own, removed when dropped.

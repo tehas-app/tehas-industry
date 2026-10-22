@@ -11,11 +11,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Ids, Machine, Runner, SHARED, Sources, Step, create, factory_tokens, gateway_models,
-    install_steps, instance_env, machine_steps, merge_tokens, run_steps, tokens,
+    From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, create,
+    endpoint, factory_tokens, fetch_steps, gateway_models, install_steps, instance_env,
+    machine_steps, merge_tokens, providers, release_files, release_steps, run_steps, tokens,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
+/// What tehas requires of an instance, as a factory's instance.env sets it.
+const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
+const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
 #[derive(Default)]
@@ -25,6 +30,10 @@ struct Fake {
     /// start, the answer's start, the answer).
     after: RefCell<Vec<(String, String, Output)>>,
     calls: RefCell<Vec<String>>,
+    /// The environment each `run_env` call was given, by its line.
+    envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
+    /// The fake GitHub publishes releases without an installer.
+    no_installer: std::cell::Cell<bool>,
 }
 
 impl Fake {
@@ -59,6 +68,17 @@ impl Fake {
         // The clone makes the checkout, as git would.
         if line.starts_with("git clone") {
             std::fs::create_dir_all(args.last().unwrap())?;
+        }
+        // The download writes the release's files, as gh would.
+        if line.starts_with("gh release download") {
+            let dir = Path::new(args.last().unwrap());
+            std::fs::create_dir_all(dir)?;
+            for f in release_files(&args[2]) {
+                if self.no_installer.get() && f.starts_with("install") {
+                    continue;
+                }
+                std::fs::write(dir.join(f), "")?;
+            }
         }
         let now: Vec<(String, Output)> = self
             .after
@@ -106,7 +126,22 @@ impl Runner for Fake {
         self.calls.borrow_mut().push(line.clone());
         self.reply(&line, args)
     }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.envs
+            .borrow_mut()
+            .insert(Fake::line(program, args), env.to_vec());
+        self.run(program, args)
+    }
 }
+
+const PATH: &str = "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 fn machine() -> Machine<'static> {
     Machine {
@@ -165,16 +200,35 @@ fn every_machine_is_isolated_from_the_others() {
     assert!(set.unless.is_none(), "applied on every run");
 }
 
-fn sources<'a>(files: &'a [String]) -> Sources<'a> {
+fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
     Sources {
-        platform: Path::new("/tmp/x/platform"),
+        from,
         instance: Path::new("/repo/factories/acme-web"),
         instance_files: files,
         instance_env: Path::new("/tmp/x/instance.env"),
         models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
-        replace_platform: false,
+    }
+}
+
+fn checkout<'a>() -> From<'a> {
+    From::Checkout {
+        platform: Path::new("/tmp/x/platform"),
+        replace: false,
+    }
+}
+
+fn setup() -> Setup {
+    Setup {
+        instance: settings::Instance {
+            repo: "acme/web".to_owned(),
+            control: 1,
+            labellers: vec!["alice".to_owned(), "bob".to_owned()],
+            provider: "local".to_owned(),
+            model: "small-model".to_owned(),
+        },
+        endpoint: "https://models.example/v1".to_owned(),
     }
 }
 
@@ -187,7 +241,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             uid: 1001,
             gid: 1002,
         },
-        &sources(&files),
+        &sources(&files, checkout()),
     );
     let lines: Vec<String> = steps.iter().map(args).collect();
     let find = |what: &str| {
@@ -229,10 +283,12 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
     );
     assert_eq!(
         find("install.sh --check"),
-        "exec acme-web --cwd /home/tehas/tehas/platform \
-         --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-         -- runuser -u tehas -- ./install.sh --check"
+        format!(
+            "exec acme-web --cwd /home/tehas/tehas/platform \
+             --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- ./install.sh --check"
+        )
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
     let tail = &order[order.len() - 5..];
@@ -248,6 +304,112 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         "tehas's order"
     );
     assert!(order.iter().all(|w| !w.contains("factory.toml")));
+}
+
+#[test]
+fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
+    let files = ["instance.env".to_owned(), "models.json".to_owned()];
+    let setup = setup();
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &sources(&files, From::Release { setup: &setup }),
+    );
+    let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "make ~/.config/tehas",
+            "push instance.env",
+            "push models.json",
+            "point tehas at the instance",
+            "push the tokens",
+            "tehas setup",
+            "install.sh --check",
+        ],
+        "no checkout, no bootstrap: the installer did that"
+    );
+    let setup_step = steps.iter().find(|s| s.what == "tehas setup").unwrap();
+    assert_eq!(
+        args(setup_step),
+        format!(
+            "exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup \
+             --repo acme/web --labellers alice bob --control-issue 1 \
+             --provider local --model small-model --endpoint https://models.example/v1"
+        ),
+        "the release's own command, as a person would run it, with the token already in ~/.config/tehas/env"
+    );
+    assert_eq!(
+        args(steps.last().unwrap()),
+        format!(
+            "exec acme-web --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- ./install.sh --check"
+        )
+    );
+}
+
+#[test]
+fn the_release_is_downloaded_with_the_bots_token_in_the_environment_and_its_installer_checked() {
+    let steps = fetch_steps(
+        "tehas-app/tehas",
+        "v0.10.0",
+        Path::new("/tmp/x/tehas-release"),
+        Path::new("/tmp/x/minisign.pub"),
+        Some(TOKEN),
+    );
+    assert_eq!(steps[0].program, "gh");
+    assert_eq!(
+        args(&steps[0]),
+        "release download v0.10.0 -R tehas-app/tehas -p tehas-v0.10.0-linux-x86_64.tar.gz* \
+         -p install -p install.minisig -D /tmp/x/tehas-release"
+    );
+    assert_eq!(steps[0].env, [("GH_TOKEN".to_owned(), TOKEN.to_owned())]);
+    assert_eq!(steps[1].program, "minisign");
+    assert_eq!(
+        args(&steps[1]),
+        "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
+         -x /tmp/x/tehas-release/install.minisig"
+    );
+    assert!(steps[1].env.is_empty());
+    let without = fetch_steps(
+        "acme/tehas",
+        "v0.10.0",
+        Path::new("/d"),
+        Path::new("/k"),
+        None,
+    );
+    assert!(
+        without[0].env.is_empty(),
+        "gh's own login when there is no token"
+    );
+    assert!(
+        RELEASE_KEY.starts_with("untrusted comment: minisign public key FE1F47199BDF1A8A\n"),
+        "tehas's release key, by its fingerprint"
+    );
+}
+
+#[test]
+fn the_release_is_pushed_in_and_its_installer_run_as_root() {
+    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0");
+    let lines: Vec<String> = steps.iter().map(args).collect();
+    assert_eq!(
+        lines,
+        [
+            format!("exec acme-web -- rm -rf -- {RELEASE_DIR}"),
+            "exec acme-web -- apt-get update -q".to_owned(),
+            "file push --recursive /tmp/x/tehas-release acme-web/var/tmp/".to_owned(),
+            format!(
+                "exec acme-web -- sh {RELEASE_DIR}/install --version v0.10.0 --from {RELEASE_DIR} tehas"
+            ),
+        ]
+    );
+    assert_eq!(RELEASE_DIR, "/var/tmp/tehas-release");
 }
 
 #[test]
@@ -289,8 +451,8 @@ impl Dirs {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
         std::fs::write(dir.join("factory.toml"), "").unwrap();
-        std::fs::write(dir.join("instance.env"), "TEHAS_REPO=acme/web\n").unwrap();
-        std::fs::write(dir.join("models.json"), "{}").unwrap();
+        std::fs::write(dir.join("instance.env"), ENV).unwrap();
+        std::fs::write(dir.join("models.json"), MODELS).unwrap();
         let env = secrets.join("acme-web.env");
         std::fs::write(&env, format!("GH_TOKEN={TOKEN}\n")).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -302,11 +464,23 @@ impl Dirs {
     }
 
     fn settings(&self) -> settings::Settings {
+        self.with(settings::Source::Checkout {
+            platform: "git@github.com:janit/tehas.git".to_owned(),
+        })
+    }
+
+    fn release(&self) -> settings::Settings {
+        self.with(settings::Source::Release {
+            repo: "tehas-app/tehas".to_owned(),
+        })
+    }
+
+    fn with(&self, source: settings::Source) -> settings::Settings {
         settings::Settings {
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
-                platform: "git@github.com:janit/tehas.git".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),
+                source,
             },
             pools: BTreeMap::from([(
                 "main".to_owned(),
@@ -407,11 +581,13 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
 fn a_failing_install_check_fails_the_create() {
     let d = Dirs::new();
     let fake = fresh_machine();
-    let check = "incus exec acme-web --cwd /home/tehas/tehas/platform --env \
-                 XDG_RUNTIME_DIR=/run/user/1001 --env \
-                 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env PATH=/home/tehas/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -- runuser -u tehas -- \
-                 ./install.sh --check";
-    fake.answer(check, 1, "");
+    let check = format!(
+        "incus exec acme-web --cwd /home/tehas/tehas/platform --env \
+         XDG_RUNTIME_DIR=/run/user/1001 --env \
+         DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
+         ./install.sh --check"
+    );
+    fake.answer(&check, 1, "");
     let e = create(
         &fake,
         &d.settings(),
@@ -597,13 +773,16 @@ fn a_factory_never_gets_industrys_own_tokens() {
         "GH_TOKEN=gh\nINDUSTRY_MODEL_TOKEN_MAIN=real\nINDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n\
          INDUSTRY_GATEWAY_KEY_OTHER={GATEWAY_KEY}x\nTEHAS_MODEL_KEY_MAIN=direct\n"
     );
+    let via = ["fleet".to_owned(), "b200-1".to_owned()];
     assert_eq!(
-        factory_tokens(&tokens, "acme-web", true).unwrap(),
-        format!("GH_TOKEN=gh\nTEHAS_MODEL_KEY_GATEWAY={GATEWAY_KEY}\n"),
-        "through the gateway: its own key, no model token, no other factory's key"
+        factory_tokens(&tokens, "acme-web", Some(&via)).unwrap(),
+        format!(
+            "GH_TOKEN=gh\nTEHAS_MODEL_KEY_FLEET={GATEWAY_KEY}\nTEHAS_MODEL_KEY_B200_1={GATEWAY_KEY}\n"
+        ),
+        "through the gateway: its own key under each provider's name, as tehas reads a provider's key; no model token, no other factory's key"
     );
     assert_eq!(
-        factory_tokens(&tokens, "acme-web", false).unwrap(),
+        factory_tokens(&tokens, "acme-web", None).unwrap(),
         "GH_TOKEN=gh\nTEHAS_MODEL_KEY_MAIN=direct\n",
         "with its own models: its model tokens, still nothing of industry's"
     );
@@ -611,9 +790,15 @@ fn a_factory_never_gets_industrys_own_tokens() {
 
 #[test]
 fn a_factory_through_the_gateway_needs_a_good_key() {
-    let e = factory_tokens("GH_TOKEN=gh\n", "acme-web", true).unwrap_err();
+    let via = ["fleet".to_owned()];
+    let e = factory_tokens("GH_TOKEN=gh\n", "acme-web", Some(&via)).unwrap_err();
     assert!(e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB"), "{e}");
-    let e = factory_tokens("INDUSTRY_GATEWAY_KEY_ACME_WEB=short\n", "acme-web", true).unwrap_err();
+    let e = factory_tokens(
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB=short\n",
+        "acme-web",
+        Some(&via),
+    )
+    .unwrap_err();
     assert!(e.contains("at least 32"), "{e}");
 }
 
@@ -627,7 +812,16 @@ fn industrys_models_point_at_the_gateway_for_the_pool() {
             .unwrap();
     let fleet = &out["providers"]["fleet"];
     assert_eq!(fleet["baseUrl"], "http://10.77.0.1:8480/main/v1");
-    assert_eq!(fleet["apiKey"], "$TEHAS_MODEL_KEY_GATEWAY");
+    assert_eq!(
+        fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET",
+        "the provider's own name: tehas setup reads the key by it"
+    );
+    assert_eq!(providers(models).unwrap(), ["fleet"]);
+    assert_eq!(
+        endpoint(&out.to_string(), "fleet").unwrap(),
+        "http://10.77.0.1:8480/main/v1"
+    );
+    assert!(endpoint(models, "nope").unwrap_err().contains("nope"));
     assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
     assert_eq!(
         fleet["models"][0]["id"], "m",
@@ -691,4 +885,205 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
     .unwrap_err();
     assert!(e.contains("no [gateway]"), "{e}");
     assert!(fake.calls().is_empty());
+}
+
+// --- From a release ---------------------------------------------------------
+
+/// A machine that is not there, and tehas not installed: the release path's
+/// fresh machine.
+fn fresh_release_machine() -> Fake {
+    let fake = fresh_machine();
+    fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    fake
+}
+
+fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    create(fake, s, &d.repo, &d.secrets, "acme-web", &mut |l: &str| {
+        said.push(l.to_owned());
+    })
+    .map(|()| said)
+}
+
+#[test]
+fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let find = |start: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(start))
+            .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
+    };
+    let download = find(
+        "gh release download v0.8.0 -R tehas-app/tehas -p tehas-v0.8.0-linux-x86_64.tar.gz* -p install -p install.minisig -D ",
+    );
+    let check = find("minisign -q -V -p ");
+    let launch = find("incus launch");
+    let push = find("incus file push --recursive ");
+    let install = find(&format!(
+        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.8.0 --from {RELEASE_DIR} tehas"
+    ));
+    let setup = calls
+        .iter()
+        .position(|c| {
+            c.contains(
+                "runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup --repo acme/web \
+                 --labellers alice --control-issue 1 --provider local --model small-model \
+                 --endpoint https://models.example/v1",
+            )
+        })
+        .expect("tehas setup with the instance's values");
+    assert!(
+        download < check && check < launch && launch < push && push < install && install < setup,
+        "download and check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+    );
+    assert!(
+        calls[check].contains("/minisign.pub -m ")
+            && calls[check].ends_with("/tehas-release/install.minisig")
+    );
+    assert!(
+        calls[push].ends_with("/tehas-release acme-web/var/tmp/"),
+        "{}",
+        calls[push]
+    );
+    assert_eq!(
+        fake.envs.borrow()[&calls[download]],
+        [("GH_TOKEN".to_owned(), TOKEN.to_owned())],
+        "the bot's token reaches gh in its environment"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(TOKEN)),
+        "never on a command line"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("git clone")));
+    assert!(
+        !calls.iter().any(|c| c.contains("bootstrap.sh")),
+        "the installer runs it"
+    );
+    assert!(
+        calls.last().unwrap().ends_with(
+            "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+        --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env "
+                .to_owned()
+                .trim_end()
+        ) || calls
+            .last()
+            .unwrap()
+            .ends_with("runuser -u tehas -- ./install.sh --check"),
+        "{}",
+        calls.last().unwrap()
+    );
+    assert_eq!(said.last().unwrap(), "install.sh --check");
+}
+
+#[test]
+fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
+    let d = Dirs::new();
+    let fake = Fake::default();
+    // Everything is there, tehas at the tag among it: each check exits 0.
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("gh ") || c.starts_with("minisign "))
+    );
+    assert!(!calls.iter().any(|c| c.contains("/install --version")));
+    assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
+    assert!(
+        said.contains(&"tehas v0.8.0 is installed".to_owned()),
+        "{said:?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.contains("instance/instance.env")),
+        "the files are applied again"
+    );
+    assert!(
+        calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "and setup, which changes nothing that is right"
+    );
+    assert!(calls.last().unwrap().ends_with("./install.sh --check"));
+}
+
+#[test]
+fn a_release_without_an_installer_touches_no_machine() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.no_installer.set(true);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("lacks install, install.minisig") && e.contains("v0.10.0"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("minisign") || c.starts_with("incus launch")),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_failed_signature_check_touches_no_machine() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.answer("minisign", 1, "");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert_eq!(e, "check the installer's signature: exit 1");
+    assert!(!fake.calls().iter().any(|c| c.starts_with("incus launch")));
+}
+
+#[test]
+fn an_instance_env_short_of_what_tehas_requires_stops_before_anything() {
+    let d = Dirs::new();
+    std::fs::write(
+        d.repo.join("factories/acme-web/instance.env"),
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n",
+    )
+    .unwrap();
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("TEHAS_ALLOWED_LABELERS") && e.contains("PI_ENSEMBLE_SUBAGENT_MODEL"),
+        "{e}"
+    );
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
+    let d = Dirs::new();
+    std::fs::remove_file(d.repo.join("factories/acme-web/models.json")).unwrap();
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(
+        &shared,
+        format!("INDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = d.release();
+    s.gateway = Some(settings::Gateway {
+        listen: "10.77.0.1:8480".parse().unwrap(),
+        url: "http://10.77.0.1:8480".to_owned(),
+        records: "/tmp/r.jsonl".into(),
+        servers: BTreeMap::new(),
+        models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+    });
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|c| c.contains(
+            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
+             --model small-model --endpoint http://10.77.0.1:8480/main/v1"
+        )),
+        "{calls:#?}"
+    );
+    assert!(!calls.iter().any(|c| c.contains(GATEWAY_KEY)));
 }
