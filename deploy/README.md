@@ -30,7 +30,7 @@ The host of a one-machine industry (trail-openers/tehas-industry-infra makes it)
 | Incus, with a bridge the factories' machines reach the gateway on (`[gateway] listen`), and the industry user in `incus-admin` | Each factory is an Incus system container |
 | `gh` | `industry factory create` downloads a factory's tehas release with it. It runs with the bot's `GH_TOKEN` from industry's secrets, so a private release repository is reachable without a login on the host |
 | `minisign` | `create` checks the release installer's signature against tehas's release key before it runs it |
-| Rust, with the toolchain `rust-toolchain.toml` names | `cargo install` of the two programs below |
+| Rust, with the toolchain `rust-toolchain.toml` names | `cargo install` of the two programs below, run inside the checkout: elsewhere rustup has no toolchain to choose |
 
 Nothing of tehas is on the host: no checkout, no `cargo` for tehas's programs.
 The release installer and `tehas setup` run inside each factory's machine.
@@ -39,8 +39,10 @@ The release installer and `tehas setup` run inside each factory's machine.
 
 ```
 git clone <this repository> ~/.local/share/industry/repo
-cargo install --locked --root ~/.local --path ~/.local/share/industry/repo/crates/industry
-cargo install --locked --root ~/.local --path ~/.local/share/industry/repo/crates/gateway
+cd ~/.local/share/industry/repo
+cargo install --locked --root ~/.local --path crates/industry
+cargo install --locked --root ~/.local --path crates/gateway
+cd
 mkdir -p ~/.local/state/industry/loop ~/.config/systemd/user
 cp ~/.local/share/industry/repo/deploy/*.service ~/.local/share/industry/repo/deploy/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
