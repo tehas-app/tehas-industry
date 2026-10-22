@@ -31,7 +31,7 @@ concurrency = 1
 # every factory's machine reaches. A factory without a models.json of its
 # own gets industry's models.json, pointed here, with a key of its own. The
 # path is the industry user's on the industry's host
-# (tehas-app/tehas-industry-infra: user `industry`).
+# (trail-openers/tehas-industry-infra: user `industry`).
 [gateway]
 listen = "10.77.0.1:8480"
 url = "http://10.77.0.1:8480"
