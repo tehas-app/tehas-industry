@@ -1,21 +1,25 @@
 # Running industry on one machine
 
-Three user services and two timers. They read a checkout of this repository
-of their own, kept at the merged `main`, so a merged change to the settings
-reaches the loop within five minutes and no branch someone works on does.
+Three user services and two timers. Industry's settings are not in this
+repository. They are in a repository of their own, with the layout of
+`example/` here, and the units read a checkout of it, kept at the merged
+`main`, so a merged change to the settings reaches the loop within five
+minutes and no branch someone works on does. The checkout's path is
+`INDUSTRY_SETTINGS`, set in each unit.
 
 | Unit | What it does |
 | --- | --- |
-| `industry-gateway.service` | The model gateway, from `industry.toml`'s `[gateway]` |
+| `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
-| `industry-pull.timer` | `git pull --ff-only` in the deployed checkout, every five minutes |
-| `industry-millwright.timer` | One run of millwright, every hour, when `industry.toml` has `[millwright]` |
+| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes |
+| `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 
 ## Paths
 
 | Path | What |
 | --- | --- |
-| `~/.local/share/industry/repo` | The deployed checkout of this repository, on `main` |
+| `~/.local/share/industry/src` | The checkout of this repository, the programs' source |
+| `~/.local/share/industry/settings` | The checkout of the settings repository, on `main` (`INDUSTRY_SETTINGS`) |
 | `~/.config/industry/secrets/industry.env` | The tokens, mode 600 (`crates/industry`, `--secrets`) |
 | `~/.local/state/industry/loop` | The loop's lock, held clocks and status snapshot |
 | `~/.local/state/industry/millwright` | Millwright's lock |
@@ -23,7 +27,7 @@ reaches the loop within five minutes and no branch someone works on does.
 
 ## What the machine needs
 
-The host of a one-machine industry (trail-openers/tehas-industry-infra makes it):
+The host of a one-machine industry:
 
 | On the host | For |
 | --- | --- |
@@ -38,13 +42,14 @@ The release installer and `tehas setup` run inside each factory's machine.
 ## Install
 
 ```
-git clone <this repository> ~/.local/share/industry/repo
-cd ~/.local/share/industry/repo
+git clone <this repository> ~/.local/share/industry/src
+git clone <the settings repository> ~/.local/share/industry/settings
+cd ~/.local/share/industry/src
 cargo install --locked --root ~/.local --path crates/industry
 cargo install --locked --root ~/.local --path crates/gateway
 cd
 mkdir -p ~/.local/state/industry/loop ~/.config/systemd/user
-cp ~/.local/share/industry/repo/deploy/*.service ~/.local/share/industry/repo/deploy/*.timer ~/.config/systemd/user/
+cp ~/.local/share/industry/src/deploy/*.service ~/.local/share/industry/src/deploy/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now industry-gateway.service industry-loop.service industry-pull.timer
 loginctl enable-linger "$USER"
@@ -53,10 +58,27 @@ loginctl enable-linger "$USER"
 The programs are installed again by hand after a change to the code: the
 timer moves the settings, not the binaries.
 
+The settings checkout is a subdirectory of its repository when the
+repository holds more than the settings. Point the units at it with a
+drop-in on each of the four services:
+
+```
+# ~/.config/systemd/user/industry-loop.service.d/settings.conf
+[Service]
+Environment=INDUSTRY_SETTINGS=%h/.local/share/industry/settings/industry
+```
+
+`industry-pull.service` pulls the path it is given, which must be inside the
+checkout; git finds the repository above it.
+
+`industry factory add`, `factory set` and `pool set` write into the settings
+checkout. Commit the change there and open a pull request on the settings
+repository.
+
 ## Factories come from releases
 
 `industry factory create <project>` makes a factory from the signed tehas
-release at the factory's tag (`industry.toml`, `[backend]`): it downloads the
+release at the factory's tag (the settings' `[backend]`): it downloads the
 release and its installer, checks the installer's signature, pushes the files
 into the machine, runs the installer as root (which prepares the machine and
 places the release), pushes the instance directory and the tokens, then runs
@@ -69,17 +91,16 @@ The release is downloaded with the factory's own `GH_TOKEN` (the merged
 tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside
 the factory downloads with the same token. So each factory's bot needs read
 access to the release repository until it is public, besides push on its
-product. A factory with a bot of its own, such as nessie's todevbot, has it
-in `<project>.env`.
+product. A factory with a bot of its own, has it in `<project>.env`.
 
 Every factory's `instance.env` therefore sets what tehas requires of an
 instance: `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
 refuse one that does not.
 
-A factory made from a checkout (the laptop's first two) cannot be upgraded by
-`tehas update --to`, which a checkout host refuses. On the industry's host they
-are made again from a release: drain and destroy the old machine, raise the tag
+A factory made from a checkout cannot be upgraded by
+`tehas update --to`, which a checkout host refuses. On the industry's host it is
+made again from a release: drain and destroy the old machine, raise the tag
 in `factory.toml` to a release with an installer, and `create`. tehas's manual
 (`host/docs/host.md`, "Move a checkout host to releases") says how a host that
 must keep its disk moves instead.
@@ -93,7 +114,7 @@ Until then a drop-in can run the loop through `sg`:
 # ~/.config/systemd/user/industry-loop.service.d/sg.conf
 [Service]
 ExecStart=
-ExecStart=/usr/bin/sg incus-admin -c "exec %h/.local/bin/industry loop --repo %h/.local/share/industry/repo --state %h/.local/state/industry/loop"
+ExecStart=/usr/bin/sg incus-admin -c "exec %h/.local/bin/industry loop --repo ${INDUSTRY_SETTINGS} --state %h/.local/state/industry/loop"
 ```
 
 `industry status --state ~/.local/state/industry/loop` shows what the loop
@@ -110,7 +131,8 @@ restart. The loop does not read them.
 
 ## Millwright
 
-Off until `industry.toml` has `[millwright]` (see `crates/settings`). To turn
+Off until the settings' `industry.toml` has `[millwright]` (see `crates/settings`).
+To turn
 it on for a factory:
 
 1. Make a GitHub account of its own for millwright: never the factory's bot,

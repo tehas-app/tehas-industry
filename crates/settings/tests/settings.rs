@@ -301,7 +301,7 @@ fn the_instance_is_read_from_instance_env() {
 #[test]
 fn a_providers_key_is_named_as_tehas_names_it() {
     assert_eq!(model_key_env("fleet"), "TEHAS_MODEL_KEY_FLEET");
-    assert_eq!(model_key_env("b200-1"), "TEHAS_MODEL_KEY_B200_1");
+    assert_eq!(model_key_env("example-1"), "TEHAS_MODEL_KEY_EXAMPLE_1");
 }
 
 #[test]
@@ -739,7 +739,7 @@ fn with_gateway(repo: &Repo) {
                 "max_wait = 3600\n",
                 "max_wait = 3600\nservers = [{ url = \"http://slow.example/v1\" }]\n",
             )
-            + "\n[gateway]\nlisten = \"10.77.0.1:8480\"\nurl = \"http://10.77.0.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n"),
+            + "\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n"),
     );
     repo.write("models.json", MODELS);
 }
@@ -752,8 +752,8 @@ fn a_gateway_gives_its_models_to_a_factory_without_its_own() {
     repo.remove("factories/acme-api/models.json");
     let s = repo.load().unwrap();
     let g = s.gateway.unwrap();
-    assert_eq!(g.url, "http://10.77.0.1:8480", "no trailing slash");
-    assert_eq!(g.listen.to_string(), "10.77.0.1:8480");
+    assert_eq!(g.url, "http://192.0.2.1:8480", "no trailing slash");
+    assert_eq!(g.listen.to_string(), "192.0.2.1:8480");
     assert_eq!(g.servers["main"].len(), 2);
     assert_eq!(
         g.servers["main"][0].token_env.as_deref(),
@@ -989,4 +989,17 @@ fn no_factory_takes_millwright_s_name() {
     let repo = millwright_repo();
     repo.factory("millwright");
     refused(&repo, "millwright's name at the gateway");
+}
+
+#[test]
+fn example_settings_load() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let s = load(&root).unwrap();
+
+    assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
+    let gateway = s.gateway.expect("the example has a gateway");
+    assert_eq!(
+        gateway.servers["main"][0].url,
+        "https://models.example.org/v1"
+    );
 }

@@ -1,12 +1,13 @@
-# The model gateway: industry's settings from the deployed checkout, the
+# The model gateway: industry's settings from the settings checkout, the
 # secrets they name from industry.env. It listens on the factories' bridge,
 # which may come up after it, so it retries.
 [Unit]
 Description=industry model gateway
 
 [Service]
+Environment=INDUSTRY_SETTINGS=%h/.local/share/industry/settings
 EnvironmentFile=%h/.config/industry/secrets/industry.env
-ExecStart=%h/.local/bin/industry-gateway --repo %h/.local/share/industry/repo
+ExecStart=%h/.local/bin/industry-gateway --repo ${INDUSTRY_SETTINGS}
 Restart=on-failure
 RestartSec=10
 

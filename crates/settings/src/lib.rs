@@ -1,4 +1,4 @@
-//! Industry's settings, read from this repository (spec, "What is kept, and
+//! Industry's settings, read from the settings directory (spec, "What is kept, and
 //! where"):
 //!
 //! ```text

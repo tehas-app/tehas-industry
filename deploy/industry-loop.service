@@ -5,7 +5,8 @@
 Description=industry loop
 
 [Service]
-ExecStart=%h/.local/bin/industry loop --repo %h/.local/share/industry/repo --state %h/.local/state/industry/loop
+Environment=INDUSTRY_SETTINGS=%h/.local/share/industry/settings
+ExecStart=%h/.local/bin/industry loop --repo ${INDUSTRY_SETTINGS} --state %h/.local/state/industry/loop
 Restart=on-failure
 RestartSec=10
 

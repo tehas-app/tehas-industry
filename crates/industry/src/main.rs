@@ -57,7 +57,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
-  --repo          this repository: industry.toml and factories/
+  --repo          the settings directory: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
                   For millwright, a directory for its own lock
   --records       the gateway's records file, `[gateway] records` in

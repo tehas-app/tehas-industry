@@ -1,5 +1,5 @@
 [Unit]
-Description=industry: pull the deployed checkout every five minutes
+Description=industry: pull the settings checkout every five minutes
 
 [Timer]
 OnBootSec=1min

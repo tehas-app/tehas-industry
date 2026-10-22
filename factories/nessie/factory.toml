@@ -1,6 +1,0 @@
-tag = "v0.10.2"
-pool = "main"
-size = "small"
-priority = "normal"
-# The tailnet is the login: the names resolve only there.
-public = true

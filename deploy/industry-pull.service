@@ -1,9 +1,10 @@
-# Bring the deployed checkout to the merged main. Fast-forward only: a
+# Bring the settings checkout to the merged main. Fast-forward only: a
 # checkout that cannot be moved is left as it is, and the loop keeps reading
 # it.
 [Unit]
-Description=industry: pull the deployed checkout
+Description=industry: pull the settings checkout
 
 [Service]
+Environment=INDUSTRY_SETTINGS=%h/.local/share/industry/settings
 Type=oneshot
-ExecStart=/usr/bin/git -C %h/.local/share/industry/repo pull --ff-only --quiet
+ExecStart=/usr/bin/git -C ${INDUSTRY_SETTINGS} pull --ff-only --quiet
