@@ -95,7 +95,16 @@ ExecStart=/usr/bin/sg incus-admin -c "exec %h/.local/bin/industry loop --repo %h
 ```
 
 `industry status --state ~/.local/state/industry/loop` shows what the loop
-decided on its last turn.
+decided on its last turn. After `industry factory create`, the factory
+should show there without a problem line.
+
+## Changing a token
+
+`industry-gateway` reads `~/.config/industry/secrets/industry.env` only when
+it starts (systemd's `EnvironmentFile`). After changing a token there, run
+`systemctl --user restart industry-gateway`. `industry factory create` and
+`upgrade` read the secrets files each time they run, so they need no
+restart. The loop does not read them.
 
 ## Millwright
 

@@ -49,6 +49,15 @@ fn status(change: impl FnOnce(&mut Value)) -> Output {
     ok(&v)
 }
 
+/// What `tehas status --json` does when the status is stale or `fail`: the
+/// object on stdout, exit 1.
+fn status_exit_1(change: impl FnOnce(&mut Value)) -> Output {
+    Output {
+        status: Some(1),
+        ..status(change)
+    }
+}
+
 fn machine() -> Machine {
     Machine {
         api: ok(&serde_json::from_str(API).unwrap()),
@@ -312,6 +321,52 @@ async fn a_stale_factory_is_down() {
         &"a: limit set --cycles 0 --plan on --for 90 --reason industry: no fresh status from this factory"
             .to_owned()
     ));
+}
+
+#[tokio::test]
+async fn a_stale_status_with_exit_1_is_stale_not_missing() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status_exit_1(|v| v["stale"] = json!(true))
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
+}
+
+#[tokio::test]
+async fn a_failed_factory_answers_and_can_start_the_cycle_that_clears_it() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status_exit_1(|v| v["state"] = json!("fail"))
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(!log.iter().any(|l| l.contains("no status")), "{log:?}");
+    assert!(
+        log.contains(&"a: 1 cycles, plan on, given".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("a: limit set --cycles 1"))
+    );
+}
+
+#[tokio::test]
+async fn exit_1_without_a_status_is_still_no_status() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.status = failed(1, "tehas: no queue snapshot"));
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.contains(&"a: no status: exit 1: tehas: no queue snapshot".to_owned()),
+        "{log:?}"
+    );
 }
 
 #[tokio::test]

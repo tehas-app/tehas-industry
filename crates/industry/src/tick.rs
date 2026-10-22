@@ -82,15 +82,10 @@ pub async fn tick<B: Backend + Sync>(
         .copied()
         .filter(|n| memory.managed.get(*n) == Some(&true))
         .collect();
-    let answers = join_all(
-        managed
-            .iter()
-            .map(|n| ask(backend, n, &["status", "--json"])),
-    )
-    .await;
+    let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
     let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
     for (name, answer) in managed.iter().zip(answers) {
-        match answer.and_then(|text| Status::parse(&text).map_err(|e| e.to_string())) {
+        match answer {
             Ok(s) => {
                 if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
@@ -212,6 +207,15 @@ async fn ask<B: Backend>(backend: &B, name: &str, args: &[&str]) -> Result<Strin
         return Err(out.failure());
     }
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+}
+
+async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, String> {
+    let args = ["status", "--json"].map(str::to_owned);
+    backend
+        .run(name, &args)
+        .await
+        .map_err(|e| e.to_string())?
+        .status()
 }
 
 fn note(log: &mut Vec<String>, memory: &mut Memory, name: &str, problem: String) {

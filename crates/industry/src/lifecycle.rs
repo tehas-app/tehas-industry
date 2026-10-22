@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use factory_api::{Api, Drain, LimitShow, Status};
+use factory_api::{Api, Drain, LimitShow};
 
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
@@ -282,11 +282,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
 async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
     let not = || format!("not drained: run industry factory drain {name} first");
     let out = tehas(backend, name, &["status", "--json"]).await?;
-    if !out.ok() {
-        return Err(format!("tehas status: {}", out.failure()));
-    }
-    let s = Status::parse(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| format!("tehas status: {e}"))?;
+    let s = out.status().map_err(|e| format!("tehas status: {e}"))?;
     if !s.limit.lasts() || s.limit.cycles != Some(0) {
         return Err(not());
     }
