@@ -23,7 +23,7 @@ reaches the loop within five minutes and no branch someone works on does.
 
 ## What the machine needs
 
-The host of a one-machine industry (tehas-app/tehas-industry-infra makes it):
+The host of a one-machine industry (trail-openers/tehas-industry-infra makes it):
 
 | On the host | For |
 | --- | --- |
