@@ -2,3 +2,4 @@
 .pi/work-state/
 .pi/permissions.json
 .pi/decisions.json
+/scripts/check-generic.names

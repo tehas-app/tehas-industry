@@ -173,8 +173,8 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         sizes: BTreeMap::new(),
         factories: BTreeMap::from([("acme-web".to_owned(), web), ("acme-own".to_owned(), own)]),
         gateway: Some(settings::Gateway {
-            listen: "10.77.0.1:8480".parse().unwrap(),
-            url: "http://10.77.0.1:8480".to_owned(),
+            listen: "192.0.2.1:8480".parse().unwrap(),
+            url: "http://192.0.2.1:8480".to_owned(),
             records: "/tmp/records.jsonl".into(),
             servers: BTreeMap::from([(
                 "main".to_owned(),
@@ -213,7 +213,7 @@ fn scratch() -> std::path::PathBuf {
 fn industry_settings_give_the_pools_and_the_factories_as_callers() {
     let dir = scratch();
     let c = Config::from_settings(&industry(&dir), industry_env).unwrap();
-    assert_eq!(c.listen.to_string(), "10.77.0.1:8480");
+    assert_eq!(c.listen.to_string(), "192.0.2.1:8480");
     assert_eq!(
         c.pools["main"].servers[0].token.as_ref().unwrap().expose(),
         TOKEN

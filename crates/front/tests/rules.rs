@@ -482,24 +482,24 @@ fn health_is_one_word() {
 #[test]
 fn the_machines_address_is_eth0s_global_ipv4() {
     let state = br#"{"status":"Running","network":{
-        "docker0":{"addresses":[{"family":"inet","address":"172.17.0.1","scope":"global"}]},
+        "docker0":{"addresses":[{"family":"inet","address":"198.51.100.1","scope":"global"}]},
         "eth0":{"addresses":[
             {"family":"inet6","address":"fe80::1","scope":"link"},
-            {"family":"inet6","address":"fd42::5","scope":"global"},
-            {"family":"inet","address":"10.1.2.3","scope":"global"}]},
+            {"family":"inet6","address":"2001:db8::5","scope":"global"},
+            {"family":"inet","address":"192.0.2.3","scope":"global"}]},
         "lo":{"addresses":[{"family":"inet","address":"127.0.0.1","scope":"local"}]}}}"#;
     assert_eq!(
         machine::address_from_state(state),
-        Some("10.1.2.3".parse().unwrap())
+        Some("192.0.2.3".parse().unwrap())
     );
-    let v6 = br#"{"network":{"eth0":{"addresses":[{"family":"inet6","address":"fd42::5","scope":"global"}]}}}"#;
+    let v6 = br#"{"network":{"eth0":{"addresses":[{"family":"inet6","address":"2001:db8::5","scope":"global"}]}}}"#;
     assert_eq!(
         machine::address_from_state(v6),
-        Some("fd42::5".parse().unwrap())
+        Some("2001:db8::5".parse().unwrap())
     );
     for none in [
         &br#"{"network":null}"#[..],
-        br#"{"network":{"docker0":{"addresses":[{"family":"inet","address":"172.17.0.1","scope":"global"}]}}}"#,
+        br#"{"network":{"docker0":{"addresses":[{"family":"inet","address":"198.51.100.1","scope":"global"}]}}}"#,
         br#"{"network":{"eth0":{"addresses":[{"family":"inet6","address":"fe80::1","scope":"link"}]}}}"#,
         b"not json",
     ] {
@@ -510,7 +510,7 @@ fn the_machines_address_is_eth0s_global_ipv4() {
 #[test]
 fn an_address_is_kept_a_minute() {
     let mut k = machine::Kept::default();
-    let a = "10.1.2.3".parse().unwrap();
+    let a = "192.0.2.3".parse().unwrap();
     k.put("acme", a, 1000);
     assert_eq!(k.get("acme", 1000 + machine::KEEP - 1), Some(a));
     assert_eq!(k.get("acme", 1000 + machine::KEEP), None);
