@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, TimeZone, Utc};
 use industry::backend::Incus;
 use industry::lifecycle;
 use industry::tick::{Memory, tick};
+use industry::usage;
 use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
-       industry status --state DIR [--json]
+       industry status --state DIR [--records FILE] [--json]
        industry factory create|upgrade <project> --repo DIR --secrets DIR
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
@@ -27,7 +29,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
   status          the pools and factories as the loop left them on its last
-                  turn: what each is allowed and why
+                  turn: what each is allowed and why. With --records, the
+                  gateway's token totals per factory, pool and model for
+                  today and this hour
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
@@ -56,12 +60,19 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   --repo          this repository: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
                   For millwright, a directory for its own lock
+  --records       the gateway's records file, `[gateway] records` in
+                  industry.toml: with it, status adds the token totals for
+                  today and this hour. As given: status does not read the
+                  settings for the path. A file it cannot read exits 78,
+                  the way malformed settings do; a snapshot it cannot read
+                  exits 1
   --secrets       industry's tokens, outside this repository, each file mode
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
                   ~/.config/tehas/env
   --once          one turn, then exit
-  --json          the snapshot as the loop wrote it";
+  --json          the snapshot as the loop wrote it, with the same totals
+                  under \"usage\"";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -102,6 +113,7 @@ enum Args {
     },
     Status {
         state: PathBuf,
+        records: Option<PathBuf>,
         json: bool,
     },
     Millwright {
@@ -124,16 +136,18 @@ fn args() -> Option<Args> {
     let factory = match command.as_str() {
         "loop" => None,
         "status" => {
-            let (mut state, mut json) = (None, false);
+            let (mut state, mut records, mut json) = (None, None, false);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--records" => records = Some(PathBuf::from(it.next()?)),
                     "--json" => json = true,
                     _ => return None,
                 }
             }
             return Some(Args::Status {
                 state: state?,
+                records,
                 json,
             });
         }
@@ -275,7 +289,11 @@ async fn main() -> ExitCode {
     };
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
-        Args::Status { state, json } => status(&state, json),
+        Args::Status {
+            state,
+            records,
+            json,
+        } => status(&state, records.as_deref(), json),
         Args::Millwright {
             repo,
             state,
@@ -426,7 +444,12 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
     }
 }
 
-fn status(state: &Path, json: bool) -> ExitCode {
+/// The snapshot, and the gateway's token totals when `records` names the
+/// file. A file that cannot be read stops the command: totals that are
+/// missing are not totals of zero. The clock is read once, so the age of the
+/// snapshot, the day and the hour of the totals are one instant. The two
+/// views are put together here, so `status` stays the snapshot's own view.
+fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     let snapshot = match industry::load_status(state) {
         Ok(s) => s,
         Err(e) => {
@@ -434,18 +457,52 @@ fn status(state: &Path, json: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if json {
-        match serde_json::to_string_pretty(&snapshot) {
-            Ok(text) => println!("{text}"),
+    let t = now();
+    let stamp = match utc_of(t) {
+        Ok(stamp) => stamp,
+        Err(code) => return code,
+    };
+    let totals = match records {
+        Some(path) => match usage::read(path, stamp) {
+            Ok(t) => Some(t),
             Err(e) => {
-                log(&e.to_string());
-                return ExitCode::from(1);
+                log(&e);
+                // 78, as for a setting industry cannot use: the snapshot is
+                // there and fine, the records are what did not read.
+                return ExitCode::from(78);
             }
-        }
+        },
+        None => None,
+    };
+    let text = if json {
+        json_value(&snapshot, totals.as_ref())
     } else {
-        println!("{}", industry::status::render(&snapshot, now()));
-    }
+        industry::status::render(&snapshot, t, totals.as_ref())
+    };
+    println!("{text}");
     ExitCode::SUCCESS
+}
+
+/// The snapshot as the loop wrote it, with the totals under `usage` when the
+/// records were read. `usage::Totals` owns that shape.
+fn json_value(snapshot: &industry::status::Snapshot, totals: Option<&usage::Totals>) -> String {
+    match totals {
+        Some(t) => t.merged_with(snapshot),
+        None => serde_json::to_value(snapshot).expect("a snapshot is JSON"),
+    }
+    .to_string()
+}
+
+/// The clock of `now()` as a UTC instant. The gateway stamps its records in
+/// UTC and the spans are cut in UTC, so the day and the hour come from the
+/// same reading as the snapshot's age. A clock outside the range chrono can
+/// name stops the command rather than reading the clock again and reporting
+/// two different instants.
+fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
+    Utc.timestamp_opt(t, 0).single().ok_or_else(|| {
+        log("the clock is out of range: no day or hour to total");
+        ExitCode::from(78)
+    })
 }
 
 async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {

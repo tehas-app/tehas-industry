@@ -94,6 +94,19 @@ pub struct Total {
     pub cached: u64,
 }
 
+/// The span `when` falls in, as `totals` names it: the hour
+/// (`2026-10-17T13`) or the day (`2026-10-17`). The one source of the key
+/// that `Key::at` holds, so a reader that picks out one span asks rather
+/// than slicing the stamp itself.
+pub fn span_at(when: &DateTime<Utc>, span: Span) -> String {
+    let stamp = when.to_rfc3339_opts(SecondsFormat::Secs, true);
+    match span {
+        Span::Hour => &stamp[..13],
+        Span::Day => &stamp[..10],
+    }
+    .to_owned()
+}
+
 /// Totals per hour or day, caller, pool and model.
 pub fn totals<'a>(
     records: impl IntoIterator<Item = &'a Record>,
@@ -101,14 +114,10 @@ pub fn totals<'a>(
 ) -> BTreeMap<Key, Total> {
     let mut out: BTreeMap<Key, Total> = BTreeMap::new();
     for r in records {
-        let stamp = r.time.to_rfc3339_opts(SecondsFormat::Secs, true);
-        let at = match span {
-            Span::Hour => &stamp[..13],
-            Span::Day => &stamp[..10],
-        };
+        let at = span_at(&r.time, span);
         let t = out
             .entry(Key {
-                at: at.to_owned(),
+                at,
                 caller: r.caller.clone(),
                 pool: r.pool.clone(),
                 model: r.model.clone().unwrap_or_default(),

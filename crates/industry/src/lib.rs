@@ -8,6 +8,7 @@ pub mod lifecycle;
 pub mod millwright;
 pub mod status;
 pub mod tick;
+pub mod usage;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};

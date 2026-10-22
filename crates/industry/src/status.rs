@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use settings::Settings;
 
 use crate::tick::{Memory, why_text};
+use crate::usage;
 
 /// The snapshot's file in the loop's state directory.
 pub const STATUS: &str = "status.json";
@@ -95,8 +96,10 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
     Snapshot { at: now, pools }
 }
 
-/// The snapshot for a person, read at `now`.
-pub fn render(s: &Snapshot, now: Seconds) -> String {
+/// The snapshot for a person, read at `now`. With `usage`, the token totals
+/// are added below the pools in a block of their own, laid out by
+/// `usage::render`; the snapshot's own view does not depend on them.
+pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> String {
     let mut out = Vec::new();
     let age = now - s.at;
     out.push(format!("last turn {age} s ago"));
@@ -140,6 +143,10 @@ pub fn render(s: &Snapshot, now: Seconds) -> String {
                 out.push(format!("  {:width$}  {problem}", ""));
             }
         }
+    }
+    if let Some(totals) = usage {
+        out.push(String::new());
+        out.push(usage::render(totals, width));
     }
     out.join("\n")
 }
