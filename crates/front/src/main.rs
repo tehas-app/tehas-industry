@@ -15,8 +15,8 @@ use settings::LOGIN_NAME;
 
 const USAGE: &str = "usage: industry-front --repo DIR --env FILE
 
-  --repo  this repository: industry.toml with its [front], and factories/
-  --env   the proxy's secrets, outside this repository, mode 600:
+  --repo  the settings directory: industry.toml with its [front], and factories/
+  --env   the proxy's secrets, outside the settings directory, mode 600:
           INDUSTRY_OAUTH_CLIENT_SECRET and GH_TOKEN";
 
 fn args() -> Option<(PathBuf, PathBuf)> {

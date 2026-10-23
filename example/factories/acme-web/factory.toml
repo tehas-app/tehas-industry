@@ -1,0 +1,4 @@
+tag = "v0.10.2"
+pool = "main"
+size = "small"
+priority = "normal"

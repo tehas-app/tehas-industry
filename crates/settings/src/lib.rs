@@ -1,5 +1,8 @@
-//! Industry's settings, read from this repository (spec, "What is kept, and
+//! Industry's settings, read from the settings directory (spec, "What is kept, and
 //! where"):
+//!
+//! `industry factory add`, `factory set` and `pool set` write into this
+//! directory; the change is committed in the operator's settings repository.
 //!
 //! ```text
 //! industry.toml                  the pools and the sizes

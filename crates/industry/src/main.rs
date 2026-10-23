@@ -57,7 +57,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
-  --repo          this repository: industry.toml and factories/
+  --repo          the settings directory: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
                   For millwright, a directory for its own lock
   --records       the gateway's records file, `[gateway] records` in
@@ -66,7 +66,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   settings for the path. A file it cannot read exits 78,
                   the way malformed settings do; a snapshot it cannot read
                   exits 1
-  --secrets       industry's tokens, outside this repository, each file mode
+  --secrets       industry's tokens, outside the settings directory, each file mode
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
                   ~/.config/tehas/env

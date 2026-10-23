@@ -773,11 +773,11 @@ fn a_factory_never_gets_industrys_own_tokens() {
         "GH_TOKEN=gh\nINDUSTRY_MODEL_TOKEN_MAIN=real\nINDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n\
          INDUSTRY_GATEWAY_KEY_OTHER={GATEWAY_KEY}x\nTEHAS_MODEL_KEY_MAIN=direct\n"
     );
-    let via = ["fleet".to_owned(), "b200-1".to_owned()];
+    let via = ["fleet".to_owned(), "example-1".to_owned()];
     assert_eq!(
         factory_tokens(&tokens, "acme-web", Some(&via)).unwrap(),
         format!(
-            "GH_TOKEN=gh\nTEHAS_MODEL_KEY_FLEET={GATEWAY_KEY}\nTEHAS_MODEL_KEY_B200_1={GATEWAY_KEY}\n"
+            "GH_TOKEN=gh\nTEHAS_MODEL_KEY_FLEET={GATEWAY_KEY}\nTEHAS_MODEL_KEY_EXAMPLE_1={GATEWAY_KEY}\n"
         ),
         "through the gateway: its own key under each provider's name, as tehas reads a provider's key; no model token, no other factory's key"
     );
@@ -808,10 +808,10 @@ fn industrys_models_point_at_the_gateway_for_the_pool() {
         "apiKey":"$TEHAS_MODEL_KEY_MAIN","backupBaseUrl":"https://b/v1","backupApiKey":"$TEHAS_MODEL_KEY_B",
         "models":[{"id":"m"}]}}}"#;
     let out: serde_json::Value =
-        serde_json::from_str(&gateway_models(models, "http://10.77.0.1:8480", "main").unwrap())
+        serde_json::from_str(&gateway_models(models, "http://192.0.2.1:8480", "main").unwrap())
             .unwrap();
     let fleet = &out["providers"]["fleet"];
-    assert_eq!(fleet["baseUrl"], "http://10.77.0.1:8480/main/v1");
+    assert_eq!(fleet["baseUrl"], "http://192.0.2.1:8480/main/v1");
     assert_eq!(
         fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET",
         "the provider's own name: tehas setup reads the key by it"
@@ -819,7 +819,7 @@ fn industrys_models_point_at_the_gateway_for_the_pool() {
     assert_eq!(providers(models).unwrap(), ["fleet"]);
     assert_eq!(
         endpoint(&out.to_string(), "fleet").unwrap(),
-        "http://10.77.0.1:8480/main/v1"
+        "http://192.0.2.1:8480/main/v1"
     );
     assert!(endpoint(models, "nope").unwrap_err().contains("nope"));
     assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
@@ -842,8 +842,8 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut s = d.settings();
     s.gateway = Some(settings::Gateway {
-        listen: "10.77.0.1:8480".parse().unwrap(),
-        url: "http://10.77.0.1:8480".to_owned(),
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
         records: "/tmp/r.jsonl".into(),
         servers: BTreeMap::new(),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
@@ -1069,8 +1069,8 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut s = d.release();
     s.gateway = Some(settings::Gateway {
-        listen: "10.77.0.1:8480".parse().unwrap(),
-        url: "http://10.77.0.1:8480".to_owned(),
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
         records: "/tmp/r.jsonl".into(),
         servers: BTreeMap::new(),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
@@ -1081,7 +1081,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     assert!(
         calls.iter().any(|c| c.contains(
             "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
-             --model small-model --endpoint http://10.77.0.1:8480/main/v1"
+             --model small-model --endpoint http://192.0.2.1:8480/main/v1"
         )),
         "{calls:#?}"
     );

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The gate of this repository: what must pass before a change is proposed.
 #
-#   scripts/verify.sh    the format (rustfmt), the lints (clippy, every
-#                        warning an error) and every test of the workspace
+#   scripts/verify.sh    the name lint (scripts/check-generic.sh), the format
+#                        (rustfmt), the lints (clippy, every warning an
+#                        error) and every test of the workspace
 #
 # Needs cargo with rustfmt and clippy. A missing tool is a failure, not a
 # skip. Cargo fetches the crates the first time it builds. Prints one line
@@ -27,6 +28,7 @@ step() { # name command...
   fi
 }
 
+step "names and addresses (scripts/check-generic.sh)" scripts/check-generic.sh
 step "format (cargo fmt --check)" cargo fmt --all --check
 step "lints (cargo clippy -D warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings

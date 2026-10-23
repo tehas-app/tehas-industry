@@ -1,5 +1,6 @@
 # industry's settings: how factories are reached, the pools and the sizes.
-# Each factory is in factories/<project>/.
+# Each factory is in factories/<project>/. This directory shows the layout;
+# an industry keeps its own in a repository of its own.
 
 [backend]
 kind = "incus"
@@ -8,18 +9,15 @@ user = "tehas"
 # release_repo names (tehas-app/tehas unless set): the release's installer,
 # then `tehas setup`, and `tehas update --to` for an upgrade. A factory made
 # from a checkout of tehas instead, for developing tehas, names the checkout
-# as `platform` in place of release_repo. The first two factories were made
-# that way on the owner's laptop; they move to releases when they are made
-# again on the industry's host (deploy/README.md).
+# as `platform` in place of release_repo (deploy/README.md).
 
-# One pool on this machine. The fleet model servers are shared with
-# tehas-tehas, which industry does not manage, so one cycle at a time.
+# One pool on this machine, one cycle at a time.
 [pool.main]
 ceiling = 1
 # Tried in order by the gateway. The tokens are in industry's secrets.
 servers = [
-  { url = "https://b200-1.trailopeners.com/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
-  { url = "https://fleet.256.fi/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
+  { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+  { url = "https://backup.models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_BACKUP" },
 ]
 
 [size.small]
@@ -29,10 +27,9 @@ concurrency = 1
 
 # The model gateway on this machine, on the Incus bridge's address, which
 # every factory's machine reaches. A factory without a models.json of its
-# own gets industry's models.json, pointed here, with a key of its own. The
-# path is the industry user's on the industry's host
-# (trail-openers/tehas-industry-infra: user `industry`).
+# own gets industry's models.json, pointed here, with a key of its own.
+# records is a path of the industry user on the host.
 [gateway]
-listen = "10.77.0.1:8480"
-url = "http://10.77.0.1:8480"
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
 records = "/home/industry/.local/state/industry/gateway-records.jsonl"
