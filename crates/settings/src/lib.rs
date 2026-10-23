@@ -253,12 +253,7 @@ pub struct Factory {
     pub pool: String,
     pub size: String,
     pub priority: Priority,
-    /// The host's port its dashboard is on, for the tailnet.
-    pub dashboard_port: Option<u16>,
 }
-
-/// The lowest `dashboard_port`: below it a port is the system's.
-pub const DASHBOARD_PORT_MIN: u16 = 1024;
 
 /// Every problem found, one per line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,7 +336,6 @@ struct FactoryFile {
     size: String,
     priority: Option<String>,
     public: Option<bool>,
-    dashboard_port: Option<u16>,
 }
 
 /// A name that can be a DNS label: the project's name is its dashboard's
@@ -673,18 +667,6 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
-    let mut ports: BTreeMap<u16, &str> = BTreeMap::new();
-    for f in factories.values() {
-        if let Some(port) = f.dashboard_port
-            && let Some(other) = ports.insert(port, &f.name)
-        {
-            problems.push(format!(
-                "factories/{}/factory.toml: dashboard_port {port} is also {other}'s",
-                f.name
-            ));
-        }
-    }
-
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
@@ -815,13 +797,6 @@ fn factory(
             Priority::Normal
         }),
     };
-    if let Some(port) = file.dashboard_port
-        && port < DASHBOARD_PORT_MIN
-    {
-        problems.push(format!(
-            "{at}/factory.toml: dashboard_port {port} is below {DASHBOARD_PORT_MIN}"
-        ));
-    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -832,7 +807,6 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
-        dashboard_port: file.dashboard_port,
     })
 }
 

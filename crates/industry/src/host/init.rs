@@ -142,16 +142,5 @@ pub fn run<R: Runner, P: Prompt>(
             say(&format!("next: sudo industry factory create {name}"));
         }
     }
-    let host = r
-        .ask("hostname", &[])
-        .ok()
-        .filter(|o| o.ok())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "this-host".to_owned());
-    for f in s.factories.values() {
-        if let Some(port) = f.dashboard_port {
-            say(&format!("dashboard of {}: http://{host}:{port}", f.name));
-        }
-    }
     Ok(Outcome::Done)
 }

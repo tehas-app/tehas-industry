@@ -768,37 +768,6 @@ fn a_gateway_gives_its_models_to_a_factory_without_its_own() {
 }
 
 #[test]
-fn dashboard_port_is_optional() {
-    let repo = Repo::new();
-    repo.factory("acme-web").factory("acme-api");
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}dashboard_port = 8081\n"),
-    );
-    let s = repo.load().unwrap();
-    assert_eq!(s.factories["acme-web"].dashboard_port, Some(8081));
-    assert_eq!(s.factories["acme-api"].dashboard_port, None);
-}
-
-#[test]
-fn dashboard_ports_must_differ_and_be_unprivileged() {
-    let repo = Repo::new();
-    repo.factory("acme-web").factory("acme-api");
-    for f in ["acme-web", "acme-api"] {
-        repo.write(
-            &format!("factories/{f}/factory.toml"),
-            &format!("{FACTORY}dashboard_port = 8081\n"),
-        );
-    }
-    refused(&repo, "dashboard_port 8081 is also");
-    repo.write(
-        "factories/acme-api/factory.toml",
-        &format!("{FACTORY}dashboard_port = 80\n"),
-    );
-    refused(&repo, "dashboard_port 80");
-}
-
-#[test]
 fn gateway_records_is_optional() {
     let repo = Repo::new();
     with_gateway(&repo);

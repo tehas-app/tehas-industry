@@ -276,23 +276,3 @@ fn not_root_is_seen_in_proc_status() {
     assert!(!is_root("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"));
     assert!(!is_root("garbage"));
 }
-
-#[test]
-fn done_prints_each_dashboard_on_the_tailnet() {
-    let (r, l, h) = ready();
-    let toml = l.settings().join("factories/acme-web/factory.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}dashboard_port = 8081\n")).unwrap();
-    h.answer("hostname", 0, "factory-host\n");
-    let mut said = Vec::new();
-    run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
-        said.push(s.to_owned())
-    })
-    .unwrap();
-    assert!(
-        said.iter()
-            .any(|s| s.contains("dashboard of acme-web: http://factory-host:8081")),
-        "{said:#?}"
-    );
-    std::fs::remove_dir_all(r).unwrap();
-}

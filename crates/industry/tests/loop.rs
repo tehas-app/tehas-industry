@@ -134,7 +134,6 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
                     tag: "v0.8.0".to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
-                    dashboard_port: None,
                     priority: *priority,
                 },
             )

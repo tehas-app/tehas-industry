@@ -149,7 +149,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             tag: "v0.8.0".to_owned(),
             pool: "main".to_owned(),
             size: "small".to_owned(),
-            dashboard_port: None,
             priority: decision::Priority::Normal,
         }
     };
