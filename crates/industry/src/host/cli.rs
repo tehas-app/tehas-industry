@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use super::answers;
+use super::bootstrap;
 use super::check;
 use super::creds;
 use super::init::{self, Outcome, Stop};
@@ -14,10 +15,12 @@ use super::layout::{Layout, USER};
 use super::machine;
 use super::preflight;
 use super::prompt::{Never, Terminal};
+use super::release;
 use super::settings_phase::{self, Needs};
-use crate::create::System;
+use crate::create::{Runner, System, run_steps};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
+       industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
        industry doctor
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets list [--factory PROJECT]
@@ -28,6 +31,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
                   units, then a check. Asks what it needs; with --preseed
                   it asks nothing and says what it waits for. Safe to run
                   again. --dump prints the answers it keeps
+  bootstrap       from a laptop with gh signed in: download the release
+                  for the host, check its signature, copy it over ssh and
+                  run init there, asking here
   doctor          the preflight and the check, changing nothing
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
@@ -334,11 +340,73 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     })
 }
 
+fn bootstrap(args: &[String]) -> Option<ExitCode> {
+    let (target, rest) = args.split_first()?;
+    let (mut preseed, mut tag) = (None, format!("v{}", release::version()));
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--preseed" => preseed = Some(PathBuf::from(it.next()?)),
+            "--version" => tag = it.next()?.clone(),
+            _ => return None,
+        }
+    }
+    Some(match bootstrap_run(target, &tag, preseed.as_deref()) {
+        Ok(code) => code,
+        Err(e) => {
+            say(&e);
+            ExitCode::from(1)
+        }
+    })
+}
+
+fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<ExitCode, String> {
+    let r = System;
+    let uname = r
+        .ask(
+            "ssh",
+            &[target.to_owned(), "uname".to_owned(), "-m".to_owned()],
+        )
+        .map_err(|e| e.to_string())?;
+    if !uname.ok() {
+        return Err(format!("ssh {target}: {}", uname.failure()));
+    }
+    let arch = release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let done = (|| {
+        run_steps(&r, &[bootstrap::download(tag, arch, &dir)], &mut say)?;
+        let [tarball, _, sig] = release::files(tag, arch);
+        let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
+        let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
+        release::verify(&data, &signature, tag, &tarball)?;
+        say(&format!("{tarball}: the signature holds"));
+        run_steps(
+            &r,
+            &bootstrap::install_steps(target, tag, arch, &dir, preseed),
+            &mut say,
+        )
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    done?;
+    let status = std::process::Command::new("ssh")
+        .args(bootstrap::init_command(
+            target,
+            preseed.map(|_| bootstrap::remote_preseed()),
+        ))
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    Ok(ExitCode::from(
+        u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+    ))
+}
+
 /// The host's commands, or None for one `main.rs` parses itself.
 pub fn main(args: &[String]) -> Option<ExitCode> {
     let (command, rest) = args.split_first()?;
     let done = match command.as_str() {
         "init" => init(rest),
+        "bootstrap" => bootstrap(rest),
         "doctor" if rest.is_empty() => {
             if let Err(c) = root() {
                 return Some(c);

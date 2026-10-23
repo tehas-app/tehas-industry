@@ -451,6 +451,7 @@ dependencies = [
  "futures-util",
  "gateway",
  "millwright",
+ "minisign-verify",
  "rpassword",
  "serde",
  "serde_json",
@@ -521,6 +522,12 @@ dependencies = [
  "settings",
  "tokio",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
 
 [[package]]
 name = "mio"
