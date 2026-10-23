@@ -1,0 +1,20 @@
+# The model gateway, from the settings checkout's [gateway]. Its secrets are
+# the credential industry.env, decrypted by systemd for this unit only. It
+# listens on the factories' bridge, which may come up after it, so it
+# retries.
+[Unit]
+Description=industry model gateway
+After=network-online.target incus.service
+Wants=network-online.target
+
+[Service]
+User=industry
+SupplementaryGroups=incus-admin
+LoadCredentialEncrypted=industry.env
+StateDirectory=industry/state/gateway
+ExecStart=@BIN@/industry-gateway --repo @SETTINGS@ --secrets ${CREDENTIALS_DIRECTORY} --records @STATE@/gateway/records.jsonl
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

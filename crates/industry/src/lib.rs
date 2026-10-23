@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod create;
 pub mod edit;
+pub mod host;
 pub mod lifecycle;
 pub mod millwright;
 pub mod status;

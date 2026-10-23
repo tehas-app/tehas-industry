@@ -1,0 +1,11 @@
+# Bring the settings checkout to its merged default branch. Fast-forward
+# only: a checkout that cannot be moved is left as it is, and the loop keeps
+# reading it. The checkout's own core.sshCommand names the deploy key.
+[Unit]
+Description=industry: pull the settings checkout
+
+[Service]
+Type=oneshot
+User=industry
+SupplementaryGroups=incus-admin
+ExecStart=/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet
