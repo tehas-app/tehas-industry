@@ -175,7 +175,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         gateway: Some(settings::Gateway {
             listen: "192.0.2.1:8480".parse().unwrap(),
             url: "http://192.0.2.1:8480".to_owned(),
-            records: "/tmp/records.jsonl".into(),
+            records: Some("/tmp/records.jsonl".into()),
             servers: BTreeMap::from([(
                 "main".to_owned(),
                 vec![settings::Server {
@@ -279,4 +279,36 @@ fn millwright_is_a_caller_with_a_key_of_its_own() {
     s.millwright = None;
     let c = Config::from_settings(&s, env).unwrap();
     assert!(c.caller(&key).is_none());
+}
+
+#[test]
+fn no_records_anywhere_is_refused() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.gateway.as_mut().unwrap().records = None;
+    let e = Config::from_settings(&s, industry_env).unwrap_err();
+    assert!(e.contains("--records"), "{e}");
+}
+
+#[test]
+fn the_secrets_file_is_the_only_source() {
+    let dir = scratch();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("industry.env"),
+        "INDUSTRY_MODEL_TOKEN_MAIN=from-the-file\nexport INDUSTRY_GATEWAY_KEY_ACME_WEB='ka-0123456789abcdef0123456789abcdef'\n",
+    )
+    .unwrap();
+    let vars = gateway::config::secrets_file(&dir).unwrap();
+    let c = Config::from_settings(&industry(&dir), |v| vars.get(v).cloned()).unwrap();
+    assert_eq!(
+        c.pools["main"].servers[0].token.as_ref().unwrap().expose(),
+        "from-the-file"
+    );
+    assert!(c.caller(KEY_A).is_some());
+    assert!(
+        gateway::config::secrets_file(&dir.join("none")).is_err(),
+        "a missing file is refused, not an empty set"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

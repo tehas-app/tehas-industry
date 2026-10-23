@@ -99,3 +99,13 @@ fn write_whole<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> io::Re
     file.sync_all()?;
     std::fs::rename(&tmp, &path)
 }
+
+/// Where industry's secrets are: the `--secrets` directory, or else the
+/// credentials systemd loaded for the unit (`CREDENTIALS_DIRECTORY`), each
+/// a file named as the layer it holds. None when neither is there.
+pub fn secrets_dir(
+    flag: Option<std::path::PathBuf>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<std::path::PathBuf> {
+    flag.or_else(|| env("CREDENTIALS_DIRECTORY").map(std::path::PathBuf::from))
+}

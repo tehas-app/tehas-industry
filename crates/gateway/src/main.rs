@@ -1,41 +1,95 @@
-//! `industry-gateway --repo DIR | --config FILE`: run the model gateway.
+//! `industry-gateway --repo DIR [--secrets DIR] [--records FILE] | --config FILE`:
+//! run the model gateway.
 //!
 //! With `--repo`, the gateway is the one industry's settings describe: the
 //! pools' model servers and, as callers, the factories that use industry's
-//! models. `--config` reads a gateway file of its own. Either way the
-//! secrets it names come from the environment.
+//! models. `--config` reads a gateway file of its own. The secrets it names
+//! come from `<secrets>/industry.env` with `--secrets`, which is how a system
+//! unit gives them, and from the environment without it. `--records` names
+//! the records file in place of `[gateway] records`.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gateway::config::Config;
 use gateway::proxy::Gateway;
 
-const USAGE: &str = "usage: industry-gateway --repo DIR | --config FILE";
+const USAGE: &str =
+    "usage: industry-gateway --repo DIR [--secrets DIR] [--records FILE] | --config FILE";
+
+enum Source {
+    Repo {
+        repo: PathBuf,
+        secrets: Option<PathBuf>,
+        records: Option<PathBuf>,
+    },
+    Config(PathBuf),
+}
+
+fn args() -> Option<Source> {
+    let mut it = std::env::args().skip(1);
+    let (mut repo, mut config, mut secrets, mut records) = (None, None, None, None);
+    while let Some(a) = it.next() {
+        let value = PathBuf::from(it.next()?);
+        match a.as_str() {
+            "--repo" => repo = Some(value),
+            "--config" => config = Some(value),
+            "--secrets" => secrets = Some(value),
+            "--records" => records = Some(value),
+            _ => return None,
+        }
+    }
+    match (repo, config) {
+        (Some(repo), None) => Some(Source::Repo {
+            repo,
+            secrets,
+            records,
+        }),
+        (None, Some(c)) if secrets.is_none() && records.is_none() => Some(Source::Config(c)),
+        _ => None,
+    }
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [flag, path] = args.as_slice() else {
+    let Some(source) = args() else {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
     let env = |var: &str| std::env::var(var).ok();
-    let config = match flag.as_str() {
-        "--config" => std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| Config::parse(&text, env)),
-        "--repo" => settings::load(Path::new(path))
-            .map_err(|p| p.to_string())
-            .and_then(|s| Config::from_settings(&s, env)),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(64);
+    let (path, config) = match source {
+        Source::Config(path) => {
+            let c = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| Config::parse(&text, env));
+            (path, c)
+        }
+        Source::Repo {
+            repo,
+            secrets,
+            records,
+        } => {
+            let c = settings::load(&repo)
+                .map_err(|p| p.to_string())
+                .and_then(|mut s| {
+                    if let (Some(g), Some(r)) = (s.gateway.as_mut(), records) {
+                        g.records = Some(r);
+                    }
+                    match secrets {
+                        Some(dir) => {
+                            let vars = gateway::config::secrets_file(&dir)?;
+                            Config::from_settings(&s, |v| vars.get(v).cloned())
+                        }
+                        None => Config::from_settings(&s, env),
+                    }
+                });
+            (repo, c)
         }
     };
+    let path = path.display();
     let config = match config {
         Ok(c) => c,
         Err(e) => {

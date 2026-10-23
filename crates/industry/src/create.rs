@@ -29,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::backend::{Output, first_line};
+use settings::envfile::{sets, value_of};
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -767,25 +768,6 @@ fn tokens_file(secrets: &Path, repo: &Path, file: &str) -> Result<Option<PathBuf
         ));
     }
     Ok(Some(at))
-}
-
-/// The name a `KEY=value` line sets, with or without `export`.
-fn sets(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    let line = line.strip_prefix("export ").unwrap_or(line);
-    let (name, _) = line.split_once('=')?;
-    let name = name.trim();
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .then_some(name)
-}
-
-/// The value the last line setting `name` gives, without quotes.
-fn value_of(text: &str, name: &str) -> Option<String> {
-    text.lines()
-        .filter(|l| sets(l) == Some(name))
-        .filter_map(|l| l.split_once('='))
-        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
-        .next_back()
 }
 
 /// The shared tokens with the factory's own over them: a line of `shared`
