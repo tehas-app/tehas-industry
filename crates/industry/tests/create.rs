@@ -1135,3 +1135,17 @@ fn create_keeps_a_device_that_is_right() {
         "a device already at the port is left alone"
     );
 }
+
+#[test]
+fn a_tokens_file_readable_by_root_alone_is_private() {
+    use industry::create::readable_by_others;
+    assert!(!readable_by_others(0o600, 1000));
+    assert!(!readable_by_others(0o400, 1000));
+    assert!(
+        !readable_by_others(0o440, 0),
+        "systemd's credentials: root's group, the unit's user by an ACL"
+    );
+    assert!(readable_by_others(0o640, 1000), "a group of people");
+    assert!(readable_by_others(0o604, 0));
+    assert!(readable_by_others(0o644, 0));
+}

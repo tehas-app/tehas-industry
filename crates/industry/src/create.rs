@@ -23,7 +23,7 @@
 //! them.
 
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -856,6 +856,13 @@ pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
 /// The tokens every factory gets, in industry's secrets.
 pub const SHARED: &str = "industry.env";
 
+/// Whether a tokens file with `mode`, of group `gid`, can be read by anyone
+/// but its owner. Root's group counts as the owner's: systemd gives a unit
+/// its credentials as root's, mode 0440, and the unit's user by an ACL.
+pub fn readable_by_others(mode: u32, gid: u32) -> bool {
+    mode & 0o007 != 0 || (mode & 0o070 != 0 && gid != 0)
+}
+
 /// A tokens file in `secrets`, or none when there is none. One that is
 /// there must be a file only its owner can read, outside this repository
 /// (rule 5).
@@ -869,7 +876,7 @@ fn tokens_file(secrets: &Path, repo: &Path, file: &str) -> Result<Option<PathBuf
     if !meta.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
+    if readable_by_others(meta.permissions().mode(), meta.gid()) {
         return Err(format!(
             "{}: readable by others; chmod 600 it",
             path.display()
