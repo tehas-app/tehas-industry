@@ -164,7 +164,7 @@ fn args() -> Option<Args> {
             return Some(Args::Millwright {
                 repo: repo?,
                 state: state?,
-                secrets: secrets?,
+                secrets: credentials(secrets)?,
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
@@ -209,6 +209,7 @@ fn args() -> Option<Args> {
             once,
         },
         Some((op, name)) => {
+            let secrets = credentials(secrets);
             if matches!(op, Op::Create | Op::Upgrade) && secrets.is_none() {
                 return None;
             }
@@ -221,6 +222,11 @@ fn args() -> Option<Args> {
             }
         }
     })
+}
+
+/// The `--secrets` given, or the credentials a unit was started with.
+fn credentials(flag: Option<PathBuf>) -> Option<PathBuf> {
+    industry::secrets_dir(flag, |v| std::env::var(v).ok())
 }
 
 /// The arguments of `factory add`, `factory set` (`sub`) and `pool set`.
@@ -282,8 +288,12 @@ fn settings(repo: &Path) -> Result<Settings, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = industry::host::cli::main(&all) {
+        return code;
+    }
     let Some(args) = args() else {
-        eprintln!("{USAGE}");
+        eprintln!("{USAGE}\n{}", industry::host::cli::USAGE);
         // 64: a bad argument, as in tehas.
         return ExitCode::from(64);
     };

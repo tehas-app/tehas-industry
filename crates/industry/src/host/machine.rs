@@ -1,0 +1,162 @@
+//! init's machine phase: what the host needs before any setting is read.
+//! Incus with its storage, the tools `create` uses, the `industry` user and
+//! its directories, the units written but not started, and the preflight's
+//! fixes. The network waits for the settings, which name its address.
+
+use std::path::Path;
+
+use super::layout::{Layout, USER};
+use super::preflight::{self, BRIDGE, Fix, Report};
+use super::units::units;
+use crate::create::Step;
+
+/// The storage and the default profile's disk. The network is the settings
+/// phase's.
+const PRESEED: &str = "storage_pools:
+- name: default
+  driver: dir
+profiles:
+- name: default
+  devices:
+    root:
+      path: /
+      pool: default
+      type: disk
+";
+
+const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \
+&& curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+&& echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list \
+&& apt-get update -q && apt-get install -y -q git gh minisign";
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn dir(what: &str, path: &Path, owner: &str, mode: &str) -> Step {
+    let at = path.display().to_string();
+    Step::new(
+        what,
+        "install",
+        vec![
+            "-d".to_owned(),
+            "-m".to_owned(),
+            mode.to_owned(),
+            "-o".to_owned(),
+            owner.to_owned(),
+            "-g".to_owned(),
+            owner.to_owned(),
+            at.clone(),
+        ],
+    )
+    .unless_cmd("test", &["-d", &at])
+}
+
+/// The machine phase's commands, in order. The files `write_units` and
+/// `write_fix_files` write come first: the reload and the fixes need them.
+/// `reload` when either changed a file.
+pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
+    let mut out = Vec::new();
+    if r.fixes.contains(&Fix::InstallIncus) {
+        out.extend(preflight::fix_steps(Fix::InstallIncus, BRIDGE));
+    }
+    out.push(
+        Step::new("git, gh and minisign", "sh", args(&["-c", TOOLS])).unless_cmd(
+            "sh",
+            &[
+                "-c",
+                "command -v git && command -v gh && command -v minisign",
+            ],
+        ),
+    );
+    out.push(
+        Step::new(
+            "Incus storage",
+            "incus",
+            args(&["admin", "init", "--preseed"]),
+        )
+        .input(PRESEED.to_owned())
+        .unless_cmd("incus", &["storage", "show", "default"]),
+    );
+    out.push(
+        Step::new(
+            "the industry user",
+            "useradd",
+            vec![
+                "--system".to_owned(),
+                "--create-home".to_owned(),
+                "--home-dir".to_owned(),
+                l.home().display().to_string(),
+                "--shell".to_owned(),
+                "/usr/sbin/nologin".to_owned(),
+                USER.to_owned(),
+            ],
+        )
+        .unless_cmd("id", &[USER]),
+    );
+    out.push(
+        Step::new(
+            "industry in incus-admin",
+            "usermod",
+            args(&["-aG", "incus-admin", USER]),
+        )
+        .unless_cmd("sh", &["-c", "id -nG industry | grep -qw incus-admin"]),
+    );
+    for part in ["loop", "millwright", "gateway"] {
+        out.push(dir("a state directory", &l.state(part), USER, "0750"));
+    }
+    out.push(dir("the credentials", &l.credstore(), "root", "0700"));
+    if let Some(parent) = l.answers().parent() {
+        out.push(dir("init's answers", parent, "root", "0755"));
+    }
+    if reload {
+        out.push(Step::new(
+            "systemd: read the units",
+            "systemctl",
+            args(&["daemon-reload"]),
+        ));
+    }
+    for fix in &r.fixes {
+        if *fix != Fix::InstallIncus {
+            out.extend(preflight::fix_steps(*fix, BRIDGE));
+        }
+    }
+    out
+}
+
+/// Write `path` when its contents differ. True when it changed.
+fn put(path: &Path, text: &str) -> Result<bool, String> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// Write the units, each only when it changed. True when any did.
+pub fn write_units(
+    l: &Layout,
+    settings: &Path,
+    millwright: Option<&[String]>,
+) -> Result<bool, String> {
+    let mut changed = false;
+    for (name, text) in units(l, settings, millwright) {
+        changed |= put(&l.units().join(name), &text)?;
+    }
+    Ok(changed)
+}
+
+/// The file the Docker fix needs: the unit that keeps the bridge's rules in
+/// Docker's chain.
+pub fn write_fix_files(l: &Layout, fixes: &[Fix]) -> Result<bool, String> {
+    if !fixes.contains(&Fix::DockerForward) {
+        return Ok(false);
+    }
+    put(
+        &l.units().join("industry-forward.service"),
+        &preflight::forward_unit(BRIDGE),
+    )
+}

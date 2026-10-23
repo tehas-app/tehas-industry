@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -132,6 +132,16 @@ fn is_token(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The variables of `<dir>/industry.env`, the gateway's own secrets when it
+/// is given `--secrets`. A file that is not there is refused: no secrets is
+/// not the same as secrets that are all unset.
+pub fn secrets_file(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = dir.join("industry.env");
+    std::fs::read_to_string(&path)
+        .map(|text| settings::envfile::parse(&text))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 impl Config {
     /// Parse the file's text, reading each secret it names with `env`.
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
@@ -153,7 +163,10 @@ impl Config {
             .ok_or("industry.toml has no [gateway]")?;
         let file = File {
             listen: g.listen.to_string(),
-            records: g.records.clone(),
+            records: g
+                .records
+                .clone()
+                .ok_or("no records file: give the gateway --records or set [gateway] records")?,
             pools: g
                 .servers
                 .iter()

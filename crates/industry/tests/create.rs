@@ -844,7 +844,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
     s.gateway = Some(settings::Gateway {
         listen: "192.0.2.1:8480".parse().unwrap(),
         url: "http://192.0.2.1:8480".to_owned(),
-        records: "/tmp/r.jsonl".into(),
+        records: Some("/tmp/r.jsonl".into()),
         servers: BTreeMap::new(),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
     });
@@ -1071,7 +1071,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     s.gateway = Some(settings::Gateway {
         listen: "192.0.2.1:8480".parse().unwrap(),
         url: "http://192.0.2.1:8480".to_owned(),
-        records: "/tmp/r.jsonl".into(),
+        records: Some("/tmp/r.jsonl".into()),
         servers: BTreeMap::new(),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
     });
@@ -1086,4 +1086,32 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         "{calls:#?}"
     );
     assert!(!calls.iter().any(|c| c.contains(GATEWAY_KEY)));
+}
+
+#[test]
+fn secrets_dir_prefers_flag_then_credentials() {
+    let creds = |v: &str| (v == "CREDENTIALS_DIRECTORY").then(|| "/run/credentials/x".to_owned());
+    assert_eq!(
+        industry::secrets_dir(Some(PathBuf::from("/flag")), creds),
+        Some(PathBuf::from("/flag"))
+    );
+    assert_eq!(
+        industry::secrets_dir(None, creds),
+        Some(PathBuf::from("/run/credentials/x"))
+    );
+    assert_eq!(industry::secrets_dir(None, |_| None), None);
+}
+
+#[test]
+fn a_tokens_file_readable_by_root_alone_is_private() {
+    use industry::create::readable_by_others;
+    assert!(!readable_by_others(0o600, 1000));
+    assert!(!readable_by_others(0o400, 1000));
+    assert!(
+        !readable_by_others(0o440, 0),
+        "systemd's credentials: root's group, the unit's user by an ACL"
+    );
+    assert!(readable_by_others(0o640, 1000), "a group of people");
+    assert!(readable_by_others(0o604, 0));
+    assert!(readable_by_others(0o644, 0));
 }

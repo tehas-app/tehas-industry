@@ -28,8 +28,8 @@ concurrency = 1
 # The model gateway on this machine, on the Incus bridge's address, which
 # every factory's machine reaches. A factory without a models.json of its
 # own gets industry's models.json, pointed here, with a key of its own.
-# records is a path of the industry user on the host.
+# On a host `industry init` set up, the gateway's unit names its records
+# file; `records = "<path>"` here is for a gateway started some other way.
 [gateway]
 listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
-records = "/home/industry/.local/state/industry/gateway-records.jsonl"

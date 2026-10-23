@@ -1,0 +1,471 @@
+//! The host's commands: `init`, `doctor`, `secrets`, `settings check`, and
+//! the factory commands run through the host's credentials. `main.rs` hands
+//! them here first.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use super::answers;
+use super::bootstrap;
+use super::check;
+use super::creds;
+use super::init::{self, Outcome, Stop};
+use super::layout::{Layout, USER};
+use super::machine;
+use super::preflight;
+use super::prompt::{Never, Terminal};
+use super::release;
+use super::settings_phase::{self, Needs};
+use super::upgrade;
+use crate::create::{Runner, System, run_steps};
+
+pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
+       industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
+       industry doctor
+       industry upgrade [--version vX.Y.Z] [--force]
+       industry secrets set NAME [--factory PROJECT]   (the value on stdin)
+       industry secrets list [--factory PROJECT]
+       industry settings check --repo DIR
+
+  init            set this host up, or bring it up to date: Incus, the
+                  industry user, the settings checkout, the secrets, the
+                  units, then a check. Asks what it needs; with --preseed
+                  it asks nothing and says what it waits for. Safe to run
+                  again. --dump prints the answers it keeps
+  bootstrap       from a laptop with gh signed in: download the release
+                  for the host, check its signature, copy it over ssh and
+                  run init there, asking here
+  doctor          the preflight and the check, changing nothing
+  upgrade         move this host's programs to a release: checked, kept as
+                  .prev, and put back when the check fails. Factories are
+                  not touched
+  secrets         set one secret, or list the names of a layer
+  settings check  load the settings as the loop would, and say what is wrong
+  On a host init set up, run as root without --repo, the factory commands
+  run as industry with that factory's secrets";
+
+fn say(line: &str) {
+    eprintln!("industry: {line}");
+}
+
+/// Whether `/proc/self/status` says the process is root.
+pub fn is_root(status: &str) -> bool {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|u| u.split_whitespace().nth(1))
+        == Some("0")
+}
+
+fn root() -> Result<(), ExitCode> {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if is_root(&status) {
+        Ok(())
+    } else {
+        say("run it with sudo");
+        // 77: no permission, as sysexits has it.
+        Err(ExitCode::from(77))
+    }
+}
+
+/// `systemd-run`'s arguments for a factory command as the industry user,
+/// with the shared layer and the factory's own. `rest` is the command after
+/// `factory`, its project second.
+pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    if let Some(project) = rest.get(1) {
+        a.push("-p".to_owned());
+        a.push(format!(
+            "LoadCredentialEncrypted={}",
+            creds::layer(Some(project))
+        ));
+    }
+    a.push("--".to_owned());
+    a.push(l.bin().join("industry").display().to_string());
+    a.push("factory".to_owned());
+    a.extend_from_slice(rest);
+    a.push("--repo".to_owned());
+    a.push(settings.display().to_string());
+    a
+}
+
+const OPS: [&str; 7] = [
+    "create", "upgrade", "drain", "undrain", "start", "stop", "destroy",
+];
+
+fn code(c: u8) -> Option<ExitCode> {
+    Some(ExitCode::from(c))
+}
+
+fn waiting(needs: &Needs) {
+    if let Some(key) = &needs.deploy_key {
+        say("waiting for the deploy key to be added to the settings repository, read-only:");
+        say(&format!("  {key}"));
+    }
+    for name in &needs.secrets {
+        say(&format!(
+            "waiting for {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}"
+        ));
+    }
+    if !needs.nothing() {
+        say("then run sudo industry init again");
+    }
+}
+
+fn init(args: &[String]) -> Option<ExitCode> {
+    let l = Layout::system();
+    let (mut preseed, mut dump, mut units_only) = (None, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--preseed" => preseed = Some(PathBuf::from(it.next()?)),
+            "--dump" => dump = true,
+            "--units-only" => units_only = true,
+            _ => return None,
+        }
+    }
+    if dump {
+        return match answers::load(&l) {
+            Ok(Some(a)) => {
+                print!("{}", a.to_toml());
+                code(0)
+            }
+            Ok(None) => {
+                say("no answers yet: run sudo industry init");
+                code(78)
+            }
+            Err(e) => {
+                say(&e);
+                code(78)
+            }
+        };
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    if units_only {
+        return Some(units(&l));
+    }
+    let r = System;
+    let done = match preseed {
+        Some(path) => {
+            let a = match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|t| answers::parse(&t))
+            {
+                Ok(a) => a,
+                Err(e) => {
+                    say(&format!("{}: {e}", path.display()));
+                    return code(78);
+                }
+            };
+            init::run(&r, &l, Some(a), &mut Never, &mut say)
+        }
+        None => init::run(&r, &l, None, &mut Terminal, &mut say),
+    };
+    match done {
+        Ok(Outcome::Done) => {
+            say("this host is set up");
+            code(0)
+        }
+        Ok(Outcome::Waiting(needs)) => {
+            waiting(&needs);
+            code(0)
+        }
+        Err(Stop::Settings(e)) => {
+            e.lines().for_each(say);
+            code(78)
+        }
+        Err(Stop::Failed(e)) => {
+            e.lines().for_each(say);
+            code(1)
+        }
+    }
+}
+
+/// The units from this program, for `upgrade`: written, and read by systemd.
+fn units(l: &Layout) -> ExitCode {
+    let Ok(Some(a)) = answers::load(l) else {
+        say("no answers yet: run sudo industry init");
+        return ExitCode::from(78);
+    };
+    let dir = settings_phase::settings_dir(l, &a);
+    let millwright = settings::load(&dir)
+        .ok()
+        .and_then(|s| s.millwright)
+        .map(|m| m.factories.keys().cloned().collect::<Vec<_>>());
+    match machine::write_units(l, &dir, millwright.as_deref()) {
+        Ok(_) => {
+            let reloaded = std::process::Command::new("systemctl")
+                .arg("daemon-reload")
+                .status()
+                .is_ok_and(|s| s.success());
+            ExitCode::from(if reloaded { 0 } else { 1 })
+        }
+        Err(e) => {
+            say(&e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn doctor() -> ExitCode {
+    let l = Layout::system();
+    let r = System;
+    let facts = match preflight::gather(&r) {
+        Ok(f) => f,
+        Err(e) => {
+            say(&e);
+            return ExitCode::from(78);
+        }
+    };
+    let mut bad = preflight::check(&facts, None).problems;
+    match answers::load(&l) {
+        Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
+            Ok(s) => {
+                if let Ok(b) = settings_phase::bridge(&s) {
+                    bad.extend(preflight::clashes(&facts, b));
+                }
+                if let Err(lines) = check::run(&r, &l, &s, &mut say) {
+                    bad.extend(lines);
+                }
+            }
+            Err(e) => bad.push(e),
+        },
+        Ok(None) => bad.push("init has not run on this host".to_owned()),
+        Err(e) => bad.push(e),
+    }
+    if bad.is_empty() {
+        say("all is well");
+        ExitCode::SUCCESS
+    } else {
+        bad.iter().for_each(|b| say(b));
+        ExitCode::from(1)
+    }
+}
+
+fn secrets(args: &[String]) -> Option<ExitCode> {
+    let (sub, rest) = args.split_first()?;
+    let (mut name, mut factory) = (None, None);
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--factory" => factory = Some(it.next()?.clone()),
+            n if name.is_none() && sub == "set" => name = Some(n.to_owned()),
+            _ => return None,
+        }
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let (l, r) = (Layout::system(), System);
+    match sub.as_str() {
+        "set" => {
+            let name = name?;
+            let mut value = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut value) {
+                say(&e.to_string());
+                return code(1);
+            }
+            let value = value.strip_suffix('\n').unwrap_or(&value);
+            match creds::set(&r, &l, factory.as_deref(), &name, value, &mut say) {
+                Ok(()) => code(0),
+                Err(e) => {
+                    say(&e);
+                    code(1)
+                }
+            }
+        }
+        "list" => match creds::read(&r, &l, &creds::layer(factory.as_deref())) {
+            Ok(text) => {
+                creds::names(&text).iter().for_each(|n| println!("{n}"));
+                code(0)
+            }
+            Err(e) => {
+                say(&e);
+                code(1)
+            }
+        },
+        _ => None,
+    }
+}
+
+fn check_settings(args: &[String]) -> Option<ExitCode> {
+    let [flag, dir] = args else { return None };
+    if flag != "--repo" {
+        return None;
+    }
+    match settings::load(Path::new(dir)) {
+        Ok(_) => {
+            say("the settings are good");
+            code(0)
+        }
+        Err(problems) => {
+            problems.to_string().lines().for_each(say);
+            code(78)
+        }
+    }
+}
+
+/// A factory command on a host init set up: run as root, without `--repo`.
+fn factory(rest: &[String]) -> Option<ExitCode> {
+    if !OPS.contains(&rest.first()?.as_str()) || rest.iter().any(|a| a == "--repo") {
+        return None;
+    }
+    let l = Layout::system();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let a = answers::load(&l).ok().flatten()?;
+    if !is_root(&status) {
+        return None;
+    }
+    let dir = settings_phase::settings_dir(&l, &a);
+    let ran = std::process::Command::new("systemd-run")
+        .args(elevate(&l, &dir, rest))
+        .status();
+    Some(match ran {
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            say(&format!("systemd-run: {e}"));
+            ExitCode::from(1)
+        }
+    })
+}
+
+fn bootstrap(args: &[String]) -> Option<ExitCode> {
+    let (target, rest) = args.split_first()?;
+    let (mut preseed, mut tag) = (None, format!("v{}", release::version()));
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--preseed" => preseed = Some(PathBuf::from(it.next()?)),
+            "--version" => tag = it.next()?.clone(),
+            _ => return None,
+        }
+    }
+    Some(match bootstrap_run(target, &tag, preseed.as_deref()) {
+        Ok(code) => code,
+        Err(e) => {
+            say(&e);
+            ExitCode::from(1)
+        }
+    })
+}
+
+fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<ExitCode, String> {
+    let r = System;
+    let uname = r
+        .ask(
+            "ssh",
+            &[target.to_owned(), "uname".to_owned(), "-m".to_owned()],
+        )
+        .map_err(|e| e.to_string())?;
+    if !uname.ok() {
+        return Err(format!("ssh {target}: {}", uname.failure()));
+    }
+    let arch = release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let done = (|| {
+        run_steps(&r, &[bootstrap::download(tag, arch, &dir)], &mut say)?;
+        let [tarball, _, sig] = release::files(tag, arch);
+        let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
+        let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
+        release::verify(&data, &signature, tag, &tarball)?;
+        say(&format!("{tarball}: the signature holds"));
+        run_steps(
+            &r,
+            &bootstrap::install_steps(target, tag, arch, &dir, preseed),
+            &mut say,
+        )
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    done?;
+    let status = std::process::Command::new("ssh")
+        .args(bootstrap::init_command(
+            target,
+            preseed.map(|_| bootstrap::remote_preseed()),
+        ))
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    Ok(ExitCode::from(
+        u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+    ))
+}
+
+fn upgrade(args: &[String]) -> Option<ExitCode> {
+    let (mut wanted, mut force) = (None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--version" => wanted = Some(it.next()?.clone()),
+            "--force" => force = true,
+            _ => return None,
+        }
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let verify = |dir: &Path, tag: &str, arch: &str| {
+        let [tarball, _, sig] = release::files(tag, arch);
+        let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
+        let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
+        release::verify(&data, &signature, tag, &tarball)
+    };
+    Some(
+        match upgrade::run(
+            &System,
+            &Layout::system(),
+            wanted.as_deref(),
+            force,
+            verify,
+            &mut say,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                e.lines().for_each(say);
+                ExitCode::from(1)
+            }
+        },
+    )
+}
+
+/// The host's commands, or None for one `main.rs` parses itself.
+pub fn main(args: &[String]) -> Option<ExitCode> {
+    let (command, rest) = args.split_first()?;
+    let done = match command.as_str() {
+        "init" => init(rest),
+        "bootstrap" => bootstrap(rest),
+        "upgrade" => upgrade(rest),
+        "doctor" if rest.is_empty() => {
+            if let Err(c) = root() {
+                return Some(c);
+            }
+            Some(doctor())
+        }
+        "secrets" => secrets(rest),
+        "settings" if rest.first().map(String::as_str) == Some("check") => {
+            check_settings(&rest[1..])
+        }
+        "factory" => return factory(rest),
+        _ => return None,
+    };
+    // A command of the host's with arguments it does not take.
+    done.or_else(|| {
+        eprintln!("usage:\n{USAGE}");
+        Some(ExitCode::from(64))
+    })
+}

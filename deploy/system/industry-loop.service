@@ -1,0 +1,18 @@
+# The loop that sets every factory's limit. It reaches the factories through
+# Incus, so it runs with the incus-admin group. If it stops, the limits
+# expire and the factories start nothing.
+[Unit]
+Description=industry loop
+After=network-online.target incus.service
+Wants=network-online.target
+
+[Service]
+User=industry
+SupplementaryGroups=incus-admin
+StateDirectory=industry/state/loop
+ExecStart=@BIN@/industry loop --repo @SETTINGS@ --state @STATE@/loop
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,371 @@
+//! init's settings phase: the settings checkout with its deploy key, the
+//! factories' bridge at `[gateway] listen`, and the secrets the settings
+//! name. What only a person can give (the deploy key added on GitHub, a
+//! token) it asks for, or, on a preseeded run, lists as what it waits for.
+
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+
+use settings::{Settings, envfile};
+
+use super::answers::Answers;
+use super::creds;
+use super::layout::{Layout, USER};
+use super::preflight::{self, BRIDGE, Facts};
+use super::prompt::Prompt;
+use crate::create::Runner;
+
+/// What a preseeded run is left waiting for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// The deploy key to add on the settings repository, read-only.
+    pub deploy_key: Option<String>,
+    /// The secrets no one has given yet, by name.
+    pub secrets: Vec<String>,
+}
+
+impl Needs {
+    pub fn nothing(&self) -> bool {
+        self.deploy_key.is_none() && self.secrets.is_empty()
+    }
+}
+
+/// The bridge's prefix. Its address is `[gateway] listen`'s.
+pub const PREFIX: u8 = 24;
+
+fn s(a: &[&str]) -> Vec<String> {
+    a.iter().map(|x| (*x).to_owned()).collect()
+}
+
+fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
+    r.ask(program, args).is_ok_and(|o| o.ok())
+}
+
+fn must<R: Runner>(r: &R, what: &str, program: &str, args: &[String]) -> Result<String, String> {
+    let out = r.ask(program, args).map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{what}: {}", out.failure()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn as_user(args: &[String]) -> Vec<String> {
+    let mut a = s(&["-u", USER, "--"]);
+    a.extend_from_slice(args);
+    a
+}
+
+fn by_ssh(url: &str) -> bool {
+    url.starts_with("git@") || url.starts_with("ssh://")
+}
+
+fn key(l: &Layout) -> PathBuf {
+    l.home().join(".ssh/settings")
+}
+
+fn ssh_command(l: &Layout) -> String {
+    format!(
+        "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
+        key(l).display()
+    )
+}
+
+/// The checkout, made when it is not there. Some(public key) when the
+/// repository does not answer and no one is there to add the key.
+fn checkout<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    a: &Answers,
+    p: &mut P,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<String>, String> {
+    let at = l.settings().display().to_string();
+    if ok(r, "test", &s(&["-d", &format!("{at}/.git")])) {
+        say("the settings checkout: already there");
+        return Ok(None);
+    }
+    let key_path = key(l).display().to_string();
+    if by_ssh(&a.settings_url) {
+        let ssh_dir = l.home().join(".ssh").display().to_string();
+        if !ok(r, "test", &s(&["-d", &ssh_dir])) {
+            must(
+                r,
+                "the deploy key's directory",
+                "install",
+                &s(&["-d", "-m", "0700", "-o", USER, "-g", USER, &ssh_dir]),
+            )?;
+        }
+        if !ok(r, "test", &s(&["-e", &key_path])) {
+            must(
+                r,
+                "the deploy key",
+                "runuser",
+                &as_user(&s(&[
+                    "ssh-keygen",
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    "industry-settings",
+                    "-f",
+                    &key_path,
+                ])),
+            )?;
+            say("made a deploy key for the settings repository");
+        }
+    }
+    let ssh = format!("core.sshCommand={}", ssh_command(l));
+    let reach = as_user(&s(&[
+        "git",
+        "-c",
+        &ssh,
+        "ls-remote",
+        &a.settings_url,
+        "HEAD",
+    ]));
+    let mut tries = 0;
+    while !ok(r, "runuser", &reach) {
+        tries += 1;
+        if tries > 5 || !by_ssh(&a.settings_url) {
+            let why = r
+                .ask("runuser", &reach)
+                .map(|o| o.failure())
+                .unwrap_or_else(|e| e.to_string());
+            return Err(format!(
+                "{} does not answer: {why}. A wrong URL is changed in /etc/industry/init.toml, \
+                 or with init --preseed FILE",
+                a.settings_url
+            ));
+        }
+        let public = must(r, "the deploy key", "cat", &[format!("{key_path}.pub")])?;
+        let public = public.trim().to_owned();
+        let message = format!(
+            "{} does not answer. Add this deploy key to it, read-only:\n\n  {public}\n",
+            a.settings_url
+        );
+        if p.wait(&message).is_err() {
+            say(&message);
+            return Ok(Some(public));
+        }
+    }
+    must(
+        r,
+        "clone the settings",
+        "runuser",
+        &as_user(&s(&[
+            "git",
+            "clone",
+            "--quiet",
+            "--config",
+            &ssh,
+            &a.settings_url,
+            &at,
+        ])),
+    )?;
+    say("cloned the settings");
+    Ok(None)
+}
+
+/// The directory with `industry.toml`.
+pub fn settings_dir(l: &Layout, a: &Answers) -> PathBuf {
+    match &a.settings_dir {
+        Some(d) => l.settings().join(d),
+        None => l.settings(),
+    }
+}
+
+/// The bridge's address: `[gateway] listen`, which must be IPv4.
+pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
+    let g = s.gateway.as_ref().ok_or(
+        "industry.toml has no [gateway]; init puts the factories' bridge at its listen address",
+    )?;
+    match g.listen.ip() {
+        IpAddr::V4(ip) => Ok((ip, PREFIX)),
+        IpAddr::V6(_) => Err("[gateway] listen must be an IPv4 address: the bridge's".to_owned()),
+    }
+}
+
+fn network<R: Runner>(
+    r: &R,
+    b: (Ipv4Addr, u8),
+    names: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let want = format!("{}/{}", b.0, b.1);
+    // Every name under the suffix is the bridge's address, where Caddy is.
+    let dnsmasq = names.map(|n| format!("address=/{n}/{}", b.0));
+    if ok(r, "incus", &s(&["network", "show", BRIDGE])) {
+        let have = must(
+            r,
+            "the bridge",
+            "incus",
+            &s(&["network", "get", BRIDGE, "ipv4.address"]),
+        )?;
+        if have.trim() != want {
+            return Err(format!(
+                "{BRIDGE} is at {}, the settings want {want}; init does not change a bridge",
+                have.trim()
+            ));
+        }
+        say("the bridge: already there");
+        if let Some(d) = &dnsmasq {
+            let have = must(
+                r,
+                "the bridge's names",
+                "incus",
+                &s(&["network", "get", BRIDGE, "raw.dnsmasq"]),
+            )?;
+            if have.trim() != d {
+                must(
+                    r,
+                    "the bridge's names",
+                    "incus",
+                    &s(&["network", "set", BRIDGE, &format!("raw.dnsmasq={d}")]),
+                )?;
+                say("the bridge answers the factories' names");
+            }
+        }
+    } else {
+        let mut args = s(&[
+            "network",
+            "create",
+            BRIDGE,
+            &format!("ipv4.address={want}"),
+            "ipv4.nat=true",
+            "ipv6.address=none",
+        ]);
+        if let Some(d) = &dnsmasq {
+            args.push(format!("raw.dnsmasq={d}"));
+        }
+        must(r, "the bridge", "incus", &args)?;
+        say(&format!("made the bridge {BRIDGE} at {want}"));
+    }
+    if !ok(
+        r,
+        "incus",
+        &s(&["profile", "device", "get", "default", "eth0", "network"]),
+    ) {
+        must(
+            r,
+            "the default profile's network",
+            "incus",
+            &s(&[
+                "profile",
+                "device",
+                "add",
+                "default",
+                "eth0",
+                "nic",
+                &format!("network={BRIDGE}"),
+                "name=eth0",
+            ]),
+        )?;
+    }
+    Ok(())
+}
+
+/// A gateway key: 40 letters and digits from the kernel's random source.
+pub fn new_key() -> Result<String, String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    let mut key = String::new();
+    let mut buf = [0u8; 64];
+    while key.len() < 40 {
+        random.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        // 248 is the largest multiple of 62 below 256: no letter is likelier.
+        key.extend(
+            buf.iter()
+                .filter(|b| **b < 248)
+                .map(|b| char::from(ALPHABET[usize::from(*b % 62)])),
+        );
+    }
+    key.truncate(40);
+    Ok(key)
+}
+
+/// The secrets the settings name: asked when a person can give them,
+/// generated when they are keys, listed when no one is there.
+fn secrets<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    p: &mut P,
+    say: &mut impl FnMut(&str),
+) -> Result<Vec<String>, String> {
+    let layer = creds::layer(None);
+    let before = creds::read(r, l, &layer)?;
+    let mut text = before.clone();
+    let mut asked = vec!["GH_TOKEN".to_owned()];
+    if let Some(g) = &s.gateway {
+        for servers in g.servers.values() {
+            asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
+        }
+    }
+    let mut generated: Vec<String> = s
+        .factories
+        .keys()
+        .map(|f| settings::gateway_key_env(f))
+        .collect();
+    if s.millwright.is_some() {
+        asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
+        generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
+    }
+    let mut missing = Vec::new();
+    for name in asked {
+        if envfile::value_of(&text, &name).is_some() || missing.contains(&name) {
+            continue;
+        }
+        match p.hidden(&name) {
+            Ok(v) => text = creds::set_value(&text, &name, &v)?,
+            Err(_) => missing.push(name),
+        }
+    }
+    for name in generated {
+        if envfile::value_of(&text, &name).is_none() {
+            text = creds::set_value(&text, &name, &new_key()?)?;
+            say(&format!("generated {name}"));
+        }
+    }
+    if text != before {
+        creds::write(r, l, &layer, &text)?;
+        say("the secrets: written");
+    }
+    Ok(missing)
+}
+
+/// The settings phase. `facts` is the preflight's, for the bridge's clash
+/// check now that its address is known.
+pub fn run<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    a: &Answers,
+    facts: &Facts,
+    p: &mut P,
+    say: &mut impl FnMut(&str),
+) -> Result<Needs, String> {
+    if let Some(key) = checkout(r, l, a, p, say)? {
+        return Ok(Needs {
+            deploy_key: Some(key),
+            secrets: Vec::new(),
+        });
+    }
+    let s = load(&settings_dir(l, a))?;
+    let b = bridge(&s)?;
+    let clashes = preflight::clashes(facts, b);
+    if !clashes.is_empty() {
+        return Err(clashes.join("\n"));
+    }
+    network(r, b, a.names.as_deref(), say)?;
+    Ok(Needs {
+        deploy_key: None,
+        secrets: secrets(r, l, &s, p, say)?,
+    })
+}
+
+/// The settings, with every problem on a line of its own.
+pub fn load(dir: &Path) -> Result<Settings, String> {
+    settings::load(dir).map_err(|p| p.to_string())
+}

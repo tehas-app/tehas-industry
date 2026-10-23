@@ -56,6 +56,8 @@
 //! must set what tehas requires of an instance, because `create` hands those
 //! values to `tehas setup` on a command line.
 
+pub mod envfile;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -142,8 +144,9 @@ pub struct Gateway {
     pub listen: std::net::SocketAddr,
     /// The gateway as the factories' machines reach it, without the pool.
     pub url: String,
-    /// Where it appends what each request used.
-    pub records: PathBuf,
+    /// Where it appends what each request used. Optional: the gateway's
+    /// `--records` names it on a host `init` made.
+    pub records: Option<PathBuf>,
     /// Each pool's model servers, in the order they are tried.
     pub servers: BTreeMap<String, Vec<Server>>,
     /// Industry's `models.json`, as written.
@@ -292,7 +295,7 @@ struct MillwrightFile {
 struct GatewayFile {
     listen: String,
     url: String,
-    records: PathBuf,
+    records: Option<PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]

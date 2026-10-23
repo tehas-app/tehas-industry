@@ -1,0 +1,72 @@
+//! The system units, from `deploy/system/`, with the layout's paths in them.
+
+use std::path::Path;
+
+use super::layout::Layout;
+
+/// The units `init` enables on every host.
+pub const ENABLE: [&str; 3] = [
+    "industry-gateway.service",
+    "industry-loop.service",
+    "industry-pull.timer",
+];
+
+const ALWAYS: [(&str, &str); 4] = [
+    (
+        "industry-gateway.service",
+        include_str!("../../../../deploy/system/industry-gateway.service"),
+    ),
+    (
+        "industry-loop.service",
+        include_str!("../../../../deploy/system/industry-loop.service"),
+    ),
+    (
+        "industry-pull.service",
+        include_str!("../../../../deploy/system/industry-pull.service"),
+    ),
+    (
+        "industry-pull.timer",
+        include_str!("../../../../deploy/system/industry-pull.timer"),
+    ),
+];
+
+const MILLWRIGHT: [(&str, &str); 2] = [
+    (
+        "industry-millwright.service",
+        include_str!("../../../../deploy/system/industry-millwright.service"),
+    ),
+    (
+        "industry-millwright.timer",
+        include_str!("../../../../deploy/system/industry-millwright.timer"),
+    ),
+];
+
+/// Every unit as (file name, contents). `settings` is the directory with
+/// `industry.toml`, inside the checkout or the checkout itself. With
+/// `millwright`, its factories, whose own layers its unit loads.
+pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<(String, String)> {
+    let layers: String = millwright
+        .unwrap_or_default()
+        .iter()
+        .map(|f| format!("LoadCredentialEncrypted={f}.env\n"))
+        .collect();
+    let state = l.state("").display().to_string();
+    let state = state.trim_end_matches('/');
+    let fill = |text: &str| {
+        text.replace("@BIN@", &l.bin().display().to_string())
+            .replace("@SETTINGS@", &settings.display().to_string())
+            .replace("@CHECKOUT@", &l.settings().display().to_string())
+            .replace("@STATE@", state)
+            .replace("@LAYERS@", &layers)
+    };
+    let extra: &[(&str, &str)] = if millwright.is_some() {
+        &MILLWRIGHT
+    } else {
+        &[]
+    };
+    ALWAYS
+        .iter()
+        .chain(extra)
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}

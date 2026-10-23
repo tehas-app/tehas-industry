@@ -20,6 +20,9 @@ serde_json = "1"
 settings = { path = "../settings" }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "time"] }
 toml_edit = "0.22"
+toml = "0.8"
+rpassword = "7"
+minisign-verify = "0.2"
 
 [lints]
 workspace = true

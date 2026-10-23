@@ -768,6 +768,38 @@ fn a_gateway_gives_its_models_to_a_factory_without_its_own() {
 }
 
 #[test]
+fn gateway_records_is_optional() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &text.replace("records = \"/var/lib/industry/gateway.jsonl\"\n", ""),
+    );
+    assert_eq!(repo.load().unwrap().gateway.unwrap().records, None);
+    with_gateway(&repo);
+    assert_eq!(
+        repo.load().unwrap().gateway.unwrap().records,
+        Some(PathBuf::from("/var/lib/industry/gateway.jsonl"))
+    );
+}
+
+#[test]
+fn envfile_reads_what_create_and_the_gateway_read() {
+    let text = "# a comment\nexport A=1\nB=\"two words\"\nC='x=y'\nA=3\nnot a line\n";
+    let vars = settings::envfile::parse(text);
+    assert_eq!(vars["A"], "3", "the last line wins");
+    assert_eq!(vars["B"], "two words");
+    assert_eq!(vars["C"], "x=y");
+    assert_eq!(vars.len(), 3);
+    assert_eq!(settings::envfile::sets("export A=1"), Some("A"));
+    assert_eq!(
+        settings::envfile::value_of(text, "C").as_deref(),
+        Some("x=y")
+    );
+}
+
+#[test]
 fn without_a_gateway_a_factory_needs_its_own_models() {
     let repo = Repo::new();
     repo.factory("acme-web");

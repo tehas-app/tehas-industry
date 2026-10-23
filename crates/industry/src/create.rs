@@ -23,12 +23,13 @@
 //! them.
 
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::backend::{Output, first_line};
+use settings::envfile::{sets, value_of};
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,23 +40,43 @@ pub struct Step {
     /// Variables set for the command alone. A secret travels here, never in
     /// `args` (AGENTS.md rule 5).
     pub env: Vec<(String, String)>,
-    /// Skip the step when this incus command exits 0: what it makes is
-    /// there already.
+    /// Skip the step when this command of `check` exits 0: what it makes
+    /// is there already.
     pub unless: Option<Vec<String>>,
+    /// The program `unless` runs: incus, unless a step says otherwise.
+    pub check: &'static str,
+    /// Given on its standard input. Not a secret's way in: a secret is in
+    /// `env`, or in a credential.
+    pub stdin: Option<String>,
     /// Its exit status does not count: it only waits.
     pub wait_only: bool,
 }
 
 impl Step {
-    fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
+    pub(crate) fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
         Step {
             what: what.to_owned(),
             program,
             args,
             env: Vec::new(),
             unless: None,
+            check: "incus",
+            stdin: None,
             wait_only: false,
         }
+    }
+
+    /// Skip it when `program args` exits 0.
+    pub(crate) fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
+        self.check = program;
+        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
+        self
+    }
+
+    /// Give it `text` on its standard input.
+    pub(crate) fn input(mut self, text: String) -> Step {
+        self.stdin = Some(text);
+        self
     }
 
     fn incus(what: &str, args: &[&str]) -> Step {
@@ -89,11 +110,69 @@ pub trait Runner {
         let _ = env;
         self.run(program, args)
     }
+    /// `ask`, with `env` set for the command: a token for a command whose
+    /// output is needed.
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let _ = env;
+        self.ask(program, args)
+    }
+    /// Run quietly with `stdin` on its standard input, the way a secret
+    /// reaches a command, and return what it printed.
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let _ = (program, args, stdin);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runner gives no standard input",
+        ))
+    }
 }
 
 pub struct System;
 
 impl Runner for System {
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let out = Command::new(program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        Ok(Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: first_line(&out.stderr),
+        })
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(stdin)?;
+        }
+        let out = child.wait_with_output()?;
+        Ok(Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: first_line(&out.stderr),
+        })
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let out = Command::new(program)
             .args(args)
@@ -698,16 +777,18 @@ pub fn run_steps<R: Runner>(
 ) -> Result<(), String> {
     for step in steps {
         if let Some(check) = &step.unless {
-            let there = runner.ask("incus", check).is_ok_and(|o| o.ok());
+            let there = runner.ask(step.check, check).is_ok_and(|o| o.ok());
             if there {
                 say(&format!("{}: already done", step.what));
                 continue;
             }
         }
         say(&step.what);
-        let out = runner
-            .run_env(step.program, &step.args, &step.env)
-            .map_err(|e| format!("{}: {e}", step.what))?;
+        let out = match &step.stdin {
+            Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
+            None => runner.run_env(step.program, &step.args, &step.env),
+        }
+        .map_err(|e| format!("{}: {e}", step.what))?;
         if !out.ok() && !step.wait_only {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
@@ -738,6 +819,13 @@ pub fn ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Ids, String> {
 /// The tokens every factory gets, in industry's secrets.
 pub const SHARED: &str = "industry.env";
 
+/// Whether a tokens file with `mode`, of group `gid`, can be read by anyone
+/// but its owner. Root's group counts as the owner's: systemd gives a unit
+/// its credentials as root's, mode 0440, and the unit's user by an ACL.
+pub fn readable_by_others(mode: u32, gid: u32) -> bool {
+    mode & 0o007 != 0 || (mode & 0o070 != 0 && gid != 0)
+}
+
 /// A tokens file in `secrets`, or none when there is none. One that is
 /// there must be a file only its owner can read, outside this repository
 /// (rule 5).
@@ -751,7 +839,7 @@ fn tokens_file(secrets: &Path, repo: &Path, file: &str) -> Result<Option<PathBuf
     if !meta.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
+    if readable_by_others(meta.permissions().mode(), meta.gid()) {
         return Err(format!(
             "{}: readable by others; chmod 600 it",
             path.display()
@@ -767,25 +855,6 @@ fn tokens_file(secrets: &Path, repo: &Path, file: &str) -> Result<Option<PathBuf
         ));
     }
     Ok(Some(at))
-}
-
-/// The name a `KEY=value` line sets, with or without `export`.
-fn sets(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    let line = line.strip_prefix("export ").unwrap_or(line);
-    let (name, _) = line.split_once('=')?;
-    let name = name.trim();
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .then_some(name)
-}
-
-/// The value the last line setting `name` gives, without quotes.
-fn value_of(text: &str, name: &str) -> Option<String> {
-    text.lines()
-        .filter(|l| sets(l) == Some(name))
-        .filter_map(|l| l.split_once('='))
-        .map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_owned())
-        .next_back()
 }
 
 /// The shared tokens with the factory's own over them: a line of `shared`

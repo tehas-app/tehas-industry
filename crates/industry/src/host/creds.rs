@@ -1,0 +1,148 @@
+//! `industry secrets`: each layer of industry's secrets is one credential,
+//! encrypted with `systemd-creds` in the layout's credstore. A value only
+//! ever travels on standard input.
+
+use settings::envfile::sets;
+
+use super::layout::Layout;
+use crate::create::Runner;
+
+/// The layer a factory's own secrets are in, or the shared one.
+pub fn layer(factory: Option<&str>) -> String {
+    format!("{}.env", factory.unwrap_or("industry"))
+}
+
+/// Characters a value may have and stay unquoted.
+fn plain(v: &str) -> bool {
+    v.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_./:@+-".contains(&b))
+}
+
+/// `text` with `name` set to `value`: the line that sets it replaced, or one
+/// added. Single-quoted when it needs quoting, the way tehas's shell reads
+/// the factory's env. A value that cannot be quoted so is refused.
+pub fn set_value(text: &str, name: &str, value: &str) -> Result<String, String> {
+    if sets(&format!("{name}=")) != Some(name) {
+        return Err(format!("{name:?} is not a variable name"));
+    }
+    if value.is_empty() {
+        return Err(format!("{name}: an empty value"));
+    }
+    if value.contains(['\n', '\r', '\'']) {
+        return Err(format!(
+            "{name}: a value with a newline or a single quote cannot be stored"
+        ));
+    }
+    let line = if plain(value) {
+        format!("{name}={value}")
+    } else {
+        format!("{name}='{value}'")
+    };
+    let mut out = String::new();
+    let mut done = false;
+    for l in text.lines() {
+        if sets(l) == Some(name) {
+            if !done {
+                out.push_str(&line);
+                out.push('\n');
+                done = true;
+            }
+        } else {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    if !done {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The names a layer sets, in order, never their values.
+pub fn names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(sets)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn path(l: &Layout, layer: &str) -> String {
+    l.credstore().join(layer).display().to_string()
+}
+
+/// A layer as plain text, or empty when there is none yet.
+pub fn read<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String> {
+    let at = path(l, layer);
+    let there = r
+        .ask("test", &["-e".to_owned(), at.clone()])
+        .is_ok_and(|o| o.ok());
+    if !there {
+        return Ok(String::new());
+    }
+    let out = r
+        .ask("systemd-creds", &["decrypt".to_owned(), at, "-".to_owned()])
+        .map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(format!("cannot decrypt {layer}: {}", out.failure()));
+    }
+    String::from_utf8(out.stdout).map_err(|_| format!("{layer} is not text"))
+}
+
+/// Encrypt `text` as the layer, named so that a unit's
+/// `LoadCredentialEncrypted=<layer>` finds it.
+pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+    let args = [
+        "encrypt".to_owned(),
+        format!("--name={layer}"),
+        "-".to_owned(),
+        path(l, layer),
+    ];
+    let out = r
+        .input("systemd-creds", &args, text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if out.ok() {
+        Ok(())
+    } else {
+        Err(format!("cannot encrypt {layer}: {}", out.failure()))
+    }
+}
+
+/// The running units that read `layer`, which must start again to see it.
+fn readers(layer: &str) -> &'static [&'static str] {
+    match layer {
+        "industry.env" => &["industry-gateway.service"],
+        _ => &[],
+    }
+}
+
+/// Set one name in one layer, then restart the units that read it.
+pub fn set<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    name: &str,
+    value: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if let Some(f) = factory
+        && (!settings::is_name(f) || f == "industry")
+    {
+        return Err(format!("{f:?} is not a project name"));
+    }
+    let layer = layer(factory);
+    let text = set_value(&read(r, l, &layer)?, name, value)?;
+    write(r, l, &layer, &text)?;
+    say(&format!("{name} set in {layer}"));
+    for unit in readers(&layer) {
+        let out = r
+            .ask("systemctl", &["try-restart".to_owned(), (*unit).to_owned()])
+            .map_err(|e| e.to_string())?;
+        if !out.ok() {
+            return Err(format!("{unit} did not restart: {}", out.failure()));
+        }
+        say(&format!("{unit} restarted"));
+    }
+    Ok(())
+}

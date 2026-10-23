@@ -1,0 +1,337 @@
+//! init's answers and its settings phase: the checkout, the bridge from
+//! `[gateway] listen`, and the secrets the settings name.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use common::{Host, Script};
+use industry::host::answers::{Answers, parse};
+use industry::host::layout::Layout;
+use industry::host::preflight::Facts;
+use industry::host::prompt::Never;
+use industry::host::settings_phase::run;
+
+fn facts() -> Facts {
+    Facts {
+        kernel: (6, 18),
+        systemd: 257,
+        cgroup2: true,
+        apt: true,
+        lxd: false,
+        incus: Some((7, 2)),
+        docker: false,
+        ufw: false,
+        firewalld: false,
+        nets: Vec::new(),
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+/// A host whose settings checkout is the example, already cloned.
+fn host() -> (PathBuf, Layout) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "industry-init-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let l = Layout::under(&root);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &l.settings(),
+    );
+    (root, l)
+}
+
+fn answers() -> Answers {
+    Answers {
+        settings_url: "git@github.com:acme/settings.git".to_owned(),
+        settings_dir: None,
+        names: None,
+    }
+}
+
+fn absent_bridge(h: &Host) {
+    h.answer("incus network show incusbr0", 1, "");
+    h.answer("incus profile device get default eth0", 1, "");
+}
+
+#[test]
+fn answers_round_trip() {
+    let a = Answers {
+        settings_dir: Some("industry".to_owned()),
+        ..answers()
+    };
+    assert_eq!(parse(&a.to_toml()).unwrap(), a);
+    assert_eq!(parse(&answers().to_toml()).unwrap(), answers());
+}
+
+#[test]
+fn answers_refuse_unknown_keys() {
+    assert!(parse("settings_url = \"x\"\ngh_token = \"ghp_x\"\n").is_err());
+    assert!(
+        parse("settings_dir = \"x\"\n").is_err(),
+        "the URL is required"
+    );
+}
+
+#[test]
+fn bridge_comes_from_gateway_listen() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut p = Script::default();
+    p.hidden.extend(["g".into(), "m".into(), "b".into()]);
+    run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(h.ran(
+        "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none"
+    ));
+    assert!(h.ran("incus profile device add default eth0 nic network=incusbr0 name=eth0"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_bridge_at_another_address_is_not_changed() {
+    let (root, l) = host();
+    let h = Host::default();
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "198.51.100.1/24\n",
+    );
+    let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    assert!(e.contains("198.51.100.1/24"), "{e}");
+    assert!(!h.ran("incus network create"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_clash_with_the_host_stops_before_the_bridge() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut f = facts();
+    f.nets.push(industry::host::preflight::Net {
+        name: "wg0".into(),
+        addr: "192.0.2.0".parse().unwrap(),
+        prefix: 24,
+    });
+    let e = run(&h, &l, &answers(), &f, &mut Never, &mut |_| {}).unwrap_err();
+    assert!(e.contains("wg0"), "{e}");
+    assert!(!h.ran("incus network create"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_tokens_are_asked_hidden() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut p = Script::default();
+    p.hidden
+        .extend(["ghp_x".into(), "main-token".into(), "backup-token".into()]);
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(needs.secrets.is_empty() && needs.deploy_key.is_none());
+    assert_eq!(p.asked_hidden.len(), 3, "{:?}", p.asked_hidden);
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    for v in [
+        "GH_TOKEN=ghp_x",
+        "INDUSTRY_MODEL_TOKEN_MAIN=main-token",
+        "INDUSTRY_MODEL_TOKEN_BACKUP=backup-token",
+    ] {
+        assert!(written.contains(v), "{v} in {written}");
+    }
+    assert!(
+        h.calls.borrow().iter().all(|c| !c.contains("main-token")),
+        "no secret in argv"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn present_tokens_are_not_asked_again() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\nINDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+    );
+    let mut p = Script::default();
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(needs.secrets.is_empty());
+    assert!(p.asked_hidden.is_empty());
+    assert!(
+        !h.ran("systemd-creds encrypt"),
+        "nothing changed, nothing written"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn gateway_keys_are_generated_not_asked() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert_eq!(
+        needs.secrets,
+        [
+            "GH_TOKEN",
+            "INDUSTRY_MODEL_TOKEN_MAIN",
+            "INDUSTRY_MODEL_TOKEN_BACKUP"
+        ]
+    );
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, "INDUSTRY_GATEWAY_KEY_ACME_WEB").unwrap();
+    assert!(
+        key.len() >= 32 && key.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "{key}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preseed_without_clone_waits() {
+    let (root, l) = host();
+    std::fs::remove_dir_all(l.settings()).unwrap();
+    let h = Host::default();
+    h.answer("test -d", 1, "");
+    h.answer("test -e", 1, "");
+    h.answer_containing(" ls-remote ", 128, "");
+    h.answer("cat ", 0, "ssh-ed25519 AAAAexample industry-settings\n");
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert_eq!(
+        needs.deploy_key.as_deref(),
+        Some("ssh-ed25519 AAAAexample industry-settings")
+    );
+    assert!(h.ran("runuser -u industry -- ssh-keygen -q -t ed25519"));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains(" clone ")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_clone_uses_the_deploy_key_and_keeps_it() {
+    let (root, l) = host();
+    std::fs::remove_dir_all(l.settings()).unwrap();
+    let h = Host::default();
+    h.answer("test -d", 1, "");
+    let mut p = Script::default();
+    let e = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {});
+    // The fake clone makes no files, so the settings do not load.
+    assert!(e.is_err());
+    let clone = h
+        .calls
+        .borrow()
+        .iter()
+        .find(|c| c.contains(" clone "))
+        .cloned()
+        .unwrap();
+    assert!(
+        clone.contains("--config core.sshCommand=ssh -i "),
+        "{clone}"
+    );
+    assert!(clone.contains("IdentitiesOnly=yes"), "{clone}");
+    assert!(
+        clone.contains("BatchMode=yes"),
+        "ssh never asks for a password: {clone}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
+    let (root, l) = host();
+    std::fs::remove_dir_all(l.settings()).unwrap();
+    let h = Host::default();
+    h.answer("test -d", 1, "");
+    h.answer_containing(" ls-remote ", 128, "");
+    let a = Answers {
+        settings_url: "file:///srv/settings.git".to_owned(),
+        settings_dir: None,
+        names: None,
+    };
+    let e = run(&h, &l, &a, &facts(), &mut Script::default(), &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("file:///srv/settings.git does not answer"),
+        "{e}"
+    );
+    assert!(!h.ran("cat "), "no deploy key to show");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn answers_take_a_names_suffix_that_is_a_dns_label() {
+    let a = parse("settings_url = \"x\"\nnames = \"tehas\"\n").unwrap();
+    assert_eq!(a.names.as_deref(), Some("tehas"));
+    assert_eq!(parse(&a.to_toml()).unwrap(), a);
+    assert!(parse("settings_url = \"x\"\nnames = \"Not A Label\"\n").is_err());
+}
+
+#[test]
+fn with_names_the_bridge_answers_the_suffix() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let a = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    let mut p = Script::default();
+    p.hidden.extend(["g".into(), "m".into(), "b".into()]);
+    run(&h, &l, &a, &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(h.ran("incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none raw.dnsmasq=address=/tehas/192.0.2.1"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn names_added_later_are_set_on_the_bridge() {
+    let (root, l) = host();
+    let h = Host::default();
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "192.0.2.1/24\n",
+    );
+    h.answer("incus network get incusbr0 raw.dnsmasq", 0, "\n");
+    let a = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1"));
+    let h = Host::default();
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "192.0.2.1/24\n",
+    );
+    h.answer(
+        "incus network get incusbr0 raw.dnsmasq",
+        0,
+        "address=/tehas/192.0.2.1\n",
+    );
+    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(!h.ran("incus network set"), "already right");
+    std::fs::remove_dir_all(root).unwrap();
+}
