@@ -238,3 +238,23 @@ fn nets_come_from_addresses_and_routes() {
     let names: Vec<_> = nets.iter().map(|n| (n.name.as_str(), n.prefix)).collect();
     assert_eq!(names, [("lo", 8), ("eth0", 24), ("wg0", 24), ("tun0", 32)]);
 }
+
+#[test]
+fn own_bridge_route_is_not_a_clash() {
+    let mut f = good();
+    f.nets.push(Net {
+        name: "incusbr0".into(),
+        addr: Ipv4Addr::new(192, 0, 2, 1),
+        prefix: 24,
+    });
+    f.nets.push(Net {
+        name: "incusbr0".into(),
+        addr: Ipv4Addr::new(192, 0, 2, 0),
+        prefix: 24,
+    });
+    assert!(
+        check(&f, BRIDGE).problems.is_empty(),
+        "{:?}",
+        check(&f, BRIDGE).problems
+    );
+}

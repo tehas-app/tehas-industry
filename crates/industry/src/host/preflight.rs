@@ -121,7 +121,9 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
 pub fn clashes(f: &Facts, b: (Ipv4Addr, u8)) -> Vec<String> {
     f.nets
         .iter()
-        .filter(|n| !(n.name == BRIDGE && n.addr == b.0 && n.prefix == b.1))
+        // The bridge itself, its address and its route, once made: the
+        // settings phase checks it is at the address the settings want.
+        .filter(|n| n.name != BRIDGE)
         .filter(|n| overlaps(b, (n.addr, n.prefix)))
         .map(|n| {
             format!(
