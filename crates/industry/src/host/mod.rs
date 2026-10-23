@@ -3,8 +3,11 @@
 //! (docs/specs/2026-10-23-install.md). Each part returns the commands to run,
 //! as `create` does, so the tests run them against a fake.
 
+pub mod answers;
 pub mod creds;
 pub mod layout;
 pub mod machine;
 pub mod preflight;
+pub mod prompt;
+pub mod settings_phase;
 pub mod units;

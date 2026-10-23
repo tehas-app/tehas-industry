@@ -102,15 +102,7 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
         )),
     }
     if let Some(b) = bridge {
-        for n in &f.nets {
-            let own = n.name == BRIDGE && n.addr == b.0 && n.prefix == b.1;
-            if !own && overlaps(b, (n.addr, n.prefix)) {
-                r.problems.push(format!(
-                    "the bridge's {}/{} overlaps {} ({}/{}); change [gateway] listen",
-                    b.0, b.1, n.name, n.addr, n.prefix
-                ));
-            }
-        }
+        r.problems.extend(clashes(f, b));
     }
     if f.docker {
         r.fixes.push(Fix::DockerForward);
@@ -122,6 +114,22 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
         r.fixes.push(Fix::Firewalld);
     }
     r
+}
+
+/// The host's networks a bridge at `b` would overlap, as problems. The
+/// bridge itself, already made, is not one.
+pub fn clashes(f: &Facts, b: (Ipv4Addr, u8)) -> Vec<String> {
+    f.nets
+        .iter()
+        .filter(|n| !(n.name == BRIDGE && n.addr == b.0 && n.prefix == b.1))
+        .filter(|n| overlaps(b, (n.addr, n.prefix)))
+        .map(|n| {
+            format!(
+                "the bridge's {}/{} overlaps {} ({}/{}); change [gateway] listen",
+                b.0, b.1, n.name, n.addr, n.prefix
+            )
+        })
+        .collect()
 }
 
 fn args(a: &[&str]) -> Vec<String> {
