@@ -164,3 +164,19 @@ fn set_restarts_the_gateway_for_the_shared_layer() {
 fn names_lists_names_only() {
     assert_eq!(names("A=secret\n# B=no\nexport C='x y'\n"), ["A", "C"]);
 }
+
+#[test]
+fn a_factory_layer_must_be_a_project_name() {
+    let r = Fake::default();
+    let e = set(
+        &r,
+        &host(),
+        Some("../etc/x"),
+        "GH_TOKEN",
+        SECRET,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("not a project"), "{e}");
+    assert!(r.argv.borrow().is_empty(), "nothing ran");
+}

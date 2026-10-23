@@ -115,19 +115,19 @@ fn write_units_twice_changes_nothing() {
 }
 
 #[test]
-fn fix_files_merge_docker_daemon_json_once() {
+fn fix_files_never_touch_daemon_json() {
     let r = root();
     let l = Layout::under(&r);
     std::fs::create_dir_all(r.join("etc/docker")).unwrap();
-    std::fs::write(
-        r.join("etc/docker/daemon.json"),
-        "{\"log-driver\":\"journald\"}",
-    )
-    .unwrap();
+    let mine = "{\"log-driver\":\"journald\"}";
+    std::fs::write(r.join("etc/docker/daemon.json"), mine).unwrap();
     assert!(write_fix_files(&l, &[Fix::DockerForward]).unwrap());
     assert!(!write_fix_files(&l, &[Fix::DockerForward]).unwrap());
-    let j = std::fs::read_to_string(r.join("etc/docker/daemon.json")).unwrap();
-    assert!(j.contains("journald") && j.contains("ip-forward-no-drop"));
+    assert_eq!(
+        std::fs::read_to_string(r.join("etc/docker/daemon.json")).unwrap(),
+        mine,
+        "a key an older Docker does not know would stop it at its next start"
+    );
     assert!(l.units().join("industry-forward.service").exists());
     assert!(
         !write_fix_files(&l, &[Fix::Ufw]).unwrap(),

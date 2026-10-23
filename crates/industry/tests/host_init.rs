@@ -63,7 +63,7 @@ fn ready() -> (PathBuf, Layout, Host) {
     h.answer("ip -j -4 addr", 0, "[]");
     h.answer("ip -j -4 route", 0, "[]");
     h.answer("incus --version", 0, "7.2\n");
-    h.answer("sh -c command -v lxd", 1, "");
+    h.answer("sh -c snap list lxd", 1, "");
     h.answer("systemctl is-active --quiet docker", 1, "");
     h.answer("firewall-cmd --state", 1, "");
     h.answer(
@@ -120,7 +120,7 @@ fn init_twice_changes_nothing() {
 fn preflight_problem_stops_before_any_step() {
     let (r, l, h) = ready();
     h.answer("uname -r", 0, "6.8.0-31-generic\n");
-    h.answer("sh -c command -v lxd", 0, "/snap/bin/lxd\n");
+    h.answer("sh -c snap list lxd", 0, "lxd 5.21\n");
     match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => {
             assert!(
@@ -156,7 +156,7 @@ fn waiting_does_not_start_units() {
 #[test]
 fn units_start_once_the_secrets_are_there() {
     let (r, l, h) = ready();
-    h.answer("systemctl is-enabled", 1, "");
+    h.answer("sh -c systemctl is-enabled", 1, "");
     let mut p = Script::default();
     run(&h, &l, Some(answers()), &mut p, &mut quiet()).unwrap();
     for u in [
@@ -276,4 +276,39 @@ fn not_root_is_seen_in_proc_status() {
     assert!(is_root("Name:\tindustry\nUid:\t0\t0\t0\t0\n"));
     assert!(!is_root("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"));
     assert!(!is_root("garbage"));
+}
+
+#[test]
+fn a_stopped_unit_is_started_again() {
+    let (r, l, h) = ready();
+    h.answer(
+        "sh -c systemctl is-enabled --quiet industry-loop.service && systemctl is-active",
+        3,
+        "",
+    );
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    assert!(h.ran("systemctl enable --now industry-loop.service"));
+    assert!(
+        !h.ran("systemctl enable --now industry-gateway.service"),
+        "a running one is left"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn the_lxd_check_asks_the_packages_not_the_path() {
+    let (r, l, h) = ready();
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let calls = h.calls.borrow();
+    let lxd = calls.iter().find(|c| c.contains("lxd")).unwrap();
+    assert!(
+        !lxd.contains("command -v"),
+        "Ubuntu's lxd-installer puts a wrapper there: {lxd}"
+    );
+    assert!(
+        lxd.contains("snap list lxd") && lxd.contains("dpkg-query"),
+        "{lxd}"
+    );
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
 }

@@ -8,7 +8,8 @@ branch, so a merged change to the settings reaches the loop within five
 minutes and no branch someone works on does.
 
 ```
-curl -fsSL <release>/install -o install && sudo GH_TOKEN=... sh install
+gh release download -R tehas-app/tehas-industry -p install
+sudo sh install --token-file ~/token    # a file only you can read; never the token itself
 sudo industry init
 ```
 

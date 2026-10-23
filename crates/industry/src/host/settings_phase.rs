@@ -66,7 +66,7 @@ fn key(l: &Layout) -> PathBuf {
 
 fn ssh_command(l: &Layout) -> String {
     format!(
-        "ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
+        "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
         key(l).display()
     )
 }
@@ -134,7 +134,11 @@ fn checkout<R: Runner, P: Prompt>(
                 .ask("runuser", &reach)
                 .map(|o| o.failure())
                 .unwrap_or_else(|e| e.to_string());
-            return Err(format!("{} does not answer: {why}", a.settings_url));
+            return Err(format!(
+                "{} does not answer: {why}. A wrong URL is changed in /etc/industry/init.toml, \
+                 or with init --preseed FILE",
+                a.settings_url
+            ));
         }
         let public = must(r, "the deploy key", "cat", &[format!("{key_path}.pub")])?;
         let public = public.trim().to_owned();

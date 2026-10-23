@@ -126,6 +126,11 @@ pub fn set<R: Runner>(
     value: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    if let Some(f) = factory
+        && (!settings::is_name(f) || f == "industry")
+    {
+        return Err(format!("{f:?} is not a project name"));
+    }
     let layer = layer(factory);
     let text = set_value(&read(r, l, &layer)?, name, value)?;
     write(r, l, &layer, &text)?;

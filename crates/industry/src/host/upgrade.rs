@@ -176,7 +176,11 @@ pub fn run<R: Runner>(
             ],
         ));
     }
-    run_steps(r, &swap, say)?;
+    if let Err(e) = run_steps(r, &swap, say) {
+        // Halfway is worse than either release: the old programs go back.
+        restore(r, &bin, say)?;
+        return Err(format!("{e}; v{current} is back in place"));
+    }
     let s = settings_phase::load(&dir)?;
     match settle(r, l, &s, say) {
         Ok(()) => {
@@ -186,24 +190,32 @@ pub fn run<R: Runner>(
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
-            let mut back = Vec::new();
-            for p in PROGRAMS {
-                back.push(Step::new(
-                    &format!("put {p}.prev back"),
-                    "install",
-                    vec![
-                        "-m".into(),
-                        "0755".into(),
-                        path(&bin.join(format!("{p}.prev"))),
-                        path(&bin.join(p)),
-                    ],
-                ));
-            }
-            run_steps(r, &back, say)?;
+            restore(r, &bin, say).map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             let _ = settle(r, l, &s, say);
             Err(failed)
         }
     }
+}
+
+/// The programs kept as `.prev` put back in place.
+fn restore<R: Runner>(r: &R, bin: &Path, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    let path = |p: &Path| p.display().to_string();
+    let back: Vec<Step> = PROGRAMS
+        .iter()
+        .map(|p| {
+            Step::new(
+                &format!("put {p}.prev back"),
+                "install",
+                vec![
+                    "-m".into(),
+                    "0755".into(),
+                    path(&bin.join(format!("{p}.prev"))),
+                    path(&bin.join(p)),
+                ],
+            )
+        })
+        .collect();
+    run_steps(r, &back, say)
 }
 
 /// The units from the program in place, restarted, then the check.

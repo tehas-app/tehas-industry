@@ -252,6 +252,10 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
         "{clone}"
     );
     assert!(clone.contains("IdentitiesOnly=yes"), "{clone}");
+    assert!(
+        clone.contains("BatchMode=yes"),
+        "ssh never asks for a password: {clone}"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -4,8 +4,8 @@
 use std::net::Ipv4Addr;
 
 use industry::host::preflight::{
-    Facts, Fix, Net, check, daemon_json, fix_steps, forward_unit, parse_incus, parse_kernel,
-    parse_nets, parse_systemd,
+    Facts, Fix, Net, check, fix_steps, forward_unit, parse_incus, parse_kernel, parse_nets,
+    parse_systemd,
 };
 
 fn good() -> Facts {
@@ -202,17 +202,23 @@ fn ufw_and_firewalld_rules_name_the_bridge() {
 }
 
 #[test]
-fn daemon_json_keeps_other_keys() {
-    let j = daemon_json(Some(r#"{"log-driver":"journald"}"#)).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&j).unwrap();
-    assert_eq!(v["log-driver"], "journald");
-    assert_eq!(v["ip-forward-no-drop"], true);
-    let v: serde_json::Value = serde_json::from_str(&daemon_json(None).unwrap()).unwrap();
-    assert_eq!(v["ip-forward-no-drop"], true);
-    assert!(
-        daemon_json(Some("not json")).is_err(),
-        "a file it cannot read is not replaced"
+fn docker_fix_is_skipped_when_enabled() {
+    let s = &fix_steps(Fix::DockerForward, "incusbr0")[0];
+    assert_eq!(s.check, "systemctl");
+    assert_eq!(
+        s.unless.as_ref().unwrap().join(" "),
+        "is-enabled --quiet industry-forward.service"
     );
+}
+
+#[test]
+fn forward_rules_keep_factories_out_of_docker_bridges() {
+    let unit = forward_unit("incusbr0");
+    let at = |s: &str| unit.find(s).unwrap_or_else(|| panic!("no {s:?} in {unit}"));
+    // Each line inserts at the top, so a later line ends up above.
+    let accept = at("-I DOCKER-USER -i incusbr0 -j ACCEPT");
+    assert!(at("-I DOCKER-USER -i incusbr0 -o docker0 -j RETURN") > accept);
+    assert!(at("-I DOCKER-USER -i incusbr0 -o br-+ -j RETURN") > accept);
 }
 
 #[test]

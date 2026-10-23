@@ -126,7 +126,14 @@ pub fn run<R: Runner, P: Prompt>(
                 "systemctl",
                 vec!["enable".to_owned(), "--now".to_owned(), u.to_owned()],
             )
-            .unless_cmd("systemctl", &["is-enabled", "--quiet", u]),
+            // Enabled is not enough: a unit that stopped is started again.
+            .unless_cmd(
+                "sh",
+                &[
+                    "-c",
+                    &format!("systemctl is-enabled --quiet {u} && systemctl is-active --quiet {u}"),
+                ],
+            ),
         );
         if changed {
             start.push(Step::new(

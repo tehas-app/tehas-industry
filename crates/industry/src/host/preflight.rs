@@ -144,8 +144,8 @@ const ZABBLY_SOURCES: &str = "printf '%s\\n' 'Enabled: yes' 'Types: deb' \
 \"Architectures: $(dpkg --print-architecture)\" 'Signed-By: /etc/apt/keyrings/zabbly.asc' \
 > /etc/apt/sources.list.d/zabbly-incus-stable.sources";
 
-/// The commands of a fix. `DockerForward` also needs `daemon_json` and
-/// `forward_unit` written first; the machine phase does that.
+/// The commands of a fix. `DockerForward` also needs `forward_unit`
+/// written first; the machine phase does that.
 pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
     match fix {
         Fix::InstallIncus => vec![
@@ -169,11 +169,17 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
                 args(&["install", "-y", "-q", "incus"]),
             ),
         ],
-        Fix::DockerForward => vec![Step::new(
-            "the bridge's DOCKER-USER rules",
-            "systemctl",
-            args(&["enable", "--now", "industry-forward.service"]),
-        )],
+        Fix::DockerForward => vec![
+            Step::new(
+                "the bridge's DOCKER-USER rules",
+                "systemctl",
+                args(&["enable", "--now", "industry-forward.service"]),
+            )
+            .unless_cmd(
+                "systemctl",
+                &["is-enabled", "--quiet", "industry-forward.service"],
+            ),
+        ],
         Fix::Ufw => ["allow in on", "route allow in on", "route allow out on"]
             .iter()
             .map(|rule| {
@@ -209,44 +215,32 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
     }
 }
 
-/// `/etc/docker/daemon.json` with `ip-forward-no-drop`, its other keys kept.
-/// Docker reads it when it next starts; init never restarts it.
-pub fn daemon_json(existing: Option<&str>) -> Result<String, String> {
-    let mut v: serde_json::Value = match existing {
-        Some(t) if !t.trim().is_empty() => serde_json::from_str(t)
-            .map_err(|e| format!("/etc/docker/daemon.json: {e}; left as it is"))?,
-        _ => serde_json::json!({}),
-    };
-    let obj = v
-        .as_object_mut()
-        .ok_or("/etc/docker/daemon.json is not an object; left as it is")?;
-    obj.insert(
-        "ip-forward-no-drop".to_owned(),
-        serde_json::Value::Bool(true),
-    );
-    Ok(format!(
-        "{}\n",
-        serde_json::to_string_pretty(&v).expect("JSON")
-    ))
-}
-
 /// A unit that lets the bridge's traffic through Docker's FORWARD chain now
-/// and after every boot, without restarting Docker.
+/// and after every boot, without restarting Docker and without touching
+/// its `daemon.json`, whose keys differ between versions. Traffic from the
+/// bridge into Docker's own bridges is returned to Docker's rules, so a
+/// factory cannot reach the host's containers' unpublished ports. Each line
+/// inserts at the top, so the last line is the first rule.
 pub fn forward_unit(bridge_if: &str) -> String {
     let rule = |r: &str| {
         format!("ExecStart=/bin/sh -c 'iptables -C {r} 2>/dev/null || iptables -I {r}'\n")
     };
+    let rules: String = [
+        format!("DOCKER-USER -o {bridge_if} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"),
+        format!("DOCKER-USER -i {bridge_if} -j ACCEPT"),
+        format!("DOCKER-USER -i {bridge_if} -o br-+ -j RETURN"),
+        format!("DOCKER-USER -i {bridge_if} -o docker0 -j RETURN"),
+    ]
+    .iter()
+    .map(|r| rule(r))
+    .collect();
     format!(
         "# Docker's FORWARD policy drops what it does not know. These rules let the\n\
          # factories' bridge through, without restarting Docker.\n\
          [Unit]\nDescription=industry: the bridge through Docker's FORWARD chain\n\
          After=docker.service\nPartOf=docker.service\n\n\
-         [Service]\nType=oneshot\nRemainAfterExit=yes\n{}{}\n\
-         [Install]\nWantedBy=docker.service\n",
-        rule(&format!("DOCKER-USER -i {bridge_if} -j ACCEPT")),
-        rule(&format!(
-            "DOCKER-USER -o {bridge_if} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
-        )),
+         [Service]\nType=oneshot\nRemainAfterExit=yes\n{rules}\n\
+         [Install]\nWantedBy=docker.service\n"
     )
 }
 
@@ -331,7 +325,16 @@ pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
         systemd,
         cgroup2: yes(r, "test", &["-e", "/sys/fs/cgroup/cgroup.controllers"]),
         apt: yes(r, "test", &["-e", "/etc/debian_version"]),
-        lxd: yes(r, "sh", &["-c", "command -v lxd || snap list lxd"]),
+        // The packages, not the path: Ubuntu's lxd-installer puts a wrapper
+        // at /usr/sbin/lxd with no LXD behind it.
+        lxd: yes(
+            r,
+            "sh",
+            &[
+                "-c",
+                "snap list lxd >/dev/null 2>&1 || dpkg-query -W -f='${Status}' lxd 2>/dev/null | grep -q 'ok installed'",
+            ],
+        ),
         incus: text(r, "incus", &["--version"]).and_then(|t| parse_incus(&t)),
         docker: yes(r, "systemctl", &["is-active", "--quiet", "docker"]),
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),

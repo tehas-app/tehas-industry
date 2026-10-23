@@ -149,18 +149,14 @@ pub fn write_units(
     Ok(changed)
 }
 
-/// The files the fixes need: Docker's `daemon.json`, merged, and the unit
-/// that keeps the bridge's rules in Docker's chain.
+/// The file the Docker fix needs: the unit that keeps the bridge's rules in
+/// Docker's chain.
 pub fn write_fix_files(l: &Layout, fixes: &[Fix]) -> Result<bool, String> {
     if !fixes.contains(&Fix::DockerForward) {
         return Ok(false);
     }
-    let daemon = l.root.join("etc/docker/daemon.json");
-    let existing = std::fs::read_to_string(&daemon).ok();
-    let mut changed = put(&daemon, &preflight::daemon_json(existing.as_deref())?)?;
-    changed |= put(
+    put(
         &l.units().join("industry-forward.service"),
         &preflight::forward_unit(BRIDGE),
-    )?;
-    Ok(changed)
+    )
 }

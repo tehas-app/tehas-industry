@@ -159,3 +159,20 @@ fn token_travels_in_env() {
     drop(envs);
     std::fs::remove_dir_all(r).unwrap();
 }
+
+#[test]
+fn a_swap_that_fails_halfway_puts_the_first_program_back() {
+    let (r, l, h) = host();
+    let bin = l.bin().display().to_string();
+    h.answer_containing("/new/industry-gateway ", 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry-gateway"), "{e}");
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {bin}/industry.prev {bin}/industry"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
