@@ -16,3 +16,4 @@ pub mod prompt;
 pub mod release;
 pub mod settings_phase;
 pub mod units;
+pub mod upgrade;

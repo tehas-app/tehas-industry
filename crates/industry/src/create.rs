@@ -110,6 +110,17 @@ pub trait Runner {
         let _ = env;
         self.run(program, args)
     }
+    /// `ask`, with `env` set for the command: a token for a command whose
+    /// output is needed.
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let _ = env;
+        self.ask(program, args)
+    }
     /// Run quietly with `stdin` on its standard input, the way a secret
     /// reaches a command, and return what it printed.
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -124,6 +135,25 @@ pub trait Runner {
 pub struct System;
 
 impl Runner for System {
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let out = Command::new(program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        Ok(Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: first_line(&out.stderr),
+        })
+    }
+
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let mut child = Command::new(program)
             .args(args)

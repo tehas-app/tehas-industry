@@ -141,6 +141,18 @@ impl Runner for Host {
         Ok(self.call(program, args))
     }
 
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.envs
+            .borrow_mut()
+            .push((format!("{program} {}", args.join(" ")), env.to_vec()));
+        Ok(self.call(program, args))
+    }
+
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let line = format!("{program} {}", args.join(" "));
         self.inputs

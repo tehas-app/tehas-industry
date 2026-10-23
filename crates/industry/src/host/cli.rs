@@ -17,11 +17,13 @@ use super::preflight;
 use super::prompt::{Never, Terminal};
 use super::release;
 use super::settings_phase::{self, Needs};
+use super::upgrade;
 use crate::create::{Runner, System, run_steps};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
        industry doctor
+       industry upgrade [--version vX.Y.Z] [--force]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets list [--factory PROJECT]
        industry settings check --repo DIR
@@ -35,6 +37,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
                   for the host, check its signature, copy it over ssh and
                   run init there, asking here
   doctor          the preflight and the check, changing nothing
+  upgrade         move this host's programs to a release: checked, kept as
+                  .prev, and put back when the check fails. Factories are
+                  not touched
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
@@ -401,12 +406,50 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     ))
 }
 
+fn upgrade(args: &[String]) -> Option<ExitCode> {
+    let (mut wanted, mut force) = (None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--version" => wanted = Some(it.next()?.clone()),
+            "--force" => force = true,
+            _ => return None,
+        }
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let verify = |dir: &Path, tag: &str, arch: &str| {
+        let [tarball, _, sig] = release::files(tag, arch);
+        let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
+        let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
+        release::verify(&data, &signature, tag, &tarball)
+    };
+    Some(
+        match upgrade::run(
+            &System,
+            &Layout::system(),
+            wanted.as_deref(),
+            force,
+            verify,
+            &mut say,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                e.lines().for_each(say);
+                ExitCode::from(1)
+            }
+        },
+    )
+}
+
 /// The host's commands, or None for one `main.rs` parses itself.
 pub fn main(args: &[String]) -> Option<ExitCode> {
     let (command, rest) = args.split_first()?;
     let done = match command.as_str() {
         "init" => init(rest),
         "bootstrap" => bootstrap(rest),
+        "upgrade" => upgrade(rest),
         "doctor" if rest.is_empty() => {
             if let Err(c) = root() {
                 return Some(c);
