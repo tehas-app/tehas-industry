@@ -10,7 +10,10 @@ permissions:
   contents: read
 jobs:
   generic:
-    runs-on: ubuntu-latest
+    # The org's own runner: hosted minutes are billed, and this needs only
+    # bash and git. The names list is removed after the run, as it must be on
+    # a runner that keeps its workspace.
+    runs-on: [self-hosted, tehas]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
