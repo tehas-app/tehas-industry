@@ -129,8 +129,12 @@ fn checkout<R: Runner, P: Prompt>(
     let mut tries = 0;
     while !ok(r, "runuser", &reach) {
         tries += 1;
-        if tries > 5 {
-            return Err(format!("{} does not answer", a.settings_url));
+        if tries > 5 || !by_ssh(&a.settings_url) {
+            let why = r
+                .ask("runuser", &reach)
+                .map(|o| o.failure())
+                .unwrap_or_else(|e| e.to_string());
+            return Err(format!("{} does not answer: {why}", a.settings_url));
         }
         let public = must(r, "the deploy key", "cat", &[format!("{key_path}.pub")])?;
         let public = public.trim().to_owned();

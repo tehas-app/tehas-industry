@@ -253,3 +253,23 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
     assert!(clone.contains("IdentitiesOnly=yes"), "{clone}");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
+    let (root, l) = host();
+    std::fs::remove_dir_all(l.settings()).unwrap();
+    let h = Host::default();
+    h.answer("test -d", 1, "");
+    h.answer_containing(" ls-remote ", 128, "");
+    let a = Answers {
+        settings_url: "file:///srv/settings.git".to_owned(),
+        settings_dir: None,
+    };
+    let e = run(&h, &l, &a, &facts(), &mut Script::default(), &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("file:///srv/settings.git does not answer"),
+        "{e}"
+    );
+    assert!(!h.ran("cat "), "no deploy key to show");
+    std::fs::remove_dir_all(root).unwrap();
+}
