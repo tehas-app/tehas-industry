@@ -50,18 +50,13 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
         .iter()
         .map(|f| format!("LoadCredentialEncrypted={f}.env\n"))
         .collect();
+    let state = l.state("").display().to_string();
+    let state = state.trim_end_matches('/');
     let fill = |text: &str| {
         text.replace("@BIN@", &l.bin().display().to_string())
             .replace("@SETTINGS@", &settings.display().to_string())
             .replace("@CHECKOUT@", &l.settings().display().to_string())
-            .replace(
-                "@STATE@",
-                &l.state("")
-                    .display()
-                    .to_string()
-                    .trim_end_matches('/')
-                    .to_owned(),
-            )
+            .replace("@STATE@", state)
             .replace("@LAYERS@", &layers)
     };
     let extra: &[(&str, &str)] = if millwright.is_some() {
