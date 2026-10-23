@@ -5,4 +5,5 @@
 
 pub mod creds;
 pub mod layout;
+pub mod preflight;
 pub mod units;

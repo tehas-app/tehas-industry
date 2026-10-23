@@ -48,7 +48,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
+    pub(crate) fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
         Step {
             what: what.to_owned(),
             program,

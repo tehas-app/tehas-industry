@@ -1,0 +1,240 @@
+//! init's preflight: what stops it before it changes the host, and what it
+//! fixes.
+
+use std::net::Ipv4Addr;
+
+use industry::host::preflight::{
+    Facts, Fix, Net, check, daemon_json, fix_steps, forward_unit, parse_incus, parse_kernel,
+    parse_nets, parse_systemd,
+};
+
+fn good() -> Facts {
+    Facts {
+        kernel: (6, 18),
+        systemd: 257,
+        cgroup2: true,
+        apt: true,
+        lxd: false,
+        incus: Some((7, 2)),
+        docker: false,
+        ufw: false,
+        firewalld: false,
+        nets: vec![Net {
+            name: "eth0".into(),
+            addr: Ipv4Addr::new(198, 51, 100, 7),
+            prefix: 24,
+        }],
+    }
+}
+
+const BRIDGE: Option<(Ipv4Addr, u8)> = Some((Ipv4Addr::new(192, 0, 2, 1), 24));
+
+#[test]
+fn a_good_host_has_nothing_to_do() {
+    let r = check(&good(), BRIDGE);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(r.fixes.is_empty());
+}
+
+#[test]
+fn old_kernel_is_a_problem() {
+    let f = Facts {
+        kernel: (6, 8),
+        ..good()
+    };
+    let r = check(&f, BRIDGE);
+    assert!(
+        r.problems.iter().any(|p| p.contains("6.12")),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn old_systemd_and_cgroup_v1_are_problems() {
+    let f = Facts {
+        systemd: 254,
+        cgroup2: false,
+        ..good()
+    };
+    let r = check(&f, BRIDGE);
+    assert_eq!(
+        r.problems.len(),
+        2,
+        "every problem is listed: {:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn lxd_stops_with_the_reason() {
+    let f = Facts {
+        lxd: true,
+        ..good()
+    };
+    let r = check(&f, BRIDGE);
+    assert!(
+        r.problems.iter().any(|p| p.contains("lxd-to-incus")),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn old_incus_is_a_problem() {
+    let f = Facts {
+        incus: Some((6, 0)),
+        ..good()
+    };
+    assert!(check(&f, BRIDGE).problems.iter().any(|p| p.contains("7.2")));
+}
+
+#[test]
+fn no_incus_on_apt_is_a_fix() {
+    let f = Facts {
+        incus: None,
+        ..good()
+    };
+    let r = check(&f, BRIDGE);
+    assert!(r.problems.is_empty());
+    assert_eq!(r.fixes, [Fix::InstallIncus]);
+}
+
+#[test]
+fn no_incus_without_apt_is_a_problem() {
+    let f = Facts {
+        incus: None,
+        apt: false,
+        ..good()
+    };
+    assert!(!check(&f, BRIDGE).problems.is_empty());
+}
+
+#[test]
+fn bridge_clash_names_the_net() {
+    let mut f = good();
+    f.nets.push(Net {
+        name: "wg0".into(),
+        addr: Ipv4Addr::new(192, 0, 2, 0),
+        prefix: 16,
+    });
+    let r = check(&f, BRIDGE);
+    assert!(
+        r.problems.iter().any(|p| p.contains("wg0")),
+        "{:?}",
+        r.problems
+    );
+}
+
+#[test]
+fn own_bridge_is_not_a_clash() {
+    let mut f = good();
+    f.nets.push(Net {
+        name: "incusbr0".into(),
+        addr: Ipv4Addr::new(192, 0, 2, 1),
+        prefix: 24,
+    });
+    assert!(check(&f, BRIDGE).problems.is_empty());
+}
+
+#[test]
+fn docker_ufw_and_firewalld_are_fixes() {
+    let f = Facts {
+        docker: true,
+        ufw: true,
+        firewalld: true,
+        ..good()
+    };
+    assert_eq!(
+        check(&f, BRIDGE).fixes,
+        [Fix::DockerForward, Fix::Ufw, Fix::Firewalld]
+    );
+}
+
+#[test]
+fn docker_fix_never_restarts_docker() {
+    for fix in [
+        Fix::DockerForward,
+        Fix::Ufw,
+        Fix::Firewalld,
+        Fix::InstallIncus,
+    ] {
+        for step in fix_steps(fix, "incusbr0") {
+            let line = step.args.join(" ");
+            assert!(
+                !(line.contains("restart") && line.contains("docker")),
+                "{fix:?}: {line}"
+            );
+        }
+    }
+    let unit = forward_unit("incusbr0");
+    assert!(unit.contains("After=docker.service"));
+    assert!(unit.contains("-C DOCKER-USER -i incusbr0 -j ACCEPT"));
+    assert!(unit.contains("-I DOCKER-USER -i incusbr0 -j ACCEPT"));
+    assert!(unit.contains("RELATED,ESTABLISHED"));
+}
+
+#[test]
+fn ufw_and_firewalld_rules_name_the_bridge() {
+    let ufw: Vec<String> = fix_steps(Fix::Ufw, "incusbr0")
+        .iter()
+        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .collect();
+    assert_eq!(
+        ufw,
+        [
+            "ufw allow in on incusbr0",
+            "ufw route allow in on incusbr0",
+            "ufw route allow out on incusbr0"
+        ]
+    );
+    let fw: Vec<String> = fix_steps(Fix::Firewalld, "incusbr0")
+        .iter()
+        .map(|s| s.args.join(" "))
+        .collect();
+    assert_eq!(
+        fw,
+        [
+            "--zone=trusted --change-interface=incusbr0 --permanent",
+            "--reload"
+        ]
+    );
+}
+
+#[test]
+fn daemon_json_keeps_other_keys() {
+    let j = daemon_json(Some(r#"{"log-driver":"journald"}"#)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(v["log-driver"], "journald");
+    assert_eq!(v["ip-forward-no-drop"], true);
+    let v: serde_json::Value = serde_json::from_str(&daemon_json(None).unwrap()).unwrap();
+    assert_eq!(v["ip-forward-no-drop"], true);
+    assert!(
+        daemon_json(Some("not json")).is_err(),
+        "a file it cannot read is not replaced"
+    );
+}
+
+#[test]
+fn versions_are_read_from_what_the_tools_print() {
+    assert_eq!(parse_kernel("6.18.0-1-amd64"), Some((6, 18)));
+    assert_eq!(parse_kernel("7.0.0-31-generic"), Some((7, 0)));
+    assert_eq!(parse_systemd("systemd 257 (257.9-1)\n+PAM"), Some(257));
+    assert_eq!(
+        parse_incus("Client version: 7.2\nServer version: 7.2\n"),
+        Some((7, 2))
+    );
+    assert_eq!(parse_incus("Client version: 6.0.4\n"), Some((6, 0)));
+    assert_eq!(parse_incus("7.3\n"), Some((7, 3)), "incus --version");
+    assert_eq!(parse_incus("garbage"), None);
+}
+
+#[test]
+fn nets_come_from_addresses_and_routes() {
+    let addr = r#"[{"ifname":"lo","addr_info":[{"local":"127.0.0.1","prefixlen":8}]},
+        {"ifname":"eth0","addr_info":[{"local":"198.51.100.7","prefixlen":24}]}]"#;
+    let route = r#"[{"dst":"default","dev":"eth0"},{"dst":"203.0.113.0/24","dev":"wg0"},{"dst":"203.0.113.9","dev":"tun0"}]"#;
+    let nets = parse_nets(addr, route).unwrap();
+    let names: Vec<_> = nets.iter().map(|n| (n.name.as_str(), n.prefix)).collect();
+    assert_eq!(names, [("lo", 8), ("eth0", 24), ("wg0", 24), ("tun0", 32)]);
+}
