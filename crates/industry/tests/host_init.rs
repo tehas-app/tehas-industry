@@ -1,0 +1,278 @@
+//! `industry init` as a whole, and its health check, against a fake host.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use common::{Host, Script};
+use industry::host::answers::{Answers, save};
+use industry::host::check;
+use industry::host::cli::{elevate, is_root};
+use industry::host::init::{Outcome, Stop, run};
+use industry::host::layout::Layout;
+use industry::host::prompt::Never;
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn root() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let r = std::env::temp_dir().join(format!(
+        "industry-init-all-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&r);
+    r
+}
+
+fn answers() -> Answers {
+    Answers {
+        settings_url: "git@github.com:acme/settings.git".to_owned(),
+        settings_dir: None,
+    }
+}
+
+const SECRETS: &str = "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n";
+
+/// A host that is already right: Incus, the user, the bridge, the secrets,
+/// the settings checkout, units running.
+fn ready() -> (PathBuf, Layout, Host) {
+    let r = root();
+    let l = Layout::under(&r);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &l.settings(),
+    );
+    let h = Host::default();
+    h.answer("uname -r", 0, "6.18.0-1-amd64\n");
+    h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");
+    h.answer("ip -j -4 addr", 0, "[]");
+    h.answer("ip -j -4 route", 0, "[]");
+    h.answer("incus --version", 0, "7.2\n");
+    h.answer("sh -c command -v lxd", 1, "");
+    h.answer("systemctl is-active --quiet docker", 1, "");
+    h.answer("firewall-cmd --state", 1, "");
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "192.0.2.1/24\n",
+    );
+    h.answer("systemd-creds decrypt", 0, SECRETS);
+    (r, l, h)
+}
+
+fn quiet() -> impl FnMut(&str) {
+    |_: &str| {}
+}
+
+#[test]
+fn init_twice_changes_nothing() {
+    let (r, l, h) = ready();
+    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    assert_eq!(out, Outcome::Done);
+    let first = h.calls.borrow().len();
+    assert!(
+        h.ran("systemctl daemon-reload"),
+        "the first run wrote the units"
+    );
+    h.calls.borrow_mut().clear();
+    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(out, Outcome::Done, "the saved answers are used");
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c == "systemctl daemon-reload"),
+        "{calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("systemctl enable")),
+        "{calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("systemctl restart")),
+        "{calls:#?}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("systemd-creds encrypt")));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("useradd") || c.starts_with("apt-get"))
+    );
+    assert!(calls.len() <= first);
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn preflight_problem_stops_before_any_step() {
+    let (r, l, h) = ready();
+    h.answer("uname -r", 0, "6.8.0-31-generic\n");
+    h.answer("sh -c command -v lxd", 0, "/snap/bin/lxd\n");
+    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+        Err(Stop::Settings(e)) => {
+            assert!(
+                e.contains("6.12") && e.contains("LXD"),
+                "every problem: {e}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!h.ran("useradd") && !h.ran("apt-get") && !h.ran("incus admin"));
+    assert!(!l.units().exists(), "no unit written");
+    let _ = std::fs::remove_dir_all(r);
+}
+
+#[test]
+fn waiting_does_not_start_units() {
+    let (r, l, h) = ready();
+    h.answer("systemd-creds decrypt", 0, "");
+    h.answer("systemctl is-enabled", 1, "");
+    let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    match out {
+        Outcome::Waiting(needs) => assert_eq!(needs.secrets.len(), 3),
+        other => panic!("{other:?}"),
+    }
+    assert!(!h.ran("systemctl enable"));
+    assert!(
+        l.units().join("industry-loop.service").exists(),
+        "written, not started"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn units_start_once_the_secrets_are_there() {
+    let (r, l, h) = ready();
+    h.answer("systemctl is-enabled", 1, "");
+    let mut p = Script::default();
+    run(&h, &l, Some(answers()), &mut p, &mut quiet()).unwrap();
+    for u in [
+        "industry-gateway.service",
+        "industry-loop.service",
+        "industry-pull.timer",
+    ] {
+        assert!(h.ran(&format!("systemctl enable --now {u}")), "{u}");
+    }
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn done_prints_create_lines_for_missing_factories() {
+    let (r, l, h) = ready();
+    h.answer("incus info acme-web", 1, "");
+    let mut said = Vec::new();
+    run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
+        said.push(s.to_owned())
+    })
+    .unwrap();
+    assert!(
+        said.iter()
+            .any(|s| s.contains("sudo industry factory create acme-web")),
+        "{said:#?}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn no_answers_and_no_one_to_ask_stops() {
+    let (r, l, h) = ready();
+    match run(&h, &l, None, &mut Never, &mut quiet()) {
+        Err(Stop::Settings(e)) => assert!(e.contains("settings"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(r);
+}
+
+#[test]
+fn asked_answers_are_kept() {
+    let (r, l, h) = ready();
+    let mut p = Script::default();
+    p.lines
+        .extend(["git@github.com:acme/settings.git".into(), String::new()]);
+    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    let kept = industry::host::answers::load(&l).unwrap().unwrap();
+    assert_eq!(kept, answers());
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn check_collects_every_failure() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl is-active --quiet industry-gateway.service",
+        3,
+        "",
+    );
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    h.answer("incus exec industry-check -- sh -c", 1, "");
+    let s = settings::load(&l.settings()).unwrap();
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert!(e.len() >= 3, "{e:#?}");
+    assert!(
+        h.ran("incus delete --force industry-check"),
+        "the probe is removed"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn check_probes_github_and_the_gateway_from_a_container() {
+    let (r, l, h) = ready();
+    let s = settings::load(&l.settings()).unwrap();
+    check::run(&h, &l, &s, &mut quiet()).unwrap();
+    let calls = h.calls.borrow().join("\n");
+    assert!(calls.contains("https://github.com"), "{calls}");
+    assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn elevate_loads_the_factory_layer() {
+    let l = Layout::system();
+    let a = elevate(&l, &l.settings(), &["create".into(), "acme-web".into()]);
+    let line = a.join(" ");
+    assert!(
+        line.starts_with("--pipe --wait --collect --quiet --uid=industry"),
+        "{line}"
+    );
+    assert!(line.contains("-p SupplementaryGroups=incus-admin"));
+    assert!(line.contains("-p LoadCredentialEncrypted=industry.env"));
+    assert!(line.contains("-p LoadCredentialEncrypted=acme-web.env"));
+    assert!(
+        line.ends_with(
+            "-- /usr/local/bin/industry factory create acme-web --repo /var/lib/industry/settings"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn dump_has_no_secret() {
+    let r = root();
+    let l = Layout::under(&r);
+    save(&l, &answers()).unwrap();
+    let text = std::fs::read_to_string(l.answers()).unwrap();
+    assert_eq!(text, answers().to_toml());
+    assert!(!text.contains("TOKEN") && !text.contains("KEY"));
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn not_root_is_seen_in_proc_status() {
+    assert!(is_root("Name:\tindustry\nUid:\t0\t0\t0\t0\n"));
+    assert!(!is_root("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"));
+    assert!(!is_root("garbage"));
+}

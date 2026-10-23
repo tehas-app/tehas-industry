@@ -288,8 +288,12 @@ fn settings(repo: &Path) -> Result<Settings, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = industry::host::cli::main(&all) {
+        return code;
+    }
     let Some(args) = args() else {
-        eprintln!("{USAGE}");
+        eprintln!("{USAGE}\n{}", industry::host::cli::USAGE);
         // 64: a bad argument, as in tehas.
         return ExitCode::from(64);
     };

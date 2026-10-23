@@ -1,0 +1,88 @@
+//! The health check `init`, `doctor` and `upgrade` end with: the units run,
+//! a container on the bridge reaches GitHub and the gateway, and the loop
+//! has written what it decided.
+
+use settings::Settings;
+
+use super::layout::Layout;
+use super::units::ENABLE;
+use crate::create::Runner;
+
+/// The throwaway container the check makes and removes.
+pub const PROBE: &str = "industry-check";
+const IMAGE: &str = "images:alpine/3.22";
+
+fn v(a: &[&str]) -> Vec<String> {
+    a.iter().map(|x| (*x).to_owned()).collect()
+}
+
+fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
+    r.ask(program, args).is_ok_and(|o| o.ok())
+}
+
+/// The units a host with these settings runs.
+pub fn running(s: &Settings) -> Vec<&'static str> {
+    let mut u = ENABLE.to_vec();
+    if s.millwright.is_some() {
+        u.push("industry-millwright.timer");
+    }
+    u
+}
+
+/// Every failure, each on a line; none when the host is well.
+pub fn run<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
+    let mut failed = Vec::new();
+    for u in running(s) {
+        if !ok(r, "systemctl", &v(&["is-active", "--quiet", u])) {
+            failed.push(format!("{u} is not running (journalctl -u {u})"));
+        }
+    }
+    if !ok(r, "incus", &v(&["info", PROBE])) {
+        let launched = r.run(
+            "incus",
+            &v(&["launch", IMAGE, PROBE, "--ephemeral", "--quiet"]),
+        );
+        if !launched.is_ok_and(|o| o.ok()) {
+            failed.push(format!(
+                "cannot start a container from {IMAGE} on the bridge"
+            ));
+        }
+    }
+    let github = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+    if !ok(r, "incus", &v(&["exec", PROBE, "--", "sh", "-c", github])) {
+        failed.push("a container on the bridge cannot reach https://github.com".to_owned());
+    }
+    if let Some(g) = &s.gateway {
+        let (ip, port) = (g.listen.ip().to_string(), g.listen.port().to_string());
+        if !ok(
+            r,
+            "incus",
+            &v(&["exec", PROBE, "--", "nc", "-z", "-w", "3", &ip, &port]),
+        ) {
+            failed.push(format!(
+                "a container on the bridge cannot reach the gateway at {}",
+                g.listen
+            ));
+        }
+    }
+    let _ = r.ask("incus", &v(&["delete", "--force", PROBE]));
+    let status = format!(
+        "for i in $(seq 30); do {} status --state {} >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1",
+        l.bin().join("industry").display(),
+        l.state("loop").display()
+    );
+    if !ok(r, "sh", &v(&["-c", &status])) {
+        failed.push("the loop has written no status (industry status)".to_owned());
+    }
+    if failed.is_empty() {
+        say("the check passed");
+        Ok(())
+    } else {
+        Err(failed)
+    }
+}

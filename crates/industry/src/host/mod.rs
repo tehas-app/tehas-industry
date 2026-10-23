@@ -4,7 +4,10 @@
 //! as `create` does, so the tests run them against a fake.
 
 pub mod answers;
+pub mod check;
+pub mod cli;
 pub mod creds;
+pub mod init;
 pub mod layout;
 pub mod machine;
 pub mod preflight;

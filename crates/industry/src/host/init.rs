@@ -1,0 +1,146 @@
+//! `industry init` (spec, "init"): the preflight, the answers, the machine
+//! phase, the settings phase, then the units started and checked. A second
+//! run finds everything done and changes nothing.
+
+use settings::Settings;
+
+use super::answers::{self, Answers};
+use super::check;
+use super::layout::Layout;
+use super::machine;
+use super::preflight;
+use super::prompt::Prompt;
+use super::settings_phase::{self, Needs};
+use crate::create::{Runner, Step, run_steps};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// The machine is ready; these are what only a person can give.
+    Waiting(Needs),
+}
+
+#[derive(Debug)]
+pub enum Stop {
+    /// The host or the settings cannot be used: nothing was changed by the
+    /// part that found it.
+    Settings(String),
+    /// A step or the check failed.
+    Failed(String),
+}
+
+fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result<Answers, Stop> {
+    if let Some(a) = preseed {
+        return Ok(a);
+    }
+    if let Some(a) = answers::load(l).map_err(Stop::Settings)? {
+        return Ok(a);
+    }
+    let url = p
+        .line("The settings repository (git URL)", None)
+        .map_err(|e| Stop::Settings(format!("init needs the settings repository: {e}")))?;
+    let dir = p
+        .line(
+            "The directory in it with industry.toml (Enter for the root)",
+            Some(""),
+        )
+        .unwrap_or_default();
+    let text = format!(
+        "settings_url = {}\n{}",
+        toml_string(&url),
+        if dir.trim().is_empty() {
+            String::new()
+        } else {
+            format!("settings_dir = {}\n", toml_string(dir.trim()))
+        }
+    );
+    answers::parse(&text).map_err(Stop::Settings)
+}
+
+fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_owned()).to_string()
+}
+
+fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
+    s.millwright
+        .as_ref()
+        .map(|m| m.factories.keys().cloned().collect())
+}
+
+pub fn run<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    preseed: Option<Answers>,
+    p: &mut P,
+    say: &mut impl FnMut(&str),
+) -> Result<Outcome, Stop> {
+    let facts = preflight::gather(r).map_err(Stop::Settings)?;
+    let report = preflight::check(&facts, None);
+    if !report.problems.is_empty() {
+        return Err(Stop::Settings(report.problems.join("\n")));
+    }
+    let a = answers(l, preseed, p)?;
+    if answers::load(l).map_err(Stop::Settings)?.as_ref() != Some(&a) {
+        answers::save(l, &a).map_err(Stop::Failed)?;
+    }
+    let dir = settings_phase::settings_dir(l, &a);
+    let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
+    changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
+    run_steps(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
+
+    let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
+    if needs.deploy_key.is_some() {
+        return Ok(Outcome::Waiting(needs));
+    }
+    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
+    let millwright = millwright_factories(&s);
+    if millwright.is_some()
+        && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
+    {
+        changed = true;
+        run_steps(
+            r,
+            &[Step::new(
+                "systemd: read the units",
+                "systemctl",
+                vec!["daemon-reload".to_owned()],
+            )],
+            say,
+        )
+        .map_err(Stop::Failed)?;
+    }
+    if !needs.nothing() {
+        return Ok(Outcome::Waiting(needs));
+    }
+
+    let mut start = Vec::new();
+    for u in check::running(&s) {
+        start.push(
+            Step::new(
+                &format!("start {u}"),
+                "systemctl",
+                vec!["enable".to_owned(), "--now".to_owned(), u.to_owned()],
+            )
+            .unless_cmd("systemctl", &["is-enabled", "--quiet", u]),
+        );
+        if changed {
+            start.push(Step::new(
+                &format!("restart {u} for its new unit"),
+                "systemctl",
+                vec!["try-restart".to_owned(), u.to_owned()],
+            ));
+        }
+    }
+    run_steps(r, &start, say).map_err(Stop::Failed)?;
+    check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
+
+    for name in s.factories.keys() {
+        let there = r
+            .ask("incus", &["info".to_owned(), name.clone()])
+            .is_ok_and(|o| o.ok());
+        if !there {
+            say(&format!("next: sudo industry factory create {name}"));
+        }
+    }
+    Ok(Outcome::Done)
+}
