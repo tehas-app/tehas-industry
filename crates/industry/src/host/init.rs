@@ -8,6 +8,7 @@ use super::answers::{self, Answers};
 use super::check;
 use super::layout::Layout;
 use super::machine;
+use super::names;
 use super::preflight;
 use super::prompt::Prompt;
 use super::settings_phase::{self, Needs};
@@ -111,6 +112,10 @@ pub fn run<R: Runner, P: Prompt>(
     }
     if !needs.nothing() {
         return Ok(Outcome::Waiting(needs));
+    }
+    if let Some(domain) = &a.names {
+        let (ip, _) = settings_phase::bridge(&s).map_err(Stop::Settings)?;
+        names::apply(r, l, domain, ip, say).map_err(Stop::Failed)?;
     }
 
     let mut start = Vec::new();

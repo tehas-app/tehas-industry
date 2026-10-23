@@ -79,6 +79,10 @@ pub fn run<R: Runner>(
     if !ok(r, "sh", &v(&["-c", &status])) {
         failed.push("the loop has written no status (industry status)".to_owned());
     }
+    let names = super::answers::load(l).ok().flatten().and_then(|a| a.names);
+    if names.is_some() && !ok(r, "systemctl", &v(&["is-active", "--quiet", "caddy"])) {
+        failed.push("caddy, the front of the factories' names, is not running".to_owned());
+    }
     if failed.is_empty() {
         say("the check passed");
         Ok(())

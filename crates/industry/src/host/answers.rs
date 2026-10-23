@@ -14,6 +14,10 @@ pub struct Answers {
     /// The directory in it that holds `industry.toml`; the root when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_dir: Option<String>,
+    /// The suffix of the factories' names on the tailnet: `<project>.<names>`
+    /// is a dashboard. None: no names, and no Caddy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<String>,
 }
 
 pub fn parse(text: &str) -> Result<Answers, String> {
@@ -26,6 +30,13 @@ pub fn parse(text: &str) -> Result<Answers, String> {
     {
         return Err(format!(
             "settings_dir {d:?} must be a directory inside the checkout"
+        ));
+    }
+    if let Some(n) = &a.names
+        && !settings::is_name(n)
+    {
+        return Err(format!(
+            "names {n:?} must be one DNS label: lowercase letters, digits and -"
         ));
     }
     Ok(a)

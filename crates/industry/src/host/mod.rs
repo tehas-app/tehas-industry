@@ -11,6 +11,7 @@ pub mod creds;
 pub mod init;
 pub mod layout;
 pub mod machine;
+pub mod names;
 pub mod preflight;
 pub mod prompt;
 pub mod release;

@@ -42,6 +42,7 @@ fn host() -> (PathBuf, Layout, Host) {
         &Answers {
             settings_url: "git@github.com:acme/settings.git".into(),
             settings_dir: None,
+            names: None,
         },
     )
     .unwrap();

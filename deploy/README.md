@@ -22,6 +22,14 @@ nothing: it finishes what needs no person and says what it waits for.
 
 `industry doctor` runs the same checks and changes nothing.
 
+With the answer `names` (a suffix such as `tehas`), each factory has a name
+on the tailnet: `<project>.tehas` is its dashboard and any name under it its
+edge router (previews, prototypes). The bridge's dnsmasq answers the suffix
+with the bridge's address and Caddy there picks the factory by name. The
+tailnet needs a split-DNS rule sending the suffix to the bridge's address,
+and the host must advertise the bridge's subnet route; both are the
+machine's, not `init`'s.
+
 ## Units
 
 System units, run as `industry` with the `incus-admin` group. Their sources
@@ -79,8 +87,7 @@ checks the installer's signature, pushes the files into the machine, runs the
 installer as root (which prepares the machine and places the release), pushes
 the instance directory and the tokens, then runs `tehas setup` as the
 factory's user with the values of `instance.env` and `install.sh --check`.
-With `dashboard_port` in `factory.toml`, the factory's dashboard is on that
-port of the host, for the tailnet. `industry factory upgrade` is
+`industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
 older than v0.10.0 has no installer and is refused before any machine is
 touched.

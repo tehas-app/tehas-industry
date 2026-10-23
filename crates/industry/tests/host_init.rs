@@ -41,6 +41,7 @@ fn answers() -> Answers {
     Answers {
         settings_url: "git@github.com:acme/settings.git".to_owned(),
         settings_dir: None,
+        names: None,
     }
 }
 

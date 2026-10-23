@@ -184,8 +184,15 @@ pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
     }
 }
 
-fn network<R: Runner>(r: &R, b: (Ipv4Addr, u8), say: &mut impl FnMut(&str)) -> Result<(), String> {
+fn network<R: Runner>(
+    r: &R,
+    b: (Ipv4Addr, u8),
+    names: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
     let want = format!("{}/{}", b.0, b.1);
+    // Every name under the suffix is the bridge's address, where Caddy is.
+    let dnsmasq = names.map(|n| format!("address=/{n}/{}", b.0));
     if ok(r, "incus", &s(&["network", "show", BRIDGE])) {
         let have = must(
             r,
@@ -200,20 +207,36 @@ fn network<R: Runner>(r: &R, b: (Ipv4Addr, u8), say: &mut impl FnMut(&str)) -> R
             ));
         }
         say("the bridge: already there");
+        if let Some(d) = &dnsmasq {
+            let have = must(
+                r,
+                "the bridge's names",
+                "incus",
+                &s(&["network", "get", BRIDGE, "raw.dnsmasq"]),
+            )?;
+            if have.trim() != d {
+                must(
+                    r,
+                    "the bridge's names",
+                    "incus",
+                    &s(&["network", "set", BRIDGE, &format!("raw.dnsmasq={d}")]),
+                )?;
+                say("the bridge answers the factories' names");
+            }
+        }
     } else {
-        must(
-            r,
-            "the bridge",
-            "incus",
-            &s(&[
-                "network",
-                "create",
-                BRIDGE,
-                &format!("ipv4.address={want}"),
-                "ipv4.nat=true",
-                "ipv6.address=none",
-            ]),
-        )?;
+        let mut args = s(&[
+            "network",
+            "create",
+            BRIDGE,
+            &format!("ipv4.address={want}"),
+            "ipv4.nat=true",
+            "ipv6.address=none",
+        ]);
+        if let Some(d) = &dnsmasq {
+            args.push(format!("raw.dnsmasq={d}"));
+        }
+        must(r, "the bridge", "incus", &args)?;
         say(&format!("made the bridge {BRIDGE} at {want}"));
     }
     if !ok(
@@ -331,7 +354,7 @@ pub fn run<R: Runner, P: Prompt>(
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));
     }
-    network(r, b, say)?;
+    network(r, b, a.names.as_deref(), say)?;
     Ok(Needs {
         deploy_key: None,
         secrets: secrets(r, l, &s, p, say)?,

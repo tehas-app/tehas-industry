@@ -62,6 +62,7 @@ fn answers() -> Answers {
     Answers {
         settings_url: "git@github.com:acme/settings.git".to_owned(),
         settings_dir: None,
+        names: None,
     }
 }
 
@@ -264,6 +265,7 @@ fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
     let a = Answers {
         settings_url: "file:///srv/settings.git".to_owned(),
         settings_dir: None,
+        names: None,
     };
     let e = run(&h, &l, &a, &facts(), &mut Script::default(), &mut |_| {}).unwrap_err();
     assert!(
@@ -271,5 +273,61 @@ fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
         "{e}"
     );
     assert!(!h.ran("cat "), "no deploy key to show");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn answers_take_a_names_suffix_that_is_a_dns_label() {
+    let a = parse("settings_url = \"x\"\nnames = \"tehas\"\n").unwrap();
+    assert_eq!(a.names.as_deref(), Some("tehas"));
+    assert_eq!(parse(&a.to_toml()).unwrap(), a);
+    assert!(parse("settings_url = \"x\"\nnames = \"Not A Label\"\n").is_err());
+}
+
+#[test]
+fn with_names_the_bridge_answers_the_suffix() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let a = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    let mut p = Script::default();
+    p.hidden.extend(["g".into(), "m".into(), "b".into()]);
+    run(&h, &l, &a, &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(h.ran("incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none raw.dnsmasq=address=/tehas/192.0.2.1"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn names_added_later_are_set_on_the_bridge() {
+    let (root, l) = host();
+    let h = Host::default();
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "192.0.2.1/24\n",
+    );
+    h.answer("incus network get incusbr0 raw.dnsmasq", 0, "\n");
+    let a = Answers {
+        names: Some("tehas".to_owned()),
+        ..answers()
+    };
+    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1"));
+    let h = Host::default();
+    h.answer(
+        "incus network get incusbr0 ipv4.address",
+        0,
+        "192.0.2.1/24\n",
+    );
+    h.answer(
+        "incus network get incusbr0 raw.dnsmasq",
+        0,
+        "address=/tehas/192.0.2.1\n",
+    );
+    run(&h, &l, &a, &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(!h.ran("incus network set"), "already right");
     std::fs::remove_dir_all(root).unwrap();
 }
