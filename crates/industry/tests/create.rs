@@ -505,6 +505,7 @@ impl Dirs {
                     tag: "v0.8.0".to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
+                    dashboard_port: None,
                     priority: Priority::Normal,
                 },
             )]),
@@ -1100,4 +1101,37 @@ fn secrets_dir_prefers_flag_then_credentials() {
         Some(PathBuf::from("/run/credentials/x"))
     );
     assert_eq!(industry::secrets_dir(None, |_| None), None);
+}
+
+#[test]
+fn create_adds_the_dashboard_device() {
+    let steps = industry::create::dashboard_steps("acme-web", 8081);
+    let add = &steps[0];
+    assert_eq!(
+        add.args.join(" "),
+        "config device add acme-web dashboard proxy listen=tcp:0.0.0.0:8081 connect=tcp:127.0.0.1:8080"
+    );
+    assert_eq!(
+        add.unless.as_ref().unwrap().join(" "),
+        "config device get acme-web dashboard listen"
+    );
+}
+
+#[test]
+fn create_keeps_a_device_that_is_right() {
+    let steps = industry::create::dashboard_steps("acme-web", 8082);
+    let set = &steps[1];
+    assert_eq!(
+        set.args.join(" "),
+        "config device set acme-web dashboard listen=tcp:0.0.0.0:8082"
+    );
+    assert_eq!(set.check, "sh");
+    assert!(
+        set.unless
+            .as_ref()
+            .unwrap()
+            .join(" ")
+            .contains("grep -qx tcp:0.0.0.0:8082"),
+        "a device already at the port is left alone"
+    );
 }

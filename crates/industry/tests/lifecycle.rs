@@ -466,6 +466,7 @@ impl Dirs {
                     tag: tag.to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
+                    dashboard_port: None,
                     priority: decision::Priority::Normal,
                 },
             )]),

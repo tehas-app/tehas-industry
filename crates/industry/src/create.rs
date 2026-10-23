@@ -293,6 +293,43 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
     ]
 }
 
+/// The tehas dashboard's port inside a factory's machine.
+const DASHBOARD: u16 = 8080;
+
+/// The factory's dashboard on `port` of every address of the host, for the
+/// tailnet: made when missing, moved when the port changed.
+pub fn dashboard_steps(name: &str, port: u16) -> Vec<Step> {
+    let listen = format!("listen=tcp:0.0.0.0:{port}");
+    let at = format!("tcp:0.0.0.0:{port}");
+    vec![
+        Step::incus(
+            "put the dashboard on the host's port",
+            &[
+                "config",
+                "device",
+                "add",
+                name,
+                "dashboard",
+                "proxy",
+                &listen,
+                &format!("connect=tcp:127.0.0.1:{DASHBOARD}"),
+            ],
+        )
+        .unless(&["config", "device", "get", name, "dashboard", "listen"]),
+        Step::incus(
+            "the dashboard's port",
+            &["config", "device", "set", name, "dashboard", &listen],
+        )
+        .unless_cmd(
+            "sh",
+            &[
+                "-c",
+                &format!("incus config device get {name} dashboard listen | grep -qx {at}"),
+            ],
+        ),
+    ]
+}
+
 /// The user's numeric ids on the machine, for the files pushed to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ids {
@@ -1079,6 +1116,9 @@ pub fn install<R: Runner>(
                 return Err(format!("clone the platform: {}", out.failure()));
             }
             run_steps(runner, &machine_steps(&m), say)?;
+            if let Some(port) = f.dashboard_port {
+                run_steps(runner, &dashboard_steps(name, port), say)?;
+            }
             let ids = ids(runner, &m)?;
             let src = Sources {
                 from: From::Checkout {
@@ -1132,6 +1172,9 @@ pub fn install<R: Runner>(
                 )?;
             }
             run_steps(runner, &machine_steps(&m), say)?;
+            if let Some(port) = f.dashboard_port {
+                run_steps(runner, &dashboard_steps(name, port), say)?;
+            }
             if installed {
                 say(&format!("tehas {} is installed", f.tag));
             } else {
