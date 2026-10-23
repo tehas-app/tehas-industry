@@ -13,10 +13,17 @@ pub fn sets(line: &str) -> Option<&str> {
         .then_some(name)
 }
 
-/// The value of one line that sets a name, without its quotes.
+/// The value of one line that sets a name, without the pair of quotes
+/// around it.
 fn value(line: &str) -> Option<String> {
     let (_, v) = line.split_once('=')?;
-    Some(v.trim().trim_matches(['"', '\'']).to_owned())
+    let v = v.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = v.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
+            return Some(inner.to_owned());
+        }
+    }
+    Some(v.to_owned())
 }
 
 /// The value the last line setting `name` gives, without quotes.

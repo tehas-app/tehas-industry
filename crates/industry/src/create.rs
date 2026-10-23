@@ -90,11 +90,39 @@ pub trait Runner {
         let _ = env;
         self.run(program, args)
     }
+    /// Run quietly with `stdin` on its standard input, the way a secret
+    /// reaches a command, and return what it printed.
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let _ = (program, args, stdin);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runner gives no standard input",
+        ))
+    }
 }
 
 pub struct System;
 
 impl Runner for System {
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(stdin)?;
+        }
+        let out = child.wait_with_output()?;
+        Ok(Output {
+            status: out.status.code(),
+            stdout: out.stdout,
+            stderr: first_line(&out.stderr),
+        })
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let out = Command::new(program)
             .args(args)
