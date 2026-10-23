@@ -169,7 +169,8 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
             .map(|rule| {
                 let mut a: Vec<String> = rule.split(' ').map(str::to_owned).collect();
                 a.push(bridge_if.to_owned());
-                Step::new("ufw: the bridge", "ufw", a)
+                let there = format!("ufw show added | grep -qx 'ufw {}'", a.join(" "));
+                Step::new("ufw: the bridge", "ufw", a).unless_cmd("sh", &["-c", &there])
             })
             .collect(),
         Fix::Firewalld => vec![
@@ -181,8 +182,19 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
                     format!("--change-interface={bridge_if}"),
                     "--permanent".to_owned(),
                 ],
+            )
+            .unless_cmd(
+                "firewall-cmd",
+                &[
+                    "--zone=trusted",
+                    &format!("--query-interface={bridge_if}"),
+                    "--permanent",
+                ],
             ),
-            Step::new("firewalld: reload", "firewall-cmd", args(&["--reload"])),
+            Step::new("firewalld: reload", "firewall-cmd", args(&["--reload"])).unless_cmd(
+                "firewall-cmd",
+                &["--zone=trusted", &format!("--query-interface={bridge_if}")],
+            ),
         ],
     }
 }

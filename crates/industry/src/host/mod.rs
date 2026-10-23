@@ -5,5 +5,6 @@
 
 pub mod creds;
 pub mod layout;
+pub mod machine;
 pub mod preflight;
 pub mod units;

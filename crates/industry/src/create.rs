@@ -40,9 +40,14 @@ pub struct Step {
     /// Variables set for the command alone. A secret travels here, never in
     /// `args` (AGENTS.md rule 5).
     pub env: Vec<(String, String)>,
-    /// Skip the step when this incus command exits 0: what it makes is
-    /// there already.
+    /// Skip the step when this command of `check` exits 0: what it makes
+    /// is there already.
     pub unless: Option<Vec<String>>,
+    /// The program `unless` runs: incus, unless a step says otherwise.
+    pub check: &'static str,
+    /// Given on its standard input. Not a secret's way in: a secret is in
+    /// `env`, or in a credential.
+    pub stdin: Option<String>,
     /// Its exit status does not count: it only waits.
     pub wait_only: bool,
 }
@@ -55,8 +60,23 @@ impl Step {
             args,
             env: Vec::new(),
             unless: None,
+            check: "incus",
+            stdin: None,
             wait_only: false,
         }
+    }
+
+    /// Skip it when `program args` exits 0.
+    pub(crate) fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
+        self.check = program;
+        self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
+        self
+    }
+
+    /// Give it `text` on its standard input.
+    pub(crate) fn input(mut self, text: String) -> Step {
+        self.stdin = Some(text);
+        self
     }
 
     fn incus(what: &str, args: &[&str]) -> Step {
@@ -727,16 +747,18 @@ pub fn run_steps<R: Runner>(
 ) -> Result<(), String> {
     for step in steps {
         if let Some(check) = &step.unless {
-            let there = runner.ask("incus", check).is_ok_and(|o| o.ok());
+            let there = runner.ask(step.check, check).is_ok_and(|o| o.ok());
             if there {
                 say(&format!("{}: already done", step.what));
                 continue;
             }
         }
         say(&step.what);
-        let out = runner
-            .run_env(step.program, &step.args, &step.env)
-            .map_err(|e| format!("{}: {e}", step.what))?;
+        let out = match &step.stdin {
+            Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
+            None => runner.run_env(step.program, &step.args, &step.env),
+        }
+        .map_err(|e| format!("{}: {e}", step.what))?;
         if !out.ok() && !step.wait_only {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
