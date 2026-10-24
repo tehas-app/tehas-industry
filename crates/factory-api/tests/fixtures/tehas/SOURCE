@@ -5,4 +5,4 @@ its docs/specs/2026-10-24-status-json-contract.md says how.
 
 tag:    none yet; no release carries the files. Copy them again from the first
         tag that does, and name it here.
-commit: ecc96596432456d38af875f2b73b360179337de4
+commit: 3d29b7df76835d1e351eebd81b4ce3e162e87b72 (tehas#693; the PR may still change it)
