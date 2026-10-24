@@ -1,0 +1,49 @@
+# The gate, on every pull request and on main: scripts/verify.sh, which runs
+# the name lint, rustfmt, clippy and the workspace's tests. release.yml runs
+# it again before it builds a release. The one secret it may use is
+# GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
+# a run without it checks addresses only and says so.
+#
+# The org is on GitHub Free, so a private repository cannot require this
+# check: a red run warns, it does not block a merge.
+name: verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# A new push to a pull request cancels the run it supersedes. Runs on main are
+# never cancelled, so every commit on main gets a result.
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
+    # installs the version rust-toolchain.toml names on the first run.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: names list for scripts/check-generic.sh
+        env:
+          GENERIC_NAMES: ${{ secrets.GENERIC_NAMES }}
+        run: |
+          if [ -n "$GENERIC_NAMES" ]; then
+            printf '%s\n' "$GENERIC_NAMES" > scripts/check-generic.names
+          fi
+      - name: the cargo build kept between runs
+        run: |
+          # Outside the workspace, so the checkout's git clean keeps it: one
+          # per runner instance, so two jobs never wait on each other's lock.
+          dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: scripts/verify.sh
+        run: scripts/verify.sh
+      - name: remove the names list
+        if: always()
+        run: rm -f scripts/check-generic.names
