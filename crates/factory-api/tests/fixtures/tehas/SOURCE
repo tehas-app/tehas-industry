@@ -1,0 +1,8 @@
+The samples of tehas status --json, copied byte for byte from tehas
+(github.com/tehas-app/tehas): api/status.busy.json and api/status.quiet.json.
+tehas makes them from its own code and its tests keep them in step with it;
+its docs/specs/2026-10-24-status-json-contract.md says how.
+
+tag:    none yet; no release carries the files. Copy them again from the first
+        tag that does, and name it here.
+commit: ecc96596432456d38af875f2b73b360179337de4
