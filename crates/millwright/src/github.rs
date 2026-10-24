@@ -110,8 +110,14 @@ fn opt(v: &Value, key: &str) -> Option<String> {
     v[key].as_str().map(str::to_owned)
 }
 
+/// A login as GraphQL gives it. REST names an app `<slug>[bot]` and GraphQL
+/// `<slug>`; one form lets a factory's bot be known by both answers.
 fn login_of(v: &Value) -> String {
-    v["login"].as_str().unwrap_or_default().to_owned()
+    bare(v["login"].as_str().unwrap_or_default())
+}
+
+fn bare(login: &str) -> String {
+    login.strip_suffix("[bot]").unwrap_or(login).to_owned()
 }
 
 fn since_query(since: Option<&str>) -> String {
@@ -186,7 +192,7 @@ impl GitHub for Gh {
                     author: login_of(&c["author"]),
                     at: s(c, "createdAt"),
                     edited_at: opt(c, "lastEditedAt"),
-                    editor: c["editor"]["login"].as_str().map(str::to_owned),
+                    editor: c["editor"]["login"].as_str().map(bare),
                     body: s(c, "body"),
                 })
             })

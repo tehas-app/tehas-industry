@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, Instance, Settings, Source, concurrency_in_env, instance_in_env, is_name, is_platform,
-    is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, GithubApp, Instance, Settings, Source, concurrency_in_env, instance_in_env, is_name,
+    is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -283,6 +283,7 @@ fn the_instance_is_read_from_instance_env() {
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
+            app: None,
         }
     );
     let e = instance_in_env(
@@ -296,6 +297,62 @@ fn the_instance_is_read_from_instance_env() {
         "every problem, each value goes on a command line: {e:#?}"
     );
     assert!(e.iter().any(|p| p.contains("b;rm")), "{e:#?}");
+}
+
+#[test]
+fn a_github_app_is_read_from_instance_env() {
+    let app = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
+               TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
+    assert_eq!(
+        instance_in_env(&format!("{ENV}{app}")).unwrap().app,
+        Some(GithubApp {
+            id: 5452597,
+            installation: 174742089,
+            login: "tehas-app-bot[bot]".to_owned(),
+        })
+    );
+    assert!(secrets_in_env(app).is_empty(), "no app setting is a secret");
+}
+
+#[test]
+fn a_github_app_is_all_three_settings_or_none() {
+    for (env, says) in [
+        ("TEHAS_GITHUB_APP_ID=1\n", "all three or none"),
+        (
+            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n",
+            "all three or none",
+        ),
+        ("TEHAS_BOT_LOGIN=x[bot]\n", "all three or none"),
+        (
+            "TEHAS_GITHUB_APP_ID=0\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=x[bot]\n",
+            "TEHAS_GITHUB_APP_ID",
+        ),
+        (
+            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=two\nTEHAS_BOT_LOGIN=x[bot]\n",
+            "TEHAS_GITHUB_APP_INSTALLATION",
+        ),
+        (
+            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=x\n",
+            "<slug>[bot]",
+        ),
+        (
+            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=\"a;b[bot]\"\n",
+            "<slug>[bot]",
+        ),
+    ] {
+        let e = instance_in_env(&format!("{ENV}{env}")).unwrap_err();
+        assert!(e.iter().any(|p| p.contains(says)), "{env:?}: {e:#?}");
+    }
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_GITHUB_APP_ID=1\n"),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: TEHAS_GITHUB_APP_ID",
+    );
 }
 
 #[test]

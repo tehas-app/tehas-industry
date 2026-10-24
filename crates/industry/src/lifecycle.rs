@@ -222,14 +222,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
             memory_gib: size.memory_gib,
         };
         let ids = ids(runner, &m).map_err(|e| format!("{e}; the factory stays drained"))?;
-        // tehas update downloads the release with gh, signed in by the bot's
-        // GH_TOKEN. A login shell has it from ~/.config/tehas/env through
-        // env.sh; runuser is no login, so the step reads that file first, as
-        // env.sh does. The file is the user's own, mode 600, so nothing is
-        // on the command line; the user and the tag are checked names.
+        // tehas update downloads the release with gh, signed in as the bot.
+        // A login shell is signed in through tehas's env.sh: with the app's
+        // token when the instance names an app, else with GH_TOKEN from
+        // ~/.config/tehas/env. runuser is no login, so the step reads env.sh
+        // first. Nothing secret is on the command line; the user and the tag
+        // are checked names.
         let home = m.home();
         let script = format!(
-            "set -a; . {home}/.config/tehas/env; set +a; exec {}/bin/tehas update --to {}",
+            ". {home}/tehas/env.sh; exec {}/bin/tehas update --to {}",
             m.current(),
             f.tag
         );
@@ -238,7 +239,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             ids,
             &home,
             &format!("tehas update --to {}", f.tag),
-            &["sh", "-c", &script],
+            &["bash", "-c", &script],
         );
         run_steps(runner, &[step], say).map_err(|e| format!("{e}; the factory stays drained"))?;
     }

@@ -99,6 +99,37 @@ the factory downloads with the same token. So each factory's bot needs read
 access to the release repository while it is private, besides push on its
 product.
 
+### A factory as a GitHub App
+
+A factory can act as a GitHub App instead of a user's token (tehas
+`host/docs/github-app.md`, where making one is described). Several factories
+can share one app, or each have its own.
+
+- The factory's `instance.env` names the app with `TEHAS_GITHUB_APP_ID`,
+  `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (`<slug>[bot]`). All
+  three or none; the settings refuse one or two.
+- The app's private key is a secret, `INDUSTRY_GITHUB_APP_KEY`: the base64
+  of the `.pem` file GitHub gave. In `industry.env` it is the key of the app
+  every factory shares; in `<project>.env` the key of that factory's own.
+
+```
+base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
+base64 -w0 own.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY --factory acme-web
+```
+
+For such a factory, `create` downloads the release with a token of the app's
+installation, gives the factory no `GH_TOKEN`, and hands the key and the IDs
+to `tehas setup`, which checks them and installs the key on the machine.
+`tehas update --to` inside the factory then downloads as the app. The
+factory's tag must be a tehas release whose `tehas setup` takes an app.
+Industry still needs `GH_TOKEN` in `industry.env` for its own upgrade while
+its release repository is private.
+
+To move a running factory from a user's token to an app, set the three
+settings and the key, then `industry factory upgrade` it to such a tag. The
+upgrade's `tehas update` still runs as the factory's old token, so do it
+while that token works, or move the factory by hand first.
+
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings

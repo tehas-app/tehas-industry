@@ -23,6 +23,8 @@ toml_edit = "0.22"
 toml = "0.8"
 rpassword = "7"
 minisign-verify = "0.2"
+base64 = "0.22"
+ring = "0.17"
 
 [lints]
 workspace = true

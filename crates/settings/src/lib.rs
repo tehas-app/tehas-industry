@@ -135,6 +135,10 @@ pub struct Decides {
 pub const MILLWRIGHT: &str = "millwright";
 /// The variable in industry's secrets that holds millwright's GitHub token.
 pub const MILLWRIGHT_TOKEN: &str = "INDUSTRY_MILLWRIGHT_TOKEN";
+/// The variable in industry's secrets that holds the private key of a
+/// factory's GitHub App, as the base64 of its `.pem` file: in `industry.env`
+/// for the app every factory shares, or a factory's own layer for its own.
+pub const APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
 /// front of that pool's model servers. The real model tokens stay in
@@ -939,6 +943,72 @@ pub struct Instance {
     pub provider: String,
     /// `PI_ENSEMBLE_SUBAGENT_MODEL`, a model that provider offers.
     pub model: String,
+    /// The GitHub App the factory acts as, when it names one; none for a
+    /// factory that acts with `GH_TOKEN`.
+    pub app: Option<GithubApp>,
+}
+
+/// The GitHub App a factory acts as (tehas `docs/specs/2026-10-24-github-app.md`):
+/// `TEHAS_GITHUB_APP_ID`, `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN`
+/// in its `instance.env`. Its private key is a secret, in industry's secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubApp {
+    pub id: u64,
+    pub installation: u64,
+    /// The app's login as REST names it, `<slug>[bot]`.
+    pub login: String,
+}
+
+impl GithubApp {
+    /// The login as GraphQL and `gh --json` name it: the slug.
+    pub fn slug(&self) -> &str {
+        self.login.strip_suffix("[bot]").unwrap_or(&self.login)
+    }
+}
+
+/// The app an `instance.env` names, none when it sets none of the three
+/// settings, or what is wrong. tehas refuses one or two of them, so this does.
+pub fn github_app_in_env(text: &str) -> Result<Option<GithubApp>, Vec<String>> {
+    let id = env_value(text, "TEHAS_GITHUB_APP_ID");
+    let installation = env_value(text, "TEHAS_GITHUB_APP_INSTALLATION");
+    let login = env_value(text, "TEHAS_BOT_LOGIN");
+    let (id, installation, login) = match (id, installation, login) {
+        (None, None, None) => return Ok(None),
+        (Some(i), Some(n), Some(l)) => (i, n, l),
+        _ => {
+            return Err(vec![
+                "TEHAS_GITHUB_APP_ID, TEHAS_GITHUB_APP_INSTALLATION and TEHAS_BOT_LOGIN: all three or none"
+                    .to_owned(),
+            ]);
+        }
+    };
+    let mut problems = Vec::new();
+    let number = |name: &str, v: &str, problems: &mut Vec<String>| {
+        let n = v.parse::<u64>().ok().filter(|n| *n > 0);
+        if n.is_none() {
+            problems.push(format!("{name} {v:?} is not an ID"));
+        }
+        n.unwrap_or_default()
+    };
+    let id = number("TEHAS_GITHUB_APP_ID", &id, &mut problems);
+    let installation = number(
+        "TEHAS_GITHUB_APP_INSTALLATION",
+        &installation,
+        &mut problems,
+    );
+    if !login.strip_suffix("[bot]").is_some_and(is_login) {
+        problems.push(format!(
+            "TEHAS_BOT_LOGIN {login:?} is not an app's login, <slug>[bot]"
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Some(GithubApp {
+        id,
+        installation,
+        login,
+    }))
 }
 
 /// A provider's name in `models.json`, as `tehas setup` takes one.
@@ -1000,6 +1070,10 @@ pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
             "PI_ENSEMBLE_SUBAGENT_MODEL {model:?} is not a model id"
         ));
     }
+    let app = github_app_in_env(text).unwrap_or_else(|p| {
+        problems.extend(p);
+        None
+    });
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1009,6 +1083,7 @@ pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
         labellers,
         provider,
         model,
+        app,
     })
 }
 
