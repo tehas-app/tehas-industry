@@ -298,7 +298,13 @@ fn secrets<R: Runner, P: Prompt>(
     let layer = creds::layer(None);
     let before = creds::read(r, l, &layer)?;
     let mut text = before.clone();
-    let mut asked = vec!["GH_TOKEN".to_owned()];
+    // Industry acts as its app when the secrets name one, and needs no user
+    // token then; the app's key is asked for once its IDs are set.
+    let mut asked = if envfile::value_of(&text, github_app::ID).is_some() {
+        vec![github_app::KEY.to_owned()]
+    } else {
+        vec!["GH_TOKEN".to_owned()]
+    };
     if let Some(g) = &s.gateway {
         for servers in g.servers.values() {
             asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));

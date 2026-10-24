@@ -1,0 +1,18 @@
+[package]
+name = "github-app"
+version = "0.1.0"
+description = "A GitHub App's JSON Web Token, signed with its private key, and where industry keeps the app"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+ring = "0.17"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

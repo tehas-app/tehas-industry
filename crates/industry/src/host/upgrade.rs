@@ -52,6 +52,21 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// What industry reads its own releases with: a token of its app's
+/// installation when the shared secrets name one, else `GH_TOKEN`.
+pub fn github_token<R: Runner>(r: &R, tokens: &str) -> Result<String, String> {
+    let get = |name: &str| settings::envfile::value_of(tokens, name);
+    match github_app::credentials(get)? {
+        Some(c) => crate::github_app::mint(r, c.id, c.installation, &c.pem, github_app::now()),
+        None => get("GH_TOKEN").ok_or_else(|| {
+            format!(
+                "neither {} nor GH_TOKEN is in industry's secrets",
+                github_app::ID
+            )
+        }),
+    }
+}
+
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
 /// downloaded files of a tag and an architecture in a directory: the
 /// release key in use, a stub in the tests.
@@ -66,8 +81,7 @@ pub fn run<R: Runner>(
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
-    let token = settings::envfile::value_of(&tokens, "GH_TOKEN")
-        .ok_or("GH_TOKEN is not in industry's secrets")?;
+    let token = github_token(r, &tokens)?;
     let env = vec![("GH_TOKEN".to_owned(), token)];
 
     let tag = match wanted {

@@ -122,8 +122,19 @@ installation, gives the factory no `GH_TOKEN`, and hands the key and the IDs
 to `tehas setup`, which checks them and installs the key on the machine.
 `tehas update --to` inside the factory then downloads as the app. The
 factory's tag must be a tehas release whose `tehas setup` takes an app.
-Industry still needs `GH_TOKEN` in `industry.env` for its own upgrade while
-its release repository is private.
+
+Industry can read its own releases as an app too. With
+`INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION` in
+`industry.env`, beside the key there, `industry upgrade` downloads with a token
+of that installation, and `init` asks for the key instead of `GH_TOKEN`. The
+installation must reach industry's release repository while it is private.
+The first install (`deploy/install`) still takes a token, since industry is
+not there yet to make one.
+
+```
+printf 123456 | sudo industry secrets set INDUSTRY_GITHUB_APP_ID
+printf 7890123 | sudo industry secrets set INDUSTRY_GITHUB_APP_INSTALLATION
+```
 
 To move a running factory from a user's token to an app, set the three
 settings and the key, then `industry factory upgrade` it to such a tag. The
