@@ -193,21 +193,22 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
     let (r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     h.answer(
-        "gh api -X POST app/installations/174742089/access_tokens",
+        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/app/installations/174742089/access_tokens",
         0,
-        "ghs_minted\n",
+        r#"{"token":"ghs_minted"}"#,
     );
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let envs = h.envs.borrow();
-    let (_, mint) = envs
-        .iter()
-        .find(|(l, _)| l.starts_with("gh api -X POST app/installations/174742089"))
+    let bearer = h
+        .input_of("curl -fsS --max-time 30 -X POST -H @-")
         .expect("a token of industry's installation is asked for");
     assert!(
-        mint.iter()
-            .any(|(k, v)| k == "GH_TOKEN" && v.split('.').count() == 3),
-        "the app's JSON Web Token travels in the environment"
+        bearer
+            .strip_prefix("Authorization: Bearer ")
+            .is_some_and(|jwt| jwt.trim_end().split('.').count() == 3),
+        "the app's JSON Web Token travels as a bearer on stdin"
     );
+    let envs = h.envs.borrow();
     let (_, download) = envs
         .iter()
         .find(|(l, _)| l.starts_with("gh release download"))
