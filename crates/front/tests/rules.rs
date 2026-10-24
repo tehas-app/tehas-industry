@@ -527,7 +527,7 @@ fn the_secrets_file_needs_both_values_and_never_repeats_one() {
     )
     .unwrap();
     assert_eq!(s.client_secret.expose(), "c-secret-value");
-    assert_eq!(s.bot_token.expose(), "ghp_bot");
+    assert!(matches!(&s.bot, secrets::Bot::Token(t) if t.expose() == "ghp_bot"));
     assert!(
         !format!("{s:?}").contains("c-secret-value"),
         "Debug hides it"
@@ -547,6 +547,89 @@ fn the_secrets_file_needs_both_values_and_never_repeats_one() {
     );
     assert!(!p.join("\n").contains("words-secret"));
     assert!(!p.join("\n").contains("secretword"));
+}
+
+fn app_key() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(include_str!(
+        "../../github-app/tests/fixtures/test-app-key.pem"
+    ))
+}
+
+#[test]
+fn the_bot_can_be_a_github_app_in_place_of_a_token() {
+    let key = app_key();
+    let app = format!(
+        "INDUSTRY_GITHUB_APP_ID=5452597\nINDUSTRY_GITHUB_APP_INSTALLATION=174742089\n\
+         INDUSTRY_GITHUB_APP_KEY={key}\n"
+    );
+    let s = secrets::parse(&format!("INDUSTRY_OAUTH_CLIENT_SECRET=c\n{app}")).unwrap();
+    let secrets::Bot::App(c) = &s.bot else {
+        panic!("an app: {:?}", s.bot)
+    };
+    assert_eq!((c.id, c.installation), (5452597, 174742089));
+    assert!(
+        !format!("{s:?}").contains(&key[..20]),
+        "Debug hides the key"
+    );
+    let s = secrets::parse(&format!(
+        "INDUSTRY_OAUTH_CLIENT_SECRET=c\nGH_TOKEN=t\n{app}"
+    ))
+    .unwrap();
+    assert!(
+        matches!(s.bot, secrets::Bot::App(_)),
+        "the app wins over a token"
+    );
+
+    let p = secrets::parse("INDUSTRY_OAUTH_CLIENT_SECRET=c\n").unwrap_err();
+    assert_eq!(p, ["GH_TOKEN: not set, nor INDUSTRY_GITHUB_APP_ID"]);
+    let p = secrets::parse(
+        "INDUSTRY_OAUTH_CLIENT_SECRET=c\nGH_TOKEN=t\nINDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
+    )
+    .unwrap_err();
+    assert_eq!(
+        p,
+        ["INDUSTRY_GITHUB_APP_ID is set and INDUSTRY_GITHUB_APP_KEY is not"]
+    );
+    let p = secrets::parse(
+        "INDUSTRY_OAUTH_CLIENT_SECRET=c\nINDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
+         INDUSTRY_GITHUB_APP_KEY=bm90LWEta2V5\n",
+    )
+    .unwrap_err();
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(!p[0].contains("bm90"), "the value is never repeated: {p:?}");
+}
+
+#[test]
+fn an_installation_token_is_read_and_used_for_fifty_minutes() {
+    assert_eq!(
+        access::installation_token_from(
+            201,
+            br#"{"token":"ghs_x","expires_at":"2026-10-24T12:00:00Z"}"#
+        ),
+        Ok("ghs_x".to_owned())
+    );
+    for (status, body) in [
+        (
+            401,
+            &br#"{"message":"A JSON web token could not be decoded"}"#[..],
+        ),
+        (201, br#"{"token":""}"#),
+        (201, br#"{"token":"a b"}"#),
+        (201, b"not json"),
+    ] {
+        assert_eq!(
+            access::installation_token_from(status, body),
+            Err(Unreachable)
+        );
+    }
+    assert!(access::fresh(1000, 1000));
+    assert!(access::fresh(1000, 1000 + 50 * 60 - 1));
+    assert!(!access::fresh(1000, 1000 + 50 * 60));
+    assert!(
+        !access::fresh(1000, 999),
+        "a clock that went back makes a new one"
+    );
 }
 
 #[test]

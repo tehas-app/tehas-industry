@@ -1,6 +1,8 @@
 //! GitHub, as the proxy asks it: the OAuth app for who the visitor is, and
-//! the bot's token for what they may read. No token is logged.
+//! the bot (a user's token, or an app's installation token) for what they
+//! may read. No token is logged.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -13,7 +15,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 use crate::access::{self, GitHub, Permission, Unreachable};
-use crate::secrets::Secret;
+use crate::secrets::{Bot, Secret};
 use crate::util::encode;
 
 const API: &str = "https://api.github.com";
@@ -34,17 +36,14 @@ pub struct Api {
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     client_id: String,
     client_secret: Secret,
-    bot_token: Secret,
+    bot: Bot,
+    /// The app's installation token and when it was made.
+    made: Mutex<Option<(Secret, u64)>>,
     redirect_uri: String,
 }
 
 impl Api {
-    pub fn new(
-        client_id: &str,
-        client_secret: Secret,
-        bot_token: Secret,
-        redirect_uri: &str,
-    ) -> Api {
+    pub fn new(client_id: &str, client_secret: Secret, bot: Bot, redirect_uri: &str) -> Api {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_only()
@@ -54,9 +53,31 @@ impl Api {
             client: Client::builder(TokioExecutor::new()).build(https),
             client_id: client_id.to_owned(),
             client_secret,
-            bot_token,
+            bot,
+            made: Mutex::new(None),
             redirect_uri: redirect_uri.to_owned(),
         }
+    }
+
+    /// The bot's token: the user's, or an installation token of the app,
+    /// made again when the one in hand is no longer fresh.
+    async fn bot_token(&self) -> Result<String, Unreachable> {
+        let app = match &self.bot {
+            Bot::Token(t) => return Ok(t.expose().to_owned()),
+            Bot::App(app) => app,
+        };
+        let now = github_app::now();
+        if let Some((t, made)) = &*self.made.lock().map_err(|_| Unreachable)?
+            && access::fresh(*made, now)
+        {
+            return Ok(t.expose().to_owned());
+        }
+        let jwt = github_app::jwt(app.id, &app.pem, now).map_err(|_| Unreachable)?;
+        let url = format!("{API}/app/installations/{}/access_tokens", app.installation);
+        let (status, body) = self.ask(Method::POST, &url, &jwt, None).await?;
+        let token = access::installation_token_from(status, &body)?;
+        *self.made.lock().map_err(|_| Unreachable)? = Some((Secret::new(&token), now));
+        Ok(token)
     }
 
     async fn ask(
@@ -103,17 +124,15 @@ impl GitHub for Api {
             return Ok(Permission::None);
         }
         let url = format!("{API}/repos/{repo}/collaborators/{login}/permission");
-        let (status, body) = self
-            .ask(Method::GET, &url, self.bot_token.expose(), None)
-            .await?;
+        let token = self.bot_token().await?;
+        let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
         access::permission_from(status, &body)
     }
 
     async fn private(&self, repo: &str) -> Result<bool, Unreachable> {
         let url = format!("{API}/repos/{repo}");
-        let (status, body) = self
-            .ask(Method::GET, &url, self.bot_token.expose(), None)
-            .await?;
+        let token = self.bot_token().await?;
+        let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
         access::private_from(status, &body)
     }
 
