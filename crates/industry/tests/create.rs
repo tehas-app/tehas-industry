@@ -26,6 +26,9 @@ TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = "ghs_minted_installation_token";
+/// How industry asks GitHub for a token of the app's installation.
+const MINT: &str = "input: curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+                    https://api.github.com/app/installations/174742089/access_tokens";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -38,6 +41,8 @@ struct Fake {
     calls: RefCell<Vec<String>>,
     /// The environment each `run_env` call was given, by its line.
     envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
+    /// What each `input` call was given on stdin, by its line.
+    inputs: RefCell<BTreeMap<String, String>>,
     /// The fake GitHub publishes releases without an installer.
     no_installer: std::cell::Cell<bool>,
 }
@@ -143,6 +148,15 @@ impl Runner for Fake {
             .borrow_mut()
             .insert(Fake::line(program, args), env.to_vec());
         self.run(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let line = format!("input: {}", Fake::line(program, args));
+        self.calls.borrow_mut().push(line.clone());
+        self.inputs
+            .borrow_mut()
+            .insert(line.clone(), String::from_utf8_lossy(stdin).into_owned());
+        self.reply(&line, args)
     }
 }
 
@@ -1275,12 +1289,12 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
-    fake.answer(
-        "ask: gh api -X POST app/installations/174742089/access_tokens",
-        0,
-        &format!("{APP_TOKEN}\n"),
-    );
+    fake.answer(MINT, 0, &format!(r#"{{"token":"{APP_TOKEN}"}}"#));
     run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        fake.inputs.borrow()[MINT].starts_with("Authorization: Bearer "),
+        "the app's JSON Web Token goes as a bearer on stdin"
+    );
     let calls = fake.calls();
     let download = calls
         .iter()
@@ -1338,11 +1352,7 @@ fn a_mint_that_fails_touches_no_machine() {
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
-    fake.answer(
-        "ask: gh api -X POST app/installations/174742089/access_tokens",
-        1,
-        "",
-    );
+    fake.answer(MINT, 22, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("installation 174742089"), "{e}");
     assert!(
