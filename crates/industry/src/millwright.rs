@@ -1,7 +1,8 @@
 //! `industry millwright`: one run of millwright over the factories it decides
 //! for (spec, "Millwright"). The tokens come from industry's secrets: its own
 //! GitHub token and gateway key, and each factory's GitHub token only to
-//! learn who the factory's bot is.
+//! learn who the factory's bot is. A factory that acts as a GitHub App names
+//! its bot in its `instance.env`.
 
 use std::path::Path;
 
@@ -29,6 +30,19 @@ pub fn token(tokens: &str, name: &str) -> Option<String> {
         })
         .next_back()
         .filter(|v| !v.is_empty())
+}
+
+/// The GitHub App factory `name` acts as, from its `instance.env`.
+fn factory_app(s: &Settings, name: &str) -> Result<Option<settings::GithubApp>, Stop> {
+    let f = s
+        .factories
+        .get(name)
+        .ok_or_else(|| Stop::Settings(format!("{name}: no such factory")))?;
+    let path = f.dir.join("instance.env");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Stop::Settings(format!("{}: {e}", path.display())))?;
+    settings::github_app_in_env(&text)
+        .map_err(|p| Stop::Settings(format!("{}: {}", path.display(), p.join("; "))))
 }
 
 /// Why the run could not start: a setting or token is missing or wrong (78),
@@ -77,11 +91,17 @@ pub async fn once(
 
     let mut factories = Vec::new();
     for (name, d) in &b.factories {
-        let theirs = create::tokens(secrets, repo, name).map_err(Stop::Settings)?;
-        let bot_token = token(&theirs, "GH_TOKEN").ok_or_else(|| {
-            Stop::Settings(format!("{name}: GH_TOKEN is not in industry's secrets"))
-        })?;
-        let bot = Gh::new(bot_token).login().map_err(Stop::Failed)?;
+        let bot = match factory_app(s, name)? {
+            // An app's token cannot ask GitHub who it is; its login is set.
+            Some(app) => app.slug().to_owned(),
+            None => {
+                let theirs = create::tokens(secrets, repo, name).map_err(Stop::Settings)?;
+                let bot_token = token(&theirs, "GH_TOKEN").ok_or_else(|| {
+                    Stop::Settings(format!("{name}: GH_TOKEN is not in industry's secrets"))
+                })?;
+                Gh::new(bot_token).login().map_err(Stop::Failed)?
+            }
+        };
         if bot == me {
             return Err(Stop::Settings(format!(
                 "{name}: the factory's bot is {bot}, millwright's own account; millwright must be an account of its own"

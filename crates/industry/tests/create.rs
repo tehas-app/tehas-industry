@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, create,
-    endpoint, factory_tokens, fetch_steps, gateway_models, install_steps, instance_env,
+    From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, app_key,
+    create, endpoint, factory_tokens, fetch_steps, gateway_models, install_steps, instance_env,
     machine_steps, merge_tokens, providers, release_files, release_steps, run_steps, tokens,
 };
 
@@ -20,6 +20,12 @@ const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
+/// The GitHub App a factory acts as, as its instance.env names it.
+const APP_ENV: &str = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
+TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
+/// A key made for these tests alone.
+const APP_KEY: &str = include_str!("fixtures/test-app-key.pem");
+const APP_TOKEN: &str = "ghs_minted_installation_token";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -209,6 +215,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
+        app_key: None,
     }
 }
 
@@ -227,8 +234,10 @@ fn setup() -> Setup {
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
+            app: None,
         },
         endpoint: "https://models.example/v1".to_owned(),
+        app_key: None,
     }
 }
 
@@ -1114,4 +1123,231 @@ fn a_tokens_file_readable_by_root_alone_is_private() {
     assert!(readable_by_others(0o640, 1000), "a group of people");
     assert!(readable_by_others(0o604, 0));
     assert!(readable_by_others(0o644, 0));
+}
+
+// --- A factory that acts as a GitHub App -----------------------------------
+
+fn app() -> settings::GithubApp {
+    settings::GithubApp {
+        id: 5452597,
+        installation: 174742089,
+        login: "tehas-app-bot[bot]".to_owned(),
+    }
+}
+
+fn b64(text: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(text)
+}
+
+impl Dirs {
+    /// The factory names the app, and the shared secrets hold `key` as its
+    /// key, beside the factory's own tokens.
+    fn with_app(&self, key: &str) {
+        let dir = self.repo.join("factories/acme-web");
+        std::fs::write(dir.join("instance.env"), format!("{ENV}{APP_ENV}")).unwrap();
+        let shared = self.secrets.join(SHARED);
+        std::fs::write(&shared, format!("{}={key}\n", settings::APP_KEY)).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn setup_is_given_the_app_and_where_its_key_is() {
+    let mut s = setup();
+    s.instance.app = Some(app());
+    s.app_key = Some("/home/tehas/.config/tehas/github-app.pem.setup".to_owned());
+    let args = s.args().join(" ");
+    assert!(
+        args.ends_with(
+            "--endpoint https://models.example/v1 --app-id 5452597 \
+             --app-installation 174742089 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        ),
+        "{args}"
+    );
+    assert!(!setup().args().iter().any(|a| a.starts_with("--app")));
+}
+
+#[test]
+fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
+    let files = ["instance.env".to_owned()];
+    let mut setup = setup();
+    setup.instance.app = Some(app());
+    setup.app_key = Some(industry::create::app_key_for_setup("tehas"));
+    let mut src = sources(&files, From::Release { setup: &setup });
+    src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &src,
+    );
+    let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "make ~/.config/tehas",
+            "push instance.env",
+            "point tehas at the instance",
+            "push the tokens",
+            "push the app's key",
+            "tehas setup",
+            "remove the app key setup was given",
+            "install.sh --check",
+        ]
+    );
+    let push = steps
+        .iter()
+        .find(|s| s.what == "push the app's key")
+        .unwrap();
+    assert_eq!(
+        args(push),
+        "file push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem.setup \
+         --uid 1001 --gid 1002 --mode 0600"
+    );
+    let rm = steps
+        .iter()
+        .find(|s| s.what == "remove the app key setup was given")
+        .unwrap();
+    assert_eq!(
+        args(rm),
+        "exec acme-web -- rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
+    );
+}
+
+#[test]
+fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
+    let files = ["instance.env".to_owned()];
+    let mut src = sources(&files, checkout());
+    src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &src,
+    );
+    let push = steps
+        .iter()
+        .find(|s| s.what == "push the app's key")
+        .unwrap();
+    assert_eq!(
+        args(push),
+        "file push /tmp/x/github-app.pem acme-web/home/tehas/.config/tehas/github-app.pem \
+         --uid 1001 --gid 1002 --mode 0600"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|s| s.what.starts_with("remove the app key"))
+    );
+}
+
+#[test]
+fn the_apps_key_is_the_base64_of_its_pem_file() {
+    let key = |v: &str| app_key(&format!("GH_TOKEN=x\nINDUSTRY_GITHUB_APP_KEY={v}\n"));
+    assert_eq!(app_key("GH_TOKEN=x\n").unwrap(), None);
+    assert_eq!(key(&b64(APP_KEY)).unwrap().as_deref(), Some(APP_KEY));
+    let e = key("not base64!").unwrap_err();
+    assert!(e.contains("base64 -w0"), "{e}");
+    let e = key(&b64("not a key")).unwrap_err();
+    assert!(e.contains("not an RSA private key"), "{e}");
+    assert!(
+        settings::is_industry_env(settings::APP_KEY),
+        "the key is never pushed to a factory as a variable"
+    );
+}
+
+#[test]
+fn a_factorys_own_app_key_wins_over_the_shared_one() {
+    let merged = merge_tokens(
+        &format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64("shared")),
+        &format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(APP_KEY)),
+    );
+    assert_eq!(app_key(&merged).unwrap().as_deref(), Some(APP_KEY));
+}
+
+#[test]
+fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
+    let d = Dirs::new();
+    d.with_app(&b64(APP_KEY));
+    let fake = fresh_release_machine();
+    fake.answer(
+        "ask: gh api -X POST app/installations/174742089/access_tokens",
+        0,
+        &format!("{APP_TOKEN}\n"),
+    );
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let download = calls
+        .iter()
+        .find(|c| c.starts_with("gh release download"))
+        .unwrap();
+    assert_eq!(
+        fake.envs.borrow()[download],
+        [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
+        "the app's token, not the user token in the secrets"
+    );
+    assert!(
+        calls.iter().any(|c| c.contains(
+            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
+             --model small-model --endpoint https://models.example/v1 --app-id 5452597 \
+             --app-installation 174742089 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        )),
+        "{calls:#?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(APP_TOKEN) || c.contains(TOKEN)),
+        "no token on a command line"
+    );
+}
+
+#[test]
+fn a_factory_of_an_app_gets_no_user_token() {
+    assert_eq!(
+        industry::create::without_github_token(&format!(
+            "GH_TOKEN={TOKEN}\nexport GH_TOKEN={TOKEN}\nTEHAS_MODEL_KEY_LOCAL=k\n"
+        )),
+        "TEHAS_MODEL_KEY_LOCAL=k\n"
+    );
+}
+
+#[test]
+fn a_factory_of_an_app_without_a_good_key_touches_nothing() {
+    let d = Dirs::new();
+    d.with_app(&b64(APP_KEY));
+    std::fs::remove_file(d.secrets.join(SHARED)).unwrap();
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("names a GitHub App and has no key"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+
+    d.with_app(&b64("not a key"));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("not an RSA private key"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_mint_that_fails_touches_no_machine() {
+    let d = Dirs::new();
+    d.with_app(&b64(APP_KEY));
+    let fake = fresh_release_machine();
+    fake.answer(
+        "ask: gh api -X POST app/installations/174742089/access_tokens",
+        1,
+        "",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("installation 174742089"), "{e}");
+    assert!(
+        !fake.calls().iter().any(|c| c.starts_with("incus")),
+        "{:#?}",
+        fake.calls()
+    );
 }

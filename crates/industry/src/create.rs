@@ -479,13 +479,16 @@ pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
 pub struct Setup {
     pub instance: settings::Instance,
     pub endpoint: String,
+    /// Where the app's key is on the machine for `tehas setup` to install,
+    /// when the instance names an app.
+    pub app_key: Option<String>,
 }
 
 impl Setup {
     /// The arguments after `tehas`.
     pub fn args(&self) -> Vec<String> {
         let i = &self.instance;
-        [
+        let mut args: Vec<String> = [
             "setup",
             "--repo",
             &i.repo,
@@ -501,7 +504,18 @@ impl Setup {
             &self.endpoint,
         ]
         .map(str::to_owned)
-        .to_vec()
+        .to_vec();
+        if let (Some(app), Some(key)) = (&i.app, &self.app_key) {
+            args.extend([
+                "--app-id".to_owned(),
+                app.id.to_string(),
+                "--app-installation".to_owned(),
+                app.installation.to_string(),
+                "--app-key-file".to_owned(),
+                key.clone(),
+            ]);
+        }
+        args
     }
 }
 
@@ -532,12 +546,26 @@ pub struct Sources<'a> {
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
     pub env: &'a Path,
+    /// The private key of the factory's GitHub App, when it names one.
+    pub app_key: Option<&'a Path>,
 }
 
 /// Where an upgrade from a checkout stages the new checkout and keeps the
 /// old one: beside `~/tehas`, not in it, as `install.sh` owns what is in it.
 pub fn staging(user: &str) -> String {
     format!("/home/{user}/tehas-upgrade")
+}
+
+/// Where tehas keeps a factory's app key on the machine (tehas
+/// `docs/specs/2026-10-24-github-app.md`, "Settings").
+pub fn app_key_on_machine(user: &str) -> String {
+    format!("/home/{user}/.config/tehas/github-app.pem")
+}
+
+/// Where industry puts the app key for `tehas setup`, which checks it and
+/// installs it in place; removed once setup has run.
+pub fn app_key_for_setup(user: &str) -> String {
+    format!("{}.setup", app_key_on_machine(user))
 }
 
 /// The directory the instance goes to on the machine.
@@ -708,6 +736,15 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             push(src.env, &format!("{config}/env"), "0600"),
         ),
     ]);
+    if let Some(key) = src.app_key {
+        // From a release, tehas setup installs the key; from a checkout
+        // nothing does, so it goes where tehas reads it.
+        let to = match &src.from {
+            From::Release { .. } => app_key_for_setup(m.user),
+            From::Checkout { .. } => app_key_on_machine(m.user),
+        };
+        steps.push(incus("push the app's key", push(key, &to, "0600")));
+    }
     match &src.from {
         From::Checkout { .. } => {
             let user = |what: &str, cmd: &[&str]| as_user(m, ids, &platform, what, cmd);
@@ -740,16 +777,20 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.extend([
-                as_user(m, ids, &home, "tehas setup", &cmd),
-                as_user(
-                    m,
-                    ids,
-                    &current,
-                    "install.sh --check",
-                    &["./install.sh", "--check"],
-                ),
-            ]);
+            steps.push(as_user(m, ids, &home, "tehas setup", &cmd));
+            if src.app_key.is_some() {
+                steps.push(incus(
+                    "remove the app key setup was given",
+                    root(&["rm", "-f", "--", &app_key_for_setup(m.user)]),
+                ));
+            }
+            steps.extend([as_user(
+                m,
+                ids,
+                &current,
+                "install.sh --check",
+                &["./install.sh", "--check"],
+            )]);
         }
     }
     steps
@@ -916,6 +957,39 @@ pub fn github_token(tokens: &str) -> Option<String> {
     value_of(tokens, "GH_TOKEN")
 }
 
+/// The private key of a factory's GitHub App in its tokens: the PEM file
+/// whose base64 is [`settings::APP_KEY`], checked to be an RSA key. None
+/// when the tokens have none.
+pub fn app_key(tokens: &str) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let Some(b64) = value_of(tokens, settings::APP_KEY) else {
+        return Ok(None);
+    };
+    let bad = || {
+        format!(
+            "{}: not the base64 of the app's .pem file (base64 -w0 key.pem)",
+            settings::APP_KEY
+        )
+    };
+    let pem = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(bad)?;
+    crate::github_app::key_pair(&pem).map_err(|e| format!("{}: {e}", settings::APP_KEY))?;
+    Ok(Some(pem))
+}
+
+/// The tokens of a factory that acts as an app: without `GH_TOKEN`, so no
+/// user's token reaches it.
+pub fn without_github_token(tokens: &str) -> String {
+    tokens
+        .lines()
+        .filter(|l| sets(l) != Some("GH_TOKEN"))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// The providers a `models.json` names, in its order.
 pub fn providers(models: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value =
@@ -1044,8 +1118,27 @@ pub fn install<R: Runner>(
         Some(text) => Some(providers(text)?),
         None => None,
     };
+    let repo_env = f.dir.join("instance.env");
+    let env_text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let app = settings::github_app_in_env(&env_text)
+        .map_err(|p| format!("{}: {}", repo_env.display(), p.join("; ")))?;
     let all_tokens = tokens(secrets, repo, name)?;
-    let tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
+    // The key is checked before anything is touched: a factory that names an
+    // app and has no good key would stop at tehas setup, after the machine.
+    let app_pem = match &app {
+        None => None,
+        Some(_) => Some(app_key(&all_tokens)?.ok_or_else(|| {
+            format!(
+                "{name} names a GitHub App and has no key: set {} in industry's secrets, or in {name}'s own for an app of its own",
+                settings::APP_KEY
+            )
+        })?),
+    };
+    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
+    if app.is_some() {
+        tokens = without_github_token(&tokens);
+    }
     let mut instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()
         .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
@@ -1084,9 +1177,20 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let repo_env = f.dir.join("instance.env");
-    let env_text =
-        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let app_key_file = match &app_pem {
+        Some(pem) => {
+            let path = work.0.join("github-app.pem");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(pem.as_bytes()))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(path)
+        }
+        None => None,
+    };
     let instance_env_file = work.0.join("instance.env");
     std::fs::write(
         &instance_env_file,
@@ -1128,6 +1232,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
+                app_key: app_key_file.as_deref(),
             };
             run_steps(runner, &install_steps(&m, ids, &src), say)
         }
@@ -1145,6 +1250,7 @@ pub fn install<R: Runner>(
             };
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
+                app_key: instance.app.as_ref().map(|_| app_key_for_setup(user)),
                 instance,
             };
             // A machine already at the tag needs no download and no
@@ -1158,13 +1264,22 @@ pub fn install<R: Runner>(
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
+                let token = match (&app, &app_pem) {
+                    (Some(app), Some(pem)) => Some(crate::github_app::mint(
+                        runner,
+                        app,
+                        pem,
+                        crate::github_app::now(),
+                    )?),
+                    _ => github_token(&all_tokens),
+                };
                 fetch_release(
                     runner,
                     release_repo,
                     &f.tag,
                     &dir,
                     &key,
-                    github_token(&all_tokens).as_deref(),
+                    token.as_deref(),
                     say,
                 )?;
             }
@@ -1183,6 +1298,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
+                app_key: app_key_file.as_deref(),
             };
             run_steps(runner, &install_steps(&m, ids, &src), say)
         }

@@ -652,7 +652,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
         &calls,
         &[
             "tehas@a drain --wait",
-            "runuser -u tehas -- sh -c set -a; . /home/tehas/.config/tehas/env; set +a; \
+            "runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
              exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
             "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labellers alice --control-issue 7",
             "--cwd /home/tehas/tehas/current ",
@@ -691,7 +691,7 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     let f = upgradable("v0.8.0", "v0.9.0");
     f.answer(
         &format!(
-            "{UPDATE} --env {PATH} -- runuser -u tehas -- sh -c set -a; . /home/tehas/.config/tehas/env; set +a; \
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
              exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
         ),
         &[out(1, "", "")],
