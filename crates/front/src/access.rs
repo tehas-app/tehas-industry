@@ -85,6 +85,28 @@ pub fn private_from(status: u16, body: &[u8]) -> Result<bool, Unreachable> {
     }
 }
 
+/// `POST /app/installations/{id}/access_tokens`, read: the new token.
+pub fn installation_token_from(status: u16, body: &[u8]) -> Result<String, Unreachable> {
+    if status != 201 {
+        return Err(Unreachable);
+    }
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Unreachable)?;
+    v.get("token")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+        .ok_or(Unreachable)
+}
+
+/// How long an installation token made at some moment is used: 50 minutes
+/// of the hour GitHub gives it, so none runs out in the middle of a check.
+pub const TOKEN_USE: u64 = 50 * 60;
+
+/// Whether a token made at `made` may still be used at `now`.
+pub fn fresh(made: u64, now: u64) -> bool {
+    now >= made && now - made < TOKEN_USE
+}
+
 /// What the proxy asks GitHub.
 pub trait GitHub: Send + Sync {
     /// The collaborator permission of `login` on `repo`, with the bot's token.
