@@ -287,6 +287,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "github-app"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -457,9 +466,9 @@ dependencies = [
  "factory-api",
  "futures-util",
  "gateway",
+ "github-app",
  "millwright",
  "minisign-verify",
- "ring",
  "rpassword",
  "serde",
  "serde_json",

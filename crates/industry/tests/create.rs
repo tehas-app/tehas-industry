@@ -24,7 +24,7 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
 const APP_ENV: &str = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
 TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
 /// A key made for these tests alone.
-const APP_KEY: &str = include_str!("fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = "ghs_minted_installation_token";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
@@ -1147,7 +1147,7 @@ impl Dirs {
         let dir = self.repo.join("factories/acme-web");
         std::fs::write(dir.join("instance.env"), format!("{ENV}{APP_ENV}")).unwrap();
         let shared = self.secrets.join(SHARED);
-        std::fs::write(&shared, format!("{}={key}\n", settings::APP_KEY)).unwrap();
+        std::fs::write(&shared, format!("{}={key}\n", github_app::KEY)).unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
@@ -1256,7 +1256,7 @@ fn the_apps_key_is_the_base64_of_its_pem_file() {
     let e = key(&b64("not a key")).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
     assert!(
-        settings::is_industry_env(settings::APP_KEY),
+        settings::is_industry_env(github_app::KEY),
         "the key is never pushed to a factory as a variable"
     );
 }

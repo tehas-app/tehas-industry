@@ -187,6 +187,24 @@ fn present_tokens_are_not_asked_again() {
 }
 
 #[test]
+fn with_industrys_own_app_its_key_is_asked_not_a_token() {
+    let (root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
+         INDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+    );
+    let mut p = Script::default();
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn gateway_keys_are_generated_not_asked() {
     let (root, l) = host();
     let h = Host::default();

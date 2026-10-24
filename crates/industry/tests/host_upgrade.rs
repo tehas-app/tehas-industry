@@ -176,3 +176,66 @@ fn a_swap_that_fails_halfway_puts_the_first_program_back() {
     );
     std::fs::remove_dir_all(r).unwrap();
 }
+
+/// The shared secrets, naming industry's own app.
+fn app_secrets() -> String {
+    use base64::Engine;
+    let key = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+    format!(
+        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_GITHUB_APP_ID=5452597\n\
+         INDUSTRY_GITHUB_APP_INSTALLATION=174742089\nINDUSTRY_GITHUB_APP_KEY={}\n",
+        base64::engine::general_purpose::STANDARD.encode(key)
+    )
+}
+
+#[test]
+fn with_its_own_app_industry_downloads_with_the_apps_token() {
+    let (r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &app_secrets());
+    h.answer(
+        "gh api -X POST app/installations/174742089/access_tokens",
+        0,
+        "ghs_minted\n",
+    );
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let envs = h.envs.borrow();
+    let (_, mint) = envs
+        .iter()
+        .find(|(l, _)| l.starts_with("gh api -X POST app/installations/174742089"))
+        .expect("a token of industry's installation is asked for");
+    assert!(
+        mint.iter()
+            .any(|(k, v)| k == "GH_TOKEN" && v.split('.').count() == 3),
+        "the app's JSON Web Token travels in the environment"
+    );
+    let (_, download) = envs
+        .iter()
+        .find(|(l, _)| l.starts_with("gh release download"))
+        .unwrap();
+    assert_eq!(
+        download.as_slice(),
+        [("GH_TOKEN".to_owned(), "ghs_minted".to_owned())],
+        "the app's token, not the user token beside it"
+    );
+    drop(envs);
+    assert!(
+        h.calls
+            .borrow()
+            .iter()
+            .all(|c| !c.contains("ghs_minted") && !c.contains("ghp_upgrade_secret"))
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn neither_an_app_nor_a_token_stops_the_upgrade() {
+    let (r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("neither INDUSTRY_GITHUB_APP_ID nor GH_TOKEN"),
+        "{e}"
+    );
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    std::fs::remove_dir_all(r).unwrap();
+}

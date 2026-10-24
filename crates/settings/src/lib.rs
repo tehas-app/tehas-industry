@@ -135,10 +135,6 @@ pub struct Decides {
 pub const MILLWRIGHT: &str = "millwright";
 /// The variable in industry's secrets that holds millwright's GitHub token.
 pub const MILLWRIGHT_TOKEN: &str = "INDUSTRY_MILLWRIGHT_TOKEN";
-/// The variable in industry's secrets that holds the private key of a
-/// factory's GitHub App, as the base64 of its `.pem` file: in `industry.env`
-/// for the app every factory shares, or a factory's own layer for its own.
-pub const APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
 /// front of that pool's model servers. The real model tokens stay in
@@ -950,7 +946,8 @@ pub struct Instance {
 
 /// The GitHub App a factory acts as (tehas `docs/specs/2026-10-24-github-app.md`):
 /// `TEHAS_GITHUB_APP_ID`, `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN`
-/// in its `instance.env`. Its private key is a secret, in industry's secrets.
+/// in its `instance.env`. Its private key is a secret,
+/// `INDUSTRY_GITHUB_APP_KEY` in industry's secrets (the `github-app` crate).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GithubApp {
     pub id: u64,

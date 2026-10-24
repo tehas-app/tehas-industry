@@ -958,26 +958,12 @@ pub fn github_token(tokens: &str) -> Option<String> {
 }
 
 /// The private key of a factory's GitHub App in its tokens: the PEM file
-/// whose base64 is [`settings::APP_KEY`], checked to be an RSA key. None
-/// when the tokens have none.
+/// whose base64 is [`github_app::KEY`], checked to be an RSA key. None when
+/// the tokens have none.
 pub fn app_key(tokens: &str) -> Result<Option<String>, String> {
-    use base64::Engine;
-    let Some(b64) = value_of(tokens, settings::APP_KEY) else {
-        return Ok(None);
-    };
-    let bad = || {
-        format!(
-            "{}: not the base64 of the app's .pem file (base64 -w0 key.pem)",
-            settings::APP_KEY
-        )
-    };
-    let pem = base64::engine::general_purpose::STANDARD
-        .decode(b64.trim())
-        .ok()
-        .and_then(|b| String::from_utf8(b).ok())
-        .ok_or_else(bad)?;
-    crate::github_app::key_pair(&pem).map_err(|e| format!("{}: {e}", settings::APP_KEY))?;
-    Ok(Some(pem))
+    value_of(tokens, github_app::KEY)
+        .map(|b64| github_app::pem_of_base64(&b64))
+        .transpose()
 }
 
 /// The tokens of a factory that acts as an app: without `GH_TOKEN`, so no
@@ -1131,7 +1117,7 @@ pub fn install<R: Runner>(
         Some(_) => Some(app_key(&all_tokens)?.ok_or_else(|| {
             format!(
                 "{name} names a GitHub App and has no key: set {} in industry's secrets, or in {name}'s own for an app of its own",
-                settings::APP_KEY
+                github_app::KEY
             )
         })?),
     };
@@ -1267,9 +1253,10 @@ pub fn install<R: Runner>(
                 let token = match (&app, &app_pem) {
                     (Some(app), Some(pem)) => Some(crate::github_app::mint(
                         runner,
-                        app,
+                        app.id,
+                        app.installation,
                         pem,
-                        crate::github_app::now(),
+                        github_app::now(),
                     )?),
                     _ => github_token(&all_tokens),
                 };
