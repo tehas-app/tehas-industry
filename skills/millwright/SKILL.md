@@ -29,7 +29,14 @@ Read that file before the first pass.
    `MW_ADAPTER`, `MW_REPO` and what the adapter asks for. Run every script
    with `MW_FACTORY=<factory>`.
 2. `gh` logged in as an account the factory accepts approvals from.
-3. `scripts/mw-mem init` once per machine. The memory is
+3. For filing findings: `MW_BACKLOG`, the private repository new issues go
+   to, and `MW_COMPONENTS`, the parts a finding can be about
+   (`name=owner/repo`, or `name=-` for one with no repository). Both are
+   settings of the installation, never written into this skill. The
+   backlog needs the labels `severity:critical`, `severity:high`,
+   `severity:medium`, `severity:low`, `from:millwright` and `untriaged`;
+   `file-issue` makes each `component:<name>` label itself.
+4. `scripts/mw-mem init` once per machine. The memory is
    `~/.local/share/millwright/memory.db` (`MW_MEMORY` overrides it).
 
 Every script exits 78 with one line when a setting is missing. Fix the
@@ -45,6 +52,8 @@ setting; do not work around it.
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory eras` | Outcomes per agent version |
+| `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
+| `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
 
 `gh` reads and edits issues, labels and pull requests directly.
@@ -116,6 +125,29 @@ One line when nothing changed. Otherwise: the factory's state, what you
 queued, what you changed and why, what waits and on what, and what needs a
 person. Numbers, not stories.
 
+## File a finding
+
+A finding is anything a person should fix outside the issue at hand: a bug
+in the factory, its agent, the industry or a host, a gap in a tool, a
+security problem. It goes to the backlog, and only there. A person triages
+the backlog and moves each finding to the component's own tracker, which
+may be public, or keeps it private.
+
+1. `file-issue search <words>`. If it is already filed, add what is new as
+   a comment on the backlog issue instead.
+2. Write the body: what happened, the evidence (issue, run, log line), what
+   it costs, and the fix if known. Name hosts and paths only as needed; no
+   tokens or keys (the script refuses a body that looks like one).
+3. `file-issue new <component> <severity> "<title>" body.md`. Severity:
+   `critical` breaks a factory, loses data or is a security problem; `high`
+   stops work with no workaround; `medium` costs time and has one; `low`
+   is small.
+4. `mw-mem act <issue> file <url>`, with the factory issue that showed it,
+   and name the URL in the report.
+
+Changing the body of an issue the factory already has, to unstick it, is
+not filing. Splitting one into parts is: file the parts in the backlog.
+
 ## Watching between passes
 
 `factory follow` streams events. Run it in the background through whatever
@@ -146,6 +178,9 @@ Then confirm the factory polls again.
 - No tokens or secrets in commands, logs, comments or memory.
 - When your harness refuses an action, do not route around it: prepare the
   step and ask the owner.
+- Open new issues only with `file-issue new`, which writes to the backlog.
+  Never `gh issue create` in a component's repository, and never comment a
+  finding there: triage decides what a component's tracker sees.
 - Search before filing; the issue may exist.
 
 ## Learning

@@ -13,7 +13,12 @@ MW_ADAPTER=tehas
 MW_SSH_HOST=tehas-tehas        # the factory host
 MW_SSH_USER=boss               # the factory's user
 MW_SSH_KEY=~/.ssh/<key>        # optional
+MW_BACKLOG=<owner>/<backlog>   # private; where findings go
+MW_COMPONENTS="tehas=<owner>/tehas pi-rukas=<owner>/pi-rukas host=-"
 ```
+
+List every part a finding can be about: the factory's repository, the agent
+(pi-rukas), the industry and its settings, and `host=-` for the machines.
 
 The scripts run only the factory's own commands as its user, plus reads of
 its logs where the API has no answer yet (marked GAP in `factory.sh`).

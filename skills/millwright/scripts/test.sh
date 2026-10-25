@@ -58,4 +58,50 @@ m lesson set "$l1" retired
 check "a retired lesson is not recalled" 0 "$(m recall cap-a | grep -c topic-f)"
 m act 12 label "tehas:ready" && m observe eras "x"
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
+
+# file-issue, against a stub gh that logs its arguments and answers lists
+# from $GH_OPEN.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+case "$1 $2" in
+  "issue list") cat "$GH_OPEN" 2>/dev/null ;;
+  "issue create") cat >"$GH_BODY"; echo "https://example.test/o/backlog/issues/1" ;;
+esac
+SH
+chmod +x "$tmp/bin/gh"
+export PATH="$tmp/bin:$PATH" GH_LOG=$tmp/gh.log GH_OPEN=$tmp/open GH_BODY=$tmp/body.out
+f() { "$here/file-issue" "$@"; }
+echo "a finding" >"$tmp/body.md"
+f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
+check "file-issue without a backlog exits 78" 78 $?
+printf 'MW_COMPONENTS="comp-a=o/a comp-b=-"\nMW_BACKLOG=o/r\n' >>"$tmp/.config/millwright/f1.env"
+f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
+check "a backlog that is the factory's repository exits 78" 78 $?
+sed -i 's|MW_BACKLOG=o/r|MW_BACKLOG=o/a|' "$tmp/.config/millwright/f1.env"
+f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
+check "a backlog that is a component's repository exits 78" 78 $?
+sed -i 's|MW_BACKLOG=o/a|MW_BACKLOG=o/backlog|' "$tmp/.config/millwright/f1.env"
+f new comp-x high t "$tmp/body.md" >/dev/null 2>&1
+check "an unknown component exits 64" 64 $?
+f new comp-a urgent t "$tmp/body.md" >/dev/null 2>&1
+check "an unknown severity exits 64" 64 $?
+printf 'token ghp_%s\n' "abcdefghijklmnopqrstuvwxyz" >"$tmp/secret.md"
+f new comp-a high t "$tmp/secret.md" >/dev/null 2>&1
+check "a body with a token exits 65" 65 $?
+check "nothing was filed so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'issue create')"
+echo 7 >"$GH_OPEN"
+f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
+check "an open issue with the title exits 3" 3 $?
+: >"$GH_OPEN"
+check "new prints the URL" "https://example.test/o/backlog/issues/1" "$(f new comp-b critical t2 "$tmp/body.md")"
+check "new files only in the backlog" "-R o/backlog" "$(grep 'issue create' "$GH_LOG" | grep -o -- '-R [^ ]*' | sort -u)"
+check "new labels component, severity, source and untriaged" 1 \
+  "$(grep -c -- '--label component:comp-b --label severity:critical --label from:millwright --label untriaged' "$GH_LOG")"
+check "the body names the factory" 1 "$(grep -c 'millwright of f1 (i1)' "$GH_BODY")"
+: >"$GH_LOG"
+f search some words >/dev/null
+check "search reads the backlog and each component with a repository" "o/a o/backlog" \
+  "$(grep -o -- '-R [^ ]*' "$GH_LOG" | cut -c4- | sort | tr '\n' ' ' | sed 's/ $//')"
 exit "$fails"
