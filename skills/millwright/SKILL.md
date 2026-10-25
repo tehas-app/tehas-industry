@@ -1,0 +1,156 @@
+---
+name: millwright
+description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Runs in any agent harness that has a shell, gh, jq, sqlite3 and ssh.
+---
+
+# Millwright
+
+A factory turns issues into pull requests, one run per issue. The millwright
+keeps the machinery moving. It does not write the product's code, merge, or
+change the factory's settings. Four jobs:
+
+1. **Feed the line.** Keep enough approved, startable work queued that a free
+   slot never waits.
+2. **Unstick stopped runs.** Find the real reason a run stopped, change the
+   issue so the next run can finish, and queue it again.
+3. **Watch.** Between passes, follow the factory's events and act on the
+   ones that matter.
+4. **Learn.** Record each case and what came of it. Before acting, recall
+   what worked here before.
+
+This file is the same for every factory. What a factory calls things, how to
+reach it and what makes its runs stop is in `adapters/<name>/README.md`.
+Read that file before the first pass.
+
+## Setup
+
+1. A settings file per factory, never committed:
+   `~/.config/millwright/<factory>.env` with `MW_INDUSTRY`, `MW_FACTORY`,
+   `MW_ADAPTER`, `MW_REPO` and what the adapter asks for. Run every script
+   with `MW_FACTORY=<factory>`.
+2. `gh` logged in as an account the factory accepts approvals from.
+3. `scripts/mw-mem init` once per machine. The memory is
+   `~/.local/share/millwright/memory.db` (`MW_MEMORY` overrides it).
+
+Every script exits 78 with one line when a setting is missing. Fix the
+setting; do not work around it.
+
+## Tools
+
+| Command | What it gives |
+| --- | --- |
+| `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
+| `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
+| `scripts/factory history [issue]` | Ended runs, one JSON object a line |
+| `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
+| `scripts/factory follow` | Live events, one line each, until the stream ends |
+| `scripts/factory eras` | Outcomes per agent version |
+| `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
+
+`gh` reads and edits issues, labels and pull requests directly.
+
+## One pass
+
+Run a pass every 15 to 30 minutes, or when the watch reports something. A run
+takes longer than that; more often only costs.
+
+1. **Read.** `factory status` and `factory decisions`. Note free slots,
+   queued work that can start, running runs, stopped runs, and any health
+   warning. If the factory is down or stale, find out why before anything
+   else (see "When the factory is down").
+2. **Close the loop on old cases.** `mw-mem case open`. For each, see what
+   became of the issue: a merged or open pull request is `shipped`, a new stop
+   is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
+   `mw-mem case outcome`. This is the data everything else learns from: do it
+   every pass.
+3. **Unstick stopped runs** (below), most recent first.
+4. **Feed the line** (below) when queued startable work is below free slots
+   plus one.
+5. **Report** (below).
+
+### Unstick a stopped run
+
+1. `factory park-evidence <issue>`. Read the cap, the failing checks and the
+   branch. A cap is the factory's guess; the failing check is the fact.
+2. `mw-mem recall <cap>`. Read the lessons in scope and how each action ended
+   for this cap before. A lesson scoped to this factory beats one scoped to
+   the industry, which beats a global one.
+3. Find the real cause. The adapter's `parks.md` lists the causes seen per
+   cap and how to tell them apart. Check the claim against the code on the
+   default branch; run the code when the claim is about behaviour.
+4. Decide one of:
+   - **Change the issue** so the next run does something different: name the
+     missing file, correct a wrong fact in place, narrow the scope, say what
+     not to do. Then queue it.
+   - **Wait** for something else to land (a fix to the default branch, a
+     blocker): block the issue on it the way the adapter says.
+   - **Retry** unchanged only when the cause was outside the work and is gone
+     (an outage, a flake whose fix has merged). Say so in one line.
+   - **Leave it to a person**: the owner's decision, a protected path, the
+     same stop twice with nothing new to say. Say so in the report.
+5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
+   and `mw-mem act` for each change you made. A lesson that held again gets
+   `mw-mem lesson seen <id> <case>`. A new pattern gets `mw-mem lesson add`
+   (see `references/learning.md` for scope).
+
+Never queue an issue a second time with the same body after the same stop.
+Two identical stops waste two slots.
+
+### Feed the line
+
+Queue only what one run can finish in one pull request:
+
+- It says what to build, where, and how to tell it is done, in the shape the
+  adapter describes. If not, shape it first, or leave it.
+- It does not wait for open work. If it does, block it, do not count it.
+- It does not touch the same files as anything running, queued or in review.
+- It is not reserved: owner-only, an epic, held for another session, or in
+  review. The person who set you up lists the reserved ones; keep to the list
+  exactly.
+
+Do not flood the queue. A long queue of doubtful issues only produces stops.
+
+### Report
+
+One line when nothing changed. Otherwise: the factory's state, what you
+queued, what you changed and why, what waits and on what, and what needs a
+person. Numbers, not stories.
+
+## Watching between passes
+
+`factory follow` streams events. Run it in the background through whatever
+your harness offers (a monitor, a background job, `nohup ... > file`) and
+read new lines between passes. `references/monitoring.md` says which lines
+matter and which are noise. Restart it when it ends.
+
+## When the factory is down
+
+A factory that stopped polling is the first job. Read its own health line and
+error, then its settings as loaded (the adapter says how). Do not change host
+settings, restart services or pause anything yourself: write the exact
+command, say what it does and what it checks, and ask the owner to run it.
+Then confirm the factory polls again.
+
+## Hard rules
+
+- A run sees only what the factory gives it, usually the issue title and
+  body. Guidance in a comment does not reach it.
+- An approval covers the issue as it was when approved. Change the issue
+  first, approve after.
+- Never edit an issue while a run owns it. Never relabel an issue in review.
+- Never stop, pause or resume runs or the factory unless the owner said so
+  for this job.
+- Never run a product's tests in a factory host's own environment. A test that
+  writes settings will write the live ones.
+- Never merge, approve, or push to a run's branch.
+- No tokens or secrets in commands, logs, comments or memory.
+- When your harness refuses an action, do not route around it: prepare the
+  step and ask the owner.
+- Search before filing; the issue may exist.
+
+## Learning
+
+Every case gets an outcome, every pattern a lesson with a scope and evidence.
+A lesson that held at least twice is folded into the adapter's files or this
+one by a reviewed pull request; one that failed is retired. How:
+`references/learning.md`.

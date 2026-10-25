@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Millwright's memory: what it saw, what it did, what came of it, and the
+# lessons it drew, scoped to an industry and a factory. One SQLite file,
+# local, never committed: ${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
+#
+# Usage: MW_FACTORY=<name> mw-mem <command> [args]
+#   init                                    create the tables (safe to repeat)
+#   case add <issue> <signal> <cause> <action> [evidence]
+#                                           a run that needed you; prints its id
+#   case outcome <id> <shipped|parked-again|abandoned|moot> [pr] [note]
+#   case open                               cases still waiting for an outcome
+#   lesson add <global|industry|factory> <topic> <rule> <why> [case-id]
+#                                           prints its id
+#   lesson seen <id> [case-id]              the lesson held again
+#   lesson set <id> <candidate|adopted|retired>
+#   recall [signal] [words]                 lessons in scope, most specific
+#                                           first, then past cases and how
+#                                           each action ended
+#   act <issue> <verb> <detail>             log a change you made (label,
+#                                           body, block, comment, ...)
+#   observe <key> <value>                   a measurement worth comparing later
+#   stats                                   outcomes per signal and per action
+#   export [min-seen]                       lessons as markdown, to fold into
+#                                           the skill (default: seen >= 2)
+#
+# Every row carries MW_INDUSTRY and MW_FACTORY from the factory's settings.
+# A lesson scoped "global" applies everywhere, "industry" to every factory of
+# its industry, "factory" to one factory.
+# Exit: 0 done, 1 a failed query, 64 a bad command, 78 settings missing.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+db=${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
+mkdir -p "$(dirname "$db")" || exit 1
+
+q() { printf "'%s'" "${1//\'/\'\'}"; }
+num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
+sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
+usage() { sed -n '6,28p' "$0" >&2; exit 64; }
+I=$(q "$MW_INDUSTRY")
+F=$(q "$MW_FACTORY")
+now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+init() {
+  sql <<'SQL'
+CREATE TABLE IF NOT EXISTS cases (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  signal TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  action TEXT NOT NULL,
+  evidence TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT 'pending',
+  outcome_at TEXT,
+  pr INTEGER,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS cases_signal ON cases (signal);
+CREATE INDEX IF NOT EXISTS cases_issue ON cases (industry, factory, issue);
+CREATE TABLE IF NOT EXISTS lessons (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory')),
+  industry TEXT,
+  factory TEXT,
+  topic TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  why TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 1,
+  last_seen TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate'
+    CHECK (status IN ('candidate', 'adopted', 'retired'))
+);
+CREATE TABLE IF NOT EXISTS lesson_cases (
+  lesson INTEGER NOT NULL REFERENCES lessons (id),
+  case_id INTEGER NOT NULL REFERENCES cases (id),
+  PRIMARY KEY (lesson, case_id)
+);
+CREATE TABLE IF NOT EXISTS actions (
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  verb TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS observations (
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL
+);
+SQL
+}
+
+[ -f "$db" ] || init || exit 1
+
+# The scope test: a lesson applies here when it is global, of this industry,
+# or of this factory.
+in_scope="(scope = 'global' OR (scope = 'industry' AND industry = $I)
+  OR (scope = 'factory' AND industry = $I AND factory = $F))"
+
+case "${1:-}" in
+  init) init ;;
+  case)
+    case "${2:-}" in
+      add)
+        [ $# -ge 6 ] || usage
+        num "$3"
+        sql "INSERT INTO cases (at, industry, factory, issue, signal, cause, action, evidence)
+          VALUES ($now, $I, $F, $3, $(q "$4"), $(q "$5"), $(q "$6"), $(q "${7:-}"));
+          SELECT last_insert_rowid();"
+        ;;
+      outcome)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        case "$4" in shipped | parked-again | abandoned | moot) ;; *) usage ;; esac
+        pr=NULL
+        if [ -n "${5:-}" ]; then num "$5"; pr=$5; fi
+        sql "UPDATE cases SET outcome = $(q "$4"), outcome_at = $now, pr = $pr,
+          note = $(q "${6:-}") WHERE id = $3;
+          SELECT changes();" | grep -qx 1 || { echo "millwright: no case $3" >&2; exit 1; }
+        ;;
+      open)
+        sql -header -column "SELECT id, at, issue, signal, action FROM cases
+          WHERE outcome = 'pending' AND industry = $I AND factory = $F ORDER BY id"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  lesson)
+    case "${2:-}" in
+      add)
+        [ $# -ge 6 ] || usage
+        case "$3" in
+          global) ind=NULL fac=NULL ;;
+          industry) ind=$I fac=NULL ;;
+          factory) ind=$I fac=$F ;;
+          *) usage ;;
+        esac
+        link=""
+        if [ -n "${7:-}" ]; then
+          num "$7"
+          link="INSERT INTO lesson_cases VALUES (last_insert_rowid(), $7);"
+        fi
+        sql "BEGIN;
+          INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, last_seen)
+          VALUES ($now, $(q "$3"), $ind, $fac, $(q "$4"), $(q "$5"), $(q "$6"), $now);
+          SELECT last_insert_rowid();
+          $link
+          COMMIT;"
+        ;;
+      seen)
+        [ $# -ge 3 ] || usage
+        num "$3"
+        link=""
+        if [ -n "${4:-}" ]; then num "$4"; link="INSERT OR IGNORE INTO lesson_cases VALUES ($3, $4);"; fi
+        sql "UPDATE lessons SET seen = seen + 1, last_seen = $now WHERE id = $3; $link"
+        ;;
+      set)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        case "$4" in candidate | adopted | retired) ;; *) usage ;; esac
+        sql "UPDATE lessons SET status = $(q "$4") WHERE id = $3"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  recall)
+    signal=${2:-}
+    words=${3:-}
+    match="1"
+    if [ -n "$signal$words" ]; then
+      match="0"
+      # A lesson matches a signal by its words or by a case it was drawn from.
+      [ -n "$signal" ] && match="$match OR topic LIKE $(q "%$signal%") OR rule LIKE $(q "%$signal%")
+        OR id IN (SELECT lesson FROM lesson_cases JOIN cases ON cases.id = case_id
+          WHERE cases.signal = $(q "$signal"))"
+      for w in $words; do
+        match="$match OR topic LIKE $(q "%$w%") OR rule LIKE $(q "%$w%") OR why LIKE $(q "%$w%")"
+      done
+    fi
+    echo "== lessons (factory, then industry, then global)"
+    sql -separator ' | ' "SELECT '#' || id, scope, status, 'seen ' || seen, topic, rule
+      FROM lessons WHERE status != 'retired' AND $in_scope AND ($match)
+      ORDER BY CASE scope WHEN 'factory' THEN 0 WHEN 'industry' THEN 1 ELSE 2 END,
+        status = 'adopted' DESC, seen DESC LIMIT 30"
+    if [ -n "$signal" ]; then
+      echo "== past cases with signal $signal (this industry first)"
+      sql -separator ' | ' "SELECT '#' || id, factory, 'issue ' || issue, outcome, cause, action
+        FROM cases WHERE signal = $(q "$signal")
+        ORDER BY industry = $I DESC, factory = $F DESC, id DESC LIMIT 15"
+      echo "== how each action ended for $signal"
+      sql -separator ' | ' "SELECT action, outcome, count(*) FROM cases
+        WHERE signal = $(q "$signal") AND outcome != 'pending'
+        GROUP BY action, outcome ORDER BY count(*) DESC LIMIT 15"
+    fi
+    ;;
+  act)
+    [ $# -ge 4 ] || usage
+    num "$2"
+    sql "INSERT INTO actions VALUES ($now, $I, $F, $2, $(q "$3"), $(q "$4"))"
+    ;;
+  observe)
+    [ $# -ge 3 ] || usage
+    sql "INSERT INTO observations VALUES ($now, $I, $F, $(q "$2"), $(q "$3"))"
+    ;;
+  stats)
+    echo "== outcomes per signal, this factory"
+    sql -header -column "SELECT signal, count(*) AS cases,
+        sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again,
+        sum(outcome = 'pending') AS pending
+      FROM cases WHERE industry = $I AND factory = $F GROUP BY signal ORDER BY cases DESC"
+    echo "== requeues per shipped issue, this factory"
+    sql -header -column "SELECT issue, count(*) AS cases, max(outcome = 'shipped') AS shipped
+      FROM cases WHERE industry = $I AND factory = $F GROUP BY issue HAVING cases > 1
+      ORDER BY cases DESC LIMIT 20"
+    ;;
+  export)
+    min=${2:-2}
+    num "$min"
+    sql -separator '' "SELECT '- **' || topic || '** (' || scope ||
+        coalesce(' ' || industry, '') || coalesce('/' || factory, '') ||
+        ', seen ' || seen || ', ' || status || '): ' || rule || ' Why: ' || why
+      FROM lessons WHERE status != 'retired' AND seen >= $min AND $in_scope
+      ORDER BY scope, topic"
+    ;;
+  *) usage ;;
+esac

@@ -1,0 +1,150 @@
+# The tehas adapter
+
+For a factory that runs tehas (a single-project appliance: GitHub issues in,
+pull requests out, cycles run by pi-rukas in a container). Read with
+`SKILL.md`. Causes of stops seen so far: `parks.md`.
+
+## Settings
+
+Beside the common ones in `~/.config/millwright/<factory>.env`:
+
+```
+MW_ADAPTER=tehas
+MW_SSH_HOST=tehas-tehas        # the factory host
+MW_SSH_USER=boss               # the factory's user
+MW_SSH_KEY=~/.ssh/<key>        # optional
+```
+
+The scripts run only the factory's own commands as its user, plus reads of
+its logs where the API has no answer yet (marked GAP in `factory.sh`).
+
+## Words
+
+| SKILL.md says | tehas says |
+| --- | --- |
+| run | cycle |
+| stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
+| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS` |
+| in review | an open PR from `feature/issue-<n>-*` that closes the issue |
+| owns the issue | `tehas:running` |
+| block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
+| refresh | a cycle that rebases a conflicting cycle PR, in its own lane |
+
+## Facts that drive everything
+
+- **A cycle sees only the issue title and body.** Comments never reach it.
+- **The label approves the body as it is at labelling time.** Edit the body,
+  then label. The dispatcher reads label events and checks who applied the
+  label; a label that is already there makes no event. To re-approve, remove
+  `tehas:ready` first, then add it.
+- `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
+  labels the issue carries.
+- The dispatcher takes `tehas:urgent`, then refreshes, then `tehas:next`, then
+  the lowest issue number.
+- **Blocking:** the `by=` marker is read only from a **comment** by an allowed
+  account. In the body it is ignored and the issue waits for good. The
+  blocker numbers are issues; the issue starts when they close.
+- `tehas:question` hides an issue from refine and plan, and drops the refresh
+  of its PR ("drop the refresh of #n: it carries tehas:question").
+- A question asked by an account whose comments are hidden is invisible to
+  the dispatcher ("its question is not among the last 100 comments").
+- A planning session open on an issue blocks cycles on it ("a planning
+  session is open on it; end it first").
+
+## Settings as loaded
+
+When the factory fails closed, check what its settings resolve to:
+
+```
+ssh ... '<host>' 'source ~/tehas/env.sh; echo "repo=$TEHAS_REPO labellers=$TEHAS_ALLOWED_LABELERS"'
+```
+
+The settings file is `~/.config/tehas/instance/instance.env` on the host.
+Never write to it. If it is wrong, write the restore command for the owner.
+
+## Writing an issue a cycle can finish
+
+pi-rukas `/work` pastes title and body into its explore step and the model
+writes the spec. No heading is parsed, so write for that model:
+
+- One outcome sentence.
+- `## Deliverables`, numbered, each ending `[paths: \`a\`, \`b\`]`. `,`
+  separates paths; `(new)` marks a new file; a directory covers its files.
+  Never ` or ` between paths, never a pattern, never a conditional ("if X, do
+  Y instead"): the planner makes every alternative mandatory.
+- Name every file the change will touch: the doc page that describes it, a
+  test's shared helper (`test/dispatch_lib.sh`), a new test file. Anything
+  else is fenced out.
+- `## Acceptance criteria`: one testable bullet each, naming the test file.
+- `## Out of scope` by path.
+- Claims the explore agent can confirm at file:line today. Run the code before
+  writing a decision about it. Correct a wrong line in place; the intent check
+  reads the whole body and parks on a contradiction a later note fixes.
+- When the cause is known, say "do not reproduce": explore will otherwise run
+  the race or the slow test and time out.
+- Under about 4000 characters.
+- Not `.github/`, `.pi/`, `CODEOWNERS`, `agents.json`, `AGENTS.md`,
+  `scripts/verify.sh`, `scripts/check-generic.sh`: protected or people-only.
+- In shell test stubs written with single quotes, no apostrophes in comments:
+  it ends the quote.
+
+Size: one behaviour change, about one or two code files, one test file, one
+manual page. The review loop's wall clock grows with the diff. Split anything
+larger into issues chained with blocks.
+
+### Resume notes
+
+For the first round or two, append; after that replace the body with one
+short spec (the edit history keeps the old text):
+
+```
+---
+
+## Resume notes (YYYY-MM-DD)
+
+Decision: <the answer, or the changed scope>.
+
+Files: <paths to touch; tests to add or change>.
+
+Scope: one pull request. Out of scope: <what to leave for #M>.
+
+Done when: <observable checks, including scripts/verify.sh passing>.
+```
+
+`gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
+`gh issue edit N -R $MW_REPO --body-file body.md`, then the label.
+
+## Telling causes apart
+
+`factory park-evidence <n>` shows the cap, the park comment, the gate's
+`FAILED:` lines and the branch's diff. In order:
+
+1. The default branch's CI on the cycle's base. Red: the park is true; hold
+   unstarted work until it is green, then requeue with a one-line note.
+2. The `FAILED:` lines. A failing test the issue does not touch is a flake or
+   the environment, not the change.
+3. Green CI and "baseline red": suspect the host (its environment leaking
+   into tests, load). Every such case so far was. Compare with cycles that
+   passed base health on the same base.
+4. The branch's diff against the deliverables' paths: a file outside them is
+   a fence breach; name it or forbid it.
+5. The workspace's `git status`: a dirty checkout parks the next step.
+
+Never run the gate on the host in the factory's environment. If it must run
+there, use `env -i HOME=<scratch> PATH=/usr/bin:/bin bash scripts/verify.sh`
+in a scratch checkout.
+
+## Versions
+
+`factory eras` groups cycles by the pi-rukas image live at their start. It
+keeps the image boundaries it has seen in `~/.config/millwright/<factory>.eras`
+because the host prunes images. Map a new tag to its pi-rukas commit with
+`docker image inspect -f '{{index .Config.Labels "tehas.rukas"}}'` on the
+host. Eras differ in which issues they ran: compare caps, not just rates,
+and do not call a version better on rates alone.
+
+## Refusals seen
+
+Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
+host files over ssh, deleting remote branches without the owner's explicit
+word. Prepare the step and ask.
