@@ -98,9 +98,20 @@ case "$1" in
       grep --line-buffered -E 'start #|done #|park|conflict|refresh of|ERROR|WARN|failed' |
       # Every poll repeats the pull request count and each dropped refresh.
       # Print a line once, and again only when it changes; errors always,
-      # since one that repeats on consecutive polls is the signal.
-      awk '{ t = $0; sub(/^[^ ]+ /, "", t) }
-        /ERROR|failed/ || !(t in seen) { seen[t] = 1; print; fflush() }'
+      # since one that repeats on consecutive polls is the signal. A read loop,
+      # not awk: mawk reads a pipe in blocks and held every event of a quiet
+      # factory until the stream ended.
+      {
+        declare -A seen=()
+        while IFS= read -r line; do
+          t=${line#* }
+          case $line in
+            *ERROR* | *failed*) ;;
+            *) [ -z "${seen[$t]:-}" ] || continue; seen[$t]=1 ;;
+          esac
+          printf '%s\n' "$line"
+        done
+      }
     echo "millwright: the event stream ended" >&2
     exit 1
     ;;
