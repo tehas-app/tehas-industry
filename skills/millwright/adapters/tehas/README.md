@@ -66,6 +66,13 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
   since"), even when the cause is gone. Add a one-line resume note that
   names what changed (the fix that merged), then remove and add
   `tehas:ready`.
+- The blocked marker's numbers may be pull requests: the dispatcher reads
+  each with `issueOrPullRequest`, and a merged one counts as closed. Block
+  parked issues on the fix's pull request itself, and they start the poll
+  after it merges (#727, #740).
+- The dispatcher takes the lowest number first, so an epic's serial chain
+  waits behind every older queued issue at each step. Give the chain's head
+  (`factory chain <epic>`) `tehas:next` once its blockers close (#676).
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question").
 - A question asked by an account whose comments are hidden is invisible to

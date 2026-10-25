@@ -14,13 +14,16 @@
 #   park-evidence <n>    why issue n's last run stopped: the failing checks
 #   follow               events as they happen, one line each, until killed
 #   eras                 run outcomes grouped by the agent version in use
+#   chain <epic>         the epic's parts in order: done, review, running,
+#                        parked, waits (and on what), can start, not queued;
+#                        then the head, the parts that run or can start
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras) ;;
-  *) sed -n '2,15p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain) ;;
+  *) sed -n '2,18p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"
