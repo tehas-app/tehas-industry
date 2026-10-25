@@ -86,6 +86,7 @@ around it.
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
+| `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/reserved list` / `reserved is <issue>` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
@@ -170,6 +171,12 @@ Queue only what one run can finish in one pull request:
   `MW_RESERVED` holds owner-only work, epics and issues held for another
   session; keep to it exactly. An issue in review is always reserved,
   listed or not: the adapter says how to tell.
+
+For an epic, `factory chain <epic>` shows its head: the parts that run or
+can start. A serial chain loses a step each time an older issue takes the
+slot, so give the head the adapter's priority mark once its blockers close.
+When the owner asks how an epic is doing, answer from `chain`: what is done,
+what runs, what the next part waits for.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 

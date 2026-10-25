@@ -90,6 +90,69 @@ case "$1" in
     echo "== the run's branch against main"
     on_host "cd ~/tehas/work/*-$n 2>/dev/null && b=\$(git branch --list 'feature/issue-$n-*' | tr -d ' *' | head -1) && [ -n \"\$b\" ] && echo \"\$b\" && git diff --stat main...\"\$b\" | tail -8 && git status --short | head -5"
     ;;
+  chain)
+    # An epic's parts in order, each with where it is and what it waits for.
+    # Parts are the epic's sub-issues, else the issues its own blocked marker
+    # names, else the #n of its body's list items. A part's blockers are the
+    # last tehas:blocked marker in its comments, as the dispatcher reads them.
+    num "${2:-}"
+    n=$2 owner=${MW_REPO%%/*} name=${MW_REPO##*/}
+    # shellcheck disable=SC2016  # GraphQL variables, not the shell's
+    q='query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) {
+      title body subIssues(first: 50) { nodes { number } } comments(last: 100) { nodes { body } } } } }'
+    epic=$(gh api graphql -F o="$owner" -F r="$name" -F n="$n" -f query="$q") || exit 1
+    parts=$(jq -r '.data.repository.issue as $e
+      | ([$e.subIssues.nodes[].number] | map(tostring)) as $sub
+      | ([$e.comments.nodes[].body | capture("tehas:blocked by=(?<b>[0-9,]+)").b] | last // "" | split(",") | map(select(. != ""))) as $mark
+      | ([$e.body | split("\n")[] | select(test("^\\s*([-*] |[0-9]+\\. )")) | scan("#([0-9]+)")[0]]) as $list
+      | if ($sub | length) > 0 then $sub elif ($mark | length) > 0 then $mark else $list end
+      | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end) | .[]' <<<"$epic") || exit 1
+    echo "#$n epic: $(jq -r '.data.repository.issue.title' <<<"$epic")"
+    [ -n "$parts" ] || { echo "no parts found"; exit 0; }
+    # shellcheck disable=SC2016  # GraphQL variables, not the shell's
+    q='query($o: String!, $r: String!) { repository(owner: $o, name: $r) {'
+    for p in $parts; do
+      q+=" p$p: issue(number: $p) { number state title labels(first: 20) { nodes { name } }
+        comments(last: 50) { nodes { body } }
+        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } } }"
+    done
+    q+=' } }'
+    info=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q") || exit 1
+    # Each part's blockers, then their states in one more read.
+    blockers=$(jq -r '.data.repository[] | select(.state == "OPEN")
+      | select([.labels.nodes[].name] | index("tehas:blocked"))
+      | [.comments.nodes[].body | capture("tehas:blocked by=(?<b>[0-9,]+)").b] | last // empty
+      | split(",")[] | select(. != "")' <<<"$info" | sort -un)
+    states='{}'
+    if [ -n "$blockers" ]; then
+      # shellcheck disable=SC2016  # GraphQL variables, not the shell's
+      q='query($o: String!, $r: String!) { repository(owner: $o, name: $r) {'
+      for b in $blockers; do q+=" b$b: issueOrPullRequest(number: $b) { ... on Issue { number state } ... on PullRequest { number state } }"; done
+      q+=' } }'
+      states=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q" |
+        jq -c '[.data.repository[] | select(. != null) | {key: (.number | tostring), value: .state}] | from_entries') || exit 1
+    fi
+    for p in $parts; do
+      jq -r --arg p "$p" --argjson st "$states" '.data.repository["p" + $p] as $i
+        | if $i == null then "#\($p) not found" else
+          ([$i.labels.nodes[].name]) as $l
+          | ([$i.comments.nodes[].body | capture("tehas:blocked by=(?<b>[0-9,]+)").b] | last // "" | split(",") | map(select(. != ""))) as $bs
+          | (if ($l | index("tehas:blocked")) then $bs else [] end) as $bs
+          | ([$bs[] | select(($st[.] // "OPEN") | test("CLOSED|MERGED") | not)]) as $open
+          | (if $i.state == "CLOSED" then "done"
+             elif ($i.closedByPullRequestsReferences.nodes | length) > 0 then "review #\($i.closedByPullRequestsReferences.nodes[0].number)"
+             elif ($l | index("tehas:running")) then "running"
+             elif ($l | index("needs-human-attention")) then "parked"
+             elif ($l | index("tehas:ready")) | not then "not queued"
+             elif ($open | length) > 0 then "waits " + ($open | map("#" + . + " (" + ($st[.] // "open" | ascii_downcase) + ")") | join(", "))
+             else "can start" end) as $where
+          | "#\($p) \($where)\(if ($l | index("tehas:next")) and $i.state != "CLOSED" then " [next]" else "" end)  \($i.title[0:60])"
+          end' <<<"$info"
+    done | tee "${TMPDIR:-/tmp}/mw-chain.$$"
+    head=$(grep -E '^#[0-9]+ (running|can start)' "${TMPDIR:-/tmp}/mw-chain.$$" | cut -d' ' -f1 | tr '\n' ' ')
+    rm -f "${TMPDIR:-/tmp}/mw-chain.$$"
+    echo "head: ${head:-none: every open part waits, is parked or is not queued}"
+    ;;
   follow)
     # GAP: no event stream in the API; this tails the dispatcher and refresh
     # logs and keeps the lines a person would act on.

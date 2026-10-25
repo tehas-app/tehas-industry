@@ -298,4 +298,31 @@ check "a stale factory with no room: health stale, free 0" "health stale|free 0|
 : >"$SSH_OUT"
 sw >/dev/null 2>&1
 check "no status from the host fails" 1 $?
+
+# The tehas adapter's chain, against a gh that answers each GraphQL read in
+# turn from $tmp/chain.<n>.
+cat >"$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+n=$(($(cat "$CHAIN_N" 2>/dev/null || echo 0) + 1)); echo "$n" >"$CHAIN_N"
+cat "$CHAIN_DIR/chain.$n" 2>/dev/null
+SH
+export CHAIN_N=$tmp/chain.n CHAIN_DIR=$tmp
+ch() { rm -f "$CHAIN_N"; MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" chain "$@"; }
+printf '%s\n' '{"data":{"repository":{"issue":{"title":"E","body":"- one #11\n- two #12\ntext #99","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+echo '{"data":{"repository":{
+  "p11":{"number":11,"state":"CLOSED","title":"a","labels":{"nodes":[]},"comments":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
+  "p12":{"number":12,"state":"OPEN","title":"b","labels":{"nodes":[{"name":"tehas:ready"},{"name":"tehas:blocked"},{"name":"tehas:next"}]},
+    "comments":{"nodes":[{"body":"x <!-- tehas:blocked by=11,30 -->"}]},"closedByPullRequestsReferences":{"nodes":[]}}}}}' >"$tmp/chain.2"
+echo '{"data":{"repository":{"b11":{"number":11,"state":"CLOSED"},"b30":{"number":30,"state":"MERGED"}}}}' >"$tmp/chain.3"
+out=$(ch 10)
+check "chain takes the parts from the body's list, not other text" "#11 #12" "$(grep -o '^#1[0-9]* ' <<<"$out" | grep -v '#10' | tr -d ' ' | tr '\n' ' ' | sed 's/ $//')"
+check "a closed part is done" 1 "$(grep -c '^#11 done' <<<"$out")"
+check "a part whose blockers closed or merged can start, and shows next" 1 "$(grep -c '^#12 can start \[next\]' <<<"$out")"
+check "the head is the part that can start" "head: #12" "$(tail -1 <<<"$out" | sed 's/ $//')"
+echo '{"data":{"repository":{"b11":{"number":11,"state":"CLOSED"},"b30":{"number":30,"state":"OPEN"}}}}' >"$tmp/chain.3"
+check "an open blocker is named" 1 "$(ch 10 | grep -c '^#12 waits #30 (open)')"
+echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[{"number":12}]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+check "sub-issues come before the body's list" "#12" "$(ch 10 | grep -o '^#1[0-9]*' | grep -v '#10' | tr '\n' ' ' | sed 's/ $//')"
+ch x >/dev/null 2>&1
+check "chain of a non-number exits 64" 64 $?
 exit "$fails"
