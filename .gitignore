@@ -3,3 +3,5 @@
 .pi/permissions.json
 .pi/decisions.json
 /scripts/check-generic.names
+# A local memory tool's files.
+/.claude/mind.mv2*
