@@ -4,7 +4,7 @@ Two stores, two speeds.
 
 | Store | What | Who writes | When |
 | --- | --- | --- | --- |
-| `memory.db` (local SQLite) | Cases, outcomes, actions, lessons, observations, scoped to industry and factory | The millwright, every pass | As it happens |
+| `memory.db` (local SQLite) | Cases, outcomes, actions, lessons, observations, scoped to industry, factory and trait | The millwright, every pass | As it happens |
 | This skill (committed) | Lessons that held, in prose | A person reviews a pull request | When a lesson has proved itself |
 
 The database is the field record. The skill is the curated knowledge. Keep
@@ -34,10 +34,20 @@ Pick the narrowest scope that is true.
 - `industry`: true of every factory this industry runs, because they share a
   platform version, a model pool or an owner's rules ("the owner merges;
   never merge").
+- `trait:<key>=<value>`: true of every project with that trait, in any
+  industry ("trait:lang=rust: name the crate's test target in the
+  deliverable"). The words are in `traits/README.md`. Use it when the
+  lesson follows from the kind of project, not from this product.
 - `global`: true of any factory anywhere ("a run sees only the issue body").
 
+`recall` shows the lessons in scope in that order: this factory's, then
+those of a trait in this factory's `MW_TRAITS`, then the industry's, then
+the global ones. A factory without the trait never sees a trait lesson.
+
 Widen a lesson when it holds in a second factory: add it again at the wider
-scope and retire the narrow one.
+scope and retire the narrow one. `mw-mem widen` lists the candidates, with
+the traits the two factories share: a shared trait suggests the trait
+scope, none suggests the industry or global scope.
 
 ## Lessons
 
@@ -55,8 +65,10 @@ scope and retire the narrow one.
 When `mw-mem export` lists lessons seen twice or more:
 
 1. Put each in the right file: a factory kind's behaviour in
-   `adapters/<name>/`, anything true of every factory in `SKILL.md` or
-   `references/`.
+   `adapters/<name>/`, a trait lesson in `traits/<key>-<value>.md`
+   (`traits/README.md`), anything true of every factory in `SKILL.md` or
+   `references/`. A lesson true of one factory only goes in that factory's
+   `millwright.md` in the industry's settings repository, not here.
 2. Write it as a rule with its why and one or two evidence numbers.
 3. Open a pull request in tehas-industry. A person merges it.
 4. Mark the lessons `adopted`.
@@ -65,7 +77,9 @@ Fold at least weekly, or when a session hands over.
 
 ## Handing over
 
-A new session or harness needs only this skill, the settings file and the
-memory file. Before handing over: close every case you can, add lessons for
-what you learned, fold what is ripe, and write the reserved-issue list in the
-prompt you hand over, not in the skill.
+A new session or harness needs only this skill, the settings (the local file
+and the clone of the industry's settings repository) and the memory file.
+Before handing over: close every case you can, add lessons for what you
+learned, and fold what is ripe. The reserved issues are `MW_RESERVED` in the
+settings: change them there, in a reviewed commit, not in the prompt you
+hand over.

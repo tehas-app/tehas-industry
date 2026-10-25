@@ -6,15 +6,22 @@ pull requests out, cycles run by pi-rukas in a container). Read with
 
 ## Settings
 
-Beside the common ones in `~/.config/millwright/<factory>.env`:
+Beside the common ones (`SKILL.md`, Setup). In the factory's
+`millwright.env` in the industry's settings repository:
 
 ```
 MW_ADAPTER=tehas
+MW_BACKLOG=<owner>/<backlog>   # private; where findings go
+MW_COMPONENTS="tehas=<owner>/tehas pi-rukas=<owner>/pi-rukas host=-"
+```
+
+In the local `~/.config/millwright/<factory>.env`, since they belong to the
+machine the millwright runs on:
+
+```
 MW_SSH_HOST=tehas-tehas        # the factory host
 MW_SSH_USER=boss               # the factory's user
 MW_SSH_KEY=~/.ssh/<key>        # optional
-MW_BACKLOG=<owner>/<backlog>   # private; where findings go
-MW_COMPONENTS="tehas=<owner>/tehas pi-rukas=<owner>/pi-rukas host=-"
 ```
 
 List every part a finding can be about: the factory's repository, the agent
@@ -22,6 +29,8 @@ List every part a finding can be about: the factory's repository, the agent
 
 The scripts run only the factory's own commands as its user, plus reads of
 its logs where the API has no answer yet (marked GAP in `factory.sh`).
+`factory status --sweep` reads `tehas status --json` and, with `gh`, when
+`needs-human-attention` last went on each open issue that carries it.
 
 ## Words
 

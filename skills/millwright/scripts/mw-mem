@@ -9,23 +9,33 @@
 #                                           a run that needed you; prints its id
 #   case outcome <id> <shipped|parked-again|abandoned|moot> [pr] [note]
 #   case open                               cases still waiting for an outcome
-#   lesson add <global|industry|factory> <topic> <rule> <why> [case-id]
-#                                           prints its id
+#   lesson add <scope> <topic> <rule> <why> [case-id]
+#                                           scope: global, industry, factory
+#                                           or trait:<key>=<value>; prints
+#                                           its id
 #   lesson seen <id|topic> [case-id]        the lesson held again; prints it
 #   lesson set <id> <candidate|adopted|retired>
-#   recall [signal] [words]                 lessons in scope, most specific
-#                                           first, then past cases and how
-#                                           each action ended
+#   recall [signal] [words]                 lessons in scope (factory, trait,
+#                                           industry, global), then past
+#                                           cases and how each action ended
 #   act <issue> <verb> <detail>             log a change you made (label,
 #                                           body, block, comment, ...)
 #   observe <key> <value>                   a measurement worth comparing later
-#   stats                                   outcomes per signal and per action
+#   observed <key> [n]                      this factory's last n values of
+#                                           key, newest first (default 1)
+#   stats [--by-trait]                      outcomes per signal and per
+#                                           action; or per trait, industry-wide
+#   widen                                   factory lessons that held in
+#                                           another factory, with the traits
+#                                           the two share
 #   export [min-seen]                       lessons as markdown, to fold into
 #                                           the skill (default: seen >= 2)
 #
-# Every row carries MW_INDUSTRY and MW_FACTORY from the factory's settings.
-# A lesson scoped "global" applies everywhere, "industry" to every factory of
-# its industry, "factory" to one factory.
+# Every row carries MW_INDUSTRY and MW_FACTORY from the factory's settings,
+# and a case the factory's MW_TRAITS too. A lesson scoped "global" applies
+# everywhere, "industry" to every factory of its industry, "factory" to one
+# factory, "trait:lang=rust" to every factory with that trait in MW_TRAITS.
+# Any command first brings an older memory's tables up to date in place.
 # Exit: 0 done, 1 a failed query, 64 a bad command, 78 settings missing.
 set -uo pipefail
 # shellcheck source=mw-env.sh
@@ -37,13 +47,34 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,28p' "$0" >&2; exit 64; }
+usage() { sed -n '6,32p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
-init() {
-  sql <<'SQL'
+# The lessons table, by name: a migration builds it beside the old one.
+lessons_ddl() {
+  cat <<SQL
+CREATE TABLE IF NOT EXISTS $1 (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory', 'trait')),
+  industry TEXT,
+  factory TEXT,
+  topic TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  why TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 1,
+  last_seen TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate'
+    CHECK (status IN ('candidate', 'adopted', 'retired')),
+  trait TEXT CHECK ((scope = 'trait') = (trait IS NOT NULL))
+);
+SQL
+}
+
+create() {
+  sql <<SQL
 CREATE TABLE IF NOT EXISTS cases (
   id INTEGER PRIMARY KEY,
   at TEXT NOT NULL,
@@ -57,24 +88,12 @@ CREATE TABLE IF NOT EXISTS cases (
   outcome TEXT NOT NULL DEFAULT 'pending',
   outcome_at TEXT,
   pr INTEGER,
-  note TEXT NOT NULL DEFAULT ''
+  note TEXT NOT NULL DEFAULT '',
+  traits TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS cases_signal ON cases (signal);
 CREATE INDEX IF NOT EXISTS cases_issue ON cases (industry, factory, issue);
-CREATE TABLE IF NOT EXISTS lessons (
-  id INTEGER PRIMARY KEY,
-  at TEXT NOT NULL,
-  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory')),
-  industry TEXT,
-  factory TEXT,
-  topic TEXT NOT NULL,
-  rule TEXT NOT NULL,
-  why TEXT NOT NULL,
-  seen INTEGER NOT NULL DEFAULT 1,
-  last_seen TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'candidate'
-    CHECK (status IN ('candidate', 'adopted', 'retired'))
-);
+$(lessons_ddl lessons)
 CREATE TABLE IF NOT EXISTS lesson_cases (
   lesson INTEGER NOT NULL REFERENCES lessons (id),
   case_id INTEGER NOT NULL REFERENCES cases (id),
@@ -98,12 +117,59 @@ CREATE TABLE IF NOT EXISTS observations (
 SQL
 }
 
-[ -f "$db" ] || init || exit 1
+# What an older memory lacks: cases.traits, lessons.trait, and the trait
+# scope in the lessons CHECK. Prints three 0/1 flags.
+schema_flags() {
+  sql -separator ' ' "SELECT
+    (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'traits'),
+    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'trait'),
+    (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lessons'
+      AND sql LIKE '%''trait''%')"
+}
 
+# Brings an older memory up to date in place; every row stays. A column is
+# added with ALTER TABLE. SQLite cannot alter a CHECK, so the lessons table
+# is copied into a new one and swapped in, in one transaction, with ids kept
+# so lesson_cases still points at them.
+migrate() {
+  local has_traits has_trait has_scope steps=""
+  read -r has_traits has_trait has_scope < <(schema_flags) || return 1
+  [ "$has_traits$has_trait$has_scope" = 111 ] && return 0
+  [ "$has_traits" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN traits TEXT NOT NULL DEFAULT '';"
+  [ "$has_trait" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN trait TEXT;"
+  if [ "$has_scope" != 1 ]; then
+    steps+="$(lessons_ddl lessons_new)
+      INSERT INTO lessons_new (id, at, scope, industry, factory, topic, rule, why,
+          seen, last_seen, status, trait)
+        SELECT id, at, scope, industry, factory, topic, rule, why,
+          seen, last_seen, status, trait FROM lessons;
+      DROP TABLE lessons;
+      ALTER TABLE lessons_new RENAME TO lessons;"
+  fi
+  if ! sql "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; $steps COMMIT;" 2>/dev/null; then
+    # Another run may have migrated it first.
+    [ "$(schema_flags | tr -d ' ')" = 111 ] && return 0
+    echo "millwright: could not bring $db up to date" >&2
+    return 1
+  fi
+}
+
+init() { create && migrate; }
+
+[ -f "$db" ] || create || exit 1
+migrate || exit 1
+
+# The trait scope: a trait lesson applies where MW_TRAITS has its word,
+# whatever the industry. IN (NULL) matches nothing, for a factory with none.
+traits_in="NULL" case_traits=""
+for w in ${MW_TRAITS:-}; do traits_in+=", $(q "$w")" case_traits+=" $w"; done
+case_traits=${case_traits# }
 # The scope test: a lesson applies here when it is global, of this industry,
-# or of this factory.
+# of this factory, or of a trait this factory has.
 in_scope="(scope = 'global' OR (scope = 'industry' AND industry = $I)
-  OR (scope = 'factory' AND industry = $I AND factory = $F))"
+  OR (scope = 'factory' AND industry = $I AND factory = $F)
+  OR (scope = 'trait' AND trait IN ($traits_in)))"
+scope_name="CASE scope WHEN 'trait' THEN 'trait:' || trait ELSE scope END"
 
 case "${1:-}" in
   init) init ;;
@@ -112,8 +178,9 @@ case "${1:-}" in
       add)
         [ $# -ge 6 ] || usage
         num "$3"
-        sql "INSERT INTO cases (at, industry, factory, issue, signal, cause, action, evidence)
-          VALUES ($now, $I, $F, $3, $(q "$4"), $(q "$5"), $(q "$6"), $(q "${7:-}"));
+        sql "INSERT INTO cases (at, industry, factory, issue, signal, cause, action, evidence, traits)
+          VALUES ($now, $I, $F, $3, $(q "$4"), $(q "$5"), $(q "$6"), $(q "${7:-}"),
+            $(q "$case_traits"));
           SELECT last_insert_rowid();"
         ;;
       outcome)
@@ -137,10 +204,16 @@ case "${1:-}" in
     case "${2:-}" in
       add)
         [ $# -ge 6 ] || usage
+        scope=$3 tr=NULL
         case "$3" in
           global) ind=NULL fac=NULL ;;
           industry) ind=$I fac=NULL ;;
           factory) ind=$I fac=$F ;;
+          trait:*)
+            mw_trait_ok "${3#trait:}" ||
+              { echo "millwright: not a trait in traits/README.md: ${3#trait:}" >&2; exit 64; }
+            scope=trait ind=NULL fac=NULL tr=$(q "${3#trait:}")
+            ;;
           *) usage ;;
         esac
         link=""
@@ -149,8 +222,8 @@ case "${1:-}" in
           link="INSERT INTO lesson_cases VALUES (last_insert_rowid(), $7);"
         fi
         sql "BEGIN;
-          INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, last_seen)
-          VALUES ($now, $(q "$3"), $ind, $fac, $(q "$4"), $(q "$5"), $(q "$6"), $now);
+          INSERT INTO lessons (at, scope, industry, factory, trait, topic, rule, why, last_seen)
+          VALUES ($now, $(q "$scope"), $ind, $fac, $tr, $(q "$4"), $(q "$5"), $(q "$6"), $now);
           SELECT last_insert_rowid();
           $link
           COMMIT;"
@@ -195,10 +268,11 @@ case "${1:-}" in
         match="$match OR topic LIKE $(q "%$w%") OR rule LIKE $(q "%$w%") OR why LIKE $(q "%$w%")"
       done
     fi
-    echo "== lessons (factory, then industry, then global)"
-    sql -separator ' | ' "SELECT '#' || id, scope, status, 'seen ' || seen, topic, rule
+    echo "== lessons (factory, then trait, then industry, then global)"
+    sql -separator ' | ' "SELECT '#' || id, $scope_name, status, 'seen ' || seen, topic, rule
       FROM lessons WHERE status != 'retired' AND $in_scope AND ($match)
-      ORDER BY CASE scope WHEN 'factory' THEN 0 WHEN 'industry' THEN 1 ELSE 2 END,
+      ORDER BY CASE scope WHEN 'factory' THEN 0 WHEN 'trait' THEN 1
+          WHEN 'industry' THEN 2 ELSE 3 END,
         status = 'adopted' DESC, seen DESC LIMIT 30"
     if [ -n "$signal" ]; then
       echo "== past cases with signal $signal (this industry first)"
@@ -220,7 +294,33 @@ case "${1:-}" in
     [ $# -ge 3 ] || usage
     sql "INSERT INTO observations VALUES ($now, $I, $F, $(q "$2"), $(q "$3"))"
     ;;
+  observed)
+    [ $# -ge 2 ] || usage
+    n=${3:-1}
+    num "$n"
+    sql -separator ' ' "SELECT at, value FROM observations
+      WHERE industry = $I AND factory = $F AND key = $(q "$2") ORDER BY rowid DESC LIMIT $n"
+    ;;
   stats)
+    if [ "${2:-}" = --by-trait ]; then
+      # Each case counts once for every word of its traits.
+      words="WITH RECURSIVE split (id, signal, outcome, word, rest) AS (
+          SELECT id, signal, outcome, '', traits || ' ' FROM cases WHERE industry = $I
+          UNION ALL
+          SELECT id, signal, outcome, substr(rest, 1, instr(rest, ' ') - 1),
+            substr(rest, instr(rest, ' ') + 1) FROM split WHERE rest != '')"
+      echo "== outcomes per trait, this industry"
+      sql -header -column "$words SELECT word AS trait, count(*) AS cases,
+          sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again,
+          sum(outcome = 'pending') AS pending
+        FROM split WHERE word != '' GROUP BY word ORDER BY cases DESC, word"
+      echo "== per trait and signal, this industry"
+      sql -header -column "$words SELECT word AS trait, signal, count(*) AS cases,
+          sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again
+        FROM split WHERE word != '' GROUP BY word, signal ORDER BY cases DESC, word LIMIT 40"
+      exit
+    fi
+    [ $# -eq 1 ] || usage
     echo "== outcomes per signal, this factory"
     sql -header -column "SELECT signal, count(*) AS cases,
         sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again,
@@ -231,10 +331,30 @@ case "${1:-}" in
       FROM cases WHERE industry = $I AND factory = $F GROUP BY issue HAVING cases > 1
       ORDER BY cases DESC LIMIT 20"
     ;;
+  widen)
+    # A factory's traits are those of its newest case: the memory, not the
+    # settings, so a factory whose settings are gone still counts.
+    echo "== factory lessons seen in another factory (lesson | from | also | cases | shared traits)"
+    sql -separator $'\t' "SELECT l.id, l.topic, l.industry || '/' || l.factory,
+        c.industry || '/' || c.factory, group_concat(c.id, ','),
+        (SELECT traits FROM cases WHERE industry = l.industry AND factory = l.factory
+          ORDER BY id DESC LIMIT 1),
+        (SELECT traits FROM cases WHERE industry = c.industry AND factory = c.factory
+          ORDER BY id DESC LIMIT 1)
+      FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id JOIN cases c ON c.id = lc.case_id
+      WHERE l.scope = 'factory' AND l.status != 'retired'
+        AND (c.industry != l.industry OR c.factory != l.factory)
+      GROUP BY l.id, c.industry, c.factory ORDER BY l.id" |
+      while IFS=$'\t' read -r id topic from also cases t1 t2; do
+        shared=""
+        for w in $t1; do [[ " $t2 " == *" $w "* ]] && shared+=" $w"; done
+        echo "#$id $topic | $from | $also | cases $cases | shared:${shared:- none}"
+      done
+    ;;
   export)
     min=${2:-2}
     num "$min"
-    sql -separator '' "SELECT '- **' || topic || '** (' || scope ||
+    sql -separator '' "SELECT '- **' || topic || '** (' || $scope_name ||
         coalesce(' ' || industry, '') || coalesce('/' || factory, '') ||
         ', seen ' || seen || ', ' || status || '): ' || rule || ' Why: ' || why
       FROM lessons WHERE status != 'retired' AND seen >= $min AND $in_scope

@@ -14,8 +14,7 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
 1. `factory eras`. If a new image tag appears, map it to the agent's commit the
    way the adapter says.
 2. `mw-mem observe eras "<one line per era>"`.
-3. Compare with the last eras observation:
-   `sqlite3 ~/.local/share/millwright/memory.db "select at, value from observations where key='eras' order by at desc limit 2"`.
+3. Compare with the last eras observation: `mw-mem observed eras 2`.
    Report runs, pull requests, rate and median minutes per version. Compare
    caps, not only rates: eras ran different issues.
 
@@ -23,18 +22,29 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
 
 1. **Read the record of the period.** `mw-mem stats`, `mw-mem export 1`,
    recent cases and actions, `observe` rows with key `skill-gap`, and the
-   watch's events.
+   watch's events. With more than one factory, also `mw-mem stats
+   --by-trait` (outcomes per trait across the industry) and `mw-mem widen`
+   (factory lessons that held in a second factory).
 2. **Look for:**
    - lessons seen twice or more that are not in the skill yet;
+   - a trait whose outcomes are worse than the industry's: read its cases,
+     and its lessons in `recall`, for what the passes keep missing;
+   - a lesson `widen` lists: add it again at the widest scope that is true
+     (the trait the two factories share, else the industry, else global)
+     and retire the narrow one;
    - a watch line that was noise twice: filter it in the adapter's `follow`;
    - guidance that was wrong in the field, or a step the passes repeated by
      hand: fix the text, or add a tool;
    - a mistake the passes made twice (a wrong id, a wrong check): make the
      tool catch it.
 3. **Change it in a worktree of its own**, branched from the default branch,
-   never in the checkout the passes run from. Run `scripts/test.sh`, and the
-   repository's gate. Commit, push and open one small, focused pull request.
-   If an earlier review's pull request is still open, add to it instead.
+   never in the checkout the passes run from. A trait lesson that held twice
+   goes in `../millwright/traits/<key>-<value>.md`, a new file for the first
+   one of its trait (`../millwright/traits/README.md`). Write it generic: no
+   installation's names, hosts, repositories or issue numbers. Run
+   `scripts/test.sh`, and the repository's gate. Commit, push and open one
+   small, focused pull request. If an earlier review's pull request is still
+   open, add to it instead.
 4. **Merge only as the owner allows.** Some harnesses refuse a merge an agent
    asks for; then leave it to the owner and say so.
 5. Mark the folded lessons `adopted`. Report the pull request and a few lines

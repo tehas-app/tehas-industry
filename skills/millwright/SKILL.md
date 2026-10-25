@@ -28,15 +28,37 @@ hold the slower work:
 
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
-Read that file before the first pass.
+What a kind of project teaches is in `traits/`. Read the adapter's file
+before the first pass. One millwright can serve many factories, of one
+industry or several, each with its own settings.
 
 ## Setup
 
-1. A settings file per factory, never committed:
-   `~/.config/millwright/<factory>.env` with `MW_INDUSTRY`, `MW_FACTORY`,
-   `MW_ADAPTER`, `MW_REPO` and what the adapter asks for. Run every script
-   with `MW_FACTORY=<factory>`.
-2. `gh` logged in as an account the factory accepts approvals from.
+A factory's settings come from two places. Run every script with
+`MW_FACTORY=<factory>`.
+
+1. **The industry's settings repository**, private and reviewed: a folder per
+   factory, cloned on the machine the millwright runs on. In it,
+   `millwright.env` holds what can be shared and reviewed:
+   - `MW_REPO`, the repository the factory's work comes from, and
+     `MW_ADAPTER`, the adapter that speaks to it;
+   - `MW_RESERVED`, the issues to leave alone: numbers and ranges, space
+     separated (`"51 417 250-257"`), empty for none;
+   - `MW_TRAITS`, the project's traits, from the words in
+     `traits/README.md` (`"lang=rust shape=cli tests=cargo gate=short ui=no"`);
+   - `MW_BACKLOG` and `MW_COMPONENTS`, for filing findings (item 3).
+
+   Beside it, `millwright.md` holds notes about this factory only, in prose:
+   who decides what, what is held and why, quirks of its product. Every pass
+   reads it.
+2. **The local file**, never committed: `~/.config/millwright/<factory>.env`
+   (`MW_CONFIG_DIR` moves the directory). It sets `MW_INDUSTRY`,
+   `MW_FACTORY`, `MW_SETTINGS_DIR` (the factory's folder in the clone),
+   how to reach the host (the SSH host, user and key path) and anything else
+   that belongs to this machine. It is read after `millwright.env`, so a
+   value here wins. Without `MW_SETTINGS_DIR` everything is in this file.
+
+   No secrets in either: a key is named by its path, never pasted.
 3. For filing findings: `MW_BACKLOG`, the private repository new issues go
    to, and `MW_COMPONENTS`, the parts a finding can be about
    (`name=owner/repo`, or `name=-` for one with no repository). Both are
@@ -44,22 +66,28 @@ Read that file before the first pass.
    backlog needs the labels `severity:critical`, `severity:high`,
    `severity:medium`, `severity:low`, `from:millwright` and `untriaged`;
    `file-issue` makes each `component:<name>` label itself.
-4. `scripts/mw-mem init` once per machine. The memory is
-   `~/.local/share/millwright/memory.db` (`MW_MEMORY` overrides it).
+4. `gh` logged in as an account the factory accepts approvals from.
+5. `scripts/mw-mem init` once per machine; it also brings an older memory up
+   to date in place. The memory is `~/.local/share/millwright/memory.db`
+   (`MW_MEMORY` overrides it). One memory serves every factory.
 
-Every script exits 78 with one line when a setting is missing. Fix the
-setting; do not work around it.
+Every script exits 78 with one line when a setting is missing or malformed:
+`MW_SETTINGS_DIR` without its `millwright.env`, a reserved word that is not a
+number or range, a trait outside the vocabulary. Fix the setting; do not work
+around it.
 
 ## Tools
 
 | Command | What it gives |
 | --- | --- |
+| `scripts/industry status [industry]` | One line per factory of the industry: `park`, `idle`, `health` or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
+| `scripts/reserved list` / `reserved is <issue>` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
@@ -71,6 +99,18 @@ setting; do not work around it.
 Run a pass every 15 to 30 minutes, or when the watch reports something. A run
 takes longer than that; more often only costs.
 
+With more than one factory, start from `industry status`. It reads every
+factory of the industry, with no model call, and names those that need a
+pass: `park` (a stop since the last sweep), `idle` (a free slot and too
+little queued), `health`. Run the pass below for each of those, one factory
+at a time with its own `MW_FACTORY`; leave the `ok` ones until the next
+sweep.
+
+For each factory:
+
+0. **Know the factory.** Read `millwright.md` in the folder the local
+   file's `MW_SETTINGS_DIR` names, when there is one, and the
+   `traits/<key>-<value>.md` files that exist for its `MW_TRAITS`.
 1. **Read.** `factory status` and `factory decisions`. Note free slots,
    queued work that can start, running runs, stopped runs, and any health
    warning. If the factory is down or stale, find out why before anything
@@ -91,13 +131,15 @@ takes longer than that; more often only costs.
    branch. A cap is the factory's guess; the failing check is the fact.
 2. `mw-mem recall <cap>`. Read the lessons in scope and how each action ended
    for this cap before. A lesson scoped to this factory beats one scoped to
-   the industry, which beats a global one.
+   one of its traits, which beats one scoped to the industry, which beats a
+   global one.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
    cap and how to tell them apart. Check the claim against the code on the
    default branch; run the code when the claim is about behaviour. When the
    cause is none of the known ones, the park names no failing line, or CI is
    green where the factory says red, use `millwright-diagnose`.
-4. Decide one of:
+4. If `reserved is <issue>` exits 0, stop here: record the case and name
+   the issue in the report for a person. Otherwise decide one of:
    - **Change the issue** so the next run does something different: name the
      missing file, correct a wrong fact in place, narrow the scope, say what
      not to do. Then queue it.
@@ -124,9 +166,10 @@ Queue only what one run can finish in one pull request:
   adapter describes. If not, shape it first, or leave it.
 - It does not wait for open work. If it does, block it, do not count it.
 - It does not touch the same files as anything running, queued or in review.
-- It is not reserved: owner-only, an epic, held for another session, or in
-  review. The person who set you up lists the reserved ones; keep to the list
-  exactly.
+- It is not reserved: `reserved is <issue>` exits 1. The list in
+  `MW_RESERVED` holds owner-only work, epics and issues held for another
+  session; keep to it exactly. An issue in review is always reserved,
+  listed or not: the adapter says how to tell.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 
