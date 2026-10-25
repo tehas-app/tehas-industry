@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Files a finding about any component in the backlog, the one repository the
+# millwright may open issues in. A person triages it from there: a component's
+# own tracker may be public, and a finding may be a security problem.
+#
+# Usage: MW_FACTORY=<name> file-issue <verb> [args]
+#   search <words>                       open and closed issues matching the
+#                                        words, in the backlog and in every
+#                                        component's repository
+#   new <component> <severity> <title> <body-file>
+#                                        files one issue in the backlog;
+#                                        prints its URL
+# Severity: critical, high, medium or low.
+#
+# Settings, beside the common ones (scripts/mw-env.sh):
+#   MW_BACKLOG=owner/name        where new issues go
+#   MW_COMPONENTS="name=owner/repo ..."
+#                                the components a finding can be about; the
+#                                repository is only searched, never written.
+#                                "name=-" for one with no repository.
+# Exit: 0 done; 1 gh failed; 3 an open backlog issue has this title;
+#   64 bad usage; 65 the body looks like it holds a token; 78 settings missing
+#   or the backlog is one of the components' repositories.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+usage() { sed -n '6,13p' "$0" >&2; exit 64; }
+
+if [ -z "${MW_BACKLOG:-}" ] || [ -z "${MW_COMPONENTS:-}" ]; then
+  echo "millwright: file-issue needs MW_BACKLOG and MW_COMPONENTS in the settings" >&2
+  exit 78
+fi
+# Filing in the backlog must never reach a component's tracker.
+if [ "$MW_REPO" = "$MW_BACKLOG" ]; then
+  echo "millwright: MW_BACKLOG is the factory's repository: $MW_BACKLOG" >&2
+  exit 78
+fi
+declare -A repo_of=()
+for pair in $MW_COMPONENTS; do
+  name=${pair%%=*} r=${pair#*=}
+  if [ "$name" = "$pair" ] || [ -z "$name" ] || [ -z "$r" ]; then
+    echo "millwright: MW_COMPONENTS entry is not name=owner/repo: $pair" >&2
+    exit 78
+  fi
+  if [ "$r" = "$MW_BACKLOG" ]; then
+    echo "millwright: MW_BACKLOG is a component's repository: $MW_BACKLOG" >&2
+    exit 78
+  fi
+  repo_of[$name]=$r
+done
+
+search() {
+  local words="$*" r
+  [ -n "$words" ] || usage
+  for r in "$MW_BACKLOG" "${repo_of[@]}"; do
+    [ "$r" = - ] && continue
+    gh issue list -R "$r" --state all --search "$words" --limit 10 \
+      --json number,state,title --jq ".[] | \"$r#\(.number) \(.state) \(.title)\"" || return 1
+  done
+}
+
+new() {
+  [ $# -eq 4 ] || usage
+  local comp=$1 sev=$2 title=$3 body=$4 open
+  [ -n "${repo_of[$comp]:-}" ] || { echo "millwright: not a component: $comp (MW_COMPONENTS)" >&2; exit 64; }
+  case "$sev" in critical | high | medium | low) ;; *) usage ;; esac
+  [ -n "$title" ] && [ -r "$body" ] || usage
+  if grep -Eq 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY' "$body"; then
+    echo "millwright: $body looks like it holds a token or key; not filed" >&2
+    exit 65
+  fi
+  open=$(gh issue list -R "$MW_BACKLOG" --state open --search "$title in:title" --limit 20 \
+    --json number,title --jq ".[] | select(.title == $(jq -Rn --arg t "$title" '$t')) | .number") || exit 1
+  if [ -n "$open" ]; then
+    echo "millwright: already open in $MW_BACKLOG: #$open" >&2
+    exit 3
+  fi
+  gh label create "component:$comp" -R "$MW_BACKLOG" --color 1d76db --force >/dev/null || exit 1
+  {
+    cat "$body"
+    printf '\n\n---\nFiled by the millwright of %s (%s). Component: %s. Untriaged.\n' \
+      "$MW_FACTORY" "$MW_INDUSTRY" "$comp"
+  } | gh issue create -R "$MW_BACKLOG" --title "$title" --body-file - \
+    --label "component:$comp" --label "severity:$sev" --label from:millwright --label untriaged
+}
+
+case "${1:-}" in
+  search) shift; search "$@" ;;
+  new) shift; new "$@" ;;
+  *) usage ;;
+esac
