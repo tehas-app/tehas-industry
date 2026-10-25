@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# The issues this factory's millwright must leave alone: owner-only work,
+# epics, issues held for another session. MW_RESERVED in the settings, numbers
+# and ranges a-b, space separated; empty for none. An issue in review is
+# reserved too, but the adapter tells that, not this list.
+#
+# Usage: MW_FACTORY=<name> reserved <verb> [args]
+#   list        the reserved numbers, one a line
+#   is <n>      exit 0 when issue n is reserved, 1 when not
+# Exit: 0 done or reserved; 1 not reserved; 64 bad usage; 78 settings missing
+#   or malformed, or MW_RESERVED not set at all.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+usage() { sed -n '7,9p' "$0" >&2; exit 64; }
+
+# Unset is not "none reserved": a factory whose list was never written must
+# not have its owner's issues queued.
+if [ -z "${MW_RESERVED+set}" ]; then
+  echo "millwright: set MW_RESERVED in the settings (empty for none)" >&2
+  exit 78
+fi
+
+case "${1:-}" in
+  list)
+    [ $# -eq 1 ] || usage
+    mw_reserved_expand | sort -n -u
+    ;;
+  is)
+    [ $# -eq 2 ] || usage
+    case "$2" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $2" >&2; exit 64 ;; esac
+    # Not a pipe: grep -q stops reading early, and pipefail would then report
+    # the writer's broken pipe as "not reserved".
+    all=$(mw_reserved_expand)
+    grep -qx "$2" <<<"$all"
+    ;;
+  *) usage ;;
+esac

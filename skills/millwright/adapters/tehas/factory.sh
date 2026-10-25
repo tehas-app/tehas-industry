@@ -32,7 +32,32 @@ num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue numb
 
 case "$1" in
   status)
-    on_host 'tehas/bin/tehas status' || exit 1
+    if [ "${2:-}" != --sweep ]; then
+      on_host 'tehas/bin/tehas status' || exit 1
+      exit 0
+    fi
+    # tehas status --json exits 1 on fail or stale and still prints the
+    # object, so the output decides, not the exit status.
+    j=$(on_host 'tehas/bin/tehas status --json')
+    jq -e .api >/dev/null 2>&1 <<<"$j" || { echo "millwright: no status from the factory" >&2; exit 1; }
+    # Free is the tightest room that is known: a full slice or an expired
+    # limit starts nothing however many slots are free. No room (paused,
+    # or no poll yet) is none.
+    jq -r '
+      (if .stale then "health stale" else "health \(.state) \(.reasons | join("; "))" end),
+      "free \([.room // {} | .cycles, .slice, .limit | numbers] | if length == 0 then 0 else ([min, 0] | max) end)",
+      "queued \(.demand.waiting // 0)"' <<<"$j" | sed 's/ $//' || exit 1
+    # A stop is the newest time the stop label went on.
+    # shellcheck disable=SC2016
+    gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
+      query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on Issue {
+        number updatedAt
+        timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent {
+          createdAt label { name } } } } } } } }' |
+      jq -r '.data.search.nodes[] | . as $i
+        | ([.timelineItems.nodes[] | select(.label.name == "needs-human-attention") | .createdAt]
+          | last) // $i.updatedAt
+        | "stopped \($i.number) \(.)"' || exit 1
     ;;
   decisions)
     # GAP: the dispatcher's reasons are only in its log.
@@ -82,7 +107,7 @@ case "$1" in
   eras)
     # Run outcomes grouped by the agent image in use when each run started.
     # GAP: the image boundaries come from the host's docker images.
-    eras_file=${MW_ERAS_FILE:-$HOME/.config/millwright/$MW_FACTORY.eras}
+    eras_file=${MW_ERAS_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.eras}
     tmp=$(mktemp -d) || exit 1
     trap 'rm -rf "$tmp"' EXIT
     on_host 'tehas/bin/tehas history --json' | jq -c '.cycles[] | select(.kind == "work")' >"$tmp/h" || exit 1

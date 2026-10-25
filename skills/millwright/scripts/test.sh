@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
-# loading and the memory. Uses a scratch home; touches nothing else.
+# loading, reserved issues, traits, the memory, the industry sweep and the
+# adapters' parsing, with gh, ssh and scripts/factory stubbed. Uses a scratch
+# home; touches nothing else.
 #
 # Usage: skills/millwright/scripts/test.sh
 # Exit: 0 every case passed, 1 a case failed.
@@ -67,13 +69,14 @@ m act 12 label "tehas:ready" && m observe eras "x"
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 
 # file-issue, against a stub gh that logs its arguments and answers lists
-# from $GH_OPEN.
+# from $GH_OPEN and GraphQL from $GH_GRAPHQL.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case "$1 $2" in
   "issue list") cat "$GH_OPEN" 2>/dev/null ;;
+  "api graphql") cat "$GH_GRAPHQL" 2>/dev/null ;;
   "issue create") cat >"$GH_BODY"; echo "https://example.test/o/backlog/issues/1" ;;
 esac
 SH
@@ -111,4 +114,188 @@ check "the body names the factory" 1 "$(grep -c 'millwright of f1 (i1)' "$GH_BOD
 f search some words >/dev/null
 check "search reads the backlog and each component with a repository" "o/a o/backlog" \
   "$(grep -o -- '-R [^ ]*' "$GH_LOG" | cut -c4- | sort | tr '\n' ' ' | sed 's/ $//')"
+
+# Settings from the industry's settings repository, then the local file.
+mkdir -p "$tmp/other" "$tmp/settings/s1"
+printf 'MW_INDUSTRY=i1\nMW_FACTORY=s1\nMW_REPO=o/local\nMW_SETTINGS_DIR=%s\n' "$tmp/settings/s1" >"$tmp/other/s1.env"
+printf 'MW_REPO=o/shared\nMW_ADAPTER=tehas\nMW_TRAITS="lang=rust ui=no"\nMW_RESERVED="5 10-12"\n' >"$tmp/settings/s1/millwright.env"
+load() { (unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$1 mw_load && echo "$MW_REPO|$MW_ADAPTER|$MW_TRAITS|$MW_SETTINGS_DIR"); }
+check "the settings repository fills in, the local file wins" "o/local|tehas|lang=rust ui=no|$tmp/settings/s1" \
+  "$(load "$tmp/other/s1.env")"
+sed "s|$tmp/settings/s1|$tmp/settings/none|" "$tmp/other/s1.env" >"$tmp/other/s2.env"
+load "$tmp/other/s2.env" >/dev/null 2>&1
+check "a settings directory that is not there exits 78" 78 $?
+mkdir -p "$tmp/settings/empty"
+sed "s|$tmp/settings/s1|$tmp/settings/empty|" "$tmp/other/s1.env" >"$tmp/other/s3.env"
+load "$tmp/other/s3.env" >/dev/null 2>&1
+check "a settings directory without millwright.env exits 78" 78 $?
+check "that error is one line" 1 \
+  "$(load "$tmp/other/s3.env" 2>&1 | wc -l)"
+
+# Reserved issues.
+r() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/s1.env "$here/reserved" "$@"; }
+check "reserved list expands ranges" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+r is 11
+check "a number in a range is reserved" 0 $?
+r is 13
+check "a number outside the list is not" 1 $?
+r is 1x >/dev/null 2>&1
+check "reserved is of a non-number exits 64" 64 $?
+for bad in "5 x" "12-10" "0" "5,6" "1-20000"; do
+  sed -i "s|^MW_RESERVED=.*|MW_RESERVED=\"$bad\"|" "$tmp/settings/s1/millwright.env"
+  MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
+  check "MW_RESERVED=\"$bad\" exits 78" 78 $?
+done
+sed -i '/^MW_RESERVED=/d' "$tmp/settings/s1/millwright.env"
+r list >/dev/null 2>&1
+check "reserved without MW_RESERVED exits 78" 78 $?
+echo 'MW_RESERVED=' >>"$tmp/settings/s1/millwright.env"
+check "an empty MW_RESERVED reserves nothing" "0:" "$(out=$(r list); echo "$?:$out")"
+
+# Traits.
+for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
+  sed -i "s|^MW_TRAITS=.*|MW_TRAITS=\"lang=bash $bad\"|" "$tmp/settings/s1/millwright.env"
+  MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
+  check "a trait word $bad exits 78" 78 $?
+done
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
+check "every key of the vocabulary loads" "o/local" "$(load "$tmp/other/s1.env" | cut -d'|' -f1)"
+shapes=$(. "$here/mw-env.sh"; echo "$mw_trait_shapes")
+check "traits/README.md names every shape the loader knows" "$shapes" \
+  "$(for s in $shapes; do grep -q "\`$s\`" "$here/../traits/README.md" && printf '%s ' "$s"; done | sed 's/ $//')"
+
+# Learning by trait. f1 and f2 share lang=bash; f3, of another industry,
+# has lang=rust as f2 does.
+echo 'MW_TRAITS="lang=bash shape=platform"' >>"$tmp/.config/millwright/f1.env"
+echo 'MW_TRAITS="lang=bash  lang=rust"' >>"$tmp/.config/millwright/f2.env"
+echo 'MW_TRAITS="lang=rust"' >>"$tmp/.config/millwright/f3.env"
+c3=$(m case add 20 cap-t cause act)
+check "case add stores the factory's traits" "lang=bash shape=platform" \
+  "$(sqlite3 "$MW_MEMORY" "select traits from cases where id = $c3")"
+c4=$(MW_FACTORY=f2 m case add 21 cap-t cause act)
+check "the traits are stored one space apart" "lang=bash lang=rust" \
+  "$(sqlite3 "$MW_MEMORY" "select traits from cases where id = $c4")"
+m case outcome "$c3" shipped
+lt=$(m lesson add trait:lang=rust topic-r "rule r" "why r")
+check "a trait lesson stores its trait" "trait lang=rust" \
+  "$(sqlite3 "$MW_MEMORY" "select scope, trait from lessons where id = $lt" | tr '|' ' ')"
+m lesson add trait:color=red t r w >/dev/null 2>&1
+check "a trait lesson outside the vocabulary exits 64" 64 $?
+MW_FACTORY=f2 m lesson add factory topic-f2 "rule f2" "why" >/dev/null
+check "recall orders factory, trait, industry, global" "topic-f2 topic-r topic-i topic-g" \
+  "$(MW_FACTORY=f2 m recall "" rule | grep -o 'topic-[a-z0-9]*' | tr '\n' ' ' | sed 's/ $//')"
+check "recall names the trait scope" 1 "$(MW_FACTORY=f2 m recall "" rule | grep -c '| trait:lang=rust |')"
+check "a factory without the trait does not see its lesson" 0 "$(m recall "" rule | grep -c topic-r)"
+check "a factory of another industry with the trait sees it" 1 "$(MW_FACTORY=f3 m recall "" rule | grep -c topic-r)"
+check "export names the trait" 1 "$(MW_FACTORY=f2 m export 1 | grep -c '(trait:lang=rust, seen 1')"
+out=$(m stats --by-trait)
+check "stats by trait counts each word across the industry" 1 \
+  "$(grep -cE '^lang=bash +2 +1 +0 +1 *$' <<<"$out")"
+check "stats by trait leaves other industries out" 1 "$(grep -cE '^lang=rust +1 ' <<<"$out")"
+lw=$(m lesson add factory topic-w "rule w" "why w" "$c3")
+m lesson seen "$lw" "$c4" >/dev/null
+check "widen lists a factory lesson seen in another factory, with shared traits" \
+  "#$lw topic-w | i1/f1 | i1/f2 | cases $c4 | shared: lang=bash" "$(m widen | grep topic-w)"
+check "widen leaves out a lesson seen in its own factory only" 0 "$(m widen | grep -c topic-f2)"
+m observe probe v1 && m observe probe v2
+check "observed prints the newest value first" "v2 v1" "$(m observed probe 5 | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+
+# A memory made by the schema before traits keeps its rows and gains them.
+sqlite3 "$tmp/old.db" <<'SQL'
+CREATE TABLE cases (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
+  factory TEXT NOT NULL, issue INTEGER NOT NULL, signal TEXT NOT NULL, cause TEXT NOT NULL,
+  action TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'pending',
+  outcome_at TEXT, pr INTEGER, note TEXT NOT NULL DEFAULT '');
+CREATE INDEX cases_signal ON cases (signal);
+CREATE INDEX cases_issue ON cases (industry, factory, issue);
+CREATE TABLE lessons (id INTEGER PRIMARY KEY, at TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory')),
+  industry TEXT, factory TEXT, topic TEXT NOT NULL, rule TEXT NOT NULL, why TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate' CHECK (status IN ('candidate', 'adopted', 'retired')));
+CREATE TABLE lesson_cases (lesson INTEGER NOT NULL REFERENCES lessons (id),
+  case_id INTEGER NOT NULL REFERENCES cases (id), PRIMARY KEY (lesson, case_id));
+CREATE TABLE actions (at TEXT NOT NULL, industry TEXT NOT NULL, factory TEXT NOT NULL,
+  issue INTEGER NOT NULL, verb TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE observations (at TEXT NOT NULL, industry TEXT NOT NULL, factory TEXT NOT NULL,
+  key TEXT NOT NULL, value TEXT NOT NULL);
+INSERT INTO cases (at, industry, factory, issue, signal, cause, action) VALUES ('t', 'i1', 'f1', 7, 'cap-o', 'c', 'a');
+INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, seen, last_seen)
+  VALUES ('t', 'factory', 'i1', 'f1', 'topic-o', 'rule o', 'why o', 3, 't');
+INSERT INTO lesson_cases VALUES (1, 1);
+INSERT INTO actions VALUES ('t', 'i1', 'f1', 7, 'label', 'x');
+INSERT INTO observations VALUES ('t', 'i1', 'f1', 'eras', 'v');
+SQL
+MW_MEMORY=$tmp/old.db m init
+check "init migrates an older memory" 0 $?
+check "the migrated memory keeps its rows" "1 1 1 1 1" "$(sqlite3 -separator ' ' "$tmp/old.db" 'select
+  (select count(*) from cases), (select count(*) from lessons), (select count(*) from lesson_cases),
+  (select count(*) from actions), (select count(*) from observations)')"
+check "the migrated lesson keeps its id, count and case" "1|3|1" \
+  "$(sqlite3 "$tmp/old.db" 'select l.id, l.seen, lc.case_id from lessons l join lesson_cases lc on lc.lesson = l.id')"
+check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$tmp/old.db m recall cap-o | grep -c topic-o)"
+MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
+check "the migrated memory takes a trait lesson" 0 $?
+MW_MEMORY=$tmp/old.db m init
+check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
+
+# The industry sweep, against a stub scripts/factory that answers from
+# $STUB/<factory>.sweep and fails without one.
+mkdir -p "$tmp/stub"
+cat >"$tmp/stub/factory" <<'SH'
+#!/usr/bin/env bash
+n=$(basename "$MW_FACTORY_FILE" .env)
+[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || exit 1
+cat "$STUB/$n.sweep"
+SH
+chmod +x "$tmp/stub/factory"
+export STUB=$tmp/stub MW_FACTORY_CMD=$tmp/stub/factory
+printf 'health pass\nfree 2\nqueued 1\nstopped 12 2026-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
+printf 'health warn The factory is paused.\nfree 0\nqueued 3\n' >"$STUB/f2.sweep"
+printf 'health pass\nfree 1\nqueued 2\n' >"$STUB/f3.sweep"
+ind() { "$here/industry" "$@"; }
+out=$(ind status)
+check "industry status sweeps the factories of this industry" "f1 f2" "$(cut -d' ' -f1 <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+check "a stop since the last sweep and a free slot: park idle" "f1 park idle | free 2, queued 1; stopped #12" "$(grep '^f1' <<<"$out")"
+check "a warn health line: health" "f2 health | free 0, queued 3; warn The factory is paused." "$(grep '^f2' <<<"$out")"
+check "each factory's sweep is recorded" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status | grep '^f1' | cut -d' ' -f1,2,3 | sed 's/ |$//')"
+check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
+rm "$STUB/f2.sweep"
+check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
+check "an unanswered factory is not recorded as swept" 2 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
+out=$(ind status 2>/dev/null)
+check "a broken settings file exits 78" 78 $?
+check "and the rest are still swept" 2 "$(wc -l <<<"$out")"
+sed -i '$d' "$tmp/.config/millwright/f3.env"
+MW_FACTORY='' ind status >/dev/null 2>&1
+check "industry status with no factory or industry exits 78" 78 $?
+ind >/dev/null 2>&1
+check "industry without a verb exits 64" 64 $?
+unset MW_FACTORY_CMD
+
+# The tehas adapter's sweep form, against stub ssh and gh.
+printf 'MW_INDUSTRY=i1\nMW_FACTORY=t1\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_SSH_HOST=h\nMW_SSH_USER=u\n' >"$tmp/other/t1.env"
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+cat "$SSH_OUT"
+SH
+chmod +x "$tmp/bin/ssh"
+export SSH_OUT=$tmp/ssh.out GH_GRAPHQL=$tmp/graphql.json
+echo '{"api":1,"stale":false,"state":"warn","reasons":["a","b"],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}' >"$SSH_OUT"
+echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","timelineItems":{"nodes":[
+  {"createdAt":"T1","label":{"name":"needs-human-attention"}},{"createdAt":"T2","label":{"name":"other"}}]}},
+  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
+sw() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" status --sweep; }
+check "the tehas sweep: health, the tightest room, demand, stops" \
+  "health warn a; b|free 2|queued 1|stopped 5 T1|stopped 6 U6" "$(sw | tr '\n' '|' | sed 's/|$//')"
+echo '{"api":1,"stale":true,"state":"pass","reasons":[],"demand":null,"room":null}' >"$SSH_OUT"
+check "a stale factory with no room: health stale, free 0" "health stale|free 0|queued 0" \
+  "$(sw | grep -v stopped | tr '\n' '|' | sed 's/|$//')"
+: >"$SSH_OUT"
+sw >/dev/null 2>&1
+check "no status from the host fails" 1 $?
 exit "$fails"

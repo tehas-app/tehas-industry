@@ -1,17 +1,62 @@
 #!/usr/bin/env bash
 # Loads one factory's settings for the millwright scripts. Sourced, not run.
 #
-# The settings are a local file, never committed: they name hosts and keys.
-#   ${MW_FACTORY_FILE:-$HOME/.config/millwright/$MW_FACTORY.env}
-# Every factory sets
+# The local settings are a file, never committed: they name hosts and keys.
+#   ${MW_FACTORY_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env}
+# It may set MW_SETTINGS_DIR, the factory's folder in a local clone of the
+# industry's settings repository. Then $MW_SETTINGS_DIR/millwright.env is
+# loaded first and the local file again after it, so a local value wins.
+#
+# Every factory sets, in one file or the other,
 #   MW_INDUSTRY=<name>     the industry that runs it; scopes the memory
 #   MW_FACTORY=<name>      the factory; scopes the memory
 #   MW_ADAPTER=<name>      adapters/<name>/factory.sh speaks to it
 #   MW_REPO=owner/name     the repository its work comes from
-# and whatever its adapter's README asks for.
+# and whatever its adapter's README asks for. Optional, checked when set:
+#   MW_RESERVED="51 250-257"   issues the millwright never queues or edits
+#   MW_TRAITS="lang=rust shape=cli ..."
+#                              the project's traits; the words are in
+#                              traits/README.md
 #
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
-# setting is missing, before anything runs.
+# setting is missing or malformed, before anything runs.
+
+# The trait vocabulary. traits/README.md says the same for a person; the
+# tests keep the two in step.
+mw_trait_shapes="hello api monolith fullstack cli library platform"
+
+# Exit 0 when the word is key=value from the vocabulary.
+mw_trait_ok() {
+  local key=${1%%=*} val=${1#*=}
+  [ "$key" != "$1" ] && [ -n "$val" ] || return 1
+  case "$key" in
+    lang) [[ $val =~ ^[a-z][a-z0-9+#_-]*$ ]] ;;
+    shape) [[ " $mw_trait_shapes " == *" $val "* ]] ;;
+    tests) [[ $val =~ ^[a-z0-9][a-z0-9_-]*$ ]] ;;
+    gate) [ "$val" = short ] || [ "$val" = long ] ;;
+    ui) [ "$val" = yes ] || [ "$val" = no ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Prints MW_RESERVED expanded, one number a line. Exit 1 on a word that is
+# not a number or a range a-b with a <= b. A range is capped at 10000
+# numbers: a typo should fail, not print millions of lines.
+mw_reserved_expand() {
+  local w a b
+  for w in ${MW_RESERVED:-}; do
+    if [[ $w =~ ^[1-9][0-9]{0,8}$ ]]; then
+      echo "$w"
+    elif [[ $w =~ ^([1-9][0-9]{0,8})-([1-9][0-9]{0,8})$ ]]; then
+      a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
+      [ "$a" -le "$b" ] && [ $((b - a)) -lt 10000 ] || return 1
+      seq "$a" "$b"
+    else
+      return 1
+    fi
+  done
+}
+
 mw_load() {
   local f=${MW_FACTORY_FILE:-}
   if [ -z "$f" ]; then
@@ -19,7 +64,7 @@ mw_load() {
       echo "millwright: set MW_FACTORY (a name) or MW_FACTORY_FILE (a path)" >&2
       return 78
     fi
-    f="$HOME/.config/millwright/$MW_FACTORY.env"
+    f="${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env"
   fi
   if [ ! -r "$f" ]; then
     echo "millwright: no settings at $f" >&2
@@ -29,14 +74,38 @@ mw_load() {
   set -a
   # shellcheck disable=SC1090
   . "$f"
+  if [ -n "${MW_SETTINGS_DIR:-}" ]; then
+    MW_SETTINGS_DIR=${MW_SETTINGS_DIR/#\~/$HOME}
+    if [ ! -d "$MW_SETTINGS_DIR" ] || [ ! -r "$MW_SETTINGS_DIR/millwright.env" ]; then
+      set +a
+      echo "millwright: MW_SETTINGS_DIR has no millwright.env: $MW_SETTINGS_DIR" >&2
+      return 78
+    fi
+    local d=$MW_SETTINGS_DIR
+    # shellcheck disable=SC1091
+    . "$d/millwright.env"
+    # shellcheck disable=SC1090
+    . "$f"
+    MW_SETTINGS_DIR=$d
+  fi
   set +a
-  local v
+  local v w
   for v in MW_INDUSTRY MW_FACTORY MW_ADAPTER MW_REPO; do
     if [ -z "${!v:-}" ]; then
       echo "millwright: $f does not set $v" >&2
       return 78
     fi
   done
+  for w in ${MW_TRAITS:-}; do
+    if ! mw_trait_ok "$w"; then
+      echo "millwright: MW_TRAITS has a word outside traits/README.md: $w" >&2
+      return 78
+    fi
+  done
+  if ! mw_reserved_expand >/dev/null; then
+    echo "millwright: MW_RESERVED is not numbers and ranges a-b: ${MW_RESERVED:-}" >&2
+    return 78
+  fi
   MW_ADAPTER_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/adapters/$MW_ADAPTER/factory.sh"
   if [ ! -x "$MW_ADAPTER_SH" ]; then
     echo "millwright: no adapter at $MW_ADAPTER_SH" >&2
