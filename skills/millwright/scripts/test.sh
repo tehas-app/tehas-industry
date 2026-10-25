@@ -271,6 +271,10 @@ out=$(ind status 2>/dev/null)
 check "a broken settings file exits 78" 78 $?
 check "and the rest are still swept" 2 "$(wc -l <<<"$out")"
 sed -i '$d' "$tmp/.config/millwright/f3.env"
+printf 'health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
+echo 'MW_RESERVED="12"' >>"$tmp/.config/millwright/f1.env"
+check "a stop on a reserved issue is not a park" "f1 park | free 0, queued 1; stopped #14" "$(ind status | grep '^f1')"
+sed -i '$d' "$tmp/.config/millwright/f1.env"
 MW_FACTORY='' ind status >/dev/null 2>&1
 check "industry status with no factory or industry exits 78" 78 $?
 ind >/dev/null 2>&1
@@ -298,6 +302,12 @@ check "a stale factory with no room: health stale, free 0" "health stale|free 0|
 : >"$SSH_OUT"
 sw >/dev/null 2>&1
 check "no status from the host fails" 1 $?
+echo '{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":1},"room":{"cycles":3,"slice":1,"refreshes":1}}' >"$SSH_OUT"
+echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","closedByPullRequestsReferences":{"totalCount":1},"timelineItems":{"nodes":[]}},
+  {"number":6,"updatedAt":"U6","closedByPullRequestsReferences":{"totalCount":0},"timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
+out=$(sw)
+check "the slot the refresh lane keeps is not free" "free 0" "$(grep '^free' <<<"$out")"
+check "an issue in review is not stopped" "stopped 6 U6" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
 
 # The tehas adapter's chain, against a gh that answers each GraphQL read in
 # turn from $tmp/chain.<n>.
