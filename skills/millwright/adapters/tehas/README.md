@@ -59,6 +59,9 @@ When the factory fails closed, check what its settings resolve to:
 ssh ... '<host>' 'source ~/tehas/env.sh; echo "repo=$TEHAS_REPO labellers=$TEHAS_ALLOWED_LABELERS"'
 ```
 
+Name each setting you print, as above. A loop over `TEHAS_*` or
+`PI_ENSEMBLE_*` prints the model keys (`TEHAS_MODEL_KEY_<provider>`).
+
 The settings file is `~/.config/tehas/instance/instance.env` on the host.
 Never write to it. If it is wrong, write the restore command for the owner.
 

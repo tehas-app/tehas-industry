@@ -28,7 +28,9 @@ standard error is that, not an event: restart it.
 | One ERROR from a remote call | Usually a passing blip | Note it; report if it repeats on consecutive polls |
 | The scheduler failing on every poll | The factory is down | "When the factory is down" in SKILL.md |
 
-Report a repeating event once, then only when it changes. The watch exists
+Report a repeating event once, then only when it changes. The tehas
+adapter's `follow` prints a repeated line once per stream (a restart prints
+it again), except `ERROR` and `failed` lines, which it always prints. The watch exists
 so a stop or an outage is seen in minutes, not so every poll reaches a
 person.
 

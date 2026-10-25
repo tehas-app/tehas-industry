@@ -174,13 +174,16 @@ case "${1:-}" in
   recall)
     signal=${2:-}
     words=${3:-}
+    # A bare cap also matches the cases stored with a step: verify-failed
+    # finds verify-failed:develop.
+    is_sig="(signal = $(q "$signal") OR substr(signal, 1, $((${#signal} + 1))) = $(q "$signal:"))"
     match="1"
     if [ -n "$signal$words" ]; then
       match="0"
       # A lesson matches a signal by its words or by a case it was drawn from.
       [ -n "$signal" ] && match="$match OR topic LIKE $(q "%$signal%") OR rule LIKE $(q "%$signal%")
         OR id IN (SELECT lesson FROM lesson_cases JOIN cases ON cases.id = case_id
-          WHERE cases.signal = $(q "$signal"))"
+          WHERE $is_sig)"
       for w in $words; do
         match="$match OR topic LIKE $(q "%$w%") OR rule LIKE $(q "%$w%") OR why LIKE $(q "%$w%")"
       done
@@ -193,11 +196,11 @@ case "${1:-}" in
     if [ -n "$signal" ]; then
       echo "== past cases with signal $signal (this industry first)"
       sql -separator ' | ' "SELECT '#' || id, factory, 'issue ' || issue, outcome, cause, action
-        FROM cases WHERE signal = $(q "$signal")
+        FROM cases WHERE $is_sig
         ORDER BY industry = $I DESC, factory = $F DESC, id DESC LIMIT 15"
       echo "== how each action ended for $signal"
       sql -separator ' | ' "SELECT action, outcome, count(*) FROM cases
-        WHERE signal = $(q "$signal") AND outcome != 'pending'
+        WHERE $is_sig AND outcome != 'pending'
         GROUP BY action, outcome ORDER BY count(*) DESC LIMIT 15"
     fi
     ;;

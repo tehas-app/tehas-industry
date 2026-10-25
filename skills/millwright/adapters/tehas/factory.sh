@@ -69,7 +69,12 @@ case "$1" in
     # logs and keeps the lines a person would act on.
     on_host 'tail -q -n0 -F ~/tehas/logs/dispatch.log ~/tehas/logs/refresh.log 2>/dev/null' |
       grep --line-buffered -vE 'lane keeps|^==>|^$' |
-      grep --line-buffered -E 'start #|done #|park|conflict|refresh of|ERROR|WARN|failed'
+      grep --line-buffered -E 'start #|done #|park|conflict|refresh of|ERROR|WARN|failed' |
+      # Every poll repeats the pull request count and each dropped refresh.
+      # Print a line once, and again only when it changes; errors always,
+      # since one that repeats on consecutive polls is the signal.
+      awk '{ t = $0; sub(/^[^ ]+ /, "", t) }
+        /ERROR|failed/ || !(t in seen) { seen[t] = 1; print; fflush() }'
     echo "millwright: the event stream ended" >&2
     exit 1
     ;;

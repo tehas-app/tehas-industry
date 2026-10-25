@@ -48,6 +48,10 @@ m lesson seen "$l2"
 out=$(m recall cap-a)
 check "recall finds a lesson through its case" 1 "$(grep -c 'topic-f' <<<"$out")"
 check "recall shows how the action ended" 1 "$(grep -c 'blocked by=9 | shipped | 1' <<<"$out")"
+c2=$(m case add 13 cap-b:develop "c" "act-b")
+m case outcome "$c2" moot
+check "a bare cap recalls its cases with a step" 1 "$(m recall cap-b | grep -c 'issue 13')"
+check "a bare cap does not recall a longer cap" 0 "$(m recall cap | grep -c 'issue 1[23]')"
 out=$(MW_FACTORY=f2 m recall "" rule)
 check "a sibling factory sees the industry lesson" 1 "$(grep -c topic-i <<<"$out")"
 check "a sibling factory does not see the factory lesson" 0 "$(grep -c topic-f <<<"$out")"

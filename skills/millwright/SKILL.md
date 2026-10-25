@@ -144,6 +144,9 @@ Then confirm the factory polls again.
   writes settings will write the live ones.
 - Never merge, approve, or push to a run's branch.
 - No tokens or secrets in commands, logs, comments or memory.
+- Read a host's settings by name: print the one value you need. Never list
+  its environment or a settings file, and never mask by name pattern: keys
+  hide under names that do not say `KEY` or `TOKEN`.
 - When your harness refuses an action, do not route around it: prepare the
   step and ask the owner.
 - Search before filing; the issue may exist.
