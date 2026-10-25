@@ -210,13 +210,14 @@ pub struct Hold {
 }
 
 /// Room left under each of the factory's caps. A cap the last poll did not
-/// read is none.
+/// read is none. tehas prints `cycles` and `maxAwaiting` below 0 when more
+/// run or wait than the cap allows; that reads as 0, no room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "room_at_least_zero")]
     pub cycles: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "room_at_least_zero")]
     pub max_awaiting: Option<u32>,
     #[serde(default)]
     pub slice: Option<u32>,
@@ -224,6 +225,12 @@ pub struct Room {
     /// expired or cannot be read, none without a limit.
     #[serde(default)]
     pub limit: Option<u32>,
+}
+
+fn room_at_least_zero<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let n = Option::<i64>::deserialize(d)?;
+    n.map(|n| u32::try_from(n.max(0)).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 impl Room {
