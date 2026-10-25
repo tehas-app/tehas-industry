@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# The tehas adapter: millwright's verbs against one tehas factory.
+#
+# Run through scripts/factory, which loads the settings and checks the verb.
+# Needs, beside the common settings:
+#   MW_SSH_HOST    the factory host
+#   MW_SSH_USER    the factory's user
+#   MW_SSH_KEY     optional; the key ssh offers
+#   MW_ERAS_FILE   optional, for eras: "<ISO time> <image tag>" lines the host
+#                  has pruned; default ~/.config/millwright/$MW_FACTORY.eras
+#
+# Verbs that read the factory's files instead of its API are marked GAP: each
+# is a thing to propose for the factory API, not a habit to spread.
+# Exit: 0 done, 1 the host did not answer, 64 a bad argument, 78 a setting
+# missing.
+set -uo pipefail
+for v in MW_SSH_HOST MW_SSH_USER; do
+  if [ -z "${!v:-}" ]; then
+    echo "millwright: the tehas adapter needs $v" >&2
+    exit 78
+  fi
+done
+SSH=(ssh -l "$MW_SSH_USER" -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60)
+if [ -n "${MW_SSH_KEY:-}" ]; then
+  SSH+=(-i "${MW_SSH_KEY/#\~/$HOME}" -o IdentitiesOnly=yes)
+fi
+SSH+=("$MW_SSH_HOST")
+# Only the factory's own command, with its settings loaded as a login
+# would. Paths are relative to the factory user's home, where ssh starts.
+on_host() { "${SSH[@]}" "source ~/tehas/env.sh; $1"; }
+num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: ${1:-}" >&2; exit 64 ;; esac; }
+
+case "$1" in
+  status)
+    on_host 'tehas/bin/tehas status' || exit 1
+    ;;
+  decisions)
+    # GAP: the dispatcher's reasons are only in its log.
+    n=${2:-15}
+    num "$n"
+    on_host "grep -E ' (start|done|wait|skip|drop|tidy) #|ERROR|WARN' ~/tehas/logs/dispatch.log | tail -n $n" || exit 1
+    ;;
+  history)
+    if [ -n "${2:-}" ]; then
+      num "$2"
+      on_host "tehas/bin/tehas history --json --issue $2" | jq -c '.cycles[]' || exit 1
+    else
+      on_host 'tehas/bin/tehas history --json' | jq -c '.cycles[]' || exit 1
+    fi
+    ;;
+  park-evidence)
+    # GAP: the failing checks of a parked run are only in its workspace and
+    # logs; the API gives the cap, not the assertion.
+    num "${2:-}"
+    n=$2
+    echo "== last runs"
+    on_host "tehas/bin/tehas history --json --issue $n" |
+      jq -r '.cycles[-3:][] | "\(.ended) \(.outcome) step=\(.step) cap=\(.cap // "-") kind=\(.failureKind // "-") provider=\(.provider)"'
+    echo "== park comment"
+    gh issue view "$n" -R "$MW_REPO" --json comments \
+      --jq '[.comments[] | select(.body | test("pi-rukas:handoff|cycle stopped"))] | last | .body[:900] // "none"'
+    echo "== failing checks (gate lines from the workspace and the run logs)"
+    on_host "w=~/tehas/work/*-$n; grep -rhoE 'FAILED: [^\\\\\"]{0,200}|FAIL  [^\\\\\"]{0,120}' \$w/.pi/work-state ~/tehas/logs/dispatch-work-$n.log ~/tehas/logs/work-$n-*.jsonl 2>/dev/null | sed -E 's/\\\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15"
+    echo "== the run's branch against main"
+    on_host "cd ~/tehas/work/*-$n 2>/dev/null && b=\$(git branch --list 'feature/issue-$n-*' | tr -d ' *' | head -1) && [ -n \"\$b\" ] && echo \"\$b\" && git diff --stat main...\"\$b\" | tail -8 && git status --short | head -5"
+    ;;
+  follow)
+    # GAP: no event stream in the API; this tails the dispatcher and refresh
+    # logs and keeps the lines a person would act on.
+    on_host 'tail -q -n0 -F ~/tehas/logs/dispatch.log ~/tehas/logs/refresh.log 2>/dev/null' |
+      grep --line-buffered -vE 'lane keeps|^==>|^$' |
+      grep --line-buffered -E 'start #|done #|park|conflict|refresh of|ERROR|WARN|failed'
+    echo "millwright: the event stream ended" >&2
+    exit 1
+    ;;
+  eras)
+    # Run outcomes grouped by the agent image in use when each run started.
+    # GAP: the image boundaries come from the host's docker images.
+    eras_file=${MW_ERAS_FILE:-$HOME/.config/millwright/$MW_FACTORY.eras}
+    tmp=$(mktemp -d) || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+    on_host 'tehas/bin/tehas history --json' | jq -c '.cycles[] | select(.kind == "work")' >"$tmp/h" || exit 1
+    on_host 'docker images --format "{{.Tag}} {{.CreatedAt}}" tehas/pi-rukas' |
+      awk '$1 ~ /^[0-9]{6}-[0-9]{4}$/ {print $2"T"$3"Z", $1}' >"$tmp/e" || exit 1
+    [ -r "$eras_file" ] && cat "$eras_file" >>"$tmp/e"
+    sort -u "$tmp/e" -o "$tmp/e"
+    # Keep what the host showed, so a pruned image still bounds its era.
+    [ -s "$tmp/e" ] && mkdir -p "$(dirname "$eras_file")" && cp "$tmp/e" "$eras_file"
+    eras=$(while read -r t name; do printf '{"t":%s,"name":"%s"}\n' "$(date -u -d "$t" +%s)" "$name"; done <"$tmp/e" | jq -s -c .)
+    jq -s -r --argjson eras "$eras" '
+      def era: . as $c | ([$eras[] | select(.t <= ($c.started | fromdateiso8601))] | last | .name) // "before the first known image";
+      map(. + {era: era, mins: (((.ended | fromdateiso8601) - (.started | fromdateiso8601)) / 60 | floor)})
+      | group_by(.era)[]
+      | [.[] | select(.status != 78 and .outcome != "interrupted")] as $r
+      | "== \(.[0].era): \($r | length) runs, \([$r[] | select(.pr)] | length) PRs, median \([$r[].mins] | sort | .[length / 2 | floor] // "-") min",
+        "   caps: \([$r[] | .cap // "-"] | group_by(.) | map("\(.[0])=\(length)") | join(" "))"
+    ' "$tmp/h"
+    ;;
+esac

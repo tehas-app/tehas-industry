@@ -1,0 +1,71 @@
+# How the millwright learns
+
+Two stores, two speeds.
+
+| Store | What | Who writes | When |
+| --- | --- | --- | --- |
+| `memory.db` (local SQLite) | Cases, outcomes, actions, lessons, observations, scoped to industry and factory | The millwright, every pass | As it happens |
+| This skill (committed) | Lessons that held, in prose | A person reviews a pull request | When a lesson has proved itself |
+
+The database is the field record. The skill is the curated knowledge. Keep
+them apart: the database holds install-specific facts and is never committed.
+
+## What makes the data good
+
+- **Outcomes, not opinions.** A case without an outcome teaches nothing.
+  Close the loop each pass: `mw-mem case open`, then `case outcome`. Note the
+  pull request number when it shipped.
+- **The real cause, not the cap.** Record what the evidence showed ("host
+  settings leak into setup_test.sh"), not the factory's label for it
+  ("baseline red"). The cap goes in `signal`.
+- **One case per stop.** An issue that stops three times has three cases.
+  `mw-mem stats` then shows how many tries an issue took.
+- **Evidence a stranger can check.** A file and line, a test name, a commit,
+  a pull request. Not "it looked flaky".
+- **Actions as data.** `mw-mem act` for every label, body edit, block and
+  comment. It is the audit trail when something goes wrong.
+
+## Scope
+
+Pick the narrowest scope that is true.
+
+- `factory`: true of this factory's product or host only ("this product's
+  tests read the host's TEHAS_* settings").
+- `industry`: true of every factory this industry runs, because they share a
+  platform version, a model pool or an owner's rules ("the owner merges;
+  never merge").
+- `global`: true of any factory anywhere ("a run sees only the issue body").
+
+Widen a lesson when it holds in a second factory: add it again at the wider
+scope and retire the narrow one.
+
+## Lessons
+
+- `lesson add <scope> <topic> <rule> <why> [case]`: a candidate. The rule is
+  an instruction ("Name the doc page in the deliverable's paths"), the why is
+  the evidence in one line.
+- `lesson seen <id> [case]` each time it held. Link the case.
+- `lesson set <id> retired` when it failed or the cause is gone (a fix
+  merged, a version moved on). Do not delete: a retired lesson explains old
+  cases.
+- `lesson set <id> adopted` once it is folded into the skill.
+
+## Folding into the skill
+
+When `mw-mem export` lists lessons seen twice or more:
+
+1. Put each in the right file: a factory kind's behaviour in
+   `adapters/<name>/`, anything true of every factory in `SKILL.md` or
+   `references/`.
+2. Write it as a rule with its why and one or two evidence numbers.
+3. Open a pull request in tehas-industry. A person merges it.
+4. Mark the lessons `adopted`.
+
+Fold at least weekly, or when a session hands over.
+
+## Handing over
+
+A new session or harness needs only this skill, the settings file and the
+memory file. Before handing over: close every case you can, add lessons for
+what you learned, fold what is ripe, and write the reserved-issue list in the
+prompt you hand over, not in the skill.
