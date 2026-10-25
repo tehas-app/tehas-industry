@@ -42,19 +42,22 @@ case "$1" in
     jq -e .api >/dev/null 2>&1 <<<"$j" || { echo "millwright: no status from the factory" >&2; exit 1; }
     # Free is the tightest room that is known: a full slice or an expired
     # limit starts nothing however many slots are free. No room (paused,
-    # or no poll yet) is none.
+    # or no poll yet) is none. The slice's room counts the slot the refresh
+    # lane keeps (room.refreshes), which a cycle cannot take.
     jq -r '
       (if .stale then "health stale" else "health \(.state) \(.reasons | join("; "))" end),
-      "free \([.room // {} | .cycles, .slice, .limit | numbers] | if length == 0 then 0 else ([min, 0] | max) end)",
+      "free \([.room // {} | .cycles, (if .slice == null then null else .slice - (.refreshes // 0) end), .limit | numbers] | if length == 0 then 0 else ([min, 0] | max) end)",
       "queued \(.demand.waiting // 0)"' <<<"$j" | sed 's/ $//' || exit 1
-    # A stop is the newest time the stop label went on.
+    # A stop is the newest time the stop label went on. An issue an open
+    # pull request closes is in review, not stopped.
     # shellcheck disable=SC2016
     gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
       query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on Issue {
         number updatedAt
+        closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
         timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent {
           createdAt label { name } } } } } } } }' |
-      jq -r '.data.search.nodes[] | . as $i
+      jq -r '.data.search.nodes[] | select((.closedByPullRequestsReferences.totalCount // 0) == 0) | . as $i
         | ([.timelineItems.nodes[] | select(.label.name == "needs-human-attention") | .createdAt]
           | last) // $i.updatedAt
         | "stopped \($i.number) \(.)"' || exit 1
