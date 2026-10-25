@@ -44,6 +44,11 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
 - **Blocking:** the `by=` marker is read only from a **comment** by an allowed
   account. In the body it is ignored and the issue waits for good. The
   blocker numbers are issues; the issue starts when they close.
+- **A requeue after a park needs a changed body.** The dispatcher holds it
+  ("hold #n: its last cycle parked on <cap> and the body has not changed
+  since"), even when the cause is gone. Add a one-line resume note that
+  names what changed (the fix that merged), then remove and add
+  `tehas:ready`.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question").
 - A question asked by an account whose comments are hidden is invisible to
@@ -128,7 +133,11 @@ Done when: <observable checks, including scripts/verify.sh passing>.
    the environment, not the change.
 3. Green CI and "baseline red": suspect the host (its environment leaking
    into tests, load). Every such case so far was. Compare with cycles that
-   passed base health on the same base.
+   passed base health on the same base. When the park names no failing
+   line, run the gate on the base in a scratch checkout on the host (below)
+   and read its `FAILED:` lines; then run the failing file alone a few
+   times. A file that fails only inside the full gate is a load-sensitive
+   test: file it, and do not requeue until it is fixed.
 4. The branch's diff against the deliverables' paths: a file outside them is
    a fence breach; name it or forbid it.
 5. The workspace's `git status`: a dirty checkout parks the next step.
