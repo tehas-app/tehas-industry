@@ -18,6 +18,14 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
+This file is the pass, the part that runs every few minutes. Two siblings
+hold the slower work:
+
+- `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
+  filing a finding.
+- `../millwright-improve/SKILL.md`: eras, and improving this skill from what
+  the passes recorded.
+
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
 Read that file before the first pass.
@@ -51,7 +59,7 @@ setting; do not work around it.
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
-| `scripts/factory eras` | Outcomes per agent version |
+| `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
@@ -86,7 +94,9 @@ takes longer than that; more often only costs.
    the industry, which beats a global one.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
    cap and how to tell them apart. Check the claim against the code on the
-   default branch; run the code when the claim is about behaviour.
+   default branch; run the code when the claim is about behaviour. When the
+   cause is none of the known ones, the park names no failing line, or CI is
+   green where the factory says red, use `millwright-diagnose`.
 4. Decide one of:
    - **Change the issue** so the next run does something different: name the
      missing file, correct a wrong fact in place, narrow the scope, say what
@@ -99,7 +109,8 @@ takes longer than that; more often only costs.
      same stop twice with nothing new to say. Say so in the report.
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
    and `mw-mem act` for each change you made. A lesson that held again gets
-   `mw-mem lesson seen <id> <case>`. A new pattern gets `mw-mem lesson add`
+   `mw-mem lesson seen <id|topic> <case>` (check the lesson it prints). A new
+   pattern gets `mw-mem lesson add`
    (see `references/learning.md` for scope).
 
 Never queue an issue a second time with the same body after the same stop.
@@ -127,26 +138,8 @@ person. Numbers, not stories.
 
 ## File a finding
 
-A finding is anything a person should fix outside the issue at hand: a bug
-in the factory, its agent, the industry or a host, a gap in a tool, a
-security problem. It goes to the backlog, and only there. A person triages
-the backlog and moves each finding to the component's own tracker, which
-may be public, or keeps it private.
-
-1. `file-issue search <words>`. If it is already filed, add what is new as
-   a comment on the backlog issue instead.
-2. Write the body: what happened, the evidence (issue, run, log line), what
-   it costs, and the fix if known. Name hosts and paths only as needed; no
-   tokens or keys (the script refuses a body that looks like one).
-3. `file-issue new <component> <severity> "<title>" body.md`. Severity:
-   `critical` breaks a factory, loses data or is a security problem; `high`
-   stops work with no workaround; `medium` costs time and has one; `low`
-   is small.
-4. `mw-mem act <issue> file <url>`, with the factory issue that showed it,
-   and name the URL in the report.
-
-Changing the body of an issue the factory already has, to unstick it, is
-not filing. Splitting one into parts is: file the parts in the backlog.
+A bug or gap outside the issue at hand goes to the private backlog with
+`file-issue`, never to a component's tracker. How: `millwright-diagnose`.
 
 ## Watching between passes
 
@@ -189,6 +182,4 @@ Then confirm the factory polls again.
 ## Learning
 
 Every case gets an outcome, every pattern a lesson with a scope and evidence.
-A lesson that held at least twice is folded into the adapter's files or this
-one by a reviewed pull request; one that failed is retired. How:
-`references/learning.md`.
+Folding lessons into the skill, and the eras, are `millwright-improve`.

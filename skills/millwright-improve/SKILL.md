@@ -1,0 +1,46 @@
+---
+name: millwright-improve
+description: Use on a schedule (every few hours, and every six hours for eras) or before a handover, to measure how a factory's runs are going per agent version and to improve the millwright skill from what the passes recorded - fold lessons that held into the adapter, filter noise from the watch, fix wrong guidance, add missing tools - as one reviewed pull request. Needs the millwright skill's settings and scripts.
+---
+
+# Millwright: measure and improve
+
+The passes record cases, actions and lessons in the memory. This skill turns
+that record into a better skill, and measures the factory between versions.
+Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
+
+## Eras, every six hours
+
+1. `factory eras`. If a new image tag appears, map it to the agent's commit the
+   way the adapter says.
+2. `mw-mem observe eras "<one line per era>"`.
+3. Compare with the last eras observation:
+   `sqlite3 ~/.local/share/millwright/memory.db "select at, value from observations where key='eras' order by at desc limit 2"`.
+   Report runs, pull requests, rate and median minutes per version. Compare
+   caps, not only rates: eras ran different issues.
+
+## Review the skill
+
+1. **Read the record of the period.** `mw-mem stats`, `mw-mem export 1`,
+   recent cases and actions, `observe` rows with key `skill-gap`, and the
+   watch's events.
+2. **Look for:**
+   - lessons seen twice or more that are not in the skill yet;
+   - a watch line that was noise twice: filter it in the adapter's `follow`;
+   - guidance that was wrong in the field, or a step the passes repeated by
+     hand: fix the text, or add a tool;
+   - a mistake the passes made twice (a wrong id, a wrong check): make the
+     tool catch it.
+3. **Change it in a worktree of its own**, branched from the default branch,
+   never in the checkout the passes run from. Run `scripts/test.sh`, and the
+   repository's gate. Commit, push and open one small, focused pull request.
+   If an earlier review's pull request is still open, add to it instead.
+4. **Merge only as the owner allows.** Some harnesses refuse a merge an agent
+   asks for; then leave it to the owner and say so.
+5. Mark the folded lessons `adopted`. Report the pull request and a few lines
+   on why, or one line if nothing was worth changing.
+
+## How the memory learns
+
+`../millwright/references/learning.md`: what makes the data good, how to pick
+a lesson's scope, and how to hand over.
