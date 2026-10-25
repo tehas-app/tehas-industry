@@ -450,3 +450,14 @@ fn the_limit_and_drain_features() {
     api.check_manageable().unwrap();
     assert!(api.has("drain"));
 }
+
+/// tehas prints `room.cycles` and `room.maxAwaiting` below 0 when more run or
+/// wait than the cap allows. That is no room, and the status still parses.
+#[test]
+fn status_room_below_zero_is_no_room() {
+    let s =
+        status_with(|v| v["room"] = json!({"cycles": -1, "maxAwaiting": -2, "slice": 3})).unwrap();
+    let room = s.room.unwrap();
+    assert_eq!((room.cycles, room.max_awaiting), (Some(0), Some(0)));
+    assert_eq!(room.least(), Some(0));
+}
