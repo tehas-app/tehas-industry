@@ -42,6 +42,9 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
   then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
   `tehas:ready` first, then add it.
+- Test for a label with `any(.labels[].name; . == "tehas:running")`, never
+  `index(...)` on the list: it answered "running" for an issue that was not,
+  and a chain of edits then skipped the body but kept the relabel.
 - `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
   labels the issue carries.
 - The dispatcher takes `tehas:urgent`, then refreshes, then `tehas:next`, then
@@ -123,6 +126,13 @@ Scope: one pull request. Out of scope: <what to leave for #M>.
 
 Done when: <observable checks, including scripts/verify.sh passing>.
 ```
+
+Before a note says "continue from the branch" or points at files in the
+workspace, check the branch is on GitHub (`gh api repos/$MW_REPO/branches/<name>`).
+A fresh start removes a branch that lives only in the workspace, and the
+workspace's `tmp/` with it; the intent check then parks the body for naming
+them (#681 twice, #687 and #688). Never claim an expected test output you
+have not read in the code: a stub's artefact is not the program's behaviour.
 
 `gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
 `gh issue edit N -R $MW_REPO --body-file body.md`, then the label.

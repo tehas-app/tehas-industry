@@ -11,7 +11,7 @@
 #   case open                               cases still waiting for an outcome
 #   lesson add <global|industry|factory> <topic> <rule> <why> [case-id]
 #                                           prints its id
-#   lesson seen <id> [case-id]              the lesson held again
+#   lesson seen <id|topic> [case-id]        the lesson held again; prints it
 #   lesson set <id> <candidate|adopted|retired>
 #   recall [signal] [words]                 lessons in scope, most specific
 #                                           first, then past cases and how
@@ -157,10 +157,17 @@ case "${1:-}" in
         ;;
       seen)
         [ $# -ge 3 ] || usage
-        num "$3"
+        # By topic or by id. Either way it prints the lesson it counted: a
+        # mistyped id is seen at once, not found later in the counts.
+        case "$3" in
+          '' | *[!0-9]*) id=$(sql "SELECT id FROM lessons WHERE topic = $(q "$3") AND status != 'retired' ORDER BY id DESC LIMIT 1") ;;
+          *) id=$(sql "SELECT id FROM lessons WHERE id = $3") ;;
+        esac
+        [ -n "$id" ] || { echo "millwright: no lesson $3" >&2; exit 1; }
         link=""
-        if [ -n "${4:-}" ]; then num "$4"; link="INSERT OR IGNORE INTO lesson_cases VALUES ($3, $4);"; fi
-        sql "UPDATE lessons SET seen = seen + 1, last_seen = $now WHERE id = $3; $link"
+        if [ -n "${4:-}" ]; then num "$4"; link="INSERT OR IGNORE INTO lesson_cases VALUES ($id, $4);"; fi
+        sql "UPDATE lessons SET seen = seen + 1, last_seen = $now WHERE id = $id; $link"
+        sql -separator ' ' "SELECT 'seen #' || id, topic, '(now ' || seen || ')' FROM lessons WHERE id = $id"
         ;;
       set)
         [ $# -ge 4 ] || usage
