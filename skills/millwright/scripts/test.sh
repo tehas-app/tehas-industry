@@ -44,7 +44,10 @@ check "an outcome for no case fails" 1 $?
 l1=$(m lesson add factory topic-f "rule f" "why f" "$c1")
 l2=$(m lesson add industry topic-i "rule i" "why i")
 m lesson add global topic-g "rule g" "why g" >/dev/null
-m lesson seen "$l2"
+check "lesson seen names the lesson it counted" "seen #$l2 topic-i (now 2)" "$(m lesson seen "$l2")"
+check "lesson seen takes a topic" "seen #$l2 topic-i (now 3)" "$(m lesson seen topic-i)"
+m lesson seen no-such-topic >/dev/null 2>&1
+check "lesson seen of no lesson fails" 1 $?
 out=$(m recall cap-a)
 check "recall finds a lesson through its case" 1 "$(grep -c 'topic-f' <<<"$out")"
 check "recall shows how the action ended" 1 "$(grep -c 'blocked by=9 | shipped | 1' <<<"$out")"
