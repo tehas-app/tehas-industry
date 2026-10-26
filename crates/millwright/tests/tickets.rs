@@ -204,6 +204,7 @@ fn past_decisions_say_what_came_of_them() {
                 32,
                 "acme-millwright",
                 "2026-10-02T02:00:00Z",
+                // Written before the rename.
                 "<!-- tehas:fixer issue=3 action=retry -->\nx",
             ),
             comment(
@@ -211,21 +212,21 @@ fn past_decisions_say_what_came_of_them() {
                 71,
                 "acme-millwright",
                 "2026-10-06T00:00:00Z",
-                "<!-- tehas:fixer issue=7 action=change -->\nx",
+                "<!-- tehas:millwright issue=7 action=change -->\nx",
             ),
             comment(
                 4,
                 41,
                 "acme-millwright",
                 "2026-10-04T00:00:00Z",
-                "<!-- tehas:fixer issue=4 action=person -->\nx",
+                "<!-- tehas:millwright issue=4 action=person -->\nx",
             ),
             comment(
                 4,
                 42,
                 "mallory",
                 "2026-10-04T01:00:00Z",
-                "<!-- tehas:fixer issue=4 action=retry -->\nx",
+                "<!-- tehas:millwright issue=4 action=retry -->\nx",
             ),
         ],
     )

@@ -1,7 +1,7 @@
 //! Millwright: decides on parked issues from outside the factories (spec,
 //! "Millwright"). It reads GitHub and its own tickets index, asks a model
 //! through the gateway, and acts on GitHub as its own account within the
-//! fixer's grant tehas gives it.
+//! millwright's grant tehas gives it.
 //!
 //! The rules are the script's, in pure functions with their own tests:
 //! [`facts::read`] says what millwright may decide on an issue, and

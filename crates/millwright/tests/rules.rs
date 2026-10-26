@@ -143,19 +143,39 @@ fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
 #[test]
 fn millwright_s_marker_is_its_comment_s_first_line() {
     assert_eq!(
-        marker::decision("<!-- tehas:fixer issue=7 action=ask -->\ntext", 7),
+        marker::line(7, Action::Ask),
+        "<!-- tehas:millwright issue=7 action=ask -->"
+    );
+    assert_eq!(
+        marker::decision("<!-- tehas:millwright issue=7 action=ask -->\ntext", 7),
         Some(Action::Ask)
     );
     assert_eq!(
+        marker::decision("<!-- tehas:millwright issue=7 action=ask -->", 8),
+        None
+    );
+    assert_eq!(
+        marker::decision("hi\n<!-- tehas:millwright issue=7 action=retry -->", 7),
+        None
+    );
+    assert_eq!(
+        marker::decision("<!-- tehas:millwright issue=7 action=merge -->", 7),
+        None
+    );
+    assert_eq!(
+        marker::decision("<!-- tehas:other issue=7 action=ask -->", 7),
+        None
+    );
+}
+
+#[test]
+fn millwright_s_marker_from_before_the_rename_still_counts() {
+    assert_eq!(
+        marker::decision("<!-- tehas:fixer issue=7 action=retry -->\ntext", 7),
+        Some(Action::Retry)
+    );
+    assert_eq!(
         marker::decision("<!-- tehas:fixer issue=7 action=ask -->", 8),
-        None
-    );
-    assert_eq!(
-        marker::decision("hi\n<!-- tehas:fixer issue=7 action=retry -->", 7),
-        None
-    );
-    assert_eq!(
-        marker::decision("<!-- tehas:fixer issue=7 action=merge -->", 7),
         None
     );
 }
@@ -386,6 +406,13 @@ fn an_escalated_issue_waits_until_a_person_hands_it_back() {
 fn an_issue_a_person_escalated_is_not_read() {
     let mut i = parked();
     i.labels.push(facts::ESCALATED.into());
+    assert_eq!(skip(&i), Skip::Waiting);
+}
+
+#[test]
+fn the_label_from_before_the_rename_still_escalates() {
+    let mut i = parked();
+    i.labels.push(facts::OLD_ESCALATED.into());
     assert_eq!(skip(&i), Skip::Waiting);
 }
 

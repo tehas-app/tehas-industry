@@ -97,11 +97,11 @@ pub struct Settings {
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
-/// the fixer's grant.
+/// the millwright's grant.
 ///
 /// ```toml
 /// [millwright]
-/// login = "acme-millwright"         # its GitHub account, each factory's TEHAS_FIXER_LOGIN
+/// login = "acme-millwright"         # its GitHub account, each factory's TEHAS_MILLWRIGHT_LOGIN
 /// model = "qwen3.8-flash-next"    # a model of industry's models.json
 /// pool = "main"                   # the gateway pool its model calls go through
 /// tickets = "/srv/industry/archive/tickets.db"
@@ -125,7 +125,7 @@ pub struct Decides {
     pub repo: String,
     pub control: u64,
     pub allowed: Vec<String>,
-    /// `TEHAS_FIXER_MAX_RETRIES`, 2 unless the instance says otherwise.
+    /// `TEHAS_MILLWRIGHT_MAX_RETRIES`, 2 unless the instance says otherwise.
     pub max_starts: u32,
     /// `TEHAS_WORK_IMAGES` or `TEHAS_WORK_FILES` is 1, so a change reaches a cycle.
     pub gives_files: bool,
@@ -1127,22 +1127,22 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
     }
     if allowed.iter().any(|a| a == login) {
         problems.push(format!(
-            "TEHAS_ALLOWED_LABELERS has {login}; millwright works within the fixer's grant, never as a person"
+            "TEHAS_ALLOWED_LABELERS has {login}; millwright works within the millwright's grant, never as a person"
         ));
     }
-    match env_value(text, "TEHAS_FIXER_LOGIN") {
-        Some(l) if l == login => {}
-        Some(l) => problems.push(format!(
-            "TEHAS_FIXER_LOGIN is {l:?}; set it to millwright's login {login:?}"
+    match renamed(text, "LOGIN", &mut problems) {
+        Some((_, l)) if l == login => {}
+        Some((name, l)) => problems.push(format!(
+            "{name} is {l:?}; set it to millwright's login {login:?}"
         )),
         None => problems.push(format!(
-            "TEHAS_FIXER_LOGIN is not set; set it to millwright's login {login:?}"
+            "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login {login:?}"
         )),
     }
-    let max_starts = match env_value(text, "TEHAS_FIXER_MAX_RETRIES") {
+    let max_starts = match renamed(text, "MAX_RETRIES", &mut problems) {
         None => 2,
-        Some(v) => v.parse().unwrap_or_else(|_| {
-            problems.push(format!("TEHAS_FIXER_MAX_RETRIES {v:?} is not a number"));
+        Some((name, v)) => v.parse().unwrap_or_else(|_| {
+            problems.push(format!("{name} {v:?} is not a number"));
             0
         }),
     };
@@ -1299,6 +1299,25 @@ fn front_problems(f: &FrontFile) -> Vec<String> {
         ));
     }
     problems
+}
+
+/// `TEHAS_MILLWRIGHT_<key>`, or the same setting under its old name
+/// `TEHAS_FIXER_<key>` until tehas drops it (tehas #799), with the name it
+/// was found under. Both set and different is a problem, as it is for tehas.
+fn renamed(text: &str, key: &str, problems: &mut Vec<String>) -> Option<(String, String)> {
+    let new = format!("TEHAS_MILLWRIGHT_{key}");
+    let old = format!("TEHAS_FIXER_{key}");
+    match (env_value(text, &new), env_value(text, &old)) {
+        (Some(n), Some(o)) if n != o => {
+            problems.push(format!(
+                "{new} is {n:?} and {old} is {o:?}; keep {new} only"
+            ));
+            None
+        }
+        (Some(n), _) => Some((new, n)),
+        (None, Some(o)) => Some((old, o)),
+        (None, None) => None,
+    }
 }
 
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.

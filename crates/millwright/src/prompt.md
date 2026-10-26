@@ -17,7 +17,8 @@ The input at the end is one JSON object:
   - `comments`: the issue's last comments, oldest first, each with `id`,
     `by`, `at` and `text`. The factory's own comments say when a cycle
     started and why it stopped. Your earlier decisions are among them,
-    starting with `<!-- tehas:fixer ... -->`.
+    starting with `<!-- tehas:millwright ... -->`
+    (`<!-- tehas:fixer ... -->` in older ones).
   - `parks`: one per cycle that parked, oldest first: `at`, `step`, `kind`
     (the failure kind), `provider` (true when a provider outage stopped it)
     and `sig`. Two parks with the same `sig` stopped the same way.

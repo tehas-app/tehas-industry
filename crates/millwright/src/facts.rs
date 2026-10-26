@@ -14,7 +14,9 @@ use crate::marker::{self, Action, Park};
 
 pub const PARKED: &str = "needs-human-attention";
 pub const READY: &str = "tehas:ready";
-pub const ESCALATED: &str = "tehas:fixer-escalated";
+pub const ESCALATED: &str = "tehas:millwright-escalated";
+/// The label's name before tehas v0.14.0, read until tehas drops it (tehas #799).
+pub const OLD_ESCALATED: &str = "tehas:fixer-escalated";
 /// A cycle or a planning session owns the issue, or a start is asked for.
 pub const BUSY: [&str; 4] = [
     "tehas:running",
@@ -30,12 +32,12 @@ pub struct Factory {
     pub repo: String,
     /// The account every agent and the dispatcher post as.
     pub bot: String,
-    /// Millwright's account, the factory's `TEHAS_FIXER_LOGIN`.
+    /// Millwright's account, the factory's `TEHAS_MILLWRIGHT_LOGIN`.
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
     pub control: u64,
-    /// `TEHAS_FIXER_MAX_RETRIES`.
+    /// `TEHAS_MILLWRIGHT_MAX_RETRIES`.
     pub max_starts: u32,
     /// The factory gives a cycle images or files, so a change reaches it.
     pub gives_files: bool,
@@ -265,7 +267,10 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
             })
         })
         .collect();
-    let escalated = issue.labels.iter().any(|l| l == ESCALATED);
+    let escalated = issue
+        .labels
+        .iter()
+        .any(|l| l == ESCALATED || l == OLD_ESCALATED);
     let last = mine.iter().rev().find(|m| m.at > since);
 
     let mut answer = None;
