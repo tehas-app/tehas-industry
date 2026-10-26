@@ -116,15 +116,18 @@ For each factory:
    queued work that can start, running runs, stopped runs, and any health
    warning. If the factory is down or stale, find out why before anything
    else (see "When the factory is down").
-2. **Close the loop on old cases.** `mw-mem case open`. For each, see what
+2. **Read what waits on the owner.** `mw-mem ask open`. An answer that came
+   since (in chat, a comment, a merge) is recorded and acted on now. Issues
+   an open ask holds are not requeued.
+3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
    became of the issue: a merged or open pull request is `shipped`, a new stop
    is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
-3. **Unstick stopped runs** (below), most recent first.
-4. **Feed the line** (below) when queued startable work is below free slots
+4. **Unstick stopped runs** (below), most recent first.
+5. **Feed the line** (below) when queued startable work is below free slots
    plus one.
-5. **Report** (below).
+6. **Report** (below).
 
 ### Unstick a stopped run
 
@@ -149,7 +152,10 @@ For each factory:
    - **Retry** unchanged only when the cause was outside the work and is gone
      (an outage, a flake whose fix has merged). Say so in one line.
    - **Leave it to a person**: the owner's decision, a protected path, the
-     same stop twice with nothing new to say. Say so in the report.
+     same stop twice with nothing new to say. Record the question with
+     `mw-mem ask add <issue> "<question>"`, the choices in it, and say so in
+     the report. When the owner answers, `mw-mem ask answer <id> "<answer>"`
+     and act on it.
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
    and `mw-mem act` for each change you made. A lesson that held again gets
    `mw-mem lesson seen <id|topic> <case>` (check the lesson it prints). A new
@@ -182,7 +188,9 @@ Do not flood the queue. A long queue of doubtful issues only produces stops.
 
 ### Report
 
-One line when nothing changed. Otherwise: the factory's state, what you
+One line when nothing changed. When the open asks changed, list them,
+each with its issue and choices, so the owner sees every open decision in
+one place. Otherwise: the factory's state, what you
 queued, what you changed and why, what waits and on what, and what needs a
 person. Numbers, not stories.
 

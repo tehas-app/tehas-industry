@@ -20,6 +20,10 @@
 #                                           cases and how each action ended
 #   act <issue> <verb> <detail>             log a change you made (label,
 #                                           body, block, comment, ...)
+#   ask add <issue> <question>              a decision only the owner can make,
+#                                           which holds the issue; prints its id
+#   ask open                                this factory's unanswered asks
+#   ask answer <id> <answer>                record the owner's answer
 #   observe <key> <value>                   a measurement worth comparing later
 #   observed <key> [n]                      this factory's last n values of
 #                                           key, newest first (default 1)
@@ -47,7 +51,7 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,32p' "$0" >&2; exit 64; }
+usage() { sed -n '6,36p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -131,7 +135,19 @@ schema_flags() {
 # added with ALTER TABLE. SQLite cannot alter a CHECK, so the lessons table
 # is copied into a new one and swapped in, in one transaction, with ids kept
 # so lesson_cases still points at them.
+# A table added later is created on any memory that lacks it.
+asks_ddl='CREATE TABLE IF NOT EXISTS asks (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  answer TEXT,
+  answered_at TEXT
+);'
 migrate() {
+  sql "$asks_ddl" || return 1
   local has_traits has_trait has_scope steps=""
   read -r has_traits has_trait has_scope < <(schema_flags) || return 1
   [ "$has_traits$has_trait$has_scope" = 111 ] && return 0
@@ -284,6 +300,28 @@ case "${1:-}" in
         WHERE $is_sig AND outcome != 'pending'
         GROUP BY action, outcome ORDER BY count(*) DESC LIMIT 15"
     fi
+    ;;
+  ask)
+    case "${2:-}" in
+      add)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        sql "INSERT INTO asks (at, industry, factory, issue, question)
+          VALUES ($now, $I, $F, $3, $(q "$4")); SELECT last_insert_rowid();"
+        ;;
+      open)
+        sql -separator ' | ' "SELECT '#' || id, substr(at, 1, 16), 'issue ' || issue, question
+          FROM asks WHERE industry = $I AND factory = $F AND answer IS NULL ORDER BY id"
+        ;;
+      answer)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        [ -n "$(sql "SELECT id FROM asks WHERE id = $3 AND industry = $I AND factory = $F")" ] ||
+          { echo "millwright: no ask $3 for $MW_FACTORY" >&2; exit 1; }
+        sql "UPDATE asks SET answer = $(q "$4"), answered_at = $now WHERE id = $3"
+        ;;
+      *) usage ;;
+    esac
     ;;
   act)
     [ $# -ge 4 ] || usage
