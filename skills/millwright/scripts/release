@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# A release of the factory's product, tracked in one issue of MW_REPO: what
+# is in it, where each part stands, and what would ship without being on it.
+#
+# The tracking issue is the record. Its "## Parts" section lists what is in
+# the release, one "- [ ] ... #N" line each; its "## Moved out" section
+# lists what was taken out, "- #N: reason". take and drop edit those two
+# sections and log the change in the memory; the target moves only that way.
+#
+# Usage: MW_FACTORY=<name> release <verb> [args]
+#   show <tracker> [--since <tag>]
+#                  each part's state, then the pull requests merged since the
+#                  last release (or <tag>) that no part covers, and whether
+#                  the release can be tagged
+#   take <tracker> <n> <reason> [--epic]
+#                  put issue n in the release; an epic only with --epic, and
+#                  never into a patch
+#   drop <tracker> <n> <reason>
+#                  move part n out of the release, with the reason
+#   tick <tracker> check the box of every part that is done
+# The release's kind comes from the tracker's title: "v1.2.3" with a patch
+# number above 0 is a patch, "v1.2.0" a minor, "v2.0.0" a major. A major is
+# the owner's: take and drop refuse it.
+# Exit: 0 done (show: can be tagged); 1 show: parts still open, or a GitHub
+#   call failed; 64 bad usage or a refused take; 78 settings missing.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+here=$(cd "$(dirname "$0")" && pwd)
+usage() { sed -n '10,21p' "$0" >&2; exit 64; }
+num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: ${1:-}" >&2; exit 64 ;; esac; }
+
+body_of() { gh issue view "$1" -R "$MW_REPO" --json body -q .body; }
+title_of() { gh issue view "$1" -R "$MW_REPO" --json title -q .title; }
+
+# patch, minor or major from the first vX.Y.Z in the tracker's title.
+kind_of() {
+  local v
+  v=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$1" | head -1)
+  [ -n "$v" ] || { echo none; return; }
+  IFS=. read -r ma mi pa <<<"${v#v}"
+  if [ "$pa" != 0 ]; then echo patch
+  elif [ "$mi" != 0 ] || [ "$ma" = 0 ]; then echo minor
+  else echo major; fi
+}
+
+# The numbers of the parts: the first #N of each checklist line of ## Parts.
+# Later numbers on the line are context ("#744 depends on it"), not parts.
+parts_of() {
+  awk '/^## /{ sec = $0 } sec == "## Parts" && /^ *([-*]|[0-9]+\.) *\[[ xX]\]/ {
+      if (match($0, /#[0-9]+/)) { n = substr($0, RSTART + 1, RLENGTH - 1); if (!seen[n]++) print n } }' <<<"$1" |
+    head -n 100
+}
+moved_of() {
+  awk '/^## /{ sec = $0 } sec == "## Moved out" && /^- #[0-9]+/' <<<"$1" |
+    sed -E 's/^- #([0-9]+).*/\1/'
+}
+
+# One part's state, one line: "<n> <state> <detail>".
+state_of() {
+  # shellcheck disable=SC2016  # GraphQL variables
+  gh api graphql -F owner="${MW_REPO%/*}" -F name="${MW_REPO#*/}" -F n="$1" -f query='
+    query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {
+      issueOrPullRequest(number: $n) {
+        ... on PullRequest { __typename state isDraft title }
+        ... on Issue { __typename state title labels(first: 30) { nodes { name } }
+          closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes { number isDraft } }
+          subIssues(first: 50) { nodes { number state } } } } } }' |
+    jq -r --arg n "$1" '.data.repository.issueOrPullRequest as $i | if $i == null then "\($n) missing -"
+      elif $i.__typename == "PullRequest" then
+        "\($n) \(if $i.state == "MERGED" then "done" elif $i.state == "CLOSED" then "closed-unmerged" elif $i.isDraft then "draft-pr" else "in-review" end) \($i.title[:60])"
+      else ([$i.labels.nodes[].name]) as $l | ($i.subIssues.nodes // []) as $s
+        | ([$s[] | select(.state == "OPEN")] | length) as $open
+        | (if $i.state == "CLOSED" then "done"
+           elif ($i.closedByPullRequestsReferences.nodes | length) > 0 then
+             "in-review:#\($i.closedByPullRequestsReferences.nodes[0].number)\(if $i.closedByPullRequestsReferences.nodes[0].isDraft then "(draft)" else "" end)"
+           elif ($s | length) > 0 then "epic:\($open)-of-\($s | length)-open"
+           elif any($l[]; . == "tehas:running") then "running"
+           elif any($l[]; . == "needs-human-attention") then "stopped"
+           elif any($l[]; . == "tehas:blocked") then "blocked"
+           elif any($l[]; . == "tehas:ready") then "queued"
+           else "not-labelled" end) as $st
+        | "\($n) \($st) \($i.title[:60])" end'
+}
+
+# Every issue a part covers: the part, and an epic's sub-issues.
+covered_of() {
+  local n
+  for n in "$@"; do
+    echo "$n"
+    # shellcheck disable=SC2016
+    gh api graphql -F owner="${MW_REPO%/*}" -F name="${MW_REPO#*/}" -F n="$n" -f query='
+      query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {
+        issueOrPullRequest(number: $n) { ... on Issue { subIssues(first: 50) { nodes { number } } } } } }' |
+      jq -r '.data.repository.issueOrPullRequest.subIssues.nodes[]?.number' 2>/dev/null
+  done
+}
+
+# insert_after <section> <line>: the body on stdin with <line> after the
+# last list item of <section>, or under its heading, or in a new section at
+# the end.
+insert_after() {
+  awk -v want="$1" -v line="$2" '
+    { l[NR] = $0 }
+    /^## / { sec = $0; if (sec == want) head = NR }
+    sec == want && /^ *([-*]|[0-9]+\.) / { last = NR }
+    END {
+      at = last ? last : head
+      for (i = 1; i <= NR; i++) { print l[i]; if (i == at) { if (!last) print ""; print line } }
+      if (!at) { print ""; print want; print ""; print line } }'
+}
+
+edit_body() { # tracker file
+  gh issue edit "$1" -R "$MW_REPO" --body-file "$2" >/dev/null
+}
+
+verb=${1:-}
+[ -n "$verb" ] || usage
+shift
+tracker=${1:-}
+num "$tracker"
+shift
+
+case "$verb" in
+  show)
+    since=""
+    [ "${1:-}" = --since ] && { since=${2:-}; [ -n "$since" ] || usage; }
+    body=$(body_of "$tracker") || exit 1
+    title=$(title_of "$tracker") || exit 1
+    echo "release   #$tracker $title ($(kind_of "$title"))"
+    mapfile -t parts < <(parts_of "$body")
+    open=0
+    for n in "${parts[@]}"; do
+      line=$(state_of "$n") || exit 1
+      echo "part      $line"
+      case $line in "$n done "*) ;; *) open=$((open + 1)) ;; esac
+    done
+    while read -r n; do [ -n "$n" ] && echo "moved-out #$n"; done < <(moved_of "$body")
+    # What ships though no part names it: merged since the last release.
+    if [ -z "$since" ]; then
+      since=$(gh release list -R "$MW_REPO" --limit 20 --exclude-drafts --json tagName,isPrerelease \
+        -q '[.[] | select(.isPrerelease | not)][0].tagName // empty') || exit 1
+    fi
+    if [ -n "$since" ]; then
+      at=$(gh release view "$since" -R "$MW_REPO" --json publishedAt -q .publishedAt) || exit 1
+      covered=$(covered_of "${parts[@]}" | sort -u)
+      gh pr list -R "$MW_REPO" --state merged --limit 200 --search "merged:>=$at" \
+        --json number,title,closingIssuesReferences \
+        -q '.[] | "\(.number) \([.closingIssuesReferences[].number] | join(",") | if . == "" then "-" else . end) \(.title[:60])"' |
+        while read -r pr closes title; do
+          hit=0
+          for c in $pr ${closes//,/ }; do grep -qx "$c" <<<"$covered" && hit=1; done
+          [ "$hit" = 1 ] || echo "untracked #$pr (closes $closes) $title"
+        done
+      echo "since     $since ($at)"
+    else
+      echo "since     no earlier release"
+    fi
+    if [ "$open" = 0 ] && [ "${#parts[@]}" -gt 0 ]; then
+      echo "tag       ready: every part is done"
+    else
+      echo "tag       not yet: $open of ${#parts[@]} parts open"
+      exit 1
+    fi
+    ;;
+  take)
+    n=${1:-}; num "$n"; reason=${2:-}; [ -n "$reason" ] || usage
+    epic=0; [ "${3:-}" = --epic ] && epic=1
+    title=$(title_of "$tracker") || exit 1
+    kind=$(kind_of "$title")
+    case $kind in
+      major | none) echo "millwright: #$tracker is a $kind release: the owner decides what is in it" >&2; exit 64 ;;
+    esac
+    subs=$(covered_of "$n" | sed 1d | wc -l)
+    if [ "$subs" -gt 0 ] && [ "$epic" = 0 ]; then
+      echo "millwright: #$n is an epic ($subs parts): take it with --epic, into a minor only" >&2; exit 64
+    fi
+    if [ "$subs" -gt 0 ] && [ "$kind" = patch ]; then
+      echo "millwright: #$n is an epic and #$tracker a patch: a patch takes single tickets" >&2; exit 64
+    fi
+    body=$(body_of "$tracker") || exit 1
+    if parts_of "$body" | grep -qx "$n"; then echo "#$n is already a part"; exit 0; fi
+    t=$(title_of "$n") || exit 1
+    f=$(mktemp) || exit 1
+    # Out of ## Moved out, then onto the end of ## Parts.
+    awk -v n="$n" '/^## / { sec = $0 } sec == "## Moved out" && $0 ~ "^- #" n "([^0-9]|$)" { next } { print }' <<<"$body" |
+      insert_after "## Parts" "- [ ] #$n $t" >"$f"
+    edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
+    rm -f "$f"
+    "$here/mw-mem" act "$n" release-take "#$tracker: $reason" || true
+    echo "took #$n into #$tracker"
+    ;;
+  drop)
+    n=${1:-}; num "$n"; reason=${2:-}; [ -n "$reason" ] || usage
+    title=$(title_of "$tracker") || exit 1
+    case $(kind_of "$title") in
+      major | none) echo "millwright: #$tracker is not a patch or minor release: the owner decides what is in it" >&2; exit 64 ;;
+    esac
+    body=$(body_of "$tracker") || exit 1
+    parts_of "$body" | grep -qx "$n" || { echo "millwright: #$n is not a part of #$tracker" >&2; exit 64; }
+    f=$(mktemp) || exit 1
+    note="- #$n: $reason ($(date -u +%Y-%m-%d))"
+    awk -v n="$n" '/^## / { sec = $0 } sec == "## Parts" && /\[[ xX]\]/ && $0 ~ "#" n "([^0-9]|$)" { next } { print }' <<<"$body" |
+      insert_after "## Moved out" "$note" >"$f"
+    edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
+    rm -f "$f"
+    "$here/mw-mem" act "$n" release-drop "#$tracker: $reason" || true
+    echo "moved #$n out of #$tracker"
+    ;;
+  tick)
+    body=$(body_of "$tracker") || exit 1
+    done_list=""
+    for n in $(parts_of "$body"); do
+      line=$(state_of "$n") || exit 1
+      case $line in "$n done "*) done_list+=" $n" ;; esac
+    done
+    f=$(mktemp) || exit 1
+    awk -v d="$done_list " '
+      /^## / { sec = $0 }
+      sec == "## Parts" && /\[ \]/ {
+        if (match($0, /#[0-9]+/)) { k = substr($0, RSTART + 1, RLENGTH - 1); if (index(d, " " k " ")) sub(/\[ \]/, "[x]") } }
+      { print }' <<<"$body" >"$f"
+    if cmp -s "$f" <(printf '%s\n' "$body"); then echo "nothing to tick"; rm -f "$f"; exit 0; fi
+    edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
+    rm -f "$f"
+    echo "ticked:${done_list:- none}"
+    ;;
+  *) usage ;;
+esac

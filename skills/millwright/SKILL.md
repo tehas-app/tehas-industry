@@ -18,13 +18,16 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
-This file is the pass, the part that runs every few minutes. Two siblings
+This file is the pass, the part that runs every few minutes. Three siblings
 hold the slower work:
 
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
   filing a finding.
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what
   the passes recorded.
+- `../millwright-release/SKILL.md`: a patch or minor release: what is in it,
+  tracked in one issue, through tag, deploy and checks. While one is open,
+  each pass runs its steps first.
 
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
@@ -89,6 +92,8 @@ around it.
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/reserved list` / `reserved is <issue>` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not |
+| `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
+| `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>` | Move the release's target, with the reason; check the boxes of done parts |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
