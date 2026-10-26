@@ -102,10 +102,10 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
     out.push(
         match d.action {
             Action::Retry | Action::Change => {
-                "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the fixer's grant."
+                "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant."
             }
             Action::Person => {
-                "To hand it back to millwright, take `tehas:fixer-escalated` off. To start a cycle, apply `tehas:ready`."
+                "To hand it back to millwright, take `tehas:millwright-escalated` off. To start a cycle, apply `tehas:ready`."
             }
             Action::Ask => {
                 "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and millwright carries it into the next cycle. Or edit the body and apply `tehas:ready` yourself."

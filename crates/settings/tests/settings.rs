@@ -944,7 +944,7 @@ fn gateway_key_names() {
 
 const MILLWRIGHT: &str = "\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
 const MILLWRIGHT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
-PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\nTEHAS_FIXER_LOGIN=acme-millwright\n";
+PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright\n";
 const MODELS_WITH_IDS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]}}}"#;
 
 fn millwright_repo() -> Repo {
@@ -982,7 +982,7 @@ fn millwright_reads_the_grant_from_the_instance() {
     let repo = millwright_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
+        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
     );
     let b = repo.load().unwrap().millwright.unwrap();
     assert_eq!(b.factories["acme-web"].max_starts, 3);
@@ -990,21 +990,62 @@ fn millwright_reads_the_grant_from_the_instance() {
 }
 
 #[test]
-fn millwright_must_be_the_factory_s_fixer_and_not_a_person() {
+fn millwright_reads_the_old_fixer_names() {
     let repo = millwright_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace("TEHAS_FIXER_LOGIN=acme-millwright\n", ""),
+        &format!(
+            "{}TEHAS_FIXER_MAX_RETRIES=3\n",
+            MILLWRIGHT_ENV.replace("TEHAS_MILLWRIGHT_LOGIN", "TEHAS_FIXER_LOGIN")
+        ),
+    );
+    let b = repo.load().unwrap().millwright.unwrap();
+    assert_eq!(b.factories["acme-web"].max_starts, 3);
+
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_LOGIN=acme-millwright\n"),
+    );
+    repo.load().unwrap();
+}
+
+#[test]
+fn old_and_new_names_that_differ_are_refused() {
+    let repo = millwright_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_LOGIN=someone\n"),
     );
     refused(
         &repo,
-        "TEHAS_FIXER_LOGIN is not set; set it to millwright's login",
+        "TEHAS_MILLWRIGHT_LOGIN is \"acme-millwright\" and TEHAS_FIXER_LOGIN is \"someone\"",
     );
     repo.write(
         "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace("FIXER_LOGIN=acme-millwright", "FIXER_LOGIN=someone"),
+        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\nTEHAS_FIXER_MAX_RETRIES=2\n"),
     );
-    refused(&repo, "TEHAS_FIXER_LOGIN is \"someone\"");
+    refused(&repo, "keep TEHAS_MILLWRIGHT_MAX_RETRIES only");
+}
+
+#[test]
+fn millwright_must_be_the_factory_s_millwright_and_not_a_person() {
+    let repo = millwright_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &MILLWRIGHT_ENV.replace("TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n", ""),
+    );
+    refused(
+        &repo,
+        "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login",
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &MILLWRIGHT_ENV.replace(
+            "MILLWRIGHT_LOGIN=acme-millwright",
+            "MILLWRIGHT_LOGIN=someone",
+        ),
+    );
+    refused(&repo, "TEHAS_MILLWRIGHT_LOGIN is \"someone\"");
     repo.write(
         "factories/acme-web/instance.env",
         &MILLWRIGHT_ENV.replace("alice bob", "alice acme-millwright"),

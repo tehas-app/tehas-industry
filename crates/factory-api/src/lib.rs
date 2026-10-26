@@ -71,14 +71,22 @@ pub struct Api {
     pub commit: Option<String>,
     pub repo: String,
     pub features: Vec<String>,
-    /// `TEHAS_FIXER_LOGIN`, or none.
+    /// `TEHAS_MILLWRIGHT_LOGIN`, or none.
     #[serde(default)]
-    pub fixer: Option<String>,
+    pub millwright: Option<String>,
+    /// The same, as a factory before tehas v0.14.0 names it. `parse` moves
+    /// it to `millwright`.
+    #[serde(default, rename = "fixer")]
+    old_fixer: Option<String>,
 }
 
 impl Api {
     pub fn parse(json: &str) -> Result<Self, Error> {
-        Ok(serde_json::from_str(json)?)
+        let mut api: Api = serde_json::from_str(json)?;
+        if api.millwright.is_none() {
+            api.millwright = api.old_fixer.take();
+        }
+        Ok(api)
     }
 
     pub fn has(&self, feature: &str) -> bool {

@@ -203,7 +203,8 @@ async fn a_retry_is_commented_with_the_marker_then_labelled() {
     let writes = h.writes.borrow();
     assert_eq!(writes.len(), 2, "{writes:?}");
     assert!(
-        writes[0].starts_with("comment acme/web#7\n<!-- tehas:fixer issue=7 action=retry -->\n")
+        writes[0]
+            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
     );
     assert!(writes[0].contains("`test-model`"));
     assert_eq!(writes[1], "label acme/web#7 tehas:ready");
@@ -234,10 +235,12 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
     let report = run::run(&h, &model, &index, &factory()).await.unwrap();
     assert!(model.asked.borrow().is_empty());
     let writes = h.writes.borrow();
-    assert_eq!(writes[0], "make acme/web tehas:fixer-escalated");
-    assert!(writes[1].starts_with("comment acme/web#8\n<!-- tehas:fixer issue=8 action=ask -->\n"));
+    assert_eq!(writes[0], "make acme/web tehas:millwright-escalated");
+    assert!(
+        writes[1].starts_with("comment acme/web#8\n<!-- tehas:millwright issue=8 action=ask -->\n")
+    );
     assert!(writes[1].contains(facts::NO_PARK_QUESTION));
-    assert_eq!(writes[2], "label acme/web#8 tehas:fixer-escalated");
+    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
     assert!(report.line("acme-web").contains("ask=1"));
 }
 

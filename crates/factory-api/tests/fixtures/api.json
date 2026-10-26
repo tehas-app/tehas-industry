@@ -3,6 +3,7 @@
   "tehas": "v0.8.0",
   "commit": "cb6912a",
   "repo": "janit/tehas",
-  "features": ["status", "limit", "drain", "history", "export", "all-hands", "update-to", "fixer-grant"],
-  "fixer": "tehas-fixer"
+  "features": ["status", "limit", "drain", "history", "export", "all-hands", "update-to", "millwright-grant", "fixer-grant"],
+  "millwright": "tehas-millwright",
+  "fixer": "tehas-millwright"
 }

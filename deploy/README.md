@@ -167,7 +167,8 @@ Off until the settings' `industry.toml` has `[millwright]` (see
    never one of `TEHAS_ALLOWED_LABELERS`. Give it write access to the
    product repository, so its labels and comments go through.
 2. In a pull request: `[millwright]` in `industry.toml`, and in the factory's
-   `instance.env` `TEHAS_FIXER_LOGIN` set to millwright's login. A `change`
+   `instance.env` `TEHAS_MILLWRIGHT_LOGIN` set to millwright's login
+   (`TEHAS_FIXER_LOGIN` on a factory before tehas v0.14.0). A `change`
    reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
    `TEHAS_WORK_FILES=1`; without them millwright can retry, ask or leave to a
    person, not change.

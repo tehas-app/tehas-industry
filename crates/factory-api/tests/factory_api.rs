@@ -34,20 +34,36 @@ fn api_parses_the_spec_example() {
     assert_eq!(api.tehas.as_deref(), Some("v0.8.0"));
     assert_eq!(api.commit.as_deref(), Some("cb6912a"));
     assert_eq!(api.repo, "janit/tehas");
-    assert_eq!(api.fixer.as_deref(), Some("tehas-fixer"));
-    assert!(api.has("fixer-grant"));
+    assert_eq!(api.millwright.as_deref(), Some("tehas-millwright"));
+    assert!(api.has("millwright-grant"));
     api.check_manageable().unwrap();
 }
 
 #[test]
-fn api_fixer_null_or_left_out_is_none() {
-    let null = Api::parse(&changed(API_JSON, |v| v["fixer"] = Value::Null)).unwrap();
-    assert_eq!(null.fixer, None);
-    let out = Api::parse(&changed(API_JSON, |v| {
-        v.as_object_mut().unwrap().remove("fixer");
+fn api_millwright_null_or_left_out_is_none() {
+    let null = Api::parse(&changed(API_JSON, |v| {
+        v["millwright"] = Value::Null;
+        v["fixer"] = Value::Null;
     }))
     .unwrap();
-    assert_eq!(out.fixer, None);
+    assert_eq!(null.millwright, None);
+    let out = Api::parse(&changed(API_JSON, |v| {
+        let o = v.as_object_mut().unwrap();
+        o.remove("millwright");
+        o.remove("fixer");
+    }))
+    .unwrap();
+    assert_eq!(out.millwright, None);
+}
+
+#[test]
+fn api_from_before_the_rename_gives_the_fixer_as_millwright() {
+    let api = Api::parse(&changed(API_JSON, |v| {
+        v.as_object_mut().unwrap().remove("millwright");
+        v["fixer"] = json!("old-login");
+    }))
+    .unwrap();
+    assert_eq!(api.millwright.as_deref(), Some("old-login"));
 }
 
 #[test]
@@ -365,7 +381,7 @@ fn limit_set_refuses_no_expiry_and_a_reason_tehas_would_change() {
 #[test]
 fn api_md_api_example_is_not_yet_manageable() {
     let api = Api::parse(include_str!("fixtures/api-md-api.json")).unwrap();
-    assert_eq!(api.fixer, None);
+    assert_eq!(api.millwright, None);
     // tehas #299 alone has no limit: industry waits for #301.
     assert!(matches!(
         api.check_manageable(),
@@ -444,7 +460,7 @@ fn room_limit_is_read_and_not_the_factorys_own_room() {
 #[test]
 fn the_limit_and_drain_features() {
     let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "fixer-grant", "all-hands", "limit", "drain"])
+        v["features"] = json!(["status", "millwright-grant", "all-hands", "limit", "drain"])
     }))
     .unwrap();
     api.check_manageable().unwrap();
