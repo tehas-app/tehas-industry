@@ -74,13 +74,18 @@ in, or changing the kind is the owner's: ask with `mw-mem ask add`.
 When `release show` says ready (it exits 0):
 
 1. Read the tracker's Done when, the changelog and the untracked list once
-   more. Nothing untracked is left.
+   more. Nothing untracked is left, and the changelog names every merged
+   change with its adopter action. Check that the host's settings are not
+   behind what the release needs (the adapter says how).
 2. Tag and deploy as the adapter's README says, only when the owner has
    allowed it for this release. Otherwise ask, with the tag it would make.
 3. Check each Done-when line on the host and write the result in the tracker.
 4. Watch the first polls and runs on the new version with `factory follow`.
    A regression is the first part of the next patch's tracker.
-5. Close the tracker and record it: `mw-mem observe release "<version>: parts
+5. When the owner ships what is on the default branch before every part is
+   done, `release shipped <tracker> <tag> <next-version>` moves the done
+   parts under "Shipped in <tag>" and renames the tracker for the rest.
+6. Close the tracker and record it: `mw-mem observe release "<version>: parts
    N, moved out M, tagged <time>, deployed <time>, checks <ok|failed: ...>"`.
 
 After the release, the passes keep the line full as before.

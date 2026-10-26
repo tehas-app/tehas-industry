@@ -93,7 +93,7 @@ around it.
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/reserved list` / `reserved is <issue>` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
-| `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>` | Move the release's target, with the reason; check the boxes of done parts |
+| `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
