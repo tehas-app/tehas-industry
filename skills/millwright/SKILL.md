@@ -132,7 +132,10 @@ For each factory:
 ### Unstick a stopped run
 
 1. `factory park-evidence <issue>`. Read the cap, the failing checks and the
-   branch. A cap is the factory's guess; the failing check is the fact.
+   branch. A cap is the factory's guess; the failing check is the fact. If
+   it says a person took the issue out of the queue since the run ended
+   (another session's hand build, a hold), leave it and add it to the
+   reserved issues.
 2. `mw-mem recall <cap>`. Read the lessons in scope and how each action ended
    for this cap before. A lesson scoped to this factory beats one scoped to
    one of its traits, which beats one scoped to the industry, which beats a

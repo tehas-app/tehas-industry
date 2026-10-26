@@ -13,6 +13,10 @@ Any harness: start it in the background and read its output between passes.
 - Without one: `nohup env MW_FACTORY=<f> .../factory follow >> ~/.local/state/millwright/<f>.events 2>&1 &`
   and read new lines each pass.
 
+The tehas adapter's `follow` keeps the time of the last line it printed in
+`<config dir>/<factory>.follow`, and a new watch replays what the logs gained
+since then, so a restart after a watch expires loses nothing.
+
 The stream ends when the connection drops. "the event stream ended" on
 standard error is that, not an event: restart it.
 

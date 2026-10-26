@@ -84,6 +84,19 @@ case "$1" in
     echo "== last runs"
     on_host "tehas/bin/tehas history --json --issue $n" |
       jq -r '.cycles[-3:][] | "\(.ended) \(.outcome) step=\(.step) cap=\(.cap // "-") kind=\(.failureKind // "-") provider=\(.provider)"'
+    # A person who took tehas:ready off after the run ended took the issue out
+    # of the queue on purpose (a hand build, a hold): do not requeue it.
+    echo "== label changes by a person since the last end"
+    end=$(on_host "tehas/bin/tehas history --json --issue $n" | jq -r '.cycles[-1].ended // empty' 2>/dev/null)
+    gh api "repos/$MW_REPO/issues/$n/events?per_page=100" --paginate \
+      --jq ".[] | select(.event == \"labeled\" or .event == \"unlabeled\")
+        | select((.actor.login // \"\") | test(\"\\\\[bot\\\\]$\") | not)
+        | select(.created_at > \"${end:-0}\")
+        | \"\\(.created_at) \\(.event) \\(.label.name) by \\(.actor.login)\"" 2>/dev/null |
+      # Only the last change of tehas:ready counts: off and on again is a
+      # re-approval, not a hold.
+      awk 'BEGIN { n = 0 } { print; n++; if ($3 == "tehas:ready") last = $2 }
+        END { if (n == 0) print "none"; if (last == "unlabeled") print "tehas:ready was taken off by a person: leave the issue out of the queue" }'
     echo "== park comment"
     gh issue view "$n" -R "$MW_REPO" --json comments \
       --jq '[.comments[] | select(.body | test("pi-rukas:handoff|cycle stopped"))] | last | .body[:900] // "none"'
@@ -159,7 +172,11 @@ case "$1" in
   follow)
     # GAP: no event stream in the API; this tails the dispatcher and refresh
     # logs and keeps the lines a person would act on.
-    on_host 'tail -q -n0 -F ~/tehas/logs/dispatch.log ~/tehas/logs/refresh.log 2>/dev/null' |
+    # A watch ends and is started again; what was logged between is replayed
+    # from the time of the last line this factory's watch printed.
+    mark="${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.follow"
+    last=$(head -c 32 "$mark" 2>/dev/null | tr -cd '0-9TZ:-')
+    on_host "logs=\"\$HOME/tehas/logs/dispatch.log \$HOME/tehas/logs/refresh.log\"; [ -z '$last' ] || tail -q -n 3000 \$logs 2>/dev/null | awk -v t='$last' '/^20[0-9][0-9]-/ && \$1 > t' | sort; tail -q -n0 -F \$logs 2>/dev/null" |
       grep --line-buffered -vE 'lane keeps|^==>|^$' |
       grep --line-buffered -E 'start #|done #|park|conflict|refresh of|ERROR|WARN|failed' |
       # Every poll repeats the pull request count and each dropped refresh.
@@ -176,6 +193,7 @@ case "$1" in
             *) [ -z "${seen[$t]:-}" ] || continue; seen[$t]=1 ;;
           esac
           printf '%s\n' "$line"
+          case $line in 20[0-9][0-9]-*) printf '%s\n' "${line%% *}" >"$mark" 2>/dev/null ;; esac
         done
       }
     echo "millwright: the event stream ended" >&2
