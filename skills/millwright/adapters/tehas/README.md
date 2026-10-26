@@ -85,7 +85,10 @@ which counts those too.
   other merges stays conflicting (#759). Flag it to the owner: mark it
   ready, or rebase it.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
-  of its PR ("drop the refresh of #n: it carries tehas:question").
+  of its PR ("drop the refresh of #n: it carries tehas:question"). A handoff
+  applies it with `needs-human-attention`, so until #817 ships no handed-off
+  pull request is refreshed, and no draft is either. Taking `tehas:question`
+  off an issue in review is the owner's call (the auto mode refused it).
 - A question asked by an account whose comments are hidden is invisible to
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
@@ -154,9 +157,24 @@ writes the spec. No heading is parsed, so write for that model:
 - In shell test stubs written with single quotes, no apostrophes in comments:
   it ends the quote.
 
+- New logic goes into Rust (`console/`), bash only glues. The gate holds
+  `bin/`, `lib/*.sh` and `libexec/` under `scripts/bash-lines.max`, and on
+  2026-10-26 it had under 10 lines of room: three runs parked on it in a day
+  (#745, #744, #690). Say in the issue that the bash grows by at most the room
+  left, counted with `scripts/check-bash-lines.sh` on the finished tree, and
+  never ask to raise the ceiling. `bootstrap.sh`, `install.sh` and `host/` are
+  outside the count.
+- A change to what `libexec/dispatch` writes or reads (a label, a marker, a
+  setting) changes the Rust dispatcher too: name `console/dispatch/src/` and
+  its fixtures in `console/dispatch/tests/fixtures/`, or the run is fenced
+  out of them (#690) or a merge breaks them (#759).
+
 Size: one behaviour change, about one or two code files, one test file, one
 manual page. The review loop's wall clock grows with the diff. Split anything
-larger into issues chained with blocks.
+larger into issues chained with blocks. A Rust function, its verb and the
+shell glue that calls it, with tests on both sides, is two issues: the Rust
+half first, the glue blocked on it. As one, it ran out the developer's
+90-minute bound again and again (#508, #725, #744).
 
 ### Resume notes
 
@@ -218,7 +236,9 @@ keeps the image boundaries it has seen in `~/.config/millwright/<factory>.eras`
 because the host prunes images. Map a new tag to its pi-rukas commit with
 `docker image inspect -f '{{index .Config.Labels "tehas.rukas"}}'` on the
 host. Eras differ in which issues they ran: compare caps, not just rates,
-and do not call a version better on rates alone.
+and do not call a version better on rates alone. Run `factory eras` before
+removing old images: an image pruned before eras saw it leaves no boundary,
+and its runs fold into the era before (v0.14.21, 2026-10-26).
 
 ## Releases
 
