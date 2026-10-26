@@ -258,7 +258,12 @@ Tag from any checkout: `scripts/tag-release.sh --patch` or `--minor`
 "### Adopter action" heading in `CHANGELOG.md`, and may open a polyfill
 pull request instead of tagging. Deploy on the host, in order:
 `tehas drain --wait 3600`, `tehas update`, `tehas limit clear`,
-`~/tehas/install.sh --check`. Before the drain, check that the host's
+`~/tehas/current/install.sh --check`. A drain can take hours: a cycle runs
+rounds of up to 90 minutes each, and #795 ran 222 minutes in all. Wait in
+chunks (`tehas drain --wait 3600`, which exits 1 while one runs), tell a
+working cycle from a stuck one by the last write of its newest
+`logs/work-<n>-*.jsonl`, and never stop it to save time. Check the time on
+the host (`date -u`) before calling a poll late. Before the drain, check that the host's
 settings checkout is not behind (`git -C ~/tehas/settings status -sb` after a
 fetch): a setting fixed in the settings repository but never pulled still
 loads its old value, and a release that refuses it stops every command with
@@ -277,4 +282,8 @@ fix, not a retry.
 
 Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
 host files over ssh, deleting remote branches without the owner's explicit
-word. Prepare the step and ask.
+word. Under auto mode on 2026-10-26, also: taking a label off an issue in
+review, closing a pull request or an issue (even superseded ones), and
+removing a host's workspaces by exact path, though each had been checked.
+Prepare the command, say why it is safe, and give it to the owner to run with
+`!`.
