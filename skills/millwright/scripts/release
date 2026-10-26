@@ -18,6 +18,10 @@
 #   drop <tracker> <n> <reason>
 #                  move part n out of the release, with the reason
 #   tick <tracker> check the box of every part that is done
+#   shipped <tracker> <tag> <next-version>
+#                  after tagging what is on the default branch: the parts that
+#                  are done move to "## Shipped in <tag>", and the tracker is
+#                  renamed to <next-version> for the parts still open
 # The release's kind comes from the tracker's title: "v1.2.3" with a patch
 # number above 0 is a patch, "v1.2.0" a minor, "v2.0.0" a major. A major is
 # the owner's: take and drop refuse it.
@@ -28,7 +32,7 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 here=$(cd "$(dirname "$0")" && pwd)
-usage() { sed -n '10,21p' "$0" >&2; exit 64; }
+usage() { sed -n '10,25p' "$0" >&2; exit 64; }
 num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: ${1:-}" >&2; exit 64 ;; esac; }
 
 body_of() { gh issue view "$1" -R "$MW_REPO" --json body -q .body; }
@@ -225,6 +229,28 @@ case "$verb" in
     edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
     rm -f "$f"
     echo "ticked:${done_list:- none}"
+    ;;
+  shipped)
+    tag=${1:-}; next=${2:-}
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $next =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+    title=$(title_of "$tracker") || exit 1
+    case $(kind_of "$title") in major | none) echo "millwright: #$tracker is not a patch or minor release" >&2; exit 64 ;; esac
+    "$0" tick "$tracker" >/dev/null || exit 1
+    body=$(body_of "$tracker") || exit 1
+    f=$(mktemp) || exit 1
+    # The checked parts leave ## Parts for a section of their own, after it.
+    awk -v head="## Shipped in $tag" '
+      /^## / { if (sec == "## Parts" && !done) { flush(); done = 1 } sec = $0 }
+      sec == "## Parts" && /^ *([-*]|[0-9]+\.) *\[[xX]\]/ { sub(/^ *([-*]|[0-9]+\.) *\[[xX]\]/, "- [x]"); moved[++m] = $0; next }
+      { print }
+      function flush(   i) { if (m) { print head; print ""; for (i = 1; i <= m; i++) print moved[i]; print "" } }
+      END { if (!done) { print ""; flush() } }' <<<"$body" >"$f"
+    edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
+    rm -f "$f"
+    old=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$title" | head -1)
+    gh issue edit "$tracker" -R "$MW_REPO" --title "${title/$old/$next}" >/dev/null || exit 1
+    "$here/mw-mem" act "$tracker" release-shipped "$tag shipped; tracker is now $next" || true
+    echo "#$tracker: done parts under Shipped in $tag; renamed to $next"
     ;;
   *) usage ;;
 esac

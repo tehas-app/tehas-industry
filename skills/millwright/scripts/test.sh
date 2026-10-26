@@ -366,7 +366,11 @@ case "$1 $2" in
       *"-q .body"*) cat "$REL/body.$3" ;;
       *"-q .title"*) cat "$REL/title.$3" ;;
     esac ;;
-  "issue edit") n=$3; while [ $# -gt 0 ] && [ "$1" != --body-file ]; do shift; done; cp "$2" "$REL/body.$n" ;;
+  "issue edit") n=$3; shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in --body-file) cp "$2" "$REL/body.$n" ;; --title) printf '%s\n' "$2" >"$REL/title.$n" ;; esac
+      shift
+    done ;;
   "api graphql") n=$(printf '%s\n' "$@" | sed -n 's/^n=//p'); cat "$REL/$n.json" 2>/dev/null || echo '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","title":"t","labels":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]},"subIssues":{"nodes":[]}}}}}' ;;
   "release list") echo v1.2.0 ;;
   "release view") echo 2026-01-01T00:00:00Z ;;
@@ -414,4 +418,13 @@ check "a major release is the owner's: take refuses" 64 $?
 echo "v1.3.0 minor" >"$REL/title.102"; printf '## Parts\n' >"$REL/body.102"
 rel take 102 40 "the epic" --epic >/dev/null
 check "a minor takes an epic with --epic" 1 "$(grep -c '^- \[ \] #40' "$REL/body.102")"
+echo "v1.2.4 fixes" >"$REL/title.103"
+printf '%s\n' '## Parts' '' '1. [ ] done one #21' '2. [ ] open one #25' '' '## Done when' '' '- tagged' >"$REL/body.103"
+rel shipped 103 v1.2.4 v1.2.5 >/dev/null
+check "shipped moves the done parts under their own heading" "## Shipped in v1.2.4||- [x] done one #21||" \
+  "$(sed -n '/^## Shipped/,/^## Done/p' "$REL/body.103" | sed '$d' | tr '\n' '|')"
+check "and renames the tracker to the next version" "v1.2.5 fixes" "$(cat "$REL/title.103")"
+check "and leaves the open ones in Parts" 1 "$(sed -n '/^## Parts/,/^## Shipped/p' "$REL/body.103" | grep -c '#25')"
+rel shipped 103 v1.2 v1.2.5 >/dev/null 2>&1
+check "shipped refuses a tag that is no version" 64 $?
 exit "$fails"

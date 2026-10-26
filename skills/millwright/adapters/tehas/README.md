@@ -96,15 +96,22 @@ which counts those too.
 
 ## Planning a split or a new issue
 
-Append a "Planning request" section to the issue's body saying what to plan
-(one issue: a session files once), take off `needs-human-attention`,
+The planner takes the issue body's Deliverables as the spec, wherever they
+sit: a request appended after them, put above them, or sent as a reply does
+not narrow it (#508 and #725 drafted the whole issue five times). So make the
+body the issue to file and nothing else: for a split, the first half only,
+with the full earlier text left to the edit history. Name what the planner
+cannot find in this repository (a pi-rukas document's fields, a store
+verb's answer shape). Take off `needs-human-attention`,
 `tehas:question` and `tehas:ready`, and apply `tehas:plan`. One planning turn
 runs at a time; a turn can take up to `TEHAS_PLAN_TIMEOUT`. Each turn ends in
 a comment with boxes: answer by ticking one or by a reply. The draft ends in
 **File this plan**; tick it when the draft is what was asked, or reply with
 what to change. Then tick **End this planning session**, change the original
 issue into the second half with a `tehas:blocked by=<filed>` marker, and
-apply `tehas:ready` to the filed issue: the planner never queues it.
+apply `tehas:ready` to the filed issue: the planner never queues it. A turn
+that ends with runner exit 40 (`gate-unavailable`, `draft-invalid`) is the
+planner's failure: reply to run it again.
 
 ## The improvement loop's proposals
 
@@ -251,9 +258,20 @@ Tag from any checkout: `scripts/tag-release.sh --patch` or `--minor`
 "### Adopter action" heading in `CHANGELOG.md`, and may open a polyfill
 pull request instead of tagging. Deploy on the host, in order:
 `tehas drain --wait 3600`, `tehas update`, `tehas limit clear`,
-`~/tehas/install.sh --check`. A drain that answers drained while a poll is
+`~/tehas/install.sh --check`. Before the drain, check that the host's
+settings checkout is not behind (`git -C ~/tehas/settings status -sb` after a
+fetch): a setting fixed in the settings repository but never pulled still
+loads its old value, and a release that refuses it stops every command with
+78 (v0.14.2's `TEHAS_IMPROVE_REPO`, 19 commits behind). After tagging what
+is on the default branch, `release shipped <tracker> <tag> <next>` moves the
+done parts under "Shipped in <tag>" and renames the tracker. A drain that answers drained while a poll is
 still starting cycles is #795: until it ships, read `factory decisions` after
 the drain for a `start` line before updating.
+
+A retry on a handed-off issue whose pull request is still open starts a
+fresh cycle that stops at plan on `existing-pr-detected` (#745, 25 minutes
+and 52M tokens for nothing). The pull request needs the refresh or a review
+fix, not a retry.
 
 ## Refusals seen
 
