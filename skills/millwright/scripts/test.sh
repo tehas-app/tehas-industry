@@ -66,6 +66,14 @@ check "export lists lessons seen twice" "topic-i" "$(m export 2 | grep -o 'topic
 m lesson set "$l1" retired
 check "a retired lesson is not recalled" 0 "$(m recall cap-a | grep -c topic-f)"
 m act 12 label "tehas:ready" && m observe eras "x"
+a1=$(m ask add 12 "Rust or a reviewed bash raise?")
+check "ask add prints an id" 1 "$a1"
+check "an open ask is listed with its issue" 1 "$(m ask open | grep -c 'issue 12 | Rust or a reviewed bash raise?')"
+check "another factory does not see it" 0 "$(MW_FACTORY=f2 m ask open | grep -c 'issue 12')"
+m ask answer "$a1" "Rust"
+check "an answered ask is not open" 0 "$(m ask open | grep -c 'issue 12')"
+m ask answer 99 x >/dev/null 2>&1
+check "answering no ask fails" 1 $?
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 
 # file-issue, against a stub gh that logs its arguments and answers lists
