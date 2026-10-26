@@ -184,6 +184,14 @@ slot, so give the head the adapter's priority mark once its blockers close.
 When the owner asks how an epic is doing, answer from `chain`: what is done,
 what runs, what the next part waits for.
 
+A pull request in review that conflicts and that the factory's refresh
+will not take (the adapter says when) is the owner's to unblock: name it
+in the report with what would unblock it. When the owner asks you to
+resolve it, merge the default branch into it rather than rebase, as a run
+may still push to it; and merge again right before you push, because CI
+tests the pull request against the newest default branch, not the one you
+merged (#759).
+
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 
 ### Report
