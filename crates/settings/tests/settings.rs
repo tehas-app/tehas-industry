@@ -990,41 +990,26 @@ fn millwright_reads_the_grant_from_the_instance() {
 }
 
 #[test]
-fn millwright_reads_the_old_fixer_names() {
+fn the_old_fixer_names_are_refused() {
     let repo = millwright_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!(
-            "{}TEHAS_FIXER_MAX_RETRIES=3\n",
-            MILLWRIGHT_ENV.replace("TEHAS_MILLWRIGHT_LOGIN", "TEHAS_FIXER_LOGIN")
-        ),
-    );
-    let b = repo.load().unwrap().millwright.unwrap();
-    assert_eq!(b.factories["acme-web"].max_starts, 3);
-
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_LOGIN=acme-millwright\n"),
-    );
-    repo.load().unwrap();
-}
-
-#[test]
-fn old_and_new_names_that_differ_are_refused() {
-    let repo = millwright_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_FIXER_LOGIN=someone\n"),
-    );
-    refused(
-        &repo,
-        "TEHAS_MILLWRIGHT_LOGIN is \"acme-millwright\" and TEHAS_FIXER_LOGIN is \"someone\"",
-    );
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\nTEHAS_FIXER_MAX_RETRIES=2\n"),
-    );
-    refused(&repo, "keep TEHAS_MILLWRIGHT_MAX_RETRIES only");
+    for old in [
+        "TEHAS_FIXER_LOGIN=acme-millwright",
+        "TEHAS_FIXER_MAX_RETRIES=3",
+        "TEHAS_FIXER_MAX_PLAN_ANSWERS=1",
+    ] {
+        repo.write(
+            "factories/acme-web/instance.env",
+            &format!("{MILLWRIGHT_ENV}{old}\n"),
+        );
+        let name = old.split('=').next().unwrap();
+        refused(
+            &repo,
+            &format!(
+                "{name} is no longer read; rename it TEHAS_MILLWRIGHT_{}",
+                name.strip_prefix("TEHAS_FIXER_").unwrap()
+            ),
+        );
+    }
 }
 
 #[test]

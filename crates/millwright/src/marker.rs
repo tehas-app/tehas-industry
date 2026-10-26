@@ -101,11 +101,10 @@ pub fn line(issue: u64, action: Action) -> String {
 }
 
 /// The action of millwright's comment on `issue`: its first line is the marker.
-/// The old `tehas:fixer` marker counts until tehas drops it (tehas #799).
 pub fn decision(body: &str, issue: u64) -> Option<Action> {
     let first = body.lines().next()?.trim_end();
-    let inner = ["millwright", "fixer"]
-        .into_iter()
-        .find_map(|role| first.strip_prefix(&format!("<!-- tehas:{role} issue={issue} action=")))?;
-    Action::from_word(inner.strip_suffix(" -->")?)
+    let inner = first
+        .strip_prefix(&format!("<!-- tehas:millwright issue={issue} action="))?
+        .strip_suffix(" -->")?;
+    Action::from_word(inner)
 }
