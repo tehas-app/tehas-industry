@@ -29,6 +29,11 @@ priority between them. tehas is a separate product in its own repository.
 Plain and direct prose, short sentences, no em dashes, no hype. Comments
 explain why, and only when the code does not say it.
 
+Prefer Rust over bash for new work, and keep scripts to a minimum: as the
+tehas family grows, logic in bash is harder to test and to change safely.
+When you touch a script that holds logic, consider moving that logic into
+Rust.
+
 ## The gate
 
 `scripts/verify.sh` must pass before a pull request is opened: the format,
