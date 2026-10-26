@@ -7,13 +7,16 @@
 # Usage: MW_FACTORY=<name> reserved <verb> [args]
 #   list        the reserved numbers, one a line
 #   is <n>      exit 0 when issue n is reserved, 1 when not
+#   add <n>...  reserve more issues (another session builds them by hand, the
+#               owner holds them): written to the local settings file, which
+#               wins over the shared one, so the shared list stays as it is
 # Exit: 0 done or reserved; 1 not reserved; 64 bad usage; 78 settings missing
 #   or malformed, or MW_RESERVED not set at all.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-usage() { sed -n '7,9p' "$0" >&2; exit 64; }
+usage() { sed -n '7,12p' "$0" >&2; exit 64; }
 
 # Unset is not "none reserved": a factory whose list was never written must
 # not have its owner's issues queued.
@@ -34,6 +37,23 @@ case "${1:-}" in
     # the writer's broken pipe as "not reserved".
     all=$(mw_reserved_expand)
     grep -qx "$2" <<<"$all"
+    ;;
+  add)
+    [ $# -ge 2 ] || usage
+    shift
+    for n in "$@"; do
+      case "$n" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $n" >&2; exit 64 ;; esac
+    done
+    f=${MW_FACTORY_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env}
+    have=$(mw_reserved_expand)
+    list=$MW_RESERVED
+    for n in "$@"; do grep -qx "$n" <<<"$have" || list+=" $n"; done
+    list=${list# }
+    tmpf=$(mktemp "$f.XXXXXX") || exit 1
+    grep -v '^MW_RESERVED=' "$f" >"$tmpf"
+    printf 'MW_RESERVED="%s"\n' "$list" >>"$tmpf"
+    mv "$tmpf" "$f" || { rm -f "$tmpf"; exit 1; }
+    echo "reserved: $list"
     ;;
   *) usage ;;
 esac

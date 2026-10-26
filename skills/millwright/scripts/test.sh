@@ -158,6 +158,15 @@ sed -i '/^MW_RESERVED=/d' "$tmp/settings/s1/millwright.env"
 r list >/dev/null 2>&1
 check "reserved without MW_RESERVED exits 78" 78 $?
 echo 'MW_RESERVED=' >>"$tmp/settings/s1/millwright.env"
+shared=$(cat "$tmp/settings/s1/millwright.env")
+r add 20 21 >/dev/null
+check "reserved add reserves the issues" "20 21" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+r add 20 >/dev/null
+check "and adds one already reserved only once" 1 "$(grep -c '20' <<<"$(r list)")"
+check "it writes the local file, not the shared one" "$shared" "$(cat "$tmp/settings/s1/millwright.env")"
+r add 2x >/dev/null 2>&1
+check "reserved add of a non-number exits 64" 64 $?
+sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
 check "an empty MW_RESERVED reserves nothing" "0:" "$(out=$(r list); echo "$?:$out")"
 
 # Traits.
