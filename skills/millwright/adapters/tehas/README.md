@@ -30,7 +30,11 @@ List every part a finding can be about: the factory's repository, the agent
 The scripts run only the factory's own commands as its user, plus reads of
 its logs where the API has no answer yet (marked GAP in `factory.sh`).
 `factory status --sweep` reads `tehas status --json` and, with `gh`, when
-`needs-human-attention` last went on each open issue that carries it.
+`needs-human-attention` last went on each open issue that carries it. Its
+`queued` is what the dispatcher could start: ready issues not running or
+stopped, less those its last poll held with `skip` or `wait` (an open
+planning session, an open blocker). `waiting` is tehas's own demand figure,
+which counts those too.
 
 ## Words
 

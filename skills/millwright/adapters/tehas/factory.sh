@@ -47,7 +47,24 @@ case "$1" in
     jq -r '
       (if .stale then "health stale" else "health \(.state) \(.reasons | join("; "))" end),
       "free \([.room // {} | .cycles, (if .slice == null then null else .slice - (.refreshes // 0) end), .limit | numbers] | if length == 0 then 0 else ([min, 0] | max) end)",
-      "queued \(.demand.waiting // 0)"' <<<"$j" | sed 's/ $//' || exit 1
+      "waiting \(.demand.waiting // 0)"' <<<"$j" | sed 's/ $//' || exit 1
+    # Queued is what the dispatcher could start: demand.waiting counts issues
+    # it holds (an open planning session, a blocker still open). Ready issues
+    # that are not running or stopped, less those its last poll named with
+    # skip or wait. A blocked issue it did not name has its blockers closed.
+    held=$(on_host "grep -E ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200" |
+      awk '{ t[NR] = $1; l[NR] = $0 } END {
+        if (NR == 0) exit
+        # The last poll: its lines are within three minutes of its newest one.
+        cmd = "date -u -d " t[NR] " +%s"; cmd | getline end; close(cmd)
+        for (i = NR; i > 0; i--) {
+          cmd = "date -u -d " t[i] " +%s"; cmd | getline s; close(cmd)
+          if (end - s > 180) break
+          split(l[i], w, " "); n = w[3]; sub(/^#/, "", n); sub(/:$/, "", n); print n
+        } }' | sort -u)
+    gh issue list -R "$MW_REPO" --state open --label tehas:ready --limit 200 --json number,labels \
+      --jq '[.[] | select(any(.labels[].name; . == "tehas:running" or . == "needs-human-attention") | not) | .number] | .[]' |
+      { grep -cvxF -f <(printf '%s\n' "${held:-none}") || true; } | sed 's/^/queued /'
     # A stop is the newest time the stop label went on. An issue an open
     # pull request closes is in review, not stopped.
     # shellcheck disable=SC2016
