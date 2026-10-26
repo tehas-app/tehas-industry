@@ -1130,19 +1130,28 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
             "TEHAS_ALLOWED_LABELERS has {login}; millwright works within the millwright's grant, never as a person"
         ));
     }
-    match renamed(text, "LOGIN", &mut problems) {
-        Some((_, l)) if l == login => {}
-        Some((name, l)) => problems.push(format!(
-            "{name} is {l:?}; set it to millwright's login {login:?}"
+    for key in ["LOGIN", "MAX_RETRIES", "MAX_PLAN_ANSWERS"] {
+        if env_value(text, &format!("TEHAS_FIXER_{key}")).is_some() {
+            problems.push(format!(
+                "TEHAS_FIXER_{key} is no longer read; rename it TEHAS_MILLWRIGHT_{key}"
+            ));
+        }
+    }
+    match env_value(text, "TEHAS_MILLWRIGHT_LOGIN") {
+        Some(l) if l == login => {}
+        Some(l) => problems.push(format!(
+            "TEHAS_MILLWRIGHT_LOGIN is {l:?}; set it to millwright's login {login:?}"
         )),
         None => problems.push(format!(
             "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login {login:?}"
         )),
     }
-    let max_starts = match renamed(text, "MAX_RETRIES", &mut problems) {
+    let max_starts = match env_value(text, "TEHAS_MILLWRIGHT_MAX_RETRIES") {
         None => 2,
-        Some((name, v)) => v.parse().unwrap_or_else(|_| {
-            problems.push(format!("{name} {v:?} is not a number"));
+        Some(v) => v.parse().unwrap_or_else(|_| {
+            problems.push(format!(
+                "TEHAS_MILLWRIGHT_MAX_RETRIES {v:?} is not a number"
+            ));
             0
         }),
     };
@@ -1299,25 +1308,6 @@ fn front_problems(f: &FrontFile) -> Vec<String> {
         ));
     }
     problems
-}
-
-/// `TEHAS_MILLWRIGHT_<key>`, or the same setting under its old name
-/// `TEHAS_FIXER_<key>` until tehas drops it (tehas #799), with the name it
-/// was found under. Both set and different is a problem, as it is for tehas.
-fn renamed(text: &str, key: &str, problems: &mut Vec<String>) -> Option<(String, String)> {
-    let new = format!("TEHAS_MILLWRIGHT_{key}");
-    let old = format!("TEHAS_FIXER_{key}");
-    match (env_value(text, &new), env_value(text, &old)) {
-        (Some(n), Some(o)) if n != o => {
-            problems.push(format!(
-                "{new} is {n:?} and {old} is {o:?}; keep {new} only"
-            ));
-            None
-        }
-        (Some(n), _) => Some((new, n)),
-        (None, Some(o)) => Some((old, o)),
-        (None, None) => None,
-    }
 }
 
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.

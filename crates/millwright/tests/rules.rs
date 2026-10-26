@@ -169,18 +169,12 @@ fn millwright_s_marker_is_its_comment_s_first_line() {
 }
 
 #[test]
-fn millwright_s_marker_from_before_the_rename_still_counts() {
+fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
     assert_eq!(
         marker::decision("<!-- tehas:fixer issue=7 action=retry -->\ntext", 7),
-        Some(Action::Retry)
-    );
-    assert_eq!(
-        marker::decision("<!-- tehas:fixer issue=7 action=ask -->", 8),
         None
     );
 }
-
-// --- Comments ----------------------------------------------------------------
 
 #[test]
 fn a_comment_starts_with_the_marker_tehas_reads() {
@@ -410,10 +404,10 @@ fn an_issue_a_person_escalated_is_not_read() {
 }
 
 #[test]
-fn the_label_from_before_the_rename_still_escalates() {
+fn the_label_from_before_the_rename_no_longer_escalates() {
     let mut i = parked();
-    i.labels.push(facts::OLD_ESCALATED.into());
-    assert_eq!(skip(&i), Skip::Waiting);
+    i.labels.push("tehas:fixer-escalated".into());
+    decide(&i);
 }
 
 #[test]

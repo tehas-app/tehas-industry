@@ -204,8 +204,7 @@ fn past_decisions_say_what_came_of_them() {
                 32,
                 "acme-millwright",
                 "2026-10-02T02:00:00Z",
-                // Written before the rename.
-                "<!-- tehas:fixer issue=3 action=retry -->\nx",
+                "<!-- tehas:millwright issue=3 action=retry -->\nx",
             ),
             comment(
                 7,
