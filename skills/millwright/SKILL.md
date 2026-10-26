@@ -187,6 +187,14 @@ Queue only what one run can finish in one pull request:
   session; keep to it exactly. An issue in review is always reserved,
   listed or not: the adapter says how to tell.
 
+A run that stops because the issue is two runs' work (it ran out of time
+twice, or needs code in two languages with tests on both sides) is split.
+Splits and new work items go through the factory's planner where the adapter
+has one: ask it, on the issue, to plan the first half as one new issue, then
+change the original by hand into the second half, blocked on the one the
+planner filed. Small resume and scope notes stay by hand. End every planning
+session you start: an open session holds its issue.
+
 For an epic, `factory chain <epic>` shows its head: the parts that run or
 can start. A serial chain loses a step each time an older issue takes the
 slot, so give the head the adapter's priority mark once its blockers close.
@@ -249,9 +257,11 @@ Then confirm the factory polls again.
   hide under names that do not say `KEY` or `TOKEN`.
 - When your harness refuses an action, do not route around it: prepare the
   step and ask the owner.
-- Open new issues only with `file-issue new`, which writes to the backlog.
-  Never `gh issue create` in a component's repository, and never comment a
-  finding there: triage decides what a component's tracker sees.
+- Open new issues only with `file-issue new`, which writes to the backlog,
+  or through the factory's planner for a work item of the product (a split,
+  a release part). Never `gh issue create` in a component's repository, and
+  never comment a finding there: triage decides what a component's tracker
+  sees.
 - Search before filing; the issue may exist.
 
 ## Learning

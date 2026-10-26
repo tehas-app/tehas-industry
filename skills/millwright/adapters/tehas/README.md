@@ -91,6 +91,25 @@ which counts those too.
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
 
+## Planning a split or a new issue
+
+Append a "Planning request" section to the issue's body saying what to plan
+(one issue: a session files once), take off `needs-human-attention`,
+`tehas:question` and `tehas:ready`, and apply `tehas:plan`. One planning turn
+runs at a time; a turn can take up to `TEHAS_PLAN_TIMEOUT`. Each turn ends in
+a comment with boxes: answer by ticking one or by a reply. The draft ends in
+**File this plan**; tick it when the draft is what was asked, or reply with
+what to change. Then tick **End this planning session**, change the original
+issue into the second half with a `tehas:blocked by=<filed>` marker, and
+apply `tehas:ready` to the filed issue: the planner never queues it.
+
+## The improvement loop's proposals
+
+`tehas:improvement` issues, filed by the bot from its reading of cycle logs.
+`cross-project` on one means the fix has a pi-rukas half: that goes to the
+owner, and the pi-rukas half to the backlog. Their checks have named
+`test/docs_test.sh`, which does not exist; a docs-only change needs no test.
+
 ## Settings as loaded
 
 When the factory fails closed, check what its settings resolve to:
