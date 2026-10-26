@@ -282,6 +282,8 @@ sed -i '$d' "$tmp/.config/millwright/f3.env"
 printf 'health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
 echo 'MW_RESERVED="12"' >>"$tmp/.config/millwright/f1.env"
 check "a stop on a reserved issue is not a park" "f1 park | free 0, queued 1; stopped #14" "$(ind status | grep '^f1')"
+MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?" >/dev/null
+check "a stop an open ask holds is not a park" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 MW_FACTORY='' ind status >/dev/null 2>&1
 check "industry status with no factory or industry exits 78" 78 $?
@@ -293,19 +295,29 @@ unset MW_FACTORY_CMD
 printf 'MW_INDUSTRY=i1\nMW_FACTORY=t1\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_SSH_HOST=h\nMW_SSH_USER=u\n' >"$tmp/other/t1.env"
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
-cat "$SSH_OUT"
+case "$*" in
+  *dispatch.log*) cat "$SSH_LOG" 2>/dev/null ;;
+  *) cat "$SSH_OUT" ;;
+esac
 SH
 chmod +x "$tmp/bin/ssh"
-export SSH_OUT=$tmp/ssh.out GH_GRAPHQL=$tmp/graphql.json
+export SSH_OUT=$tmp/ssh.out SSH_LOG=$tmp/dispatch.log GH_GRAPHQL=$tmp/graphql.json GH_OPEN=$tmp/open.txt
+# Ready issues 7, 8 and 9: the last poll held 7 and 8; 9 was held by an
+# older poll only.
+printf '7\n8\n9\n' >"$GH_OPEN"
+printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \
+  '2026-01-01T10:00:00Z skip #7: a planning session is open on it' \
+  '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open' >"$SSH_LOG"
 echo '{"api":1,"stale":false,"state":"warn","reasons":["a","b"],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}' >"$SSH_OUT"
 echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","timelineItems":{"nodes":[
   {"createdAt":"T1","label":{"name":"needs-human-attention"}},{"createdAt":"T2","label":{"name":"other"}}]}},
   {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
 sw() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" status --sweep; }
 check "the tehas sweep: health, the tightest room, demand, stops" \
-  "health warn a; b|free 2|queued 1|stopped 5 T1|stopped 6 U6" "$(sw | tr '\n' '|' | sed 's/|$//')"
+  "health warn a; b|free 2|waiting 1|queued 1|stopped 5 T1|stopped 6 U6" "$(sw | tr '\n' '|' | sed 's/|$//')"
 echo '{"api":1,"stale":true,"state":"pass","reasons":[],"demand":null,"room":null}' >"$SSH_OUT"
-check "a stale factory with no room: health stale, free 0" "health stale|free 0|queued 0" \
+: >"$GH_OPEN"
+check "a stale factory with no room: health stale, free 0" "health stale|free 0|waiting 0|queued 0" \
   "$(sw | grep -v stopped | tr '\n' '|' | sed 's/|$//')"
 : >"$SSH_OUT"
 sw >/dev/null 2>&1

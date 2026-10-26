@@ -102,8 +102,9 @@ takes longer than that; more often only costs.
 
 With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
-pass: `park` (a stop since the last sweep), `idle` (a free slot and too
-little queued), `health`. Run the pass below for each of those, one factory
+pass: `park` (a stop since the last sweep, not on a reserved issue or one
+an open ask holds), `idle` (a free slot and too little startable queued),
+`health`. Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`; leave the `ok` ones until the next
 sweep.
 
