@@ -91,7 +91,7 @@ case "$1" in
     echo "== failing checks (gate lines from the newest run)"
     on_host "w=~/tehas/work/*-$n; r=\$(ls -t ~/tehas/logs/work-$n-*.jsonl 2>/dev/null | head -1); echo \"run \${r:-none}\"; [ -n \"\$r\" ] || exit 0; out=\$(grep -rhoE 'FAILED: [^\\\\\"]{0,200}|FAIL  [^\\\\\"]{0,120}' \$w/.pi/work-state \"\$r\" \"\$r.err\" 2>/dev/null | sed -E 's/\\\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo \"\${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}\""
     echo "== the run's branch against main"
-    on_host "cd ~/tehas/work/*-$n 2>/dev/null && b=\$(git branch --list 'feature/issue-$n-*' | tr -d ' *' | head -1) && [ -n \"\$b\" ] && echo \"\$b\" && git diff --stat main...\"\$b\" | tail -8 && git status --short | head -5"
+    on_host "cd ~/tehas/work/*-$n 2>/dev/null && b=\$(git branch --list 'feature/issue-$n-*' | sed 's/^[*+ ]*//' | head -1) && [ -n \"\$b\" ] && echo \"\$b\" && git diff --stat main...\"\$b\" | tail -8 && git status --short | head -5"
     ;;
   chain)
     # An epic's parts in order, each with where it is and what it waits for.
