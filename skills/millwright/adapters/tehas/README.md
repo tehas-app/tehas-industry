@@ -73,6 +73,13 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
 - The dispatcher takes the lowest number first, so an epic's serial chain
   waits behind every older queued issue at each step. Give the chain's head
   (`factory chain <epic>`) `tehas:next` once its blockers close (#676).
+- A cycle's pull request opens as a draft and is marked ready only when its
+  review ends cleanly. When the review's fix step fails (`lens-fix-*`,
+  `step-failed:lens-fix`), it stays a draft, though CI and the adversarial
+  gate may be green (#748, #749, #753). The refresh never takes a draft
+  (`lib/refresh.sh`: "it is a draft"), so a draft that conflicts after
+  other merges stays conflicting (#759). Flag it to the owner: mark it
+  ready, or rebase it.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question").
 - A question asked by an account whose comments are hidden is invisible to
@@ -114,6 +121,10 @@ writes the spec. No heading is parsed, so write for that model:
   reads the whole body and parks on a contradiction a later note fixes.
 - When the cause is known, say "do not reproduce": explore will otherwise run
   the race or the slow test and time out.
+- No square brackets in a deliverable's text before its `[paths: ...]`
+  list: a Rust slice type (`&[&str]`) or a jq filter there made the
+  planner read the paths as `(...)` and drop the deliverable, twice (#725).
+  Write a signature in words.
 - Under about 4000 characters.
 - Not `.github/`, `.pi/`, `CODEOWNERS`, `agents.json`, `AGENTS.md`,
   `scripts/verify.sh`, `scripts/check-generic.sh`: protected or people-only.
