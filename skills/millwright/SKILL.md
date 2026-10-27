@@ -18,13 +18,16 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
-This file is the pass, the part that runs every few minutes. Three siblings
+This file is the pass, the part that runs every few minutes. Four siblings
 hold the slower work:
 
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
   filing a finding.
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what
   the passes recorded.
+- `../millwright-shape/SKILL.md`: writing an issue a run can finish: resume
+  and scope notes, splits through the planner, new issues, and the
+  factory's improvement proposals.
 - `../millwright-release/SKILL.md`: a patch or minor release: what is in it,
   tracked in one issue, through tag, deploy and checks. While one is open,
   each pass runs its steps first.
@@ -147,7 +150,7 @@ For each factory:
    one of its traits, which beats one scoped to the industry, which beats a
    global one.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
-   cap and how to tell them apart. Check the claim against the code on the
+   cap, and its `causes.md` says how to tell them apart. Check the claim against the code on the
    default branch; run the code when the claim is about behaviour. When the
    cause is none of the known ones, the park names no failing line, or CI is
    green where the factory says red, use `millwright-diagnose`.
@@ -178,8 +181,8 @@ Two identical stops waste two slots.
 
 Queue only what one run can finish in one pull request:
 
-- It says what to build, where, and how to tell it is done, in the shape the
-  adapter describes. If not, shape it first, or leave it.
+- It says what to build, where, and how to tell it is done
+  (`millwright-shape`). If not, shape it first, or leave it.
 - It does not wait for open work. If it does, block it, do not count it.
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
@@ -187,14 +190,8 @@ Queue only what one run can finish in one pull request:
   session; keep to it exactly. An issue in review is always reserved,
   listed or not: the adapter says how to tell.
 
-A run that stops because the issue is two runs' work (it ran out of time
-twice, or needs code in two languages with tests on both sides) is split.
-Splits and new work items go through the factory's planner where the adapter
-has one: replace the issue's body with the first half only (the rest stays in
-the edit history), plan it as one new issue, then change the original by hand
-into the second half, blocked on the one the planner filed. The planner plans
-what the body says; a request beside the old text does not narrow it. Small resume and scope notes stay by hand. End every planning
-session you start: an open session holds its issue.
+A run that stops because the issue is two runs' work is split, and every
+note, split or new issue is written as `../millwright-shape/SKILL.md` says.
 
 For an epic, `factory chain <epic>` shows its head: the parts that run or
 can start. A serial chain loses a step each time an older issue takes the

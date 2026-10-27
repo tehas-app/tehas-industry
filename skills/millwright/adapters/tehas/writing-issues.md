@@ -1,0 +1,81 @@
+# tehas: writing and resuming issues
+
+What a cycle reads from an issue, and how to write one it can finish. Read by `millwright-shape`.
+
+## Writing an issue a cycle can finish
+
+pi-rukas `/work` pastes title and body into its explore step and the model
+writes the spec. No heading is parsed, so write for that model:
+
+- One outcome sentence.
+- `## Deliverables`, numbered, each ending `[paths: \`a\`, \`b\`]`. `,`
+  separates paths; `(new)` marks a new file; a directory covers its files.
+  Never ` or ` between paths, never a pattern, never a conditional ("if X, do
+  Y instead"): the planner makes every alternative mandatory.
+- Name every file the change will touch: the doc page that describes it, a
+  test's shared helper (`test/dispatch_lib.sh`), a new test file. Anything
+  else is fenced out.
+- `## Acceptance criteria`: one testable bullet each, naming the test file.
+- `## Out of scope` by path.
+- Claims the explore agent can confirm at file:line today. Run the code before
+  writing a decision about it. Correct a wrong line in place; the intent check
+  reads the whole body and parks on a contradiction a later note fixes.
+- When the cause is known, say "do not reproduce": explore will otherwise run
+  the race or the slow test and time out.
+- No square brackets in a deliverable's text before its `[paths: ...]`
+  list: a Rust slice type (`&[&str]`) or a jq filter there made the
+  planner read the paths as `(...)` and drop the deliverable, twice (#725).
+  Write a signature in words.
+- Under about 4000 characters.
+- Not `.github/`, `.pi/`, `CODEOWNERS`, `agents.json`, `AGENTS.md`,
+  `scripts/verify.sh`, `scripts/check-generic.sh`: protected or people-only.
+- In shell test stubs written with single quotes, no apostrophes in comments:
+  it ends the quote.
+
+- New logic goes into Rust (`console/`), bash only glues. The gate holds
+  `bin/`, `lib/*.sh` and `libexec/` under `scripts/bash-lines.max`, and on
+  2026-10-26 it had under 10 lines of room: three runs parked on it in a day
+  (#745, #744, #690). Say in the issue that the bash grows by at most the room
+  left, counted with `scripts/check-bash-lines.sh` on the finished tree, and
+  never ask to raise the ceiling. `bootstrap.sh`, `install.sh` and `host/` are
+  outside the count.
+- A change to what `libexec/dispatch` writes or reads (a label, a marker, a
+  setting) changes the Rust dispatcher too: name `console/dispatch/src/` and
+  its fixtures in `console/dispatch/tests/fixtures/`, or the run is fenced
+  out of them (#690) or a merge breaks them (#759).
+
+Size: one behaviour change, about one or two code files, one test file, one
+manual page. The review loop's wall clock grows with the diff. Split anything
+larger into issues chained with blocks. A Rust function, its verb and the
+shell glue that calls it, with tests on both sides, is two issues: the Rust
+half first, the glue blocked on it. As one, it ran out the developer's
+90-minute bound again and again (#508, #725, #744).
+
+### Resume notes
+
+For the first round or two, append; after that replace the body with one
+short spec (the edit history keeps the old text):
+
+```
+---
+
+## Resume notes (YYYY-MM-DD)
+
+Decision: <the answer, or the changed scope>.
+
+Files: <paths to touch; tests to add or change>.
+
+Scope: one pull request. Out of scope: <what to leave for #M>.
+
+Done when: <observable checks, including scripts/verify.sh passing>.
+```
+
+Before a note says "continue from the branch" or points at files in the
+workspace, check the branch is on GitHub (`gh api repos/$MW_REPO/branches/<name>`).
+A fresh start removes a branch that lives only in the workspace, and the
+workspace's `tmp/` with it; the intent check then parks the body for naming
+them (#681 twice, #687 and #688). Never claim an expected test output you
+have not read in the code: a stub's artefact is not the program's behaviour.
+
+`gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
+`gh issue edit N -R $MW_REPO --body-file body.md`, then the label.

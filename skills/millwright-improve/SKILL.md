@@ -45,20 +45,8 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    `scripts/test.sh`, and the repository's gate. Commit, push and open one
    small, focused pull request. If an earlier review's pull request is still
    open, add to it instead.
-4. **Triage the factory's own improvement proposals**, where it files them
-   (the adapter says how to find them). For each open one, check its evidence
-   against the memory's cases and the default branch, then:
-   - **already fixed**: close it, naming the commit;
-   - **a duplicate**: add what it adds to the older issue and close it;
-   - **a single bug or chore in this repository**: fix what cannot pass (a
-     test file that does not exist, a check no run can make), block it on
-     anything touching the same files, and queue it;
-   - **anything else** (both sides of a boundary, a feature, a setting):
-     list it for the owner with a one-line verdict.
-   Record each verdict with `mw-mem act <issue> triage "<verdict>"` and the
-   period's tally with `mw-mem observe loop-triage`. Proposals that name
-   files that do not exist, or overlap what the passes already learned, are
-   a finding about the loop: file it with `file-issue`.
+4. **Triage the factory's own improvement proposals**, as
+   `../millwright-shape/SKILL.md` says.
 5. **Merge only as the owner allows.** Some harnesses refuse a merge an agent
    asks for; then leave it to the owner and say so.
 6. Mark the folded lessons `adopted`. Report the pull request and a few lines

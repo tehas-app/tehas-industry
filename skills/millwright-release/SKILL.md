@@ -8,7 +8,7 @@ description: Use when the owner names a patch or minor release of a factory's pr
 A release is one tracking issue in the product's repository. It names what
 ships, and the millwright keeps it true until the release is deployed and
 checked. Run every script from `../millwright/scripts/` with
-`MW_FACTORY=<factory>`. The adapter's README says how this factory tags and
+`MW_FACTORY=<factory>`. The adapter's `releases.md` says how this factory tags and
 deploys.
 
 ## What goes in

@@ -1,0 +1,42 @@
+# tehas: telling the causes of a stop apart
+
+Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagnose`.
+
+## Telling causes apart
+
+`factory park-evidence <n>` shows the cap, the park comment, the gate's
+`FAILED:` lines and the branch's diff. In order:
+
+1. The default branch's CI on the cycle's base. Red: the park is true; hold
+   unstarted work until it is green, then requeue with a one-line note.
+2. The `FAILED:` lines. A failing test the issue does not touch is a flake or
+   the environment, not the change.
+3. Green CI and "baseline red": suspect the host (its environment leaking
+   into tests, load). Every such case so far was. Compare with cycles that
+   passed base health on the same base. When the park names no failing
+   line, run the gate on the base in a scratch checkout on the host (below)
+   and read its `FAILED:` lines; then run the failing file alone a few
+   times. A file that fails only inside the full gate is a load-sensitive
+   test: file it, and do not requeue until it is fixed.
+   The same files red in several cycles on a CI-green base is the sandbox,
+   not the host: a test that reads the host (the slice, cgroups) or that the
+   container's guards change (pi-rukas's public-hygiene guard blocks
+   `gh api graphql` even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
+   `dispatch_shadow_test.sh` parked #848 and #818 that way (backlog#6, #7).
+   Requeueing parks again, so leave the line idle rather than refill it, and
+   say so in the report. The finished change is in the kept workspace:
+   `git diff main...<branch>` in `~/tehas/work/<repo>-<n>`, apply it on main,
+   run its own tests, and open the pull request by hand.
+4. The branch's diff against the deliverables' paths: a file outside them is
+   a fence breach; name it or forbid it.
+5. The workspace's `git status`: a dirty checkout parks the next step.
+6. `push-refused:commit-pr` (non-fast-forward): the cycle's first push may
+   have landed before it rewrote its commit. `git ls-remote` the branch; if it
+   holds the work, read it and open the pull request from it (#793).
+7. `forks_refused` above 0 on the cycle's end line and runner exit 30: the
+   container hit its process limit (the baseline gate and the developer at
+   once). The issue is not at fault: requeue with a one-line note.
+
+Never run the gate on the host in the factory's environment. If it must run
+there, use `env -i HOME=<scratch> PATH=/usr/bin:/bin bash scripts/verify.sh`
+in a scratch checkout.
