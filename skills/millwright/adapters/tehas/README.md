@@ -130,3 +130,15 @@ not: when a cycle's pull request needs a commit (a conflict fix, a test fix),
 put its commits and yours on a new branch and open a pull request from it that
 closes the issue (#857 for #852). The old one closes when the new one merges
 its commits.
+
+Offer that new branch before a refresh when a handed-off pull request
+conflicts with the default branch: the refresh rebuilds the cycle's
+workstreams on the new base, and their commits did not cherry-pick there, so
+it parked `consolidated-verify-conflict` both times (#744, #838), while
+merging the default branch into the commits took minutes. A cycle that stops
+on the gate's clock with its change done keeps its commit only in the kept
+workspace (`~/tehas/work/<repo>-<n>`, branch `feature/issue-<n>-*`): take it
+with `git format-patch main..<branch>` over ssh and apply it to the new
+branch (#869). Run `scripts/verify.sh --changed` with a scratch `HOME` and
+`env -i`, and keep the bash at or under its ceiling, which the default branch
+may have lowered since the cycle ran.
