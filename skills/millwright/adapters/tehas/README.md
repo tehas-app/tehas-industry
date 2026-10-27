@@ -228,9 +228,23 @@ have not read in the code: a stub's artefact is not the program's behaviour.
    and read its `FAILED:` lines; then run the failing file alone a few
    times. A file that fails only inside the full gate is a load-sensitive
    test: file it, and do not requeue until it is fixed.
+   The same files red in several cycles on a CI-green base is the sandbox,
+   not the host: a test that reads the host (the slice, cgroups) or that the
+   container's guards change (pi-rukas's public-hygiene guard blocks
+   `gh api graphql` even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
+   `dispatch_shadow_test.sh` parked #848 and #818 that way (backlog#6, #7).
+   Requeueing parks again; the finished change is in the kept workspace:
+   `git diff main...<branch>` in `~/tehas/work/<repo>-<n>`, apply it on main,
+   run its own tests, and open the pull request by hand.
 4. The branch's diff against the deliverables' paths: a file outside them is
    a fence breach; name it or forbid it.
 5. The workspace's `git status`: a dirty checkout parks the next step.
+6. `push-refused:commit-pr` (non-fast-forward): the cycle's first push may
+   have landed before it rewrote its commit. `git ls-remote` the branch; if it
+   holds the work, read it and open the pull request from it (#793).
+7. `forks_refused` above 0 on the cycle's end line and runner exit 30: the
+   container hit its process limit (the baseline gate and the developer at
+   once). The issue is not at fault: requeue with a one-line note.
 
 Never run the gate on the host in the factory's environment. If it must run
 there, use `env -i HOME=<scratch> PATH=/usr/bin:/bin bash scripts/verify.sh`
