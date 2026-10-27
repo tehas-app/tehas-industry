@@ -158,6 +158,46 @@ that refuses the current settings, keeps the programs as `.prev`, writes the
 units, restarts them and checks them, and puts `.prev` back when the check
 fails. It never touches a factory.
 
+## When something goes wrong
+
+**A factory upgrade failed.** The factory stays drained, and so does one that
+was drained before the upgrade. `industry status` shows it held until
+cleared. Read the output, fix the cause, and run `industry factory upgrade
+<project>` again. If the factory is right as it is, run `industry factory
+undrain <project>`.
+
+**The upgrade stops on a component that `install.sh --check` reports as
+DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's
+bootstrap moves it. As the factory's user, in the machine:
+
+```
+~/tehas/current/bootstrap.sh user && . ~/tehas/env.sh && tehas update
+```
+
+Then `industry factory undrain <project>`. Industry never patches a
+factory's files itself.
+
+**`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.** Run
+`tehas update --pending` as the factory's user, then `create` again.
+
+**Every call from a factory fails with 401.** The gateway passes a server's
+401 on without trying the next server, so one wrong server key fails every
+call of the pool. Set the key right with `industry secrets set`.
+
+**A change to `[pool.*] servers` has no effect.** The gateway reads its
+servers only when it starts. Run `sudo systemctl restart industry-gateway`.
+
+**`industry upgrade` failed its check.** It has already put the `.prev`
+programs back and restarted them. `journalctl -u industry-gateway -u
+industry-loop` shows why it failed.
+
+**A settings merge has not arrived.** Read `journalctl -u industry-pull`.
+Look at the checkout as its owner, with `sudo -u industry git -C
+/var/lib/industry/settings log -1`. As root, git refuses it for dubious
+ownership. Do not add a `safe.directory` exception.
+
+`industry doctor` checks everything again and changes nothing.
+
 ## Millwright
 
 Off until the settings' `industry.toml` has `[millwright]` (see
