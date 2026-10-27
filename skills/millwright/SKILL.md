@@ -190,9 +190,10 @@ Queue only what one run can finish in one pull request:
 A run that stops because the issue is two runs' work (it ran out of time
 twice, or needs code in two languages with tests on both sides) is split.
 Splits and new work items go through the factory's planner where the adapter
-has one: ask it, on the issue, to plan the first half as one new issue, then
-change the original by hand into the second half, blocked on the one the
-planner filed. Small resume and scope notes stay by hand. End every planning
+has one: replace the issue's body with the first half only (the rest stays in
+the edit history), plan it as one new issue, then change the original by hand
+into the second half, blocked on the one the planner filed. The planner plans
+what the body says; a request beside the old text does not narrow it. Small resume and scope notes stay by hand. End every planning
 session you start: an open session holds its issue.
 
 For an epic, `factory chain <epic>` shows its head: the parts that run or
