@@ -233,7 +233,8 @@ have not read in the code: a stub's artefact is not the program's behaviour.
    container's guards change (pi-rukas's public-hygiene guard blocks
    `gh api graphql` even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
    `dispatch_shadow_test.sh` parked #848 and #818 that way (backlog#6, #7).
-   Requeueing parks again; the finished change is in the kept workspace:
+   Requeueing parks again, so leave the line idle rather than refill it, and
+   say so in the report. The finished change is in the kept workspace:
    `git diff main...<branch>` in `~/tehas/work/<repo>-<n>`, apply it on main,
    run its own tests, and open the pull request by hand.
 4. The branch's diff against the deliverables' paths: a file outside them is
@@ -300,4 +301,8 @@ word. Under auto mode on 2026-10-26, also: taking a label off an issue in
 review, closing a pull request or an issue (even superseded ones), and
 removing a host's workspaces by exact path, though each had been checked.
 Prepare the command, say why it is safe, and give it to the owner to run with
-`!`.
+`!`. Pushing to a cycle's branch was refused too, but pushing a new branch was
+not: when a cycle's pull request needs a commit (a conflict fix, a test fix),
+put its commits and yours on a new branch and open a pull request from it that
+closes the issue (#857 for #852). The old one closes when the new one merges
+its commits.
