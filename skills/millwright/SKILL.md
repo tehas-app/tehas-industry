@@ -141,7 +141,8 @@ For each factory:
 ### Unstick a stopped run
 
 1. `factory park-evidence <issue>`. Read the cap, the failing checks and the
-   branch. A cap is the factory's guess; the failing check is the fact. If
+   branch. A cap is the factory's guess; the failing check is the fact. Read every
+   failing line yourself: a summary or a narrow grep misses the second one. If
    it says a person took the issue out of the queue since the run ended
    (another session's hand build, a hold), leave it and add it to the
    reserved issues.
