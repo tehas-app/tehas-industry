@@ -63,7 +63,10 @@ ticket is for. So:
 
 The backlog item is where the detail lives: read the whole logs it links,
 quote the lines that matter, compare runs, reproduce. Write that analysis on
-the backlog item, as a comment. The processed ticket in a public tracker
+the backlog item, as a comment. Before it becomes a ticket, check its cause
+against the default branch: read the line it blames, and see that the data
+fits it (which record, which page, which time). A finding's own analysis
+can be wrong; a ticket built on it costs a full run and fixes nothing. The processed ticket in a public tracker
 carries only what a run or a person needs to do the work:
 
 - the problem in a sentence or two, the change, the files, how to tell it
