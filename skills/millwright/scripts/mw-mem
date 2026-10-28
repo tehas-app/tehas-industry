@@ -393,7 +393,7 @@ case "${1:-}" in
         echo "== verdicts"
         sql -column "SELECT verdict, count(*) FROM triage WHERE $mine GROUP BY verdict ORDER BY count(*) DESC, verdict"
         echo "== sources: items, became a ticket, shipped"
-        sql -column "SELECT source, count(*), sum(ticket IS NOT NULL), sum(outcome = 'shipped')
+        sql -column "SELECT source, count(*), sum(ticket IS NOT NULL), coalesce(sum(outcome = 'shipped'), 0)
           FROM triage WHERE $mine GROUP BY source ORDER BY count(*) DESC"
         echo "== totals"
         sql -separator '|' "SELECT count(*), sum(security), sum(ticket IS NOT NULL), sum(outcome = 'shipped'),
