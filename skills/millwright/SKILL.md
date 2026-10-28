@@ -102,6 +102,7 @@ around it.
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
+| `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
 
 `gh` reads and edits issues, labels and pull requests directly.

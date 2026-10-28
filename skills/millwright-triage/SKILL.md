@@ -71,8 +71,14 @@ carries only what a run or a person needs to do the work:
 - at most a few short lines of evidence, and only when the work needs them;
   never a bulk log, a stream file or a console dump, and never a link to the
   backlog's log archives;
-- placeholders for anything that names an installation: the product and
-  its repository (`<product>`, `<owner>/<repo>`), hosts and their addresses
+- a pseudonym for every product, organisation and project that is not the
+  ticket's own component: `scripts/pseudonym "<real name>"` gives each a
+  stable made-up name in the style of Ubuntu's petname ("project for
+  honky-donky"), the same every time, so tickets about one project stay
+  linkable. Its salt and its table stay on this machine; never write the
+  table anywhere else;
+- placeholders for the rest that names an installation: the product's
+  repository (`<owner>/<repo>`), hosts and their addresses
   (`<host>`), instance and user names (`<instance>`, `<user>`), home and
   workspace paths (`~/tehas/work/<repo>-<n>` becomes `<workspace>`), key
   ids, session ids, model endpoints. Cycle numbers and the component's own
