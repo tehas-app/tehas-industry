@@ -212,9 +212,11 @@ Do not flood the queue. A long queue of doubtful issues only produces stops.
 
 ### Report
 
-One line when nothing changed. When the open asks changed, list them,
-each with its issue and choices, so the owner sees every open decision in
-one place. Otherwise: the factory's state, what you
+One line when nothing changed. When the open asks changed, or the owner
+asks for them, list them as a table, one row per ask: the ask's id, what to
+do with its choices, and a full link to where the owner acts (the issue,
+pull request or comment). Other owner steps that are not asks (a merge, a
+close the harness refused) go in the same table without an id. Otherwise: the factory's state, what you
 queued, what you changed and why, what waits and on what, and what needs a
 person. Numbers, not stories.
 
