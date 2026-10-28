@@ -38,7 +38,11 @@ writes the spec. No heading is parsed, so write for that model:
   (#745, #744, #690). Say in the issue that the bash grows by at most the room
   left, counted with `scripts/check-bash-lines.sh` on the finished tree, and
   never ask to raise the ceiling. `bootstrap.sh`, `install.sh` and `host/` are
-  outside the count.
+  outside the count. On 2026-10-28 it had no room at all: #508 and #932
+  finished their work and parked on it. Since v0.15.2 the check prints the
+  room left on every run (#931), and the next run of #932 fitted, trimming
+  other bash. When the change needs new bash, say which file's lines come
+  out, or put the logic in Rust; a change in `host/` costs no room.
 - A change to what `libexec/dispatch` writes or reads (a label, a marker, a
   setting) changes the Rust dispatcher too: name `console/dispatch/src/` and
   its fixtures in `console/dispatch/tests/fixtures/`, or the run is fenced
