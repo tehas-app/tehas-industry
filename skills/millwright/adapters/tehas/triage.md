@@ -23,6 +23,22 @@ Read with `../../../millwright-triage/SKILL.md`.
 A proposal with both halves is a split: the tehas half and the pi-rukas half
 are separate rows.
 
+## New issues and epics from a verdict
+
+- **A new work item** (no spec yet): a brief issue in tehas written as the
+  issue to file (Deliverables with paths, Acceptance criteria; `planning.md`),
+  then `tehas:plan`, which runs the pi-rukas planner. When the draft is
+  right, tick **Update this issue** (v0.14.5, #874): the plan becomes that
+  issue's text, and no second issue is filed.
+- **A body that is already a cycle's issue** (deliverables with paths and
+  acceptance criteria): file it as written. The planner calls such a body a
+  duplicate of itself (#870).
+- **An epic:** written by hand, each part then planned or filed as above,
+  and blocked in order. The planner does not reliably file an epic's
+  sub-issues (pi-rukas#1033).
+- **A security finding:** never through the planner. Its brief and every
+  turn post to the issue, which is public.
+
 ## What may be queued without asking
 
 The owner's rule for the loop's proposals (2026-10-26, option b): a single
