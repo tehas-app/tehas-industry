@@ -138,7 +138,10 @@ Read only, apart from labels and one comment per item on the backlog itself.
    **the planned update** in full for every row that creates or
    changes an issue: the title and body as the issue will read
    (`millwright-shape` for the form), the component, the blockers, and
-   whether it is queued. Nothing is filed yet.
+   whether it is queued. Nothing is filed yet. Before it goes in the plan,
+   read the body against the adapter's constraints and `mw-mem recall` for
+   its files: a processed ticket that leaves out a known gate stops the run
+   on it with the work done, as a pass-written issue would.
 5. **Mark the item:** label it `triaged` (keep `untriaged` off) and comment
    one line: the verdict and the planned update. A comment on the backlog is
    the only write phase 1 makes outside the memory.
