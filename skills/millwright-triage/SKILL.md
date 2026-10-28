@@ -5,11 +5,13 @@ description: Use on a schedule (daily) or when the owner asks, to review the ind
 
 # Millwright: triage the backlog
 
-Findings go to one private backlog (`MW_BACKLOG`), never to a component's
-tracker (`../millwright/SKILL.md`, Hard rules). Two sources write there: the
-millwright (`file-issue new`, labelled `from:millwright` and `untriaged`) and,
-where the adapter says so, the factory's own improvement loop. Nothing in the
-backlog is built until it is triaged. This skill is that triage: it reviews
+The private backlog (`MW_BACKLOG`) holds the tickets machines file: the
+millwright's findings (`file-issue new`, labelled `from:millwright` and
+`untriaged`) and, where the adapter says so, the factory's own improvement
+loop. New work and requests from people do not go there: they are filed in
+the component's own repository, where the owner reads them, and the passes
+shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
+until it is triaged. This skill is that triage: it reviews
 each item, plans what becomes of it, and asks the owner once for the whole
 plan.
 

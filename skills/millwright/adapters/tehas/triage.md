@@ -4,6 +4,9 @@ Read with `../../../millwright-triage/SKILL.md`.
 
 ## What lands in the backlog
 
+Only what machines file. A request from a person, and new work the owner
+asks for, is filed straight in tehas (`writing-issues.md`), not here.
+
 - The millwright's findings: `from:millwright`, `untriaged`, a `component:`
   and a `severity:` label.
 - The improvement loop's proposals: `tehas:improvement`, and
