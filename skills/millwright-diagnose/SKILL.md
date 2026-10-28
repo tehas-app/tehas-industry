@@ -69,8 +69,9 @@ Before a note says something to a run, check it where the run will see it:
 
 A finding is anything a person should fix outside the issue at hand: a bug in
 the factory, its agent, the industry or a host, a gap in a tool, a security
-problem. It goes to the backlog, and only there. A person triages the backlog
-and moves each finding to the component's own tracker, which may be public.
+problem. It goes to the backlog, and only there. `millwright-triage` plans
+what becomes of each finding, and the owner approves the plan: a component's
+own tracker may be public.
 
 1. `file-issue search <words>`. If it is already filed, add what is new as a
    comment on the backlog issue.

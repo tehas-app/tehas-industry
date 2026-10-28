@@ -1,0 +1,56 @@
+# tehas: triage of the backlog
+
+Read with `../../../millwright-triage/SKILL.md`.
+
+## What lands in the backlog
+
+- The millwright's findings: `from:millwright`, `untriaged`, a `component:`
+  and a `severity:` label.
+- The improvement loop's proposals: `tehas:improvement`, and
+  `cross-project` when the fix has a pi-rukas half. Each names the cycles it
+  read and links their whole logs. The loop has named test files that do not
+  exist (`test/docs_test.sh`); a docs-only change needs no test.
+
+## Where each verdict goes
+
+| Component | factory | by hand | other team |
+| --- | --- | --- | --- |
+| tehas | a tehas issue a cycle can finish (`writing-issues.md`); a new work item through `tehas:plan` (`planning.md`) | AGENTS.md rule 7: `.pi/`, `AGENTS.md`, `scripts/verify.sh`, `scripts/check-generic.sh`. The issue says "Changed by a person, not a work cycle" and gets no `tehas:ready` | - |
+| pi-rukas | - | - | stays in the backlog with `component:pi-rukas` and the exact change asked of its driver |
+| tehas-industry, its settings | - | the millwright's own skill PRs; a settings change is a deploy, the owner's | - |
+| host | - | the owner's commands, written out | - |
+
+A proposal with both halves is a split: the tehas half and the pi-rukas half
+are separate rows.
+
+## What may be queued without asking
+
+The owner's rule for the loop's proposals (2026-10-26, option b): a single
+bug or chore in tehas, and duplicates and items already fixed, are the
+millwright's to act on. Everything else is listed for the owner. In the plan
+these rows still appear, marked "done under rule b", so the owner sees them.
+
+## Constraints the planned issue names
+
+- The bash ceiling (`scripts/bash-lines.max`) has no room: new logic in Rust,
+  or the issue says which lines come out.
+- The gate's own files are rule 7 (above).
+- A test that would need Docker, a second host or three cycles at once
+  cannot run in a cycle: that measurement is a person's, after merge.
+
+## Which trackers are public
+
+tehas and pi-rukas are public (checked 2026-10-28), with their pull
+requests, commits and branch names; so are a cycle's brief and its planner
+sessions, which post to the issue. The backlog, tehas-industry and its
+settings repository are private.
+Check a component's visibility (`gh repo view <repo> --json visibility`)
+before a planned update goes there. Security findings follow
+`millwright-triage` ("Security findings stay private"): the factory's
+container and its tokens (AGENTS.md rules 4 and 10), the MCP server's keys,
+and the host's settings are the usual subjects.
+
+## Closing
+
+Auto mode has refused closing issues. Give the owner the `gh issue close`
+lines, each with `--comment` naming the reason or the commit.
