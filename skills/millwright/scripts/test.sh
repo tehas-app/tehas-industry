@@ -436,4 +436,21 @@ check "and renames the tracker to the next version" "v1.2.5 fixes" "$(cat "$REL/
 check "and leaves the open ones in Parts" 1 "$(sed -n '/^## Parts/,/^## Shipped/p' "$REL/body.103" | grep -c '#25')"
 rel shipped 103 v1.2 v1.2.5 >/dev/null 2>&1
 check "shipped refuses a tag that is no version" 64 $?
+# Pseudonyms: stable, private, numbered on a clash.
+ps() { "$here/pseudonym" "$@"; }
+p1=$(ps "Project for Corporation A")
+check "a pseudonym is an adjective and an animal" 1 "$(grep -cE '^[a-z]+-[a-z]+$' <<<"$p1")"
+check "the same name gets the same pseudonym" "$p1" "$(ps "project  for corporation a")"
+check "the table holds the name, lower case" 1 "$(ps list | grep -c "^project for corporation a	$p1$")"
+check "the salt and table are private" "600 600" "$(stat -c %a "$HOME/.config/millwright/pseudonym.salt" "$HOME/.local/share/millwright/pseudonyms.tsv" | tr '\n' ' ' | sed 's/ $//')"
+ps >/dev/null 2>&1
+check "no name exits 64" 64 $?
+mv "$HOME/.config/millwright/pseudonym.salt" "$tmp/salt.kept"
+p2=$(MW_PSEUDONYMS=$tmp/other.tsv ps "Project for Corporation A")
+mv "$tmp/salt.kept" "$HOME/.config/millwright/pseudonym.salt"
+check "another salt gives another pick (or the same by chance, never the name)" 0 "$(grep -ci corporation <<<"$p2")"
+pick=$(MW_PSEUDONYMS=$tmp/probe.tsv ps "Clash Source")
+printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.tsv"
+check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
+
 exit "$fails"

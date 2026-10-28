@@ -31,6 +31,8 @@ hold the slower work:
 - `../millwright-release/SKILL.md`: a patch or minor release: what is in it,
   tracked in one issue, through tag, deploy and checks. While one is open,
   each pass runs its steps first.
+- `../millwright-triage/SKILL.md`: the backlog of findings, daily: what
+  becomes of each, planned for the owner in one table, then carried out.
 
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
@@ -70,7 +72,8 @@ A factory's settings come from two places. Run every script with
    (`name=owner/repo`, or `name=-` for one with no repository). Both are
    settings of the installation, never written into this skill. The
    backlog needs the labels `severity:critical`, `severity:high`,
-   `severity:medium`, `severity:low`, `from:millwright` and `untriaged`;
+   `severity:medium`, `severity:low`, `from:millwright`, `untriaged`,
+   `triaged` and `security`;
    `file-issue` makes each `component:<name>` label itself.
 4. `gh` logged in as an account the factory accepts approvals from.
 5. `scripts/mw-mem init` once per machine; it also brings an older memory up
@@ -99,6 +102,7 @@ around it.
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
+| `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
 
 `gh` reads and edits issues, labels and pull requests directly.

@@ -12,6 +12,7 @@ The rest of the tehas half is in files of their own, read when the work needs th
 - `planning.md`: planning a split or a new issue with `tehas:plan`, and the improvement loop's proposals.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
+- `triage.md`: where each verdict of the backlog's triage goes.
 
 ## Settings
 

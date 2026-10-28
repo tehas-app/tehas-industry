@@ -88,22 +88,10 @@ first.
 
 ## The factory's improvement proposals
 
-Triage them in the 3-hour review (`millwright-improve`), where the adapter
-says the factory files them. For each open one, check its evidence against
-the memory's cases and the default branch, then:
-
-- **already fixed**: close it, naming the commit;
-- **a duplicate**: add what it adds to the older issue and close it;
-- **a single bug or chore in this repository**: fix what cannot pass (a test
-  file that does not exist, a check no run can make), block it on anything
-  touching the same files, and queue it;
-- **anything else** (both sides of a boundary, a feature, a setting): list it
-  for the owner with a one-line verdict.
-
-Record each verdict with `mw-mem act <issue> triage "<verdict>"` and the
-period's tally with `mw-mem observe loop-triage`. Proposals that name files
-that do not exist, or overlap what the passes already learned, are a finding
-about the loop: file it with `file-issue`.
+They land in the backlog with the millwright's findings, and
+`../millwright-triage/SKILL.md` decides what becomes of each. This skill
+writes the issue a triage verdict plans: fix what cannot pass (a test file
+that does not exist, a check no run can make) and name the blockers.
 
 ## Record it
 

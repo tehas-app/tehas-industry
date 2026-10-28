@@ -1,0 +1,86 @@
+# tehas: triage of the backlog
+
+Read with `../../../millwright-triage/SKILL.md`.
+
+## What lands in the backlog
+
+Only what machines file. A request from a person, and new work the owner
+asks for, is filed straight in tehas (`writing-issues.md`), not here.
+
+- The millwright's findings: `from:millwright`, `untriaged`, a `component:`
+  and a `severity:` label.
+- The improvement loop's proposals: `tehas:improvement`, and
+  `cross-project` when the fix has a pi-rukas half. Each names the cycles it
+  read and links their whole logs. The loop has named test files that do not
+  exist (`test/docs_test.sh`); a docs-only change needs no test.
+
+## Where each verdict goes
+
+| Component | factory | by hand | other team |
+| --- | --- | --- | --- |
+| tehas | a tehas issue a cycle can finish (`writing-issues.md`); a new work item through `tehas:plan` (`planning.md`) | AGENTS.md rule 7: `.pi/`, `AGENTS.md`, `scripts/verify.sh`, `scripts/check-generic.sh`. The issue says "Changed by a person, not a work cycle" and gets no `tehas:ready` | - |
+| pi-rukas | - | - | stays in the backlog with `component:pi-rukas` and the exact change asked of its driver |
+| tehas-industry, its settings | - | the millwright's own skill PRs; a settings change is a deploy, the owner's | - |
+| host | - | the owner's commands, written out | - |
+
+A proposal with both halves is a split: the tehas half and the pi-rukas half
+are separate rows.
+
+## New issues and epics from a verdict
+
+- **A new work item** (no spec yet): a brief issue in tehas written as the
+  issue to file (Deliverables with paths, Acceptance criteria; `planning.md`),
+  then `tehas:plan`, which runs the pi-rukas planner. When the draft is
+  right, tick **Update this issue** (v0.14.5, #874): the plan becomes that
+  issue's text, and no second issue is filed.
+- **A body that is already a cycle's issue** (deliverables with paths and
+  acceptance criteria): file it as written. The planner calls such a body a
+  duplicate of itself (#870).
+- **An epic:** written by hand, each part then planned or filed as above,
+  and blocked in order. The planner does not reliably file an epic's
+  sub-issues (pi-rukas#1033).
+- **A security finding:** never through the planner. Its brief and every
+  turn post to the issue, which is public.
+
+## What may be queued without asking
+
+The owner's rule for the loop's proposals (2026-10-26, option b): a single
+bug or chore in tehas, and duplicates and items already fixed, are the
+millwright's to act on. Everything else is listed for the owner. In the plan
+these rows still appear, marked "done under rule b", so the owner sees them.
+
+## Constraints the planned issue names
+
+- The bash ceiling (`scripts/bash-lines.max`) has no room: new logic in Rust,
+  or the issue says which lines come out.
+- The gate's own files are rule 7 (above).
+- A test that would need Docker, a second host or three cycles at once
+  cannot run in a cycle: that measurement is a person's, after merge.
+
+## Which trackers are public
+
+tehas and pi-rukas are public (checked 2026-10-28), with their pull
+requests, commits and branch names; so are a cycle's brief and its planner
+sessions, which post to the issue. The backlog, tehas-industry and its
+settings repository are private.
+Check a component's visibility (`gh repo view <repo> --json visibility`)
+before a planned update goes there. Security findings follow
+`millwright-triage` ("Security findings stay private"): the factory's
+container and its tokens (AGENTS.md rules 4 and 10), the MCP server's keys,
+and the host's settings are the usual subjects.
+
+## Placeholders for tehas tickets
+
+The improvement loop's proposals quote `console.txt` and `stream.jsonl`
+lines with host paths (`/home/<user>/tehas/...`), the instance name, the
+product's repository and model names, and link `ticket-<cycle>.log.gz` from
+the backlog's releases. None of that goes into a tehas ticket. Keep the
+cycle id (`744-261026-140929`) and the setting names (`TEHAS_*`,
+`PI_ENSEMBLE_*`); replace the rest. `scripts/check-generic.sh` in tehas
+refuses a list of installation names in platform files, but not in issue
+text: the check here is yours.
+
+## Closing
+
+Auto mode has refused closing issues. Give the owner the `gh issue close`
+lines, each with `--comment` naming the reason or the commit.
