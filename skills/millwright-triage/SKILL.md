@@ -56,6 +56,11 @@ attack a running installation never reaches public view through triage.
 
 ## The analysis stays private, the ticket carries the conclusion
 
+One backlog may serve several factories, and some of them build private
+products: their logs carry that product's code, file names, issue text and
+names. None of it may reach a public tracker, whichever component the
+ticket is for. So:
+
 The backlog item is where the detail lives: read the whole logs it links,
 quote the lines that matter, compare runs, reproduce. Write that analysis on
 the backlog item, as a comment. The processed ticket in a public tracker
@@ -72,6 +77,10 @@ carries only what a run or a person needs to do the work:
   workspace paths (`~/tehas/work/<repo>-<n>` becomes `<workspace>`), key
   ids, session ids, model endpoints. Cycle numbers and the component's own
   issue and pull request numbers may stay;
+- nothing of a product the ticket's component does not own: its code, file
+  paths, test names, issue titles or text, error messages that quote it.
+  Describe the platform's behaviour ("a product's test that stubs `gh`"),
+  not the product's;
 - a line saying where the detail is: "Analysis: backlog#<n> (private)".
 
 Read the ticket once more before it is filed, as a stranger would: if a
