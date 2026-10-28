@@ -63,7 +63,10 @@ ticket is for. So:
 
 The backlog item is where the detail lives: read the whole logs it links,
 quote the lines that matter, compare runs, reproduce. Write that analysis on
-the backlog item, as a comment. The processed ticket in a public tracker
+the backlog item, as a comment. Before it becomes a ticket, check its cause
+against the default branch: read the line it blames, and see that the data
+fits it (which record, which page, which time). A finding's own analysis
+can be wrong; a ticket built on it costs a full run and fixes nothing. The processed ticket in a public tracker
 carries only what a run or a person needs to do the work:
 
 - the problem in a sentence or two, the change, the files, how to tell it
@@ -135,7 +138,10 @@ Read only, apart from labels and one comment per item on the backlog itself.
    **the planned update** in full for every row that creates or
    changes an issue: the title and body as the issue will read
    (`millwright-shape` for the form), the component, the blockers, and
-   whether it is queued. Nothing is filed yet.
+   whether it is queued. Nothing is filed yet. Before it goes in the plan,
+   read the body against the adapter's constraints and `mw-mem recall` for
+   its files: a processed ticket that leaves out a known gate stops the run
+   on it with the work done, as a pass-written issue would.
 5. **Mark the item:** label it `triaged` (keep `untriaged` off) and comment
    one line: the verdict and the planned update. A comment on the backlog is
    the only write phase 1 makes outside the memory.
