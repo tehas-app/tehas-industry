@@ -76,6 +76,32 @@ m ask answer 99 x >/dev/null 2>&1
 check "answering no ask fails" 1 $?
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 
+# The backlog's triage: one row per item, applied, ended, counted.
+t1=$(m triage add 5 split loop 2026-10-27T09:00:00Z "tehas ticket A, by hand")
+check "triage add prints an id" 1 "$t1"
+t2=$(m triage add 6 other-team millwright 2026-10-27T10:00:00Z "pi-rukas ticket")
+t3=$(m triage add 7 security millwright 2026-10-27T11:00:00Z "owner's private route" security)
+m triage add 8 maybe loop 2026-10-27T09:00:00Z x >/dev/null 2>&1
+check "an unknown verdict exits 64" 64 $?
+m triage add 8 fixed robot 2026-10-27T09:00:00Z x >/dev/null 2>&1
+check "an unknown source exits 64" 64 $?
+m triage add 8 fixed loop yesterday x >/dev/null 2>&1
+check "a filing time that is not a UTC time exits 64" 64 $?
+check "three items are open" 3 "$(m triage open | grep -c '^#')"
+m triage apply "$t1" tehas#930
+check "an applied item names its ticket" 1 "$(m triage open | grep -c 'backlog#5 .* tehas#930')"
+m triage outcome "$t1" shipped "PR 933"
+check "an ended item is not open" 0 "$(m triage open | grep -c 'backlog#5 ')"
+m triage outcome "$t2" lost >/dev/null 2>&1
+check "an unknown outcome exits 64" 64 $?
+check "another factory does not see them" 0 "$(MW_FACTORY=f2 m triage open | grep -c '^#')"
+st=$(m triage stats)
+check "stats count the verdicts" 1 "$(grep -cE '^split +1' <<<"$st")"
+check "stats count the sources" 1 "$(grep -cE '^loop +1 ' <<<"$st")"
+check "stats count security items apart" 1 "$(grep -cE '^security items +1' <<<"$st")"
+check "stats count shipped tickets" 1 "$(grep -cE '^shipped +1' <<<"$st")"
+check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select security from triage where id = $t3")"
+
 # file-issue, against a stub gh that logs its arguments and answers lists
 # from $GH_OPEN and GraphQL from $GH_GRAPHQL.
 mkdir -p "$tmp/bin"
