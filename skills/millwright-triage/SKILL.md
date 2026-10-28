@@ -13,13 +13,13 @@ the component's own repository, where the owner reads them, and the passes
 shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
 until it is triaged.
 
-The backlog keeps findings out of public view, not out of the work. It
-exists so that severe findings (below) and a stream of small machine-filed
-items do not litter a component's public tracker. Every true item in it is
-work to do, planned and queued like any other, at the same priority: being
-in the backlog never makes an item secondary. What triage decides is how
-each one reaches the work: as its own issue, together with the items it
-belongs with, or, for a security finding, by the owner's private route. This skill is that triage: it reviews
+The backlog is where machine-filed tickets are triaged in private, for two
+reasons. A critical finding must never reach a public tracker by accident
+(below). And machine-filed tickets repeat each other: the same fault seen in
+several runs files several tickets. Triage merges them there, and what
+reaches the component's tracker is one processed ticket per piece of work.
+Every true item is work to do, planned and queued like any other, at the
+same priority: being in the backlog never makes an item secondary. This skill is that triage: it reviews
 each item, plans what becomes of it, and asks the owner once for the whole
 plan.
 
@@ -82,7 +82,7 @@ Read only, apart from labels and one comment per item on the backlog itself.
    | --- | --- | --- |
    | fixed | the default branch already does it | close, naming the commit or pull request |
    | moot | the trigger is gone, or the evidence does not hold | close, with the reason |
-   | batch | true, and one of several items that one change fixes (same files, same area) | one issue for the lot, naming each item, planned and queued now like any issue |
+   | batch | true, and one of several items that one change fixes (same files, same area) | one processed ticket for the lot, naming each item, planned and queued now like any issue |
    | duplicate | an older item or a component issue covers it | merge what it adds into the older one, close this |
    | factory | one change in a component the factory builds, within its gates | a shaped issue in that component (`../millwright-shape/SKILL.md`), queued if the adapter's rule allows |
    | by hand | it touches what the factory may not change (the adapter's protected paths) | an issue in that component, marked built by hand, not queued |
