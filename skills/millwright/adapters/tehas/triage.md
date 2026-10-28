@@ -69,6 +69,17 @@ before a planned update goes there. Security findings follow
 container and its tokens (AGENTS.md rules 4 and 10), the MCP server's keys,
 and the host's settings are the usual subjects.
 
+## Placeholders for tehas tickets
+
+The improvement loop's proposals quote `console.txt` and `stream.jsonl`
+lines with host paths (`/home/<user>/tehas/...`), the instance name, the
+product's repository and model names, and link `ticket-<cycle>.log.gz` from
+the backlog's releases. None of that goes into a tehas ticket. Keep the
+cycle id (`744-261026-140929`) and the setting names (`TEHAS_*`,
+`PI_ENSEMBLE_*`); replace the rest. `scripts/check-generic.sh` in tehas
+refuses a list of installation names in platform files, but not in issue
+text: the check here is yours.
+
 ## Closing
 
 Auto mode has refused closing issues. Give the owner the `gh issue close`

@@ -54,6 +54,30 @@ attack a running installation never reaches public view through triage.
 - **The memory is local, the report is to the owner:** record the case
   without the exploit's detail.
 
+## The analysis stays private, the ticket carries the conclusion
+
+The backlog item is where the detail lives: read the whole logs it links,
+quote the lines that matter, compare runs, reproduce. Write that analysis on
+the backlog item, as a comment. The processed ticket in a public tracker
+carries only what a run or a person needs to do the work:
+
+- the problem in a sentence or two, the change, the files, how to tell it
+  is done;
+- at most a few short lines of evidence, and only when the work needs them;
+  never a bulk log, a stream file or a console dump, and never a link to the
+  backlog's log archives;
+- placeholders for anything that names an installation: the product and
+  its repository (`<product>`, `<owner>/<repo>`), hosts and their addresses
+  (`<host>`), instance and user names (`<instance>`, `<user>`), home and
+  workspace paths (`~/tehas/work/<repo>-<n>` becomes `<workspace>`), key
+  ids, session ids, model endpoints. Cycle numbers and the component's own
+  issue and pull request numbers may stay;
+- a line saying where the detail is: "Analysis: backlog#<n> (private)".
+
+Read the ticket once more before it is filed, as a stranger would: if a
+line would tell them something about an installation, a key or a weakness,
+take it out.
+
 ## When
 
 Daily, and when the owner asks. Not in the pass: a pass keeps the line
@@ -92,7 +116,8 @@ Read only, apart from labels and one comment per item on the backlog itself.
    | security | a finding of the kind above ("Security findings stay private") | `owner`, named in one line; stays in the backlog |
 
    One verdict per item. Two items with one fix are one row.
-4. **Write the planned update** in full for every row that creates or
+4. **Write the analysis** on the backlog item (the section above), then
+   **the planned update** in full for every row that creates or
    changes an issue: the title and body as the issue will read
    (`millwright-shape` for the form), the component, the blockers, and
    whether it is queued. Nothing is filed yet.
