@@ -21,10 +21,18 @@ a comment with boxes: answer by ticking one or by a reply. The draft ends in
 what to change. Then tick **End this planning session**, change the original
 issue into the second half with a `tehas:blocked by=<filed>` marker, and
 apply `tehas:ready` to the filed issue: the planner never queues it. A turn
-that ends with runner exit 40 (`gate-unavailable`, `draft-invalid`) is the
-planner's failure: reply to run it again. Ticking a box edits the bot's
+that ends with runner exit 40 (`gate-unavailable`) is the planner's failure:
+reply to run it again. A `draft-invalid` (no testable acceptance criteria) is
+the body's: the planner reads Deliverables and Acceptance criteria sections,
+not a "Done when" list. A session keeps the body it started with, so neither
+a reply nor a body edit reaches its next draft: rewrite the body, have the
+session ended, and apply `tehas:plan` again for a fresh one. Ticking a box edits the bot's
 comment, which auto mode has refused: if it does, give the owner the issue's
 link and which box to tick.
+
+Plan only what needs a split or a design. A body that already has
+Deliverables with paths and Acceptance criteria is a cycle's issue as it is:
+the planner calls it a duplicate of itself. Label it `tehas:ready` instead.
 
 ## The improvement loop's proposals
 

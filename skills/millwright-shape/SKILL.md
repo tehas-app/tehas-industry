@@ -17,7 +17,9 @@ with `MW_FACTORY=<factory>`. The adapter's `writing-issues.md` and
   ended.
 - Check each claim where the run will see it: the default branch, not a
   local checkout. A file a note names must exist; a branch a note says is
-  kept must be on the forge. The run's intent check parks a body that
+  kept must be on the forge. A blocker the note waits on must have its
+  files on the default branch, not only be closed: closed work can be
+  reverted. The run's intent check parks a body that
   contradicts itself or the code.
 - The factory's constraints, from the adapter: what may not grow (tehas: the
   bash ceiling, so new logic goes into Rust), what moves together (tehas: the
