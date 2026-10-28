@@ -93,8 +93,13 @@ which counts those too.
   `step-failed:lens-fix`), it stays a draft, though CI and the adversarial
   gate may be green (#748, #749, #753). The refresh never takes a draft
   (`lib/refresh.sh`: "it is a draft"), so a draft that conflicts after
-  other merges stays conflicting (#759). Flag it to the owner: mark it
-  ready, or rebase it.
+  other merges stays conflicting (#759). A review lane that ends at its
+  30-min bound with no verdict (`review-incomplete`) leaves it a draft too.
+  Flag it to the owner: mark it ready, or rebase it. Where the factory's
+  notes let the millwright mark such a draft ready itself, it does so only
+  when CI is green (rerun a failure in files the change does not touch
+  first), it merges clean, the cycle has ended, and the only gap is a lane
+  with no verdict; never when the review was cut short otherwise.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question"). A handoff
   applies it with `needs-human-attention`, so until #817 ships no handed-off
