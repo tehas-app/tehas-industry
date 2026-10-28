@@ -32,6 +32,13 @@
 #   triage outcome <id> <shipped|dropped|merged> [note]
 #   triage open                             items not ended yet
 #   triage stats                            verdicts, sources, tickets, hours
+#   audit next <target>                     the lens to audit next: none
+#                                           running, oldest last run first;
+#                                           exits 1 when every lens runs
+#   audit start <target> <lens> <commit>    begin one; prints its id; exits 1
+#                                           when that lens already runs
+#   audit end <id> <done|abandoned> [findings]
+#   audit list [target]                     each lens: last run, running
 #   observe <key> <value>                   a measurement worth comparing later
 #   observed <key> [n]                      this factory's last n values of
 #                                           key, newest first (default 1)
@@ -59,7 +66,7 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,44p' "$0" >&2; exit 64; }
+usage() { sed -n '6,51p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -173,8 +180,25 @@ triage_ddl="CREATE TABLE IF NOT EXISTS triage (
   outcome_at TEXT,
   note TEXT NOT NULL DEFAULT ''
 );"
+# One row per audit of a component (millwright-audit): one lens each, the
+# commit it read, and the findings it filed. Audits belong to the industry:
+# two factories of one industry share a component's record.
+lenses="security error-handling type-safety performance architecture simplicity"
+audits_ddl="CREATE TABLE IF NOT EXISTS audits (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  target TEXT NOT NULL,
+  lens TEXT NOT NULL CHECK (lens IN ($(l=""; for x in $lenses; do l+="'$x',"; done; echo "${l%,}"))),
+  rev TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
+  ended_at TEXT,
+  findings TEXT NOT NULL DEFAULT ''
+);"
 migrate() {
   sql "$asks_ddl" || return 1
+  sql "$audits_ddl" || return 1
   sql "$triage_ddl" || return 1
   local has_traits has_trait has_scope steps=""
   read -r has_traits has_trait has_scope < <(schema_flags) || return 1
@@ -405,6 +429,60 @@ case "${1:-}" in
             printf '%-26s %s\n' "items" "$n" "security items" "${sec:-0}" "became a ticket" "${tk:-0}" \
               "shipped" "${sh:-0}" "open" "${op:-0}" "hours filed to triaged" "${h1:--}" "hours triaged to applied" "${h2:--}"
           done
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  audit)
+    word() { [[ ${1:-} =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "millwright: not a target: ${1:-}" >&2; exit 64; }; }
+    lens() { case " $lenses " in *" ${1:-} "*) ;; *) echo "millwright: not a lens: ${1:-} ($lenses)" >&2; exit 64 ;; esac; }
+    case "${2:-}" in
+      next)
+        word "${3:-}"
+        t=$(q "$3")
+        # Never run first, then the oldest last end, ties in the list's order;
+        # a lens that runs is skipped.
+        i=0
+        pick=$(for l in $lenses; do
+          i=$((i + 1))
+          sql -separator ' ' "SELECT $(q "$l"), $i,
+              (SELECT count(*) FROM audits WHERE industry = $I AND target = $t AND lens = $(q "$l") AND status = 'running'),
+              coalesce((SELECT max(ended_at) FROM audits WHERE industry = $I AND target = $t AND lens = $(q "$l") AND status = 'done'), '0')"
+        done | awk '$3 == 0 {print $4, $2, $1}' | sort -k1,1 -k2,2n | head -n 1)
+        [ -n "$pick" ] || { echo "millwright: every lens of $3 is running" >&2; exit 1; }
+        echo "${pick##* }"
+        ;;
+      start)
+        [ $# -ge 5 ] || usage
+        word "$3"
+        lens "$4"
+        [ -n "$5" ] || usage
+        id=$(sql "BEGIN IMMEDIATE;
+          INSERT INTO audits (at, industry, factory, target, lens, rev)
+            SELECT $now, $I, $F, $(q "$3"), $(q "$4"), $(q "$5")
+            WHERE NOT EXISTS (SELECT 1 FROM audits WHERE industry = $I AND target = $(q "$3")
+              AND lens = $(q "$4") AND status = 'running');
+          SELECT CASE WHEN changes() = 1 THEN last_insert_rowid() END; COMMIT;") || exit 1
+        [ -n "$id" ] || { echo "millwright: a $4 audit of $3 is running already" >&2; exit 1; }
+        echo "$id"
+        ;;
+      end)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        case "$4" in done | abandoned) ;; *) echo "millwright: not an end: $4" >&2; exit 64 ;; esac
+        [ -n "$(sql "SELECT id FROM audits WHERE id = $3 AND industry = $I AND status = 'running'")" ] ||
+          { echo "millwright: no running audit $3" >&2; exit 1; }
+        sql "UPDATE audits SET status = $(q "$4"), ended_at = $now, findings = $(q "${5:-}") WHERE id = $3"
+        ;;
+      list)
+        where="industry = $I"
+        [ -z "${3:-}" ] || { word "$3"; where+=" AND target = $(q "$3")"; }
+        sql -separator ' | ' "SELECT target, lens,
+            coalesce(max(CASE WHEN status = 'done' THEN ended_at END), 'never'),
+            coalesce((SELECT a2.rev || ' ' || a2.findings FROM audits a2 WHERE a2.industry = a.industry
+              AND a2.target = a.target AND a2.lens = a.lens AND a2.status = 'done' ORDER BY a2.ended_at DESC LIMIT 1), '-'),
+            sum(status = 'running') || ' running'
+          FROM audits a WHERE $where GROUP BY target, lens ORDER BY target, lens"
         ;;
       *) usage ;;
     esac

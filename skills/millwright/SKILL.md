@@ -18,7 +18,7 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
-This file is the pass, the part that runs every few minutes. Four siblings
+This file is the pass, the part that runs every few minutes. Six siblings
 hold the slower work:
 
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
@@ -33,6 +33,9 @@ hold the slower work:
   each pass runs its steps first.
 - `../millwright-triage/SKILL.md`: the backlog of findings, daily: what
   becomes of each, planned for the owner in one table, then carried out.
+- `../millwright-audit/SKILL.md`: the fallback workload: when nothing can be
+  queued or shaped, audit a component through one lens and file what it
+  finds.
 
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
@@ -103,6 +106,7 @@ around it.
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
+| `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`) |
 | `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
 
@@ -214,6 +218,12 @@ tests the pull request against the newest default branch, not the one you
 merged (#759).
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
+
+Keep the line full. When nothing shaped is left, shape the next work in the
+same pass: the open epics' parts, true backlog items, the factory's
+improvement proposals, bug tickets. When there is nothing left to shape
+either, the idle time goes to an audit (`../millwright-audit/SKILL.md`),
+which files work for later.
 
 ### Report
 

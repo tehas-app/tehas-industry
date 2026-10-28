@@ -13,6 +13,7 @@ The rest of the tehas half is in files of their own, read when the work needs th
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
 - `triage.md`: where each verdict of the backlog's triage goes.
+- `audits.md`: what to audit when the line has nothing to do, and where the lens texts are.
 
 ## Settings
 

@@ -76,6 +76,34 @@ m ask answer 99 x >/dev/null 2>&1
 check "answering no ask fails" 1 $?
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 
+# Audits: one lens each, never two of a lens at once, oldest lens first.
+check "a fresh target starts with the first lens" security "$(m audit next comp-a)"
+a1=$(m audit start comp-a security abc123)
+check "audit start prints an id" 1 "$a1"
+m audit start comp-a security abc123 >/dev/null 2>&1
+check "a second audit of a running lens exits 1" 1 $?
+a2=$(m audit start comp-a error-handling abc123)
+check "another lens may run beside it" 2 "$a2"
+check "next skips the running lenses" type-safety "$(m audit next comp-a)"
+m audit start comp-a speed abc123 >/dev/null 2>&1
+check "an unknown lens exits 64" 64 $?
+m audit start 'Comp A' security abc123 >/dev/null 2>&1
+check "a target that is not a word exits 64" 64 $?
+m audit end "$a1" "done" "backlog#3" && m audit end "$a2" "done" ""
+for l in type-safety performance architecture simplicity; do
+  m audit end "$(m audit start comp-a "$l" abc124)" "done" ""
+done
+check "after a round, the lens that ended first is next" security "$(m audit next comp-a)"
+m audit end "$a1" "done" x >/dev/null 2>&1
+check "an ended audit cannot end again" 1 $?
+check "list names each lens with its last run" 6 "$(m audit list comp-a | grep -c ' 0 running$')"
+check "list keeps the findings of the last run" 1 "$(m audit list comp-a | grep -c 'security | .* | abc123 backlog#3 | 0 running')"
+check "another factory of the industry sees the record" security "$(MW_FACTORY=f2 m audit next comp-a)"
+check "another industry does not" 0 "$(MW_FACTORY=f3 m audit list | grep -c .)"
+for l in security error-handling type-safety performance architecture simplicity; do m audit start comp-b "$l" r1 >/dev/null; done
+m audit next comp-b >/dev/null 2>&1
+check "next exits 1 when every lens runs" 1 $?
+
 # The backlog's triage: one row per item, applied, ended, counted.
 t1=$(m triage add 5 split loop 2026-10-27T09:00:00Z "tehas ticket A, by hand")
 check "triage add prints an id" 1 "$t1"
