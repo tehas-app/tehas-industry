@@ -139,7 +139,12 @@ Read only, apart from labels and one comment per item on the backlog itself.
 5. **Mark the item:** label it `triaged` (keep `untriaged` off) and comment
    one line: the verdict and the planned update. A comment on the backlog is
    the only write phase 1 makes outside the memory.
-6. **Record:** `mw-mem act <item> triage "<verdict>: <planned update>"`.
+6. **Record:** `mw-mem triage add <item> <verdict> <source> <filed-at>
+   "<planned update>" [security]`, where the source is `millwright` (the
+   millwright's own findings), `loop` (the factory's proposals) or `other`,
+   and the filing time is the item's `createdAt`. Keep the id it prints for
+   phase 2. Items one row covers (a duplicate, a batch) get a row each, with
+   the same planned update.
 
 ## The plan
 
@@ -168,13 +173,22 @@ Only the rows the owner approved, as approved.
   rules (not reserved, no overlap with running work, blockers set).
 - **Close:** a close the harness refuses is the owner's: give the commands
   in one block, each with its reason.
-- Then answer the ask (`mw-mem ask answer`), and record each change with
-  `mw-mem act`.
+- Then answer the ask (`mw-mem ask answer`), and record each row as done:
+  `mw-mem triage apply <id> [<repo>#<n>]`, naming the public ticket it
+  became, if any. A close the owner runs is applied when it is closed.
+- When a ticket's pull request merges, or the item is dropped or merged into
+  another, close its row: `mw-mem triage outcome <id> <shipped|dropped|merged>
+  [note]`. The passes do this when they see a triaged ticket ship;
+  `mw-mem triage open` lists the rows still open.
 
 ## Report
 
 The plan table, then after phase 2 the same table with what was done and
 what still waits on the owner. One line when the backlog had nothing new.
+End each daily report with `mw-mem triage stats`: verdicts, sources, how
+many became tickets and shipped, security items, and the hours from filing
+to triage and from triage to applied. Security rows are counted, never
+described.
 
 ## Learning
 

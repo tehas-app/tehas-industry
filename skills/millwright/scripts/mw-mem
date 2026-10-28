@@ -24,6 +24,14 @@
 #                                           which holds the issue; prints its id
 #   ask open                                this factory's unanswered asks
 #   ask answer <id> <answer>                record the owner's answer
+#   triage add <item> <verdict> <source> <filed-at> <planned> [security]
+#                                           one backlog item's verdict
+#                                           (millwright-triage); prints its id
+#   triage apply <id> [ticket]              carried out, and the ticket it
+#                                           became (tehas#931)
+#   triage outcome <id> <shipped|dropped|merged> [note]
+#   triage open                             items not ended yet
+#   triage stats                            verdicts, sources, tickets, hours
 #   observe <key> <value>                   a measurement worth comparing later
 #   observed <key> [n]                      this factory's last n values of
 #                                           key, newest first (default 1)
@@ -51,7 +59,7 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,36p' "$0" >&2; exit 64; }
+usage() { sed -n '6,44p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -146,8 +154,28 @@ asks_ddl='CREATE TABLE IF NOT EXISTS asks (
   answer TEXT,
   answered_at TEXT
 );'
+# One row per backlog item and triage: the verdict, where the item came from,
+# when it was filed, what was planned, and what became of it.
+triage_ddl="CREATE TABLE IF NOT EXISTS triage (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  item INTEGER NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ($(printf "'%s'," fixed moot duplicate batch factory by-hand other-team split owner security | sed 's/,$//'))),
+  source TEXT NOT NULL CHECK (source IN ('millwright', 'loop', 'other')),
+  filed_at TEXT NOT NULL,
+  planned TEXT NOT NULL,
+  security INTEGER NOT NULL DEFAULT 0,
+  ticket TEXT,
+  applied_at TEXT,
+  outcome TEXT CHECK (outcome IN ('shipped', 'dropped', 'merged')),
+  outcome_at TEXT,
+  note TEXT NOT NULL DEFAULT ''
+);"
 migrate() {
   sql "$asks_ddl" || return 1
+  sql "$triage_ddl" || return 1
   local has_traits has_trait has_scope steps=""
   read -r has_traits has_trait has_scope < <(schema_flags) || return 1
   [ "$has_traits$has_trait$has_scope" = 111 ] && return 0
@@ -319,6 +347,64 @@ case "${1:-}" in
         [ -n "$(sql "SELECT id FROM asks WHERE id = $3 AND industry = $I AND factory = $F")" ] ||
           { echo "millwright: no ask $3 for $MW_FACTORY" >&2; exit 1; }
         sql "UPDATE asks SET answer = $(q "$4"), answered_at = $now WHERE id = $3"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  triage)
+    utc='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+    mine="industry = $I AND factory = $F"
+    case "${2:-}" in
+      add)
+        [ $# -ge 7 ] || usage
+        num "$3"
+        case "$4" in fixed | moot | duplicate | batch | factory | by-hand | other-team | split | owner | security) ;;
+          *) echo "millwright: not a verdict: $4" >&2; exit 64 ;; esac
+        case "$5" in millwright | loop | other) ;; *) echo "millwright: not a source: $5" >&2; exit 64 ;; esac
+        [[ $6 =~ $utc ]] || { echo "millwright: not a UTC time: $6" >&2; exit 64; }
+        sec=0
+        [ "${8:-}" != security ] && [ "$4" != security ] || sec=1
+        sql "INSERT INTO triage (at, industry, factory, item, verdict, source, filed_at, planned, security)
+          VALUES ($now, $I, $F, $3, $(q "$4"), $(q "$5"), $(q "$6"), $(q "$7"), $sec);
+          SELECT last_insert_rowid();"
+        ;;
+      apply)
+        [ $# -ge 3 ] || usage
+        num "$3"
+        [ -n "$(sql "SELECT id FROM triage WHERE id = $3 AND $mine")" ] ||
+          { echo "millwright: no triage row $3 for $MW_FACTORY" >&2; exit 1; }
+        sql "UPDATE triage SET applied_at = $now, ticket = $(if [ -n "${4:-}" ]; then q "$4"; else echo NULL; fi) WHERE id = $3"
+        ;;
+      outcome)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        case "$4" in shipped | dropped | merged) ;; *) echo "millwright: not an outcome: $4" >&2; exit 64 ;; esac
+        [ -n "$(sql "SELECT id FROM triage WHERE id = $3 AND $mine")" ] ||
+          { echo "millwright: no triage row $3 for $MW_FACTORY" >&2; exit 1; }
+        sql "UPDATE triage SET outcome = $(q "$4"), outcome_at = $now, note = $(q "${5:-}") WHERE id = $3"
+        ;;
+      open)
+        sql -separator ' ' "SELECT '#' || id, 'backlog#' || item, verdict,
+            coalesce(ticket, '-'), CASE WHEN applied_at IS NULL THEN 'planned' ELSE 'applied' END, planned
+          FROM triage WHERE $mine AND outcome IS NULL ORDER BY id"
+        ;;
+      stats)
+        hours() { echo "(julianday($1) - julianday($2)) * 24"; }
+        echo "== verdicts"
+        sql -column "SELECT verdict, count(*) FROM triage WHERE $mine GROUP BY verdict ORDER BY count(*) DESC, verdict"
+        echo "== sources: items, became a ticket, shipped"
+        sql -column "SELECT source, count(*), sum(ticket IS NOT NULL), sum(outcome = 'shipped')
+          FROM triage WHERE $mine GROUP BY source ORDER BY count(*) DESC"
+        echo "== totals"
+        sql -separator '|' "SELECT count(*), sum(security), sum(ticket IS NOT NULL), sum(outcome = 'shipped'),
+            sum(outcome IS NULL),
+            round(avg($(hours at filed_at)), 1),
+            round(avg(CASE WHEN applied_at IS NOT NULL THEN $(hours applied_at at) END), 1)
+          FROM triage WHERE $mine" |
+          while IFS='|' read -r n sec tk sh op h1 h2; do
+            printf '%-26s %s\n' "items" "$n" "security items" "${sec:-0}" "became a ticket" "${tk:-0}" \
+              "shipped" "${sh:-0}" "open" "${op:-0}" "hours filed to triaged" "${h1:--}" "hours triaged to applied" "${h2:--}"
+          done
         ;;
       *) usage ;;
     esac
