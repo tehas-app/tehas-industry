@@ -11,7 +11,14 @@ millwright's findings (`file-issue new`, labelled `from:millwright` and
 loop. New work and requests from people do not go there: they are filed in
 the component's own repository, where the owner reads them, and the passes
 shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
-until it is triaged. This skill is that triage: it reviews
+until it is triaged.
+
+The backlog is a filter in front of the public trackers. It keeps two kinds
+of item out of public view: severe findings (below), and the many small
+ones that would litter a component's tracker. So triage promotes sparingly.
+An item reaches a public tracker only when it is real, worth a run or a
+person's time, and safe to read in public. The rest is kept, batched with
+its neighbours, or closed here. This skill is that triage: it reviews
 each item, plans what becomes of it, and asks the owner once for the whole
 plan.
 
@@ -74,6 +81,8 @@ Read only, apart from labels and one comment per item on the backlog itself.
    | --- | --- | --- |
    | fixed | the default branch already does it | close, naming the commit or pull request |
    | moot | the trigger is gone, or the evidence does not hold | close, with the reason |
+   | keep | true but small: a wording, a log line, a minor cost | stays in the backlog, labelled `triaged`; promoted when it is batched or starts to cost |
+   | batch | several kept items in one area of one component | one issue for the lot, naming each item |
    | duplicate | an older item or a component issue covers it | merge what it adds into the older one, close this |
    | factory | one change in a component the factory builds, within its gates | a shaped issue in that component (`../millwright-shape/SKILL.md`), queued if the adapter's rule allows |
    | by hand | it touches what the factory may not change (the adapter's protected paths) | an issue in that component, marked built by hand, not queued |
