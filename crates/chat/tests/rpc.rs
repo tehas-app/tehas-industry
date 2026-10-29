@@ -1,0 +1,228 @@
+use chat::line::{Kind, Line, fold};
+use chat::rpc::{FromPi, ToPi, Turn, parse};
+
+const FIXTURE: &str = include_str!("fixtures/pi-turn.jsonl");
+
+fn turn_of(events: Vec<FromPi>) -> Turn {
+    let mut turn = Turn::default();
+    for e in events {
+        turn.push(e);
+    }
+    turn
+}
+
+#[test]
+fn fixture_turn_gives_one_millwright_line() {
+    let mut turn = Turn::default();
+    for line in FIXTURE.lines() {
+        turn.push(parse(line));
+    }
+    let lines = turn.lines(7);
+    let said: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Millwright)
+        .collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert_eq!(said[0].text, "It printed `hello-from-shell`.");
+    assert_eq!(said[0].at, 7);
+    for l in &lines {
+        assert!(!l.text.contains("echo"), "the command shows: {l:?}");
+        assert!(l.kind != Kind::Question, "{l:?}");
+    }
+    // The command's output is only in the reply, which quotes it; no other line holds it.
+    let holding: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.text.contains("hello-from-shell") && l.kind != Kind::Millwright)
+        .collect();
+    assert!(holding.is_empty(), "{holding:?}");
+}
+
+#[test]
+fn fixture_ends_on_settled_not_agent_end() {
+    let ends: Vec<&str> = FIXTURE
+        .lines()
+        .filter(|l| matches!(parse(l), FromPi::TurnEnd))
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert!(ends[0].contains("agent_settled"), "{}", ends[0]);
+}
+
+#[test]
+fn fixture_thinking_is_not_text() {
+    let text: String = FIXTURE
+        .lines()
+        .filter_map(|l| match parse(l) {
+            FromPi::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "It printed `hello-from-shell`.");
+}
+
+#[test]
+fn tool_start_names_issue() {
+    let turn = turn_of(vec![FromPi::ToolStart(
+        "{\"command\":\"scripts/factory history 943\"}".into(),
+    )]);
+    let lines = turn.lines(1);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].kind, Kind::Working);
+    assert_eq!(lines[0].text, "Reading #943");
+}
+
+#[test]
+fn tool_start_with_hash_number_wins() {
+    let turn = turn_of(vec![FromPi::ToolStart(
+        "{\"command\":\"gh issue comment 12 --body 'see #219'\"}".into(),
+    )]);
+    assert_eq!(turn.lines(1)[0].text, "Reading #219");
+}
+
+#[test]
+fn tool_starts_give_one_working_line() {
+    let turn = turn_of(vec![
+        FromPi::ToolStart("{\"command\":\"scripts/factory status\"}".into()),
+        FromPi::ToolStart("{\"command\":\"scripts/factory history 943\"}".into()),
+        FromPi::Text("Done.".into()),
+    ]);
+    let lines = turn.lines(1);
+    let working: Vec<&Line> = lines.iter().filter(|l| l.kind == Kind::Working).collect();
+    assert_eq!(working.len(), 1);
+    assert_eq!(working[0].text, "Reading #943");
+}
+
+#[test]
+fn tool_start_without_issue_is_working() {
+    let turn = turn_of(vec![FromPi::ToolStart(
+        "{\"command\":\"scripts/factory status --flag -n 20\"}".into(),
+    )]);
+    assert_eq!(turn.lines(1)[0].text, "Working");
+}
+
+#[test]
+fn narration_before_a_tool_is_not_the_reply() {
+    let turn = turn_of(vec![
+        FromPi::Text("Let me look.".into()),
+        FromPi::ToolStart("{\"command\":\"scripts/factory status\"}".into()),
+        FromPi::Text("All ".into()),
+        FromPi::Text("quiet.".into()),
+    ]);
+    let lines = turn.lines(1);
+    let said: Vec<&str> = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Millwright)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(said, vec!["All quiet."]);
+}
+
+#[test]
+fn question_carries_links() {
+    let turn = turn_of(vec![FromPi::Text(
+        "Add tehas:ready on #219: https://github.com/acme/web/issues/219. Can you?".into(),
+    )]);
+    let lines = turn.lines(3);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].kind, Kind::Question);
+    assert_eq!(
+        lines[0].links,
+        vec!["https://github.com/acme/web/issues/219"]
+    );
+}
+
+#[test]
+fn needs_you_is_a_question() {
+    let turn = turn_of(vec![FromPi::Text(
+        "This needs you: merge https://github.com/acme/web/pull/7 and \
+         https://github.com/acme/web/pull/7, then https://github.com/acme/web/issues/8."
+            .into(),
+    )]);
+    let lines = turn.lines(3);
+    assert_eq!(lines[0].kind, Kind::Question);
+    assert_eq!(
+        lines[0].links,
+        vec![
+            "https://github.com/acme/web/pull/7",
+            "https://github.com/acme/web/issues/8"
+        ]
+    );
+}
+
+#[test]
+fn a_statement_is_not_a_question() {
+    let turn = turn_of(vec![FromPi::Text(
+        "Merged https://github.com/acme/web/pull/7 is in.".into(),
+    )]);
+    let lines = turn.lines(3);
+    assert_eq!(lines[0].kind, Kind::Millwright);
+    assert!(lines[0].links.is_empty());
+}
+
+#[test]
+fn jobs_status_parses() {
+    let line = r#"{"type":"extension_ui_request","id":"u1","method":"setStatus","statusKey":"pi-rukas-jobs","statusText":"2"}"#;
+    assert!(matches!(parse(line), FromPi::Jobs(2)));
+    let cleared = r#"{"type":"extension_ui_request","id":"u2","method":"setStatus","statusKey":"pi-rukas-jobs"}"#;
+    assert!(matches!(parse(cleared), FromPi::Jobs(0)));
+    let other = r#"{"type":"extension_ui_request","id":"u3","method":"setStatus","statusKey":"my-ext","statusText":"2"}"#;
+    assert!(matches!(parse(other), FromPi::Other));
+    let garbled = r#"{"type":"extension_ui_request","id":"u4","method":"setStatus","statusKey":"pi-rukas-jobs","statusText":"two"}"#;
+    assert!(matches!(parse(garbled), FromPi::Other));
+}
+
+#[test]
+fn junk_is_other() {
+    assert!(matches!(parse("not json"), FromPi::Other));
+    assert!(matches!(parse(""), FromPi::Other));
+    assert!(matches!(
+        parse(r#"{"type":"agent_end","messages":[]}"#),
+        FromPi::Other
+    ));
+}
+
+#[test]
+fn wire_escapes() {
+    for (msg, kind) in [
+        (ToPi::Prompt("a\"b\nc".into()), "prompt"),
+        (ToPi::Steer("a\"b\nc".into()), "steer"),
+    ] {
+        let wire = msg.wire();
+        assert!(!wire.contains('\n'), "one line: {wire}");
+        let back: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back["type"], kind);
+        assert_eq!(back["message"], "a\"b\nc");
+    }
+}
+
+#[test]
+fn wire_keeps_unicode_separators_inside_one_line() {
+    let wire = ToPi::Prompt("a\u{2028}b".into()).wire();
+    let back: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(back["message"], "a\u{2028}b");
+}
+
+#[test]
+fn fold_counts() {
+    let three: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+    let line = fold(&three, 9).unwrap();
+    assert_eq!(line.kind, Kind::Folded);
+    assert_eq!(line.text, "3 events, nothing to act on");
+    assert_eq!(line.at, 9);
+    assert_eq!(
+        fold(&["a".into()], 9).unwrap().text,
+        "1 event, nothing to act on"
+    );
+    assert!(fold(&[], 9).is_none());
+}
+
+#[test]
+fn kind_is_lower_case_on_the_wire() {
+    let line = Line {
+        kind: Kind::Question,
+        text: "x".into(),
+        links: vec![],
+        at: 1,
+    };
+    let v = serde_json::to_value(&line).unwrap();
+    assert_eq!(v["kind"], "question");
+}

@@ -1,0 +1,232 @@
+//! pi's RPC wire (`pi --mode rpc`): what goes to its stdin, what comes back
+//! on its stdout, and how one turn becomes chat lines.
+//!
+//! The record names are pi's own (its `docs/rpc.md`, `docs/json.md` and
+//! `docs/rpc-extension-ui.md`), and the jobs status is pi-rukas's
+//! ("Headless clients" in its README).
+
+use crate::line::{Kind, Line};
+use serde_json::{Value, json};
+
+/// pi-rukas reports the subagent reports it still owes under this key.
+const JOBS_KEY: &str = "pi-rukas-jobs";
+
+/// A message to pi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToPi {
+    /// Starts a run, when none is running.
+    Prompt(String),
+    /// Joins the running one, after its current tool calls.
+    Steer(String),
+}
+
+impl ToPi {
+    /// One JSON record, without the trailing LF. serde_json escapes every
+    /// control character, so the record cannot span two lines.
+    pub fn wire(&self) -> String {
+        let (kind, message) = match self {
+            ToPi::Prompt(m) => ("prompt", m),
+            ToPi::Steer(m) => ("steer", m),
+        };
+        json!({ "type": kind, "message": message }).to_string()
+    }
+}
+
+/// What a record from pi means to the chat. Everything else is `Other`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromPi {
+    /// A piece of the reply text.
+    Text(String),
+    /// A tool started; its arguments as JSON.
+    ToolStart(String),
+    /// pi will not continue on its own.
+    TurnEnd,
+    /// Subagent reports pi-rukas still owes.
+    Jobs(u32),
+    Other,
+}
+
+pub fn parse(line: &str) -> FromPi {
+    let Ok(record) = serde_json::from_str::<Value>(line) else {
+        return FromPi::Other;
+    };
+    match record["type"].as_str() {
+        Some("message_update") => {
+            let update = &record["assistantMessageEvent"];
+            match (update["type"].as_str(), update["delta"].as_str()) {
+                // Thinking and tool-call deltas are not the reply.
+                (Some("text_delta"), Some(delta)) => FromPi::Text(delta.to_string()),
+                _ => FromPi::Other,
+            }
+        }
+        Some("tool_execution_start") => FromPi::ToolStart(record["args"].to_string()),
+        // Not agent_end: retries, compaction and steering can follow it.
+        Some("agent_settled") => FromPi::TurnEnd,
+        Some("extension_ui_request")
+            if record["method"] == "setStatus" && record["statusKey"] == JOBS_KEY =>
+        {
+            match &record["statusText"] {
+                // A cleared status is the count before any update: none.
+                Value::Null => FromPi::Jobs(0),
+                Value::String(s) => s.parse().map_or(FromPi::Other, FromPi::Jobs),
+                _ => FromPi::Other,
+            }
+        }
+        _ => FromPi::Other,
+    }
+}
+
+/// One turn's records, collected.
+#[derive(Debug, Default)]
+pub struct Turn {
+    /// The reply text, split where a tool started: text before a tool call
+    /// is the model narrating its work, not its answer.
+    segments: Vec<String>,
+    /// Set once a tool starts: the issue the turn's tools first named.
+    working: Option<Option<u64>>,
+}
+
+impl Turn {
+    pub fn push(&mut self, e: FromPi) {
+        match e {
+            FromPi::Text(t) => match self.segments.last_mut() {
+                Some(s) => s.push_str(&t),
+                None => self.segments.push(t),
+            },
+            FromPi::ToolStart(args) => {
+                self.segments.push(String::new());
+                if !matches!(self.working, Some(Some(_))) {
+                    self.working = Some(issue_in(&args));
+                }
+            }
+            FromPi::TurnEnd | FromPi::Jobs(_) | FromPi::Other => {}
+        }
+    }
+
+    pub fn lines(&self, at: i64) -> Vec<Line> {
+        let mut lines = Vec::new();
+        if let Some(named) = self.working {
+            let text = match named {
+                Some(n) => format!("Reading #{n}"),
+                None => "Working".to_string(),
+            };
+            lines.push(Line {
+                kind: Kind::Working,
+                text,
+                links: Vec::new(),
+                at,
+            });
+        }
+        // The last thing said is the answer. When the turn ends on a tool
+        // call, what was said before it is all there is.
+        if let Some(reply) = self
+            .segments
+            .iter()
+            .rev()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+        {
+            let asks = reply.ends_with('?') || reply.to_lowercase().contains("needs you");
+            let (kind, links) = if asks {
+                (Kind::Question, github_links(reply))
+            } else {
+                (Kind::Millwright, Vec::new())
+            };
+            lines.push(Line {
+                kind,
+                text: reply.to_string(),
+                links,
+                at,
+            });
+        }
+        lines
+    }
+}
+
+/// The issue a tool call is about: the first `#N`, else the first
+/// `/issues/N` or `/pull/N`, else the first bare number that is not a
+/// flag's value (`scripts/factory history 943`, but not `-n 20`).
+fn issue_in(args: &str) -> Option<u64> {
+    let text = match serde_json::from_str::<Value>(args) {
+        Ok(v) => {
+            let mut out = String::new();
+            strings_of(&v, &mut out);
+            out
+        }
+        Err(_) => args.to_string(),
+    };
+    after_marker(&text, "#")
+        .or_else(|| after_marker(&text, "/issues/"))
+        .or_else(|| after_marker(&text, "/pull/"))
+        .or_else(|| bare_number(&text))
+}
+
+fn strings_of(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push(' ');
+        }
+        Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings_of(x, out)),
+        _ => {}
+    }
+}
+
+fn after_marker(text: &str, marker: &str) -> Option<u64> {
+    text.match_indices(marker).find_map(|(i, _)| {
+        let digits: String = text[i + marker.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    })
+}
+
+fn bare_number(text: &str) -> Option<u64> {
+    let mut previous = "";
+    for token in text.split_whitespace() {
+        let word = token.trim_matches(|c| c == '\'' || c == '"');
+        if !previous.starts_with('-')
+            && !word.is_empty()
+            && word.chars().all(|c| c.is_ascii_digit())
+            && let Ok(n) = word.parse()
+        {
+            return Some(n);
+        }
+        previous = token;
+    }
+    None
+}
+
+/// Every GitHub issue or pull request URL in the text, in order, once each.
+fn github_links(text: &str) -> Vec<String> {
+    const BASE: &str = "https://github.com/";
+    let name_ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let mut links: Vec<String> = Vec::new();
+    for (start, _) in text.match_indices(BASE) {
+        let mut parts = text[start + BASE.len()..].splitn(4, '/');
+        let (Some(owner), Some(repo), Some(kind), Some(tail)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        if !name_ok(owner)
+            || !name_ok(repo)
+            || !matches!(kind, "issues" | "pull")
+            || digits.is_empty()
+        {
+            continue;
+        }
+        let link = format!("{BASE}{owner}/{repo}/{kind}/{digits}");
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    links
+}
