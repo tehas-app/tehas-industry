@@ -76,7 +76,6 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 .btn:hover { border-color: var(--good); color: var(--text-cool); }
 .note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 99); overflow-wrap: anywhere; }
 .note.local { color: var(--stage-stop); border-color: color-mix(in srgb, var(--stage-stop) 35%, transparent); }
-.working { padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-faint); }
 .compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }
 .compose input { flex: 1; min-width: 0; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
 .compose input:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }

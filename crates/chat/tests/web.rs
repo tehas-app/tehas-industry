@@ -524,6 +524,58 @@ async fn stream_after_sends_what_was_missed() {
 }
 
 #[tokio::test]
+async fn stream_tail_sends_only_the_last_lines() {
+    let s = server().await;
+    let seqs: Vec<i64> = (0..5)
+        .map(|i| {
+            s.store
+                .append(
+                    FACTORY,
+                    &Line {
+                        kind: Kind::Millwright,
+                        text: format!("line {i}"),
+                        links: Vec::new(),
+                        at: i,
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
+    let resp = s
+        .send(
+            "GET",
+            &format!("/api/{FACTORY}/events?viewer=wa&tail=2"),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut a = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    let first = a.next_named("line").await;
+    assert_eq!(first["seq"], seqs[3]);
+    assert_eq!(a.next_named("line").await["seq"], seqs[4]);
+}
+
+#[tokio::test]
+async fn stream_with_a_bad_tail_is_400() {
+    let s = server().await;
+    let resp = s
+        .send(
+            "GET",
+            &format!("/api/{FACTORY}/events?viewer=wa&tail=lots"),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 400);
+}
+
+#[tokio::test]
 async fn stream_sends_the_queue() {
     let s = server().await;
     let mut a = s.stream("wa").await;

@@ -125,6 +125,7 @@ async function page(opts = {}) {
       return opts.confirm !== undefined ? opts.confirm : true;
     },
     every: () => {},
+    frame: (fn) => requestAnimationFrame(fn),
   });
   await chat.ready;
   await settle();
@@ -171,6 +172,41 @@ const tests = {
     check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
     const hrefs = [...p.root.querySelectorAll(".stream a")].map((a) => a.getAttribute("href"));
     check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
+  },
+
+  async long_history_opens_on_its_tail() {
+    const p = await page();
+    const url = p.stream().url;
+    check(url.includes("tail=" + Chat.SHOWN_MAX), "the stream does not ask for a bounded tail: " + url);
+    check(!/[?&]after=/.test(url), "the stream asks for the whole history: " + url);
+    // A server that sends more than asked must still not grow the page.
+    const n = Chat.SHOWN_MAX + 500;
+    const t0 = performance.now();
+    for (let i = 1; i <= n; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+    }
+    const took = performance.now() - t0;
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const log = p.root.querySelector(".stream");
+    check(log.children.length <= Chat.SHOWN_MAX, "lines drawn: " + log.children.length);
+    check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
+    check(took < 2000, n + " lines took " + Math.round(took) + " ms");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
+  },
+
+  async working_line_is_past_not_current() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "working", text: "Reading #943", links: [], at: 1 } });
+    await settle();
+    const live = p.root.querySelector(".working");
+    check(!live || live.hidden, "a stored working line is shown as millwright working now");
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.length === 1 && notes[0] === "Millwright read #943", "notes: " + JSON.stringify(notes));
+    p.stream().send("line", { seq: 2, line: { kind: "working", text: "Working", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "millwright", text: "Done.", links: [], at: 2 } });
+    await settle();
+    const shown = [...p.root.querySelectorAll(".stream > *")].map((n) => n.textContent);
+    check(shown[1] === "Millwright worked" && shown[2].includes("Done."), "lines: " + JSON.stringify(shown));
   },
 
   async drop_posts_one_move() {

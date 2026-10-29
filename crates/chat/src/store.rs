@@ -94,6 +94,23 @@ impl Store {
         Ok(lines.into_iter().map(|(_, l)| l).collect())
     }
 
+    /// The sequence number just before `factory`'s last `n` lines, 0 when it
+    /// has no more than `n`: where a new page starts, so it is not handed the
+    /// whole history.
+    pub fn before_last(&self, factory: &str, n: u32) -> Result<i64, String> {
+        let got = self
+            .db()
+            .query_row(
+                "SELECT seq FROM lines WHERE factory = ?1
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+                params![factory, n],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(got.unwrap_or(0))
+    }
+
     /// The sequence number of `factory`'s last line, 0 when it has none.
     pub fn last_seq(&self, factory: &str) -> Result<i64, String> {
         self.db()

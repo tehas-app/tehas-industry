@@ -101,7 +101,9 @@ The conversation holds three kinds of line:
 | The administrator | a message from the administrator | the box at the bottom |
 | The factory | a small, quiet note in the stream: "2 pull requests read, no conflicts" | an event millwright was handed |
 
-While millwright works, one line says it is working ("Reading #943"). Tool
+When a turn that used tools ends, one quiet line says what millwright
+looked at ("Millwright read #943"). It is kept with the turn, so it says what
+was done, not what is being done: there is no live "working" signal yet. Tool
 calls, their arguments and output, thinking, and the pass's prompt are not
 shown. They stay in the transcript on disk for whoever debugs it.
 

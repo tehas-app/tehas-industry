@@ -723,12 +723,20 @@ impl App {
             Some(Ok(n)) => Some(n),
             Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
         };
-        let start = match after {
-            Some(n) => n,
-            None => match self.store.last_seq(f) {
-                Ok(n) => n,
-                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            },
+        // A new page asks for the last `tail` lines, not the whole history.
+        let tail = match param(query, "tail").map(str::parse::<u32>) {
+            None => None,
+            Some(Ok(n)) => Some(n),
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "tail is not a number"),
+        };
+        let start = match (after, tail) {
+            (Some(n), _) => Ok(n),
+            (None, Some(n)) => self.store.before_last(f, n),
+            (None, None) => self.store.last_seq(f),
+        };
+        let start = match start {
+            Ok(n) => n,
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
         // Subscribed before anything is read, so nothing falls between.
         let lines = self.notify.subscribe();

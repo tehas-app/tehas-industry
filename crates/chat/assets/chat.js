@@ -96,6 +96,9 @@ const Chat = (() => {
     let stream = null;
     let lastSeq = 0;
     let shown = 0;
+    // Whether the log follows new lines: true until the reader scrolls up.
+    let following = true;
+    let scrolling = false;
     let q = null;
     let presence = { here: 0, holder: null, you: null };
     let dragged = null;
@@ -120,7 +123,6 @@ const Chat = (() => {
     const presenceText = el("span", { class: "presence" });
     const take = el("button", { class: "take", type: "button", hidden: true, text: "Take control" });
     const lines = el("div", { class: "stream", role: "log", "aria-live": "polite" });
-    const working = el("div", { class: "working", hidden: true });
     const box = el("input", { type: "text", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
     const send = el("button", { type: "submit", text: "Send" });
     const compose = el("form", { class: "compose" }, box, send);
@@ -129,7 +131,6 @@ const Chat = (() => {
       { class: "panel chat", "aria-label": "Conversation" },
       el("div", { class: "panel-head" }, el("h2", { text: "Millwright" }), el("div", { class: "who-here" }, presenceText, take)),
       lines,
-      working,
       compose,
     );
 
@@ -237,15 +238,36 @@ const Chat = (() => {
       add(el("div", { class: "note local", text }));
     }
 
+    // Where the log is read only when the reader scrolls, and it is moved
+    // to its end once a frame: reading it after every append would lay the
+    // page out once per line, and a replay of many lines would freeze it.
+    lines.addEventListener("scroll", () => {
+      following = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 40;
+    });
+
+    function toEnd() {
+      scrolling = false;
+      if (following) lines.scrollTop = lines.scrollHeight;
+    }
+
     function add(node) {
-      const atEnd = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 40;
       lines.append(node);
       shown += 1;
       while (shown > SHOWN_MAX && lines.firstChild) {
         lines.firstChild.remove();
         shown -= 1;
       }
-      if (atEnd) lines.scrollTop = lines.scrollHeight;
+      if (following && !scrolling) {
+        scrolling = true;
+        env.frame(toEnd);
+      }
+    }
+
+    // A working line is stored when the turn ends, so it says what was
+    // done, not what is being done.
+    function workedText(text) {
+      const m = /^Reading (#[0-9]+)$/.exec(text);
+      return m ? "Millwright read " + m[1] : "Millwright worked";
     }
 
     function lineNode(line) {
@@ -274,6 +296,8 @@ const Chat = (() => {
         case "folded":
         case "note":
           return el("div", { class: "note " + line.kind, text });
+        case "working":
+          return el("div", { class: "note worked", text: workedText(text) });
         default:
           return null;
       }
@@ -282,13 +306,6 @@ const Chat = (() => {
     function showLine(seq, line) {
       if (seq <= lastSeq) return;
       lastSeq = seq;
-      // One working line: the last one, while nothing has come after it.
-      if (line.kind === "working") {
-        working.textContent = "Millwright: " + String(line.text || "Working") + "…";
-        working.hidden = false;
-        return;
-      }
-      working.hidden = true;
       if (line.kind === "question" || line.kind === "admin") {
         const f = factories.find((x) => x.name === current);
         if (f) {
@@ -558,10 +575,10 @@ const Chat = (() => {
       }
       lastSeq = 0;
       shown = 0;
+      following = true;
       q = null;
       presence = { here: 0, holder: null, you: null };
       lines.replaceChildren();
-      working.hidden = true;
       drawTabs();
       drawQueue();
       drawPresence();
@@ -569,7 +586,7 @@ const Chat = (() => {
         dashboard.href = "//" + name + "." + domain + "/";
         dashboard.textContent = name + " dashboard ↗";
       }
-      const s = new env.EventSource(api("events") + "?viewer=" + encodeURIComponent(me) + "&after=0");
+      const s = new env.EventSource(api("events") + "?viewer=" + encodeURIComponent(me) + "&tail=" + SHOWN_MAX);
       stream = s;
       // Events of a stream closed by a tab switch are dropped.
       const mine = (fn) => (e) => {
@@ -645,7 +662,7 @@ const Chat = (() => {
     return { ready };
   }
 
-  return { start, WARNING };
+  return { start, WARNING, SHOWN_MAX };
 })();
 
 // Storage can be blocked, and then even reading the property throws.
@@ -671,6 +688,7 @@ if (typeof document !== "undefined") {
       location: window.location,
       confirm: window.confirm.bind(window),
       every: window.setInterval.bind(window),
+      frame: window.requestAnimationFrame.bind(window),
     });
   }
 }

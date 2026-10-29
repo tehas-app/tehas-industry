@@ -240,3 +240,26 @@ fn last_seq_is_the_factory_s_own() {
     s.append("other", &line(Kind::Admin, "two", 2)).unwrap();
     assert_eq!(s.last_seq("acme").unwrap(), a);
 }
+
+#[test]
+fn before_last_is_where_the_last_lines_start() {
+    let d = dir();
+    let s = open(&d.db());
+    assert_eq!(s.before_last("acme", 3).unwrap(), 0);
+    let seqs: Vec<i64> = (0..5)
+        .map(|i| {
+            s.append("acme", &line(Kind::Millwright, &format!("line {i}"), i))
+                .unwrap()
+        })
+        .collect();
+    s.append("other", &line(Kind::Note, "elsewhere", 9))
+        .unwrap();
+    assert_eq!(s.before_last("acme", 2).unwrap(), seqs[2]);
+    let tail = s
+        .since("acme", s.before_last("acme", 2).unwrap(), 10)
+        .unwrap();
+    assert_eq!(tail.iter().map(|(n, _)| *n).collect::<Vec<_>>(), seqs[3..]);
+    // Fewer lines than asked for: all of them.
+    assert_eq!(s.before_last("acme", 5).unwrap(), 0);
+    assert_eq!(s.before_last("acme", 50).unwrap(), 0);
+}
