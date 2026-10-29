@@ -1316,6 +1316,45 @@ fn millwright_files_are_files_a_factory_may_have() {
 }
 
 #[test]
+fn chat_refuses_a_factory_named_millwright() {
+    // The chat's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
+    // name a factory called millwright would get.
+    let repo = chat_repo();
+    repo.factory("millwright");
+    let problems = repo.load().unwrap_err();
+    let named: Vec<_> = problems
+        .iter()
+        .filter(|p| p.contains("millwright's name at the gateway"))
+        .collect();
+    assert_eq!(named.len(), 1, "{problems:#?}");
+}
+
+#[test]
+fn millwright_and_chat_refuse_a_factory_named_millwright_once() {
+    let repo = millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{CHAT}"));
+    repo.factory("millwright");
+    let problems = repo.load().unwrap_err();
+    let named: Vec<_> = problems
+        .iter()
+        .filter(|p| p.contains("millwright's name at the gateway"))
+        .collect();
+    assert_eq!(named.len(), 1, "{problems:#?}");
+}
+
+#[test]
+fn a_secret_in_millwright_env_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_REPO=acme/web\nMW_GH_TOKEN=ghp_x\n",
+    );
+    refused(&repo, "millwright.env: MW_GH_TOKEN looks like a secret");
+}
+
+#[test]
 fn chat_and_industry_are_not_factory_names() {
     let repo = Repo::new();
     repo.factory("acme-web").factory("chat").factory("industry");

@@ -730,6 +730,15 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
+        // Millwright and the chat both call the gateway with
+        // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
+        // the key and look like the same caller.
+        if name == MILLWRIGHT && (file.millwright.is_some() || file.chat.is_some()) {
+            problems.push(format!(
+                "{at}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
+            ));
+            continue;
+        }
         match factory(&name, &at, &path, &pools, &file.size) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
@@ -815,6 +824,17 @@ fn factory(
         }
         if let Err(p) = instance_in_env(env) {
             problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
+        }
+    }
+    // millwright.env is read by the skill, not copied to the factory, but it
+    // is still in the repository, so the same rule holds.
+    if present.iter().any(|p| p == "millwright.env")
+        && let Some(mw) = text("millwright.env", &mut problems)
+    {
+        for name in secrets_in_env(&mw) {
+            problems.push(format!(
+                "{at}/millwright.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
+            ));
         }
     }
     let own_models = present.iter().any(|p| p == MODELS);
@@ -1396,11 +1416,6 @@ fn millwright(
     }
     if b.factories.is_empty() {
         problems.push("industry.toml: millwright factories is empty".to_owned());
-    }
-    if factories.contains_key(MILLWRIGHT) {
-        problems.push(format!(
-            "factories/{MILLWRIGHT}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
-        ));
     }
     let mut decides = BTreeMap::new();
     for name in &b.factories {
