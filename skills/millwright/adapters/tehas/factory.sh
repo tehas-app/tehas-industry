@@ -2,33 +2,80 @@
 # The tehas adapter: millwright's verbs against one tehas factory.
 #
 # Run through scripts/factory, which loads the settings and checks the verb.
-# Needs, beside the common settings:
+# MW_REACH picks the way in. With ssh (the default) it needs, beside the
+# common settings:
 #   MW_SSH_HOST    the factory host
 #   MW_SSH_USER    the factory's user
 #   MW_SSH_KEY     optional; the key ssh offers
 #   MW_ERAS_FILE   optional, for eras: "<ISO time> <image tag>" lines the host
 #                  has pruned; default ~/.config/millwright/$MW_FACTORY.eras
+# With mcp it reads the factory's read-only MCP server through industry-mcp,
+# which needs MW_MCP_URL and MW_MCP_KEY_FILE. The verbs the server has no
+# tool for exit 69. chain reads only GitHub, either way.
 #
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
-# Exit: 0 done, 1 the host did not answer, 64 a bad argument, 78 a setting
-# missing.
+# Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
+# factory's MCP server has no tool for yet, 78 a setting missing.
 set -uo pipefail
-for v in MW_SSH_HOST MW_SSH_USER; do
-  if [ -z "${!v:-}" ]; then
-    echo "millwright: the tehas adapter needs $v" >&2
+reach=${MW_REACH:-ssh}
+if [ "$reach" = mcp ]; then
+  if ! command -v industry-mcp >/dev/null; then
+    echo "millwright: MW_REACH=mcp needs industry-mcp on PATH" >&2
     exit 78
   fi
-done
-SSH=(ssh -l "$MW_SSH_USER" -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60)
+else
+  for v in MW_SSH_HOST MW_SSH_USER; do
+    if [ -z "${!v:-}" ]; then
+      echo "millwright: the tehas adapter needs $v" >&2
+      exit 78
+    fi
+  done
+fi
+SSH=(ssh -l "${MW_SSH_USER:-}" -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60)
 if [ -n "${MW_SSH_KEY:-}" ]; then
   SSH+=(-i "${MW_SSH_KEY/#\~/$HOME}" -o IdentitiesOnly=yes)
 fi
-SSH+=("$MW_SSH_HOST")
+SSH+=("${MW_SSH_HOST:-}")
 # Only the factory's own command, with its settings loaded as a login
 # would. Paths are relative to the factory user's home, where ssh starts.
 on_host() { "${SSH[@]}" "source ~/tehas/env.sh; $1"; }
 num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: ${1:-}" >&2; exit 64 ;; esac; }
+# A verb the MCP server has no tool for: say which tool tehas lacks.
+no_mcp() { echo "millwright: $1 is not available over MCP until tehas has $2" >&2; exit 69; }
+
+if [ "$reach" = mcp ]; then
+  case "$1" in
+    status)
+      if [ "${2:-}" = --sweep ]; then
+        exec industry-mcp status-sweep
+      fi
+      exec industry-mcp call factory_status
+      ;;
+    history)
+      if [ -n "${2:-}" ]; then
+        num "$2"
+        exec industry-mcp history --issue "$2"
+      fi
+      exec industry-mcp history
+      ;;
+    follow)
+      # A poll of the events since the cursor the mark keeps, over and over:
+      # the server answers and closes, it does not stream.
+      mark="${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.follow-mcp"
+      while :; do
+        industry-mcp events --mark "$mark"
+        rc=$?
+        [ "$rc" -eq 69 ] && no_mcp follow factory_events
+        [ "$rc" -eq 0 ] || { echo "millwright: the event stream ended" >&2; exit 1; }
+        sleep "${MW_FOLLOW_EVERY:-15}"
+      done
+      ;;
+    decisions) no_mcp decisions factory_decisions ;;
+    park-evidence) no_mcp park-evidence factory_park ;;
+    eras) no_mcp eras "factory_sessions with the agent image" ;;
+  esac
+fi
 
 case "$1" in
   status)

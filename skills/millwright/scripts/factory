@@ -17,13 +17,14 @@
 #   chain <epic>         the epic's parts in order: done, review, running,
 #                        parked, waits (and on what), can start, not queued;
 #                        then the head, the parts that run or can start
-# Exit: the adapter's; 78 settings missing; 64 an unknown verb.
+# Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
+# the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain) ;;
-  *) sed -n '2,18p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,21p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"

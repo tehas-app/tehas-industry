@@ -6,6 +6,8 @@
 //! restarted under a long-lived client, so they are made again when a tool is
 //! not on the list or a call fails.
 
+pub mod verbs;
+
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};

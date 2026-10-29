@@ -392,6 +392,57 @@ out=$(sw)
 check "the slot the refresh lane keeps is not free" "free 0" "$(grep '^free' <<<"$out")"
 check "an issue in review is not stopped" "stopped 6 U6" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
 
+# The reach and the grant: two settings of the local file, each one of two
+# words. The tehas adapter's MCP way in, against a stub industry-mcp that
+# records its arguments.
+m1() { printf '%s\n' MW_INDUSTRY=i1 MW_FACTORY=m1 MW_REPO=o/r MW_ADAPTER=tehas "$@" >"$tmp/other/m1.env"; }
+# With the SSH settings, so the refusal is the setting's and nothing else.
+m1 MW_SSH_HOST=h MW_SSH_USER=u MW_REACH=nope
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
+check "MW_REACH=nope exits 78" 78 $?
+m1 MW_SSH_HOST=h MW_SSH_USER=u MW_GRANT=nope
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
+check "MW_GRANT=nope exits 78" 78 $?
+cat >"$tmp/bin/industry-mcp" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$MCP_LOG"
+case "$1" in
+  events) exit 69 ;;
+  *) echo "mcp $*" ;;
+esac
+SH
+chmod +x "$tmp/bin/industry-mcp"
+export MCP_LOG=$tmp/mcp.log
+# No SSH settings: the MCP way in does not need them.
+m1 MW_REACH=mcp MW_GRANT=millwright
+mf() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" "$@"; }
+: >"$MCP_LOG"
+check "mcp reach: status goes through industry-mcp" "mcp call factory_status" "$(mf status 2>&1)"
+check "mcp reach: the sweep goes through industry-mcp" "mcp status-sweep" "$(mf status --sweep 2>&1)"
+check "mcp reach: history of an issue" "mcp history --issue 12" "$(mf history 12 2>&1)"
+check "mcp reach: history" "mcp history" "$(mf history 2>&1)"
+mf history x >/dev/null 2>&1
+check "mcp reach: a bad issue exits 64" 64 $?
+check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
+  "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+for v in decisions "park-evidence 12" eras; do
+  # shellcheck disable=SC2086  # the verb and its argument
+  err=$(mf $v 2>&1 >/dev/null)
+  check "mcp reach: $v exits 69" 69 $?
+  check "and says what tehas lacks" 1 "$(grep -c 'not available over MCP until tehas has factory_' <<<"$err")"
+done
+mf follow >/dev/null 2>&1
+check "mcp reach: follow exits 69 until tehas has factory_events" 69 $?
+check "follow asked for events with a mark" 1 "$(grep -c '^events --mark .*m1.follow-mcp$' "$MCP_LOG")"
+printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-chat"
+chmod +x "$tmp/bin/industry-chat"
+check "queue hands its arguments to industry-chat, with the factory" "chat queue m1 move 12 1" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
+rm "$tmp/bin/industry-chat" "$tmp/bin/industry-mcp"
+# A PATH without a cargo bin, where an installed industry-mcp may be.
+PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
+check "mcp reach without industry-mcp exits 78" 78 $?
+
 # The tehas adapter's chain, against a gh that answers each GraphQL read in
 # turn from $tmp/chain.<n>.
 cat >"$tmp/bin/gh" <<'SH'
