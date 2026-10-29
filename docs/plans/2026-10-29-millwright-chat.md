@@ -30,7 +30,7 @@
 ## Review Focus
 
 1. **The factory's status cannot be read** (MCP down, 401, timeout): no label is added or removed, and the tab says the queue is paused and why. Test: `unreadable_status_changes_no_labels` (Task 10).
-2. **A person's own `tehas:next`** on an issue the rule did not pick is left alone; millwright removes only the `tehas:next` its own login applied. Test: `labels_never_remove_a_persons_next` (Task 1).
+2. **A `tehas:next` a person set by hand** on an issue the rule did not pick is removed like any other, and the chat says so once ("I took tehas:next off #6: the queue puts #2 first"), so the person sees why. Owner decision, 2026-10-29: millwright manages every `tehas:next`. Test: `labels_remove_every_unwanted_next` (Task 1), `sync_notes_removed_label` (Task 10).
 3. **A reserved issue** (`MW_RESERVED`, or in review) dragged into Priority is shown as reserved and never marked. Test: `reserved_is_never_picked` (Task 1).
 4. **The administrator types while a turn runs, or while pi is restarting**: the message is sent as a steer, or kept and sent first when pi is back; never dropped. Tests: `admin_during_turn_is_a_steer`, `admin_while_down_waits_for_up` (Task 8).
 5. **An issue title or comment with HTML or script** is shown as text, in the chat and in the queue. Test: `titles_are_text_not_html` (Task 13, in the page's JS test, and `escape` in Rust for the landing page).
@@ -55,7 +55,7 @@
   - `pub struct View { pub epics: BTreeMap<u64, Epic>, pub loose: BTreeMap<u64, Item> }`
   - `pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64>`: the issues to carry `tehas:next`, at most `lanes - running`, in the order they should start.
   - `pub struct Changes { pub add: Vec<u64>, pub remove: Vec<u64> }`
-  - `pub fn labels(want: &[u64], ours: &BTreeSet<u64>, theirs: &BTreeSet<u64>) -> Changes`: `ours` carry `tehas:next` applied by millwright's login, `theirs` by anyone else.
+  - `pub fn labels(want: &[u64], marked: &BTreeSet<u64>) -> Changes`: `marked` are the open issues carrying `tehas:next` now, whoever set it.
 
 - [ ] **Step 1: Write the failing tests** in `crates/queue/tests/pick.rs`, with a helper building a `View` from short tuples. Each asserts `pick(...)` exactly:
   - `single_priority_issue_goes_first`: Priority `[Issue(9)]` (CanStart), epic 1 with part 2 CanStart, lanes 1, running 0 → `[9]`.
@@ -68,9 +68,9 @@
   - `no_free_lane_picks_nothing`: lanes 2, running 2 → `[]`.
   - `reserved_is_never_picked`: Priority `[Issue(9)]` with 9 `Reserved`, epic part 2 CanStart, lanes 1 → `[2]`.
   - `only_can_start_is_picked`: Running, Waits, NeedsApproval and Reserved never appear in any result (one case per state).
-  - `labels_add_and_remove_only_ours`: want `[2, 3]`, ours `{3, 5}`, theirs `{}` → add `[2]`, remove `[5]`.
-  - `labels_never_remove_a_persons_next`: want `[2]`, ours `{}`, theirs `{6}` → add `[2]`, remove `[]`.
-  - `labels_skip_what_a_person_already_marked`: want `[6]`, theirs `{6}` → add `[]`, remove `[]`.
+  - `labels_add_and_remove`: want `[2, 3]`, marked `{3, 5}` → add `[2]`, remove `[5]`.
+  - `labels_remove_every_unwanted_next`: want `[2]`, marked `{6, 7}` → add `[2]`, remove `[6, 7]`.
+  - `labels_keep_what_is_already_marked`: want `[6]`, marked `{6}` → add `[]`, remove `[]`.
 
 - [ ] **Step 2: Run them to see them fail**
 
@@ -461,8 +461,8 @@ git commit -m "chat: lines, order and cursor kept in SQLite"
   - `pub fn parts(epic: &serde_json::Value) -> Vec<u64>`: an epic's parts in order. The rule the adapter's `chain` uses today (`skills/millwright/adapters/tehas/factory.sh`, `chain`): sub-issues, else the numbers of the epic's last `tehas:blocked by=` marker, else the `#N` of its body's list items; no repeats.
   - `pub fn state(issue: &serde_json::Value, reserved: &BTreeSet<u64>, open: &BTreeSet<u64>) -> queue::State`: `Reserved` when in `reserved` or it has an open pull request in review; `Running` with `tehas:running`; `Waits(blockers)` when its last `tehas:blocked by=` marker by an allowed account names issues in `open`; `CanStart` with `tehas:ready`; else `NeedsApproval`.
   - `pub fn view(issues: &[serde_json::Value], reserved: &BTreeSet<u64>) -> queue::View`: an epic is an open issue with sub-issues or the label `epic`; an issue that is a part of an open epic is in that epic; every other open issue is loose. Pull requests are left out.
-  - `pub struct Gh` with `pub fn new(app_id: u64, installation: u64, pem: String) -> Gh`; `pub async fn token(&self) -> Result<String, String>` (minted with a `Bearer` JWT, kept until five minutes before it expires); `pub async fn issues(&self, repo: &str) -> Result<Vec<serde_json::Value>, String>` (one GraphQL query, paged: number, title, state, labels, sub-issues, the last 50 comments with their authors, open pull requests that close it); `pub async fn next_labels(&self, repo: &str, login: &str) -> Result<(BTreeSet<u64>, BTreeSet<u64>), String>` (ours, theirs: who last applied `tehas:next`, from the issue's timeline); `pub async fn add_next(&self, repo: &str, n: u64)`, `pub async fn remove_next(&self, repo: &str, n: u64)`.
-  - `pub async fn sync(gh: &Gh, mcp: &mcp::Client, repo: &str, login: &str, order: &queue::Order, lanes: u32, reserved: &BTreeSet<u64>) -> Result<SyncReport, String>` with `pub struct SyncReport { pub view: queue::View, pub added: Vec<u64>, pub removed: Vec<u64> }`. It reads `factory_status` first, and changes no label when that fails.
+  - `pub struct Gh` with `pub fn new(app_id: u64, installation: u64, pem: String) -> Gh`; `pub async fn token(&self) -> Result<String, String>` (minted with a `Bearer` JWT, kept until five minutes before it expires); `pub async fn issues(&self, repo: &str) -> Result<Vec<serde_json::Value>, String>` (one GraphQL query, paged: number, title, state, labels, sub-issues, the last 50 comments with their authors, open pull requests that close it); `pub async fn next_labels(&self, repo: &str) -> Result<BTreeSet<u64>, String>` (the open issues carrying `tehas:next`); `pub async fn add_next(&self, repo: &str, n: u64)`, `pub async fn remove_next(&self, repo: &str, n: u64)`.
+  - `pub async fn sync(gh: &Gh, mcp: &mcp::Client, repo: &str, order: &queue::Order, lanes: u32, reserved: &BTreeSet<u64>) -> Result<SyncReport, String>` with `pub struct SyncReport { pub view: queue::View, pub added: Vec<u64>, pub removed: Vec<u64> }`. It reads `factory_status` first, and changes no label when that fails.
   - `pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()>`: `hosts.yml` for `gh`, mode 600, replaced atomically, so the pi process's `gh` (`GH_CONFIG_DIR`) picks up a renewed token without a restart.
 
 - [ ] **Step 1: Write the failing tests**:
@@ -470,7 +470,8 @@ git commit -m "chat: lines, order and cursor kept in SQLite"
   - `state_*`: one test per state, with `state_reserved_wins` (an issue with `tehas:ready` in `reserved` → `Reserved`) and `marker_by_stranger_is_ignored`.
   - `view_puts_parts_in_their_epic_and_rest_loose`.
   - `unreadable_status_changes_no_labels`: the fake MCP server answers 500; the fake GitHub records no write; `sync` returns `Err`.
-  - `sync_marks_what_pick_chose`: an order and fixture where `pick` gives `[2]` and ours is `{5}` → one add of 2, one removal of 5, in that order.
+  - `sync_notes_removed_label`: a removal adds one `Note` line naming the issue and what goes first instead.
+  - `sync_marks_what_pick_chose`: an order and fixture where `pick` gives `[2]` and `{5}` carries `tehas:next` → one add of 2, one removal of 5, in that order.
   - `token_is_reused_until_near_expiry`: the fake counts mint calls; two `token()` calls → one mint.
   - `gh_config_is_mode_600`.
 
