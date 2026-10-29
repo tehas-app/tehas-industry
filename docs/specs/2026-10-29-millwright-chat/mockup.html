@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Millwright chat</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<style>
+:root{
+  --font:"IBM Plex Sans","Helvetica Neue",Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,monospace;
+  --field:#f7f8f5;--surface:#fff;--surface-quiet:#f7f8f5;--accent:#eaf4ec;
+  --text:#20231f;--text-quiet:#515850;--text-faint:#858c83;--cool:#286544;--warm:#c45342;
+  --line:#e2e5dd;--rule:#e9ebe6;--radius:6px;
+  --shadow:0 1px 2px rgba(20,30,20,.05),0 4px 14px rgba(20,30,20,.06);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--field);color:var(--text);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+header{display:flex;align-items:center;gap:24px;padding:0 20px;height:52px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{font-weight:600;letter-spacing:.01em}
+.brand small{color:var(--text-faint);font-weight:400;margin-left:6px}
+.tabs{display:flex;gap:4px;height:100%}
+.tab{display:flex;align-items:center;gap:6px;padding:0 14px;color:var(--text-quiet);border-bottom:2px solid transparent;cursor:pointer}
+.tab.on{color:var(--text);border-color:var(--cool);font-weight:500}
+.tab .dot{width:7px;height:7px;border-radius:50%;background:var(--warm)}
+.tab.add{color:var(--text-faint)}
+.links{margin-left:auto;display:flex;gap:16px;color:var(--text-quiet)}
+.links a{color:inherit;text-decoration:none}
+main{display:grid;grid-template-columns:minmax(360px,5fr) 7fr;gap:16px;padding:16px;height:calc(100vh - 52px)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0}
+.panel h2{margin:0;font-size:13px;font-weight:600;padding:12px 16px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between}
+.panel h2 span{color:var(--text-faint);font-weight:400}
+/* chat */
+.stream{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:85%;padding:9px 12px;border-radius:12px;line-height:1.45}
+.mw{background:var(--surface-quiet);border:1px solid var(--rule);align-self:flex-start;border-bottom-left-radius:4px}
+.me{background:var(--cool);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+.who{font-size:11px;color:var(--text-faint);margin-bottom:2px}
+.note{align-self:center;font-size:12px;color:var(--text-faint);padding:2px 10px;border:1px dashed var(--line);border-radius:999px}
+.note.drag{color:var(--cool);border-color:#cfe3d4;background:var(--accent)}
+.ask{border-color:#efc9c2;background:#fdf4f2}
+.ask .btn{display:inline-block;margin-top:6px;font-size:12px;padding:4px 10px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--text);text-decoration:none}
+.working{align-self:flex-start;font-size:12px;color:var(--text-faint)}
+.compose{display:flex;gap:8px;padding:12px;border-top:1px solid var(--rule)}
+.compose input{flex:1;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--field)}
+.compose button{font:inherit;font-weight:500;padding:0 16px;border:0;border-radius:var(--radius);background:var(--cool);color:#fff}
+/* queue */
+.queue{flex:1;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:14px}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-faint);margin:0 0 6px}
+.prio{border:1.5px dashed #b9d6c1;background:var(--accent);border-radius:var(--radius);padding:8px;min-height:52px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.prio:empty::before{content:"Drop an item here to make it go next";color:var(--text-faint);font-size:12px;padding-left:6px}
+.next{font-size:12px;color:var(--text-quiet);background:var(--surface-quiet);border:1px solid var(--rule);border-radius:var(--radius);padding:7px 10px}
+.next b{color:var(--cool)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;min-height:0}
+.list{display:flex;flex-direction:column;gap:6px;min-height:60px}
+.item{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;cursor:grab;display:flex;gap:8px;align-items:flex-start}
+.item:active{cursor:grabbing}
+.item.dragging{opacity:.4}
+.grip{color:var(--text-faint);font-family:var(--mono);line-height:1.2}
+.num{font-family:var(--mono);font-size:12px;color:var(--text-faint);min-width:38px}
+.title{flex:1}
+.meta{display:block;font-size:12px;color:var(--text-faint);margin-top:2px}
+.pill{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--text-quiet);white-space:nowrap}
+.pill.run{border-color:#cfe3d4;background:var(--accent);color:var(--cool)}
+.pill.wait{border-color:#efc9c2;color:var(--warm)}
+.prio .item{flex:0 0 auto}
+.bar{height:4px;background:var(--rule);border-radius:2px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--cool)}
+.caption{max-width:1200px;margin:0 auto;padding:0 16px 10px;color:var(--text-quiet);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">example <small>industry</small></div>
+  <nav class="tabs">
+    <div class="tab on">example</div>
+    <div class="tab">a second factory <span class="dot" title="millwright is waiting for you"></span></div>
+  </nav>
+  <div class="links"><a href="#">Landing page</a><a href="#">example dashboard ↗</a></div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Millwright <span>example · watching</span></h2>
+    <div class="stream" id="stream">
+      <div class="note">6 events, nothing to act on</div>
+      <div class="msg mw"><div class="who">Millwright</div>#212 parked on the e2e step: the map test timed out waiting for tiles. I added a resume note naming the fixture fix in #215 and queued it again.</div>
+      <div class="note">example: #212 started</div>
+      <div class="msg me">prioritize epic 180</div>
+      <div class="msg mw"><div class="who">Millwright</div>Moved epic 180 "Offline trail maps" to the top of the epics. Its head, #188, gets <code>tehas:next</code> when #186 closes, in about 40 minutes going by its run.</div>
+      <div class="msg mw ask"><div class="who">Millwright · needs you</div>#219 is reshaped and ready to go, but a new body needs a person's approval. Add <code>tehas:ready</code> on GitHub.<br><a class="btn" href="#">Open #219 on GitHub ↗</a></div>
+      <div class="working">Millwright is reading #203…</div>
+    </div>
+    <form class="compose" onsubmit="return false"><input placeholder="Message millwright about example"><button>Send</button></form>
+  </section>
+
+  <section class="panel">
+    <h2>Queue <span>drag to reorder · nothing is created or closed here</span></h2>
+    <div class="queue">
+      <div>
+        <p class="label">Priority: goes next, ahead of everything</p>
+        <div class="prio list" id="prio"></div>
+      </div>
+      <div class="next" id="next">Next up when a slot frees: <b>#188</b> (head of epic 180)</div>
+      <div class="cols">
+        <div>
+          <p class="label">Epics</p>
+          <div class="list" id="epics">
+            <div class="item" draggable="true" data-n="180"><span class="grip">⋮⋮</span><span class="num">#180</span><span class="title">Offline trail maps<span class="meta">head #188 · 3 of 7 done</span><div class="bar"><i style="width:43%"></i></div></span><span class="pill run">running #186</span></div>
+            <div class="item" draggable="true" data-n="140"><span class="grip">⋮⋮</span><span class="num">#140</span><span class="title">Volunteer shift sign-up<span class="meta">head #151 · 5 of 9 done</span><div class="bar"><i style="width:55%"></i></div></span><span class="pill">can start</span></div>
+            <div class="item" draggable="true" data-n="197"><span class="grip">⋮⋮</span><span class="num">#197</span><span class="title">Trail condition reports<span class="meta">head #198 · 0 of 4 done</span><div class="bar"><i style="width:0"></i></div></span><span class="pill wait">needs approval</span></div>
+          </div>
+        </div>
+        <div>
+          <p class="label">Bugs and chores (in no epic)</p>
+          <div class="list" id="loose">
+            <div class="item" draggable="true" data-n="212"><span class="grip">⋮⋮</span><span class="num">#212</span><span class="title">Map test times out waiting for tiles<span class="meta">bug</span></span><span class="pill run">running</span></div>
+            <div class="item" draggable="true" data-n="203"><span class="grip">⋮⋮</span><span class="num">#203</span><span class="title">Elevation chart overflows on phones<span class="meta">bug</span></span><span class="pill">can start</span></div>
+            <div class="item" draggable="true" data-n="219"><span class="grip">⋮⋮</span><span class="num">#219</span><span class="title">Bump the tile server client<span class="meta">chore</span></span><span class="pill wait">needs approval</span></div>
+            <div class="item" draggable="true" data-n="207"><span class="grip">⋮⋮</span><span class="num">#207</span><span class="title">Translate the sign-up emails<span class="meta">chore</span></span><span class="pill">can start</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<p class="caption">Mockup with made-up data. Drag works: try moving a bug into Priority, or reordering the epics. Each drag adds a note to the chat on the left.</p>
+
+<script>
+let dragged=null;
+document.querySelectorAll('.item').forEach(el=>{
+  el.addEventListener('dragstart',()=>{dragged=el;el.classList.add('dragging')});
+  el.addEventListener('dragend',()=>{el.classList.remove('dragging');dragged=null});
+});
+function after(list,y){
+  return [...list.querySelectorAll('.item:not(.dragging)')].reduce((c,ch)=>{
+    const b=ch.getBoundingClientRect(),o=y-b.top-b.height/2;
+    return o<0&&o>c.o?{o,el:ch}:c},{o:-Infinity}).el;
+}
+function note(text){
+  const s=document.getElementById('stream'),n=document.createElement('div');
+  n.className='note drag';n.textContent=text;
+  s.insertBefore(n,s.querySelector('.working'));s.scrollTop=s.scrollHeight;
+}
+document.querySelectorAll('.list').forEach(list=>{
+  list.addEventListener('dragover',e=>{
+    if(!dragged)return;
+    const fromEpics=dragged.parentElement.id==='epics';
+    if(list.id==='epics'&&!fromEpics)return;
+    if(list.id==='loose'&&fromEpics)return;
+    e.preventDefault();
+    const a=after(list,e.clientY);a?list.insertBefore(dragged,a):list.appendChild(dragged);
+  });
+  list.addEventListener('drop',e=>{
+    e.preventDefault();
+    const n='#'+dragged.dataset.n;
+    if(list.id==='prio') note('You moved '+n+' to Priority: it goes next');
+    else {
+      const pos=[...list.children].indexOf(dragged)+1;
+      note('You moved '+n+' to place '+pos+' in '+(list.id==='epics'?'Epics':'Bugs and chores'));
+    }
+    const p=document.querySelector('#prio .item');
+    document.getElementById('next').innerHTML=p
+      ?'Next up when a slot frees: <b>#'+p.dataset.n+'</b> (from Priority)'
+      :'Next up when a slot frees: <b>#188</b> (head of epic 180)';
+  });
+});
+</script>
+</body>
+</html>
