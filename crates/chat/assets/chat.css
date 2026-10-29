@@ -112,6 +112,12 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .item.part { background: var(--surface-quiet); border-color: var(--rule); padding: 4px 8px; font-size: max(var(--type-small), 12px); }
 .item.part .num { min-width: 34px; font-size: max(var(--type-small), 11px); }
 .is-reader .item { cursor: default; }
+.item.fixed:hover { border-color: var(--line); }
+.item.part.fixed:hover { border-color: var(--rule); }
+.item.fixed .grip { visibility: hidden; }
+/* What runs now: shown, not handled, so nothing looks like it can be grabbed. */
+.now { display: flex; flex-direction: column; gap: 6px; }
+.work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }
 
 /* The landing page */
 .landing { max-width: 1100px; margin: 0 auto; padding: 28px clamp(16px, 2.4vw, 32px) 56px; display: grid; gap: 20px; }
