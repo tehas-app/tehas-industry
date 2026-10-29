@@ -55,6 +55,8 @@ decided on its last turn.
 | `/usr/local/bin/industry`, `industry-gateway` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
+| `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
+| `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
@@ -261,12 +263,15 @@ has `[chat]` (see `crates/settings`).
    Do it again after each upgrade, so the chat runs the host's release.
    `chat create` stops with 1, before it touches anything, while one of
    them is missing.
-5. `sudo industry init` again on a host set up before the chat: it gives
-   the `industry` user the shell `/bin/sh`. sshd runs the gate's forced
-   command through that user's login shell, so with `nologin` no `ssh gate`
-   can run. The user has no password, and its one key is `restrict` with the
-   gate forced. Public key login to it needs sshd's `UsePAM yes`, Ubuntu's
-   default. `chat create` stops with 78 while the shell is `nologin`.
+5. `sudo industry init` again on a host set up before the chat: it makes
+   the user `industry-gate`, which the gate's key logs in as. sshd runs a
+   forced command through the user's login shell, and `industry` is in
+   `incus-admin`, which is root on the host, so `industry` keeps `nologin`
+   and the gate gets a user of its own with `/bin/sh`: no password, no
+   group but its own, a home that is root's. `chat create` lets it run the
+   gate as `industry` through sudo, and nothing else. Public key login to
+   it needs sshd's `UsePAM yes`, Ubuntu's default. `chat create` stops with
+   78 while that user is missing, has no shell or is in another group.
 6. `sudo industry factory create <project>` for each factory, so it runs
    its MCP server and knows the App's login. Then `sudo industry chat
    create`.
@@ -295,10 +300,18 @@ container gets a new industry release or a changed secret:
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
   `MW_REACH=mcp` and `MW_GRANT=millwright`;
-- the gate: a key pair made in the container, its public key in
-  `/var/lib/industry/.ssh/authorized_keys` as the forced command `industry
-  millwright-gate`, and the container's `ssh gate` pointed at the host's
-  address on the bridge, `[gateway] listen`, with the host's key pinned;
+- the gate: a key pair made in the container; its public key as the only
+  line of `/var/lib/industry-gate/.ssh/authorized_keys`, root's and mode
+  644, `restrict` with the forced command `sudo -n -u industry
+  /usr/local/bin/industry millwright-gate --repo <settings> --state
+  /var/lib/industry/state/loop`; `/etc/sudoers.d/industry-gate`, mode 440,
+  which lets `industry-gate` run exactly that command as `industry`
+  without a password and keeps only `SSH_ORIGINAL_COMMAND`, checked with
+  `visudo -cf` beside the one in use before it is renamed into place; and
+  the container's `ssh gate` as `industry-gate`, pointed at the host's
+  address on the bridge, `[gateway] listen`, with the host's key pinned.
+  A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
+  is taken out;
 - `industry-chat.service` in the container, restarted when any of the
   above changed. A run that changed nothing restarts nothing.
 

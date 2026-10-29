@@ -288,8 +288,12 @@ GitHub.
 
 **Changing: industry.** Two factory commands change state, both only on
 the administrator's request in the chat: drain and its undoing. The
-container reaches them over SSH to the host, as a dedicated user whose
-`authorized_keys` forces one command, `industry millwright-gate`. The gate
+container reaches them over SSH to the host, as a dedicated user,
+`industry-gate`, whose `authorized_keys` forces one command, `industry
+millwright-gate`, run as `industry` through a sudoers rule that allows that
+command line and nothing else. `industry` itself keeps `nologin`: it is in
+`incus-admin`, which is root on the host, and sshd runs a forced command
+through the user's login shell. The gate
 allows `industry status --json`, which changes nothing and feeds the landing
 page, and `industry factory drain <project>` and `industry factory undrain
 <project>` for factories in `[chat]`, and nothing else. A drain started

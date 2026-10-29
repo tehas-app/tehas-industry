@@ -12,8 +12,9 @@
 //! 2. [`clone_steps`], only while the container has no clone of the
 //!    settings: gh's files with a token of the chat's App, and the clone.
 //!    The pull timer keeps it fresh after that with the token serve renews.
-//! 3. [`chat_steps`]: the gate's public key in the host user's
-//!    `authorized_keys`, as a forced command, then the files, programs,
+//! 3. [`chat_steps`]: the sudoers drop-in that lets the gate's user run the
+//!    gate as industry, the gate's public key as that user's one key, its
+//!    command forced, then the files, programs,
 //!    skills and units. Those are written as one: when the container says it
 //!    has applied exactly them (a digest), they are left alone and the chat
 //!    is not restarted.
@@ -29,7 +30,7 @@ use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
 use crate::create::{self, Runner, Step, run_steps};
-use crate::host::layout::{Layout, USER as HOST_USER};
+use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
 use crate::host::units::chat_units;
 
@@ -146,10 +147,15 @@ pub struct ChatMachine<'a> {
     pub skills: &'a Path,
     /// The settings repository, as the clone reaches it.
     pub settings_url: String,
-    /// The line the gate's key gets in `authorized_keys`, without the key.
+    /// The gate as industry runs it, from [`gate_command`].
     pub gate_command: String,
-    /// The host user's `authorized_keys`.
-    pub authorized_keys: PathBuf,
+    /// The gate user's `authorized_keys`.
+    pub gate_keys: PathBuf,
+    /// The industry user's `authorized_keys`, where an earlier build put
+    /// the gate's key.
+    pub industry_keys: PathBuf,
+    /// The sudoers drop-in for the gate user.
+    pub sudoers: PathBuf,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
 }
@@ -158,8 +164,12 @@ pub struct ChatMachine<'a> {
 pub struct Found {
     /// The gate's public key, `ssh-ed25519 <base64>`.
     pub gate_public: String,
-    /// The host user's `authorized_keys` as it is.
-    pub authorized: String,
+    /// The gate user's `authorized_keys` as it is.
+    pub gate_keys: String,
+    /// The industry user's `authorized_keys` as it is.
+    pub industry_keys: String,
+    /// The sudoers drop-in as it is.
+    pub sudoers: String,
     /// The digest the container says it has applied.
     pub applied: Option<String>,
     /// The digest of what this run would write.
@@ -505,48 +515,107 @@ pub fn clone_steps(c: &ChatMachine<'_>, token: &str) -> Vec<Step> {
     ]
 }
 
-/// `authorized_keys` with the gate's line for `public` in place of any
-/// earlier one, every other line kept.
-pub fn authorized(existing: &str, command: &str, public: &str) -> String {
-    let mut out: String = existing
-        .lines()
-        .filter(|l| !l.trim_end().ends_with(&format!(" {GATE_COMMENT}")))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    out.push_str(&gate_line(command, public));
-    out.push('\n');
-    out
+/// The gate user's `authorized_keys`: the gate's key, and only it. sshd
+/// runs the command through the user's shell, and sudo runs it as industry.
+pub fn gate_keys(command: &str, public: &str) -> String {
+    format!("restrict,command=\"sudo -n -u {HOST_USER} {command}\" {public} {GATE_COMMENT}\n")
 }
 
-fn gate_line(command: &str, public: &str) -> String {
-    format!("restrict,command=\"{command}\" {public} {GATE_COMMENT}")
+/// The sudoers drop-in: the gate user may run exactly the gate as industry,
+/// and keeps no variable but the request.
+pub fn sudoers(command: &str) -> String {
+    format!(
+        "# Written by industry chat create: the chat's gate key logs in as\n\
+         # {GATE_USER}, which may run the gate as {HOST_USER} and nothing else.\n\
+         Defaults:{GATE_USER} env_keep = \"SSH_ORIGINAL_COMMAND\"\n\
+         {GATE_USER} ALL = ({HOST_USER}) NOPASSWD: {command}\n"
+    )
 }
 
-/// The gate's key on the host, then, unless the container has applied them
+fn is_gate_line(l: &str) -> bool {
+    l.trim_end().ends_with(&format!(" {GATE_COMMENT}"))
+}
+
+/// The gate on the host, then, unless the container has applied them
 /// already, the files, programs, skills and units, and a restart.
 pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let rules = sudoers(&c.gate_command);
+    if f.sudoers != rules {
+        // Checked beside the drop-in and renamed over it, so sudo never
+        // reads a file visudo refused. sudo skips a name with a dot.
+        let at = c.sudoers.display().to_string();
+        let new = c
+            .sudoers
+            .with_file_name(".industry-gate.new")
+            .display()
+            .to_string();
+        steps.extend([
+            Step::new(
+                "the gate's sudoers rule, beside the one in use",
+                "install",
+                strings(&["-m", "0440", "-o", "root", "-g", "root", "/dev/stdin", &new]),
+            )
+            .input(rules),
+            Step::new(
+                "check the gate's sudoers rule",
+                "visudo",
+                strings(&["-cf", &new]),
+            ),
+            Step::new(
+                "put the gate's sudoers rule in place",
+                "mv",
+                strings(&["-f", &new, &at]),
+            ),
+        ]);
+    }
     let ssh = c
-        .authorized_keys
+        .gate_keys
         .parent()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let keys = c.authorized_keys.display().to_string();
-    let line = gate_line(&c.gate_command, &f.gate_public);
-    let mut steps = vec![
+    let keys = c.gate_keys.display().to_string();
+    // root's, so the gate's user cannot change what its key may run.
+    steps.push(
         Step::new(
-            "make the industry user's .ssh",
+            "make the gate user's .ssh",
             "install",
-            strings(&["-d", "-m", "0700", &ssh]),
+            strings(&["-d", "-m", "0755", "-o", "root", "-g", "root", &ssh]),
         )
         .unless_cmd("test", &["-d", &ssh]),
-        Step::new(
-            "let the gate's key run the gate, and nothing else",
-            "install",
-            strings(&["-m", "0600", "/dev/stdin", &keys]),
-        )
-        .input(authorized(&f.authorized, &c.gate_command, &f.gate_public))
-        .unless_cmd("grep", &["-qxF", &line, &keys]),
-    ];
+    );
+    let want = gate_keys(&c.gate_command, &f.gate_public);
+    if f.gate_keys != want {
+        steps.push(
+            Step::new(
+                "let the gate's key run the gate, and nothing else",
+                "install",
+                strings(&[
+                    "-m",
+                    "0644",
+                    "-o",
+                    "root",
+                    "-g",
+                    "root",
+                    "/dev/stdin",
+                    &keys,
+                ]),
+            )
+            .input(want),
+        );
+    }
+    if f.industry_keys.lines().any(is_gate_line) {
+        // sed keeps the file's owner and mode, and every other key.
+        steps.push(Step::new(
+            "take the gate's key off the industry user",
+            "sed",
+            strings(&[
+                "-i",
+                &format!("/ {GATE_COMMENT}[[:space:]]*$/d"),
+                &c.industry_keys.display().to_string(),
+            ]),
+        ));
+    }
     if f.applied.as_deref() == Some(f.digest.as_str()) {
         return steps;
     }
@@ -780,7 +849,7 @@ fn puts(
         text: format!(
             "# Written by industry chat create: the gate, the one command the chat\n\
              # may run on the host, as industry.\n\
-             Host gate\n    HostName {bridge}\n    User {HOST_USER}\n    \
+             Host gate\n    HostName {bridge}\n    User {GATE_USER}\n    \
              IdentityFile {SECRETS}/{GATE_KEY}\n    IdentitiesOnly yes\n    BatchMode yes\n    \
              StrictHostKeyChecking yes\n    UserKnownHostsFile {HOME}/.ssh/known_hosts\n"
         ),
@@ -829,23 +898,36 @@ fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
-/// A path that can stand in the gate's forced command: absolute, with no
-/// space or quote to break the line.
+/// A path that can stand in the gate's command: absolute, with nothing that
+/// ends sshd's `command="..."` or that sudoers reads as its own syntax.
 fn plain_path(p: &Path) -> Result<String, Stop> {
     let s = p.display().to_string();
-    if p.is_absolute() && !s.contains([' ', '"', '\\', '\n', '\'']) {
+    let special = |c: char| c.is_whitespace() || "\"'\\,:=*?[]#!".contains(c);
+    if p.is_absolute() && !s.contains(special) {
         Ok(s)
     } else {
         Err(Stop::Failed(format!(
-            "{s}: the gate's command needs an absolute path with no space or quote"
+            "{s}: the gate's command needs an absolute path with no space, quote or \
+             sudoers character"
         )))
     }
 }
 
-/// sshd runs the gate's forced command through the host user's login shell,
-/// so with nologin every `ssh gate` fails. `init` gives the user a shell.
-fn gate_shell<R: Runner>(r: &R) -> Result<(), Stop> {
-    let line = asked(r, "getent", &strings(&["passwd", HOST_USER])).unwrap_or_default();
+/// The gate as the forced command runs it, as industry.
+pub fn gate_command(industry: &Path, repo: &Path, state: &Path) -> Result<String, Stop> {
+    Ok(format!(
+        "{} millwright-gate --repo {} --state {}",
+        plain_path(industry)?,
+        plain_path(repo)?,
+        plain_path(state)?
+    ))
+}
+
+/// sshd runs the gate's forced command through the gate user's login shell,
+/// so with nologin every `ssh gate` fails. It has a shell, so it must be in
+/// no group but its own: incus-admin, say, is root on the host.
+fn gate_user<R: Runner>(r: &R) -> Result<(), Stop> {
+    let line = asked(r, "getent", &strings(&["passwd", GATE_USER])).unwrap_or_default();
     let shell = line
         .lines()
         .next()
@@ -857,12 +939,29 @@ fn gate_shell<R: Runner>(r: &R) -> Result<(), Stop> {
         || shell.ends_with("/false");
     if none {
         return Err(Stop::Settings(format!(
-            "the {HOST_USER} user's shell is {shell:?}, and sshd runs the gate's command \
-             through it; run sudo industry init, which gives it {}",
-            crate::host::layout::SHELL
+            "the {GATE_USER} user's shell is {shell:?}, and sshd runs the gate's command \
+             through it; run sudo industry init, which makes it with {}",
+            crate::host::layout::GATE_SHELL
+        )));
+    }
+    let groups = asked(r, "id", &strings(&["-nG", GATE_USER])).unwrap_or_default();
+    if groups.split_whitespace().collect::<Vec<_>>() != [GATE_USER] {
+        return Err(Stop::Settings(format!(
+            "the {GATE_USER} user is in the groups {groups:?}; it has a shell, so it must be \
+             in its own group only, as init makes it"
         )));
     }
     Ok(())
+}
+
+/// A file as it is, empty when it is not there. One that is there and
+/// cannot be read stops the run: it is not replaced unseen.
+fn read_or_empty(p: &Path) -> Result<String, Stop> {
+    match std::fs::read_to_string(p) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(Stop::Failed(format!("{}: {e}", p.display()))),
+    }
 }
 
 /// Make the chat's container or bring it up to date. `repo` is the
@@ -889,7 +988,7 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let secret_files = chat_secrets(&tokens, chat)?;
-    gate_shell(r)?;
+    gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
         Stop::Failed(format!(
             "no node is pinned for {}; the chat's container needs one",
@@ -959,20 +1058,13 @@ pub fn create<R: Runner>(
     } else {
         format!("{CLONE}/{prefix}")
     };
-    let keys = l.home().join(".ssh/authorized_keys");
-    let existing = match std::fs::read_to_string(&keys) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        // A file that is there and cannot be read is not replaced: its other
-        // keys would be lost.
-        Err(e) => return Err(Stop::Failed(format!("{}: {e}", keys.display()))),
-    };
-    let gate_command = format!(
-        "{} millwright-gate --repo {} --state {}",
-        plain_path(&bin.join("industry"))?,
-        plain_path(repo)?,
-        plain_path(&l.state("loop"))?
-    );
+    let gate_keys_at = l.gate_home().join(".ssh/authorized_keys");
+    let industry_keys_at = l.home().join(".ssh/authorized_keys");
+    let sudoers_at = l.sudoers_gate();
+    let gate_keys_now = read_or_empty(&gate_keys_at)?;
+    let industry_keys_now = read_or_empty(&industry_keys_at)?;
+    let sudoers_now = read_or_empty(&sudoers_at)?;
+    let gate_command = gate_command(&bin.join("industry"), repo, &l.state("loop"))?;
     let c = ChatMachine {
         image,
         node,
@@ -980,7 +1072,9 @@ pub fn create<R: Runner>(
         skills,
         settings_url,
         gate_command,
-        authorized_keys: keys,
+        gate_keys: gate_keys_at,
+        industry_keys: industry_keys_at,
+        sudoers: sudoers_at,
         puts: puts(
             secret_files,
             bridge,
@@ -1015,7 +1109,9 @@ pub fn create<R: Runner>(
     })?;
     let found = Found {
         gate_public: public,
-        authorized: existing,
+        gate_keys: gate_keys_now,
+        industry_keys: industry_keys_now,
+        sudoers: sudoers_now,
         applied: asked(r, "incus", &exec(&["cat", APPLIED])),
         digest,
     };

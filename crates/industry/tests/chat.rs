@@ -33,6 +33,8 @@ struct Fake {
     ran: RefCell<Vec<String>>,
     envs: RefCell<Vec<(String, String)>>,
     inputs: RefCell<Vec<(String, String)>>,
+    /// Steps that fail when run, by the start of their command line.
+    fails: RefCell<Vec<String>>,
 }
 
 impl Fake {
@@ -46,8 +48,14 @@ impl Fake {
     /// curl's stdin, is answered from the table: a step that runs succeeds.
     fn reply(&self, line: &str, asked: bool) -> Output {
         if !asked {
+            let failed = self.fails.borrow().iter().any(|f| line.starts_with(f));
             return Output {
-                status: Some(0),
+                status: Some(if failed { 1 } else { 0 }),
+                stderr: if failed {
+                    "failed".into()
+                } else {
+                    String::new()
+                },
                 ..Output::default()
             };
         }
@@ -251,10 +259,11 @@ fn fresh(f: &Fake) {
 /// What the host and the container answer on every run.
 fn host_answers(f: &Fake) {
     f.answer(
-        "getent passwd industry",
+        "getent passwd industry-gate",
         0,
-        "industry:x:998:998::/var/lib/industry:/bin/sh\n",
+        "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
     );
+    f.answer("id -nG industry-gate", 0, "industry-gate\n");
     f.answer(
         "git -C",
         0,
@@ -335,7 +344,10 @@ fn steps_in_order() {
         "ssh-keygen",
         "/var/lib/industry-chat/gh/hosts.yml",
         "git clone --quiet --config credential.helper=!gh auth git-credential",
-        "authorized_keys",
+        "/etc/sudoers.d/.industry-gate.new",
+        "visudo -cf",
+        "/etc/sudoers.d/industry-gate",
+        "/var/lib/industry-gate/.ssh/authorized_keys",
         "/var/lib/industry-chat/secrets/INDUSTRY_CHAT_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
@@ -374,6 +386,7 @@ fn second_run_changes_nothing() {
     let applied = first
         .input_of("/var/lib/industry-chat/applied")
         .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
 
     let again = Fake::default();
     host_answers(&again);
@@ -499,21 +512,55 @@ fn gate_key_is_forced_command() {
         keygen.contains("runuser -u millwright -- ssh-keygen -q -t ed25519 -N  -C industry-chat-gate -f /var/lib/industry-chat/secrets/INDUSTRY_CHAT_GATE_KEY"),
         "made in the container as its user, so the private key never leaves it: {keygen}"
     );
-    let keys = w.l.home().join(".ssh/authorized_keys");
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    let ran = f.ran();
+    let install = &ran[position(&ran, &keys.display().to_string())];
+    assert!(
+        install.starts_with("install -m 0644 -o root -g root /dev/stdin "),
+        "root's, so the gate's user cannot change its own key: {install}"
+    );
+    let dir = &ran[position(&ran, &w.l.gate_home().join(".ssh").display().to_string())];
+    assert!(
+        dir.starts_with("install -d -m 0755 -o root -g root "),
+        "{dir}"
+    );
     let text = f
         .input_of(&format!("/dev/stdin {}", keys.display()))
         .unwrap();
     let want = format!(
-        "restrict,command=\"{} millwright-gate --repo {} --state {}\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate\n",
+        "restrict,command=\"sudo -n -u industry {} millwright-gate --repo {} --state {}\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate\n",
         w.l.bin().join("industry").display(),
         w.repo.display(),
         w.l.state("loop").display()
     );
     assert_eq!(text, want);
+    assert!(
+        f.input_of(&format!("{}/.ssh/authorized_keys", w.l.home().display()))
+            .is_none(),
+        "industry's own keys are not the gate's"
+    );
 }
 
 #[test]
-fn gate_key_replaces_an_older_one_and_keeps_others() {
+fn the_gate_users_keys_hold_the_gate_key_only() {
+    let w = full_world();
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let text = f
+        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .unwrap();
+    assert!(!text.contains("AAAAOther"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+/// An earlier build put the gate's key in industry's own keys.
+#[test]
+fn an_old_gate_line_leaves_industrys_keys() {
     let w = full_world();
     let keys = w.l.home().join(".ssh/authorized_keys");
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
@@ -526,15 +573,133 @@ fn gate_key_replaces_an_older_one_and_keeps_others() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    let text = f
-        .input_of(&format!("/dev/stdin {}", keys.display()))
-        .unwrap();
+    let ran = f.ran();
+    let sed = &ran[position(
+        &ran,
+        &format!(
+            "sed -i / industry-chat-gate[[:space:]]*$/d {}",
+            keys.display()
+        ),
+    )];
     assert!(
-        text.starts_with("ssh-ed25519 AAAAOther someone\n"),
-        "{text}"
+        sed.starts_with("sed -i "),
+        "the file keeps its owner and mode: {sed}"
     );
-    assert!(!text.contains("AAAAOld"), "{text}");
-    assert_eq!(text.matches("industry-chat-gate").count(), 1, "{text}");
+
+    std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
+    let again = Fake::default();
+    fresh(&again);
+    fix_repo_answers(&again, &w);
+    run(&again, &w).unwrap();
+    assert!(!again.ran().iter().any(|l| l.starts_with("sed")));
+}
+
+#[test]
+fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let new = "/etc/sudoers.d/.industry-gate.new";
+    let install = &ran[position(
+        &ran,
+        &format!("/dev/stdin {}", w.root.join(&new[1..]).display()),
+    )];
+    assert!(
+        install.starts_with("install -m 0440 -o root -g root /dev/stdin "),
+        "{install}"
+    );
+    let text = f
+        .input_of(&w.root.join(&new[1..]).display().to_string())
+        .unwrap();
+    let want = format!(
+        "# Written by industry chat create: the chat's gate key logs in as\n\
+         # industry-gate, which may run the gate as industry and nothing else.\n\
+         Defaults:industry-gate env_keep = \"SSH_ORIGINAL_COMMAND\"\n\
+         industry-gate ALL = (industry) NOPASSWD: {} millwright-gate --repo {} --state {}\n",
+        w.l.bin().join("industry").display(),
+        w.repo.display(),
+        w.l.state("loop").display()
+    );
+    assert_eq!(text, want);
+    let check = position(
+        &ran,
+        &format!("visudo -cf {}", w.root.join(&new[1..]).display()),
+    );
+    let mv = position(
+        &ran,
+        &format!(
+            "mv -f {} {}",
+            w.root.join(&new[1..]).display(),
+            w.l.sudoers_gate().display()
+        ),
+    );
+    let keys = position(
+        &ran,
+        &w.l.gate_home()
+            .join(".ssh/authorized_keys")
+            .display()
+            .to_string(),
+    );
+    assert!(
+        position(
+            &ran,
+            &format!("/dev/stdin {}", w.root.join(&new[1..]).display())
+        ) < check
+    );
+    assert!(check < mv && mv < keys, "{ran:#?}");
+}
+
+#[test]
+fn a_drop_in_visudo_refuses_is_never_put_in_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.fails.borrow_mut().push("visudo".to_owned());
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.starts_with("mv -f") && l.contains("sudoers")),
+        "{ran:#?}"
+    );
+    assert!(
+        !ran.iter().any(|l| l.contains("authorized_keys")),
+        "{ran:#?}"
+    );
+}
+
+#[test]
+fn the_gate_command_takes_only_plain_paths() {
+    let ok = chat::gate_command(
+        Path::new("/usr/local/bin/industry"),
+        Path::new("/var/lib/industry/settings"),
+        Path::new("/var/lib/industry/state/loop"),
+    )
+    .unwrap();
+    assert_eq!(
+        ok,
+        "/usr/local/bin/industry millwright-gate --repo /var/lib/industry/settings \
+         --state /var/lib/industry/state/loop"
+    );
+    // sudoers reads these as its own syntax, and sshd's command= ends at a quote.
+    for bad in [
+        "settings", "/a b", "/a\"b", "/a'b", "/a\\b", "/a,b", "/a:b", "/a=b", "/a*b", "/a?b",
+        "/a[b", "/a#b", "/a!b", "/a\tb",
+    ] {
+        assert!(
+            chat::gate_command(
+                Path::new("/usr/local/bin/industry"),
+                Path::new(bad),
+                Path::new("/var/lib/industry/state/loop"),
+            )
+            .is_err(),
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -548,7 +713,7 @@ fn ssh_config_names_the_bridge_and_pins_the_host_key() {
     for want in [
         "Host gate\n",
         "HostName 192.0.2.1\n",
-        "User industry\n",
+        "User industry-gate\n",
         "IdentityFile /var/lib/industry-chat/secrets/INDUSTRY_CHAT_GATE_KEY\n",
         "IdentitiesOnly yes\n",
         "BatchMode yes\n",
@@ -756,22 +921,52 @@ fn the_unit_runs_serve_as_millwright() {
 }
 
 #[test]
-fn a_nologin_industry_user_is_78_before_any_step() {
-    for shell in ["/usr/sbin/nologin", "/bin/false", ""] {
+fn a_gate_user_without_a_shell_is_78_before_any_step() {
+    for shell in ["/usr/sbin/nologin", "/bin/false", "", "none"] {
         let w = full_world();
         let f = Fake::default();
         fresh(&f);
         fix_repo_answers(&f, &w);
-        f.answer(
-            "getent passwd industry",
-            0,
-            &format!("industry:x:998:998::/var/lib/industry:{shell}\n"),
-        );
+        if shell == "none" {
+            f.answer("getent passwd industry-gate", 2, "");
+        } else {
+            f.answer(
+                "getent passwd industry-gate",
+                0,
+                &format!("industry-gate:x:997:997::/var/lib/industry-gate:{shell}\n"),
+            );
+        }
         match run(&f, &w) {
             Err(Stop::Settings(e)) => assert!(e.contains("industry init"), "{shell}: {e}"),
             other => panic!("{shell}: {other:?}"),
         }
         assert!(f.ran().is_empty(), "{shell}: {:?}", f.ran());
+    }
+}
+
+/// incus-admin is root on the host, and the gate's user has a shell.
+#[test]
+fn a_gate_user_in_any_other_group_is_78_before_any_step() {
+    for groups in [
+        "industry-gate incus-admin",
+        "industry-gate sudo",
+        "",
+        "fails",
+    ] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        if groups == "fails" {
+            f.answer("id -nG industry-gate", 1, "");
+        } else {
+            f.answer("id -nG industry-gate", 0, &format!("{groups}\n"));
+        }
+        match run(&f, &w) {
+            Err(Stop::Settings(e)) => assert!(e.contains("industry-gate"), "{groups}: {e}"),
+            other => panic!("{groups}: {other:?}"),
+        }
+        assert!(f.ran().is_empty(), "{groups}: {:?}", f.ran());
     }
 }
 
@@ -827,4 +1022,20 @@ fn programs_are_pushed_aside_then_renamed_into_place() {
         assert!(position(&ran, &format!("{p} millwright/")) < mv);
         assert!(mv < position(&ran, "systemctl restart industry-chat.service"));
     }
+}
+
+/// What the first run wrote on the host, as the host would have it: the
+/// fake runs nothing, so a second run would find nothing.
+fn written_on_the_host(first: &Fake, w: &World) {
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    let text = first
+        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .unwrap();
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, text).unwrap();
+    let new = w.root.join("etc/sudoers.d/.industry-gate.new");
+    let text = first.input_of(&new.display().to_string()).unwrap();
+    let at = w.l.sudoers_gate();
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, text).unwrap();
 }

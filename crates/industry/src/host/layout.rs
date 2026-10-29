@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 
 /// The account the units run as. `init` makes it.
 pub const USER: &str = "industry";
-/// Its login shell. sshd runs the chat gate's forced command through it, so
-/// it cannot be nologin. The account has no password, and its one key in
-/// `authorized_keys` is `restrict` with that command forced.
-pub const SHELL: &str = "/bin/sh";
+/// Its login shell. It is in incus-admin, which is root on the host, so it
+/// has none.
+pub const SHELL: &str = "/usr/sbin/nologin";
+/// The account the chat's gate key logs in as. sshd runs a forced command
+/// through the user's login shell, so this one has a shell, and nothing
+/// else: no password, no group but its own, a home that is root's, one key
+/// whose forced command is the gate, which sudo lets it run as `USER`.
+pub const GATE_USER: &str = "industry-gate";
+pub const GATE_SHELL: &str = "/bin/sh";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -47,6 +52,16 @@ impl Layout {
     /// The industry user's home, which holds the deploy key.
     pub fn home(&self) -> PathBuf {
         self.at("var/lib/industry")
+    }
+
+    /// The gate user's home, which holds only its `authorized_keys`.
+    pub fn gate_home(&self) -> PathBuf {
+        self.at("var/lib/industry-gate")
+    }
+
+    /// The sudoers drop-in that lets the gate user run the gate as industry.
+    pub fn sudoers_gate(&self) -> PathBuf {
+        self.at("etc/sudoers.d/industry-gate")
     }
 
     /// The checkout of the settings repository.
