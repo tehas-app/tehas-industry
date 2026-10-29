@@ -191,8 +191,14 @@ async fn upstream() -> Upstream {
 
 /// An address nothing listens on.
 async fn closed() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap()
+    // Bound but never listening, so a connect is refused. The socket is kept
+    // open for the rest of the test run: a port let go of could be taken by a
+    // test running beside this one, and then it answers.
+    let s = tokio::net::TcpSocket::new_v4().unwrap();
+    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = s.local_addr().unwrap();
+    std::mem::forget(s);
+    addr
 }
 
 // --- The gateway --------------------------------------------------------------
