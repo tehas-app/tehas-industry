@@ -25,6 +25,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                 [--size NAME] [--priority high|normal|low]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
+       industry millwright-gate --repo DIR [--state DIR]
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -53,6 +54,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
+  millwright-gate the forced command of the chat's SSH key: runs
+                  SSH_ORIGINAL_COMMAND when it is exactly status --json,
+                  factory drain <project> or factory undrain <project> for a
+                  factory of [chat], with --state for status. Anything else
+                  exits 77, and settings without [chat] exit 78
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -121,6 +127,10 @@ enum Args {
         state: PathBuf,
         secrets: PathBuf,
     },
+    Gate {
+        repo: PathBuf,
+        state: Option<PathBuf>,
+    },
     Factory {
         op: Op,
         name: String,
@@ -166,6 +176,17 @@ fn args() -> Option<Args> {
                 state: state?,
                 secrets: credentials(secrets)?,
             });
+        }
+        "millwright-gate" => {
+            let (mut repo, mut state) = (None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::Gate { repo: repo?, state });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
         "factory" => {
@@ -309,6 +330,7 @@ async fn main() -> ExitCode {
             state,
             secrets,
         } => millwright(&repo, &state, &secrets).await,
+        Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -413,6 +435,84 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The chat's request, run when the gate allows it. Each request leaves one
+/// line on stderr: the request and its outcome, never the environment. What
+/// a drain says while it waits goes to stdout, for the chat to read.
+async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
+    use industry::gate::{Gated, REFUSED, parse, shown};
+    let record = |line: &str| eprintln!("industry millwright-gate: {line}");
+    let s = match settings(repo) {
+        Ok(s) => s,
+        Err(problems) => {
+            record(&format!(
+                "stopped: the settings are malformed: {}",
+                problems.lines().collect::<Vec<_>>().join("; ")
+            ));
+            return ExitCode::from(78);
+        }
+    };
+    let Some(chat) = &s.chat else {
+        record(&format!(
+            "stopped: no [chat] in {}/industry.toml",
+            repo.display()
+        ));
+        return ExitCode::from(78);
+    };
+    // A missing variable is a request for nothing, refused like any other.
+    let command = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    let request = match parse(&command, chat) {
+        Ok(r) => r,
+        Err(e) => {
+            record(&e);
+            return ExitCode::from(REFUSED);
+        }
+    };
+    let asked = shown(&command);
+    let Backend::Incus { user, .. } = &s.backend;
+    let backend = Incus { user: user.clone() };
+    let mut said = String::new();
+    let mut say = |line: &str| {
+        println!("{line}");
+        said = line.to_owned();
+    };
+    let done = match &request {
+        Gated::Status => {
+            let Some(state) = state else {
+                record(&format!("{asked}: stopped: status needs --state"));
+                return ExitCode::from(78);
+            };
+            return match status_json(state) {
+                Ok(text) => {
+                    println!("{text}");
+                    record(&format!("{asked}: printed the status"));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    record(&format!("{asked}: failed: {e}"));
+                    ExitCode::from(1)
+                }
+            };
+        }
+        Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
+        Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
+    };
+    match done {
+        Ok(()) => {
+            record(&format!("{asked}: {said}"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// What `industry status --state DIR --json` prints.
+fn status_json(state: &Path) -> Result<String, String> {
+    industry::load_status(state).map(|snapshot| json_value(&snapshot, None))
 }
 
 fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChange) -> ExitCode {
