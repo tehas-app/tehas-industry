@@ -507,8 +507,17 @@ git commit -m "chat: the App's token, the queue's view from GitHub, and tehas:ne
   - After a restart, the first prompt to the new pi is the factory's last 30 stored lines as plain text ("Where you left off: ..."), then whatever waited.
   - pi's command line: `pi --mode rpc --append-system-prompt <state>/system.md`, the skill at `~/.pi/agent/skills/millwright`. The environment: `MW_FACTORY`, `MW_REACH=mcp`, `MW_GRANT=millwright`, `MW_MCP_URL`, `MW_MCP_KEY_FILE`, `GH_CONFIG_DIR`, and pi's model settings pointing at industry's gateway with the chat's gateway key from a file. Nothing secret on the command line.
   - `system.md` holds, as plain rules: never stop a running cycle, drain and wait; never merge; never force-push or push at all; never close or delete an issue, branch or pull request; never edit a factory's files or settings; never read or print a secret; never develop (no product code, no commits, no builds); keep to `MW_RESERVED` exactly; approvals and merges are a person's on GitHub, so ask in the chat with the link; drain or undrain only when the administrator asks, through `ssh <gate> factory drain <p>`; change the queue's order only with `scripts/queue`; when unsure, ask and wait.
+  - `system.md` also holds a section **How you talk**, which governs every reply in the chat:
+    - Short and to the point: one to three plain sentences unless the administrator asks for more. Lead with what happened or what you need.
+    - Plain words a product owner uses. Say "the run stopped because the map test timed out", not the step name, the park kind or the failure signature. No marker names, script names, verbs of the skill, tool names, exit codes or log lines.
+    - Name a label only when asking the person to apply it. Name an issue as `#N` with its title the first time.
+    - When you need the person, say exactly what to do and give the link.
+    - When nothing needs saying, say nothing: an event that needs no action gets no reply.
+    - Do not narrate your work ("Let me check...", "I'll now run..."). Report the outcome.
+    - The skill's reports and its notes for the next pass may use its own terms; those go to the memory and the transcript, never into the chat.
 
-- [ ] **Step 1: Write the failing tests** with `fake-pi`: `prompt_gives_a_millwright_line`, `raw_output_goes_to_transcript_not_store` (the shell command of the fixture is in the transcript file and in no stored line), `pi_exit_restarts_and_notes_it` (`die`, then a prompt is answered, and a `Note` line says pi was restarted), `restart_prompt_carries_recent_lines` (`fake-pi` records its first prompt after the restart; it holds the last stored line's text), `secrets_not_in_argv` (`/proc/<pid>/cmdline` of the child holds no value from `env`).
+- [ ] **Step 1: Write the failing tests** with `fake-pi`: `prompt_gives_a_millwright_line`, `raw_output_goes_to_transcript_not_store` (the shell command of the fixture is in the transcript file and in no stored line), `pi_exit_restarts_and_notes_it` (`die`, then a prompt is answered, and a `Note` line says pi was restarted), `restart_prompt_carries_recent_lines` (`fake-pi` records its first prompt after the restart; it holds the last stored line's text), `secrets_not_in_argv` (`/proc/<pid>/cmdline` of the child holds no value from `env`), `system_prompt_has_rules_and_voice` (the `system.md` pi is given holds the headings for the rules and **How you talk**).
+  After Task 13, read a day of the chat on a test factory and tighten **How you talk** where a message still reads like the automation's own log. That review goes in the Part D PR.
 
 - [ ] **Step 2: Run them to see them fail**
 

@@ -55,6 +55,11 @@ tools on its MCP server (below), which say nothing about millwright.
 - **The container runs the pass, the watch and shape.** Diagnose runs read
   only. Improve and release stay in the owner's manual sessions.
 - **A system prompt that forbids destructive actions.**
+- **Short and plain in the chat.** Millwright talks to the administrator
+  in a few plain sentences, not in the terms of the factory's automation
+  (step names, park kinds, markers, scripts). The chat's system prompt sets
+  this voice; the skill's own notes and reports keep their terms for the
+  memory and the transcript. Decided 2026-10-29.
 - **Labels and pull requests are millwright's to change**: labels,
   comments, descriptions. Not their code (below, "Safety").
 - **Millwright never develops.** It writes no product code, commits no fix
