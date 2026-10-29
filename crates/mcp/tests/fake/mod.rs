@@ -1,0 +1,191 @@
+//! A fake tehas MCP server on 127.0.0.1: the handshake, `tools/list` and
+//! `tools/call`, answering what the test gives it. It runs on a thread of
+//! its own, so a test of the command can use it as well as an async test.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode, header};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+
+pub const KEY: &str = "k";
+
+/// What the fake answers.
+#[derive(Clone, Default)]
+pub struct Script {
+    /// Tool name to its structured content.
+    pub tools: HashMap<String, Value>,
+    /// Tools `tools/list` names but `tools/call` does not know.
+    pub listed_only: Vec<String>,
+    /// Answer every request with this status and an empty body.
+    pub status: Option<u16>,
+    /// The session id the handshake gives.
+    pub session: Option<String>,
+    /// Answer as an event stream instead of JSON.
+    pub sse: bool,
+}
+
+impl Script {
+    pub fn tool(mut self, name: &str, content: Value) -> Script {
+        self.tools.insert(name.to_owned(), content);
+        self
+    }
+}
+
+/// One request the fake saw.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub headers: HashMap<String, String>,
+    pub body: Value,
+}
+
+pub struct Fake {
+    pub url: String,
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Fake {
+    pub fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    pub fn methods(&self) -> Vec<String> {
+        self.seen()
+            .iter()
+            .map(|s| s.body["method"].as_str().unwrap_or("").to_owned())
+            .collect()
+    }
+}
+
+pub fn start(script: Script) -> Fake {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let script = script.clone();
+                let record = record.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: Request<Incoming>| {
+                        let script = script.clone();
+                        let record = record.clone();
+                        async move { Ok::<_, Infallible>(answer(&script, &record, req).await) }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    });
+    Fake {
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        seen,
+    }
+}
+
+async fn answer(
+    script: &Script,
+    record: &Mutex<Vec<Seen>>,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let headers = req
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+        .collect::<HashMap<_, _>>();
+    let bytes = req.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    record.lock().unwrap().push(Seen {
+        headers: headers.clone(),
+        body: body.clone(),
+    });
+    if let Some(status) = script.status {
+        return empty(status);
+    }
+    if headers.get("authorization").map(String::as_str) != Some(&format!("Bearer {KEY}")) {
+        return empty(401);
+    }
+    if headers.contains_key("origin") {
+        return empty(403);
+    }
+    let id = body["id"].clone();
+    let method = body["method"].as_str().unwrap_or("");
+    let message = match method {
+        "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "tehas-mcp", "version": "1"},
+        }}),
+        "notifications/initialized" => return empty(202),
+        "tools/list" => {
+            let mut names: Vec<&String> = script
+                .tools
+                .keys()
+                .chain(script.listed_only.iter())
+                .collect();
+            names.sort();
+            let tools: Vec<Value> = names
+                .iter()
+                .map(|n| json!({"name": n, "inputSchema": {"type": "object"}}))
+                .collect();
+            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
+        }
+        "tools/call" => {
+            let name = body["params"]["name"].as_str().unwrap_or("");
+            match script.tools.get(name) {
+                Some(content) => json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "content": [{"type": "text", "text": content.to_string()}],
+                    "structuredContent": content,
+                }}),
+                None => json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32602, "message": format!("Unknown tool: {name}"),
+                }}),
+            }
+        }
+        _ => json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32601, "message": "Method not found",
+        }}),
+    };
+    let mut res = Response::builder().status(200);
+    if method == "initialize"
+        && let Some(s) = &script.session
+    {
+        res = res.header("mcp-session-id", s);
+    }
+    if script.sse {
+        res.header(header::CONTENT_TYPE, "text/event-stream")
+            .body(Full::new(Bytes::from(format!(
+                "event: message\ndata: {message}\n\n"
+            ))))
+            .unwrap()
+    } else {
+        res.header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(message.to_string())))
+            .unwrap()
+    }
+}
+
+fn empty(status: u16) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::from_u16(status).unwrap())
+        .body(Full::new(Bytes::new()))
+        .unwrap()
+}
