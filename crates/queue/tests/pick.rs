@@ -134,6 +134,34 @@ fn only_can_start_is_picked() {
 }
 
 #[test]
+fn pinned_epic_listed_twice_is_picked_once() {
+    let v = view(
+        vec![(1, vec![(2, CanStart), (3, CanStart), (4, CanStart)])],
+        vec![(7, CanStart)],
+    );
+    let o = order(vec![Pin::Epic(1)], vec![1], vec![7]);
+    assert_eq!(pick(&o, &v, 5, 0), vec![2, 3, 4, 7]);
+}
+
+#[test]
+fn pinned_loose_issue_listed_twice_is_picked_once() {
+    let v = view(vec![], vec![(7, CanStart), (8, CanStart)]);
+    let o = order(vec![Pin::Issue(7)], vec![], vec![7, 8]);
+    assert_eq!(pick(&o, &v, 2, 0), vec![7, 8]);
+}
+
+#[test]
+fn ids_missing_from_the_view_are_skipped() {
+    let v = view(vec![(1, vec![(2, CanStart)])], vec![(7, CanStart)]);
+    let o = order(
+        vec![Pin::Issue(99), Pin::Epic(98)],
+        vec![97, 1],
+        vec![96, 7],
+    );
+    assert_eq!(pick(&o, &v, 3, 0), vec![7, 2]);
+}
+
+#[test]
 fn labels_add_and_remove() {
     let marked = BTreeSet::from([3, 5]);
     assert_eq!(
