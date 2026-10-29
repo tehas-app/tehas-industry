@@ -5,6 +5,8 @@
 //! GitHub, and applies the changes. The only label this decides is
 //! `tehas:next`: the queue only sorts.
 
+mod order;
 mod pick;
 
+pub use order::{Move, apply, describe, reconcile, settle};
 pub use pick::{Changes, Epic, Item, Order, Pin, State, View, labels, pick};

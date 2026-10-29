@@ -29,8 +29,10 @@ pub struct Epic {
     pub parts: Vec<Item>,
 }
 
-/// What the administrator dragged into Priority.
+/// What the administrator dragged into Priority. In JSON, `{"issue":9}` or
+/// `{"epic":1}`, as the page sends it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Pin {
     Issue(u64),
     Epic(u64),
@@ -58,7 +60,7 @@ pub struct Changes {
 }
 
 impl View {
-    fn state(&self, issue: u64) -> Option<&State> {
+    pub(crate) fn state(&self, issue: u64) -> Option<&State> {
         if let Some(item) = self.loose.get(&issue) {
             return Some(&item.state);
         }
