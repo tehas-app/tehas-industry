@@ -301,10 +301,12 @@ Then confirm the factory polls again.
 - When your harness refuses an action, do not route around it: prepare the
   step and ask the owner.
 - Open new issues only with `file-issue new`, which writes to the backlog,
-  or through the factory's planner for a work item of the product (a split,
-  a release part). Never `gh issue create` in a component's repository, and
-  never comment a finding there: triage decides what a component's tracker
-  sees.
+  through the factory's planner for a work item of the product (a split, a
+  release part), or as the processed ticket of a backlog item triage
+  decided (`millwright-triage`, phase 2, or a row the owner's rules leave to
+  the millwright), filed as written and linked from the item. Never
+  `gh issue create` in a component's repository otherwise, and never
+  comment a finding there: triage decides what a component's tracker sees.
 - Search before filing; the issue may exist.
 
 ## Learning
