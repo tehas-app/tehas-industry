@@ -117,6 +117,84 @@ async fn keeps_the_session_id() {
     );
 }
 
+const HANDSHAKE: [&str; 3] = ["initialize", "notifications/initialized", "tools/list"];
+
+fn methods(parts: &[&[&str]]) -> Vec<String> {
+    parts.concat().iter().map(|m| (*m).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn sees_a_tool_added_after_the_first_list() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    client.call("factory_status", json!({})).await.unwrap();
+    // The factory is upgraded while the client lives.
+    fake.set(status_script().tool("factory_events", json!({"events": []})));
+    let v = client.call("factory_events", json!({})).await.unwrap();
+    assert_eq!(v, json!({"events": []}));
+    assert_eq!(
+        fake.methods(),
+        methods(&[&HANDSHAKE, &["tools/call"], &HANDSHAKE, &["tools/call"]])
+    );
+}
+
+#[tokio::test]
+async fn lists_again_only_once_for_a_missing_tool() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    client.call("factory_status", json!({})).await.unwrap();
+    let err = client.call("factory_events", json!({})).await.unwrap_err();
+    assert_eq!(err, McpError::Unavailable("factory_events".into()));
+    assert_eq!(
+        fake.methods(),
+        methods(&[&HANDSHAKE, &["tools/call"], &HANDSHAKE])
+    );
+}
+
+#[tokio::test]
+async fn shakes_hands_again_after_a_failure() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    client.call("factory_status", json!({})).await.unwrap();
+    // The factory restarts: one answer is a 404, then it is back.
+    fake.set(Script {
+        status: Some(404),
+        ..status_script()
+    });
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    assert!(matches!(err, McpError::Failed(_)), "{err:?}");
+    fake.set(status_script());
+    client.call("factory_status", json!({})).await.unwrap();
+    assert_eq!(
+        fake.methods(),
+        methods(&[
+            &HANDSHAKE,
+            &["tools/call", "tools/call"],
+            &HANDSHAKE,
+            &["tools/call"]
+        ])
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_handshake_after_a_refusal() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    client.call("factory_status", json!({})).await.unwrap();
+    fake.set(Script {
+        status: Some(403),
+        ..status_script()
+    });
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    assert_eq!(err, McpError::Refused(403));
+    fake.set(status_script());
+    client.call("factory_status", json!({})).await.unwrap();
+    assert_eq!(
+        fake.methods(),
+        methods(&[&HANDSHAKE, &["tools/call", "tools/call", "tools/call"]])
+    );
+}
+
 #[tokio::test]
 async fn reads_an_event_stream_answer() {
     let fake = fake::start(Script {

@@ -50,9 +50,16 @@ pub struct Seen {
 pub struct Fake {
     pub url: String,
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    script: Arc<Mutex<Script>>,
 }
 
 impl Fake {
+    /// Answer from now on with `script`, as a factory does after an upgrade
+    /// or a restart.
+    pub fn set(&self, script: Script) {
+        *self.script.lock().unwrap() = script;
+    }
+
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -71,6 +78,8 @@ pub fn start(script: Script) -> Fake {
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
+    let script = Arc::new(Mutex::new(script));
+    let shared = script.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -80,11 +89,11 @@ pub fn start(script: Script) -> Fake {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let script = script.clone();
+                let script = shared.clone();
                 let record = record.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
-                        let script = script.clone();
+                        let script = script.lock().unwrap().clone();
                         let record = record.clone();
                         async move { Ok::<_, Infallible>(answer(&script, &record, req).await) }
                     });
@@ -98,6 +107,7 @@ pub fn start(script: Script) -> Fake {
     Fake {
         url: format!("http://127.0.0.1:{port}/mcp"),
         seen,
+        script,
     }
 }
 

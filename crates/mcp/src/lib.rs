@@ -1,8 +1,10 @@
 //! A client of a tehas factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "How an agent connects"): Streamable HTTP, POST
 //! only, a bearer key and no `Origin` header. It shakes hands with
-//! `initialize` of revision 2025-11-25 once, lists the tools once, and then
-//! calls them.
+//! `initialize` of revision 2025-11-25, lists the tools, and then calls them.
+//! The handshake and the list are kept, but a factory can be upgraded or
+//! restarted under a long-lived client, so they are made again when a tool is
+//! not on the list or a call fails.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -113,7 +115,14 @@ impl Client {
 
     /// The `structuredContent` of the tool `tool` called with `args`.
     pub async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
-        let (conn, tools) = self.ready().await?;
+        let (mut conn, mut tools, fresh) = self.ready().await?;
+        // A list kept from earlier may predate an upgrade that added the
+        // tool, so it is asked for once more before the tool is called
+        // missing.
+        if !fresh && !tools.iter().any(|t| t == tool) {
+            self.forget();
+            (conn, tools, _) = self.ready().await?;
+        }
         if !tools.iter().any(|t| t == tool) {
             return Err(McpError::Unavailable(tool.to_owned()));
         }
@@ -127,7 +136,15 @@ impl Client {
             .map_err(|e| match e {
                 // A server that listed the tool may still not know it.
                 Rpc::Error(code, message) if code == INVALID_PARAMS && message.contains(tool) => {
+                    self.forget();
                     McpError::Unavailable(tool.to_owned())
+                }
+                // The factory may be down or restarted, its session gone:
+                // the next call shakes hands again. A refusal is about the
+                // key, which a new handshake does not change.
+                Rpc::Failed(why) => {
+                    self.forget();
+                    McpError::Failed(why)
                 }
                 e => e.into(),
             })?;
@@ -143,10 +160,16 @@ impl Client {
             .ok_or_else(|| McpError::Failed(format!("{tool}: the answer has no structuredContent")))
     }
 
-    /// The handshake and the tools, made on the first call.
-    async fn ready(&self) -> Result<(Conn, Vec<String>), McpError> {
-        if let Some(r) = self.ready.lock().expect("ready lock").as_ref() {
-            return Ok(r.clone());
+    /// Drops the kept handshake and list, so the next call makes them again.
+    fn forget(&self) {
+        *self.ready.lock().expect("ready lock") = None;
+    }
+
+    /// The handshake and the tools, kept or made now. The flag says they
+    /// were made now.
+    async fn ready(&self) -> Result<(Conn, Vec<String>, bool), McpError> {
+        if let Some((conn, tools)) = self.ready.lock().expect("ready lock").as_ref() {
+            return Ok((conn.clone(), tools.clone(), false));
         }
         let (result, session) = self
             .send(
@@ -177,9 +200,8 @@ impl Client {
             .iter()
             .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect();
-        let ready = (conn, tools);
-        *self.ready.lock().expect("ready lock") = Some(ready.clone());
-        Ok(ready)
+        *self.ready.lock().expect("ready lock") = Some((conn.clone(), tools.clone()));
+        Ok((conn, tools, true))
     }
 
     /// One JSON-RPC message. Without `params` it is a notification, and the
