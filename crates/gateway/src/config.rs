@@ -152,7 +152,8 @@ impl Config {
     /// The gateway industry's settings describe: `[gateway]`, each pool's
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
-    /// millwright when industry runs it, with `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
+    /// millwright when industry runs it or the chat, with
+    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -190,11 +191,20 @@ impl Config {
                     pool: f.pool.clone(),
                     key_env: settings::gateway_key_env(&f.name),
                 })
-                .chain(settings.millwright.iter().map(|b| CallerFile {
-                    name: settings::MILLWRIGHT.to_owned(),
-                    pool: b.pool.clone(),
-                    key_env: settings::gateway_key_env(settings::MILLWRIGHT),
-                }))
+                // The chat shares millwright's key, and settings refuse a
+                // chat pool unlike millwright's, so either names the pool.
+                .chain(
+                    settings
+                        .millwright
+                        .as_ref()
+                        .map(|m| &m.pool)
+                        .or(settings.chat.as_ref().map(|c| &c.pool))
+                        .map(|pool| CallerFile {
+                            name: settings::MILLWRIGHT.to_owned(),
+                            pool: pool.clone(),
+                            key_env: settings::gateway_key_env(settings::MILLWRIGHT),
+                        }),
+                )
                 .collect(),
         };
         Config::build(file, env)

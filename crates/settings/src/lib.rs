@@ -50,6 +50,27 @@
 //! client_id = "Ov23liExample"    # the GitHub OAuth app's id; its secret is not here
 //! ```
 //!
+//! The chat's part is optional too: a millwright session per factory named
+//! there, read by `industry-chat`. Each factory it names needs
+//! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
+//! and `TEHAS_MCP=1` and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its
+//! `instance.env`.
+//!
+//! ```toml
+//! [chat]
+//! listen = "0.0.0.0:8490"
+//! factories = ["acme-web"]       # the factories with a session
+//! pass_minutes = 10              # optional, this is the default; 1 to 120
+//! app_id = 123456                # the chat's GitHub App; its key is a secret
+//! installation = 7890123
+//! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
+//! model = "qwen3.8-flash-next"   # a model of industry's models.json
+//! pool = "main"                  # the gateway pool its model calls go through
+//! ```
+//!
+//! No factory may be named `chat` or `industry`: those are the chat's and
+//! the landing page's names under the domain.
+//!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
@@ -75,6 +96,9 @@ pub const FACTORY_FILES: [&str; 4] = [
     "models.json",
     "settings.json",
 ];
+/// The millwright skill's files beside a factory's: allowed in its
+/// directory, never copied to its instance.
+pub const MILLWRIGHT_FILES: [&str; 2] = ["millwright.env", "millwright.md"];
 /// `models.json` is not among them: a factory without one gets industry's,
 /// pointed at the model gateway.
 const REQUIRED: [&str; 2] = ["factory.toml", "instance.env"];
@@ -93,7 +117,32 @@ pub struct Settings {
     pub gateway: Option<Gateway>,
     /// Millwright, when industry runs it.
     pub millwright: Option<Millwright>,
+    /// The chat, when industry runs it.
+    pub chat: Option<Chat>,
 }
+
+/// The chat's settings (spec `2026-10-29-millwright-chat.md`, "Settings"):
+/// `[chat]` in industry.toml. Each factory named was checked for what a
+/// session needs of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chat {
+    pub listen: std::net::SocketAddr,
+    pub factories: Vec<String>,
+    pub pass_minutes: u32,
+    pub app_id: u64,
+    pub installation: u64,
+    /// The App's login, `<slug>[bot]`, each factory's `TEHAS_MILLWRIGHT_LOGIN`.
+    pub login: String,
+    pub model: String,
+    pub pool: String,
+}
+
+/// The pass's interval when `[chat]` sets none.
+pub const PASS_MINUTES_DEFAULT: u32 = 10;
+/// The longest pass interval: past two hours a stopped run waits too long.
+pub const PASS_MINUTES_MAX: u32 = 120;
+/// The variable in industry's secrets that holds the chat App's private key.
+pub const CHAT_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
@@ -165,10 +214,17 @@ pub struct Server {
 /// The variable in industry's secrets holding factory `name`'s key for
 /// the gateway.
 pub fn gateway_key_env(name: &str) -> String {
-    format!(
-        "INDUSTRY_GATEWAY_KEY_{}",
-        name.to_ascii_uppercase().replace('-', "_")
-    )
+    format!("INDUSTRY_GATEWAY_KEY_{}", env_suffix(name))
+}
+
+/// The variable in industry's secrets holding the key for factory
+/// `project`'s MCP server.
+pub fn mcp_key_env(project: &str) -> String {
+    format!("INDUSTRY_MCP_KEY_{}", env_suffix(project))
+}
+
+fn env_suffix(name: &str) -> String {
+    name.to_ascii_uppercase().replace('-', "_")
 }
 
 /// A gateway key is at least this long, so it cannot be guessed.
@@ -278,6 +334,20 @@ struct IndustryFile {
     front: Option<FrontFile>,
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
+    chat: Option<ChatFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatFile {
+    listen: String,
+    factories: Vec<String>,
+    pass_minutes: Option<u32>,
+    app_id: u64,
+    installation: u64,
+    login: String,
+    model: String,
+    pool: String,
 }
 
 #[derive(Deserialize)]
@@ -654,6 +724,21 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
+        if name == CHAT_NAME || name == INDUSTRY_NAME {
+            problems.push(format!(
+                "{at}: {name}.<domain> is industry's own name; pick another project name"
+            ));
+            continue;
+        }
+        // Millwright and the chat both call the gateway with
+        // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
+        // the key and look like the same caller.
+        if name == MILLWRIGHT && (file.millwright.is_some() || file.chat.is_some()) {
+            problems.push(format!(
+                "{at}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
+            ));
+            continue;
+        }
         match factory(&name, &at, &path, &pools, &file.size) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
@@ -670,6 +755,19 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
+    let chat = file
+        .chat
+        .and_then(|c| chat(c, gateway.as_ref(), &factories, &mut problems));
+    // One gateway key is one caller on one pool, so a chat pool unlike
+    // millwright's would load and then be ignored.
+    if let (Some(c), Some(m)) = (&chat, &millwright)
+        && c.pool != m.pool
+    {
+        problems.push(format!(
+            "industry.toml: chat pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            c.pool, m.pool
+        ));
+    }
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -679,6 +777,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             factories,
             gateway,
             millwright,
+            chat,
         }),
         _ => Err(Problems(problems)),
     }
@@ -697,7 +796,7 @@ fn factory(
         Ok(entries) => {
             for e in entries.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if !FACTORY_FILES.contains(&n.as_str()) {
+                if !FACTORY_FILES.contains(&n.as_str()) && !MILLWRIGHT_FILES.contains(&n.as_str()) {
                     problems.push(format!("{at}/{n}: not a file a factory has"));
                 } else if !e.path().is_file() {
                     problems.push(format!("{at}/{n}: not a file"));
@@ -735,6 +834,17 @@ fn factory(
         }
         if let Err(p) = instance_in_env(env) {
             problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
+        }
+    }
+    // millwright.env is read by the skill, not copied to the factory, but it
+    // is still in the repository, so the same rule holds.
+    if present.iter().any(|p| p == "millwright.env")
+        && let Some(mw) = text("millwright.env", &mut problems)
+    {
+        for name in secrets_in_env(&mw) {
+            problems.push(format!(
+                "{at}/millwright.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
+            ));
         }
     }
     let own_models = present.iter().any(|p| p == MODELS);
@@ -1137,15 +1247,7 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
             ));
         }
     }
-    match env_value(text, "TEHAS_MILLWRIGHT_LOGIN") {
-        Some(l) if l == login => {}
-        Some(l) => problems.push(format!(
-            "TEHAS_MILLWRIGHT_LOGIN is {l:?}; set it to millwright's login {login:?}"
-        )),
-        None => problems.push(format!(
-            "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login {login:?}"
-        )),
-    }
+    problems.extend(millwright_login_problem(text, login));
     let max_starts = match env_value(text, "TEHAS_MILLWRIGHT_MAX_RETRIES") {
         None => 2,
         Some(v) => v.parse().unwrap_or_else(|_| {
@@ -1165,6 +1267,121 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
         allowed,
         max_starts,
         gives_files: on("TEHAS_WORK_IMAGES") || on("TEHAS_WORK_FILES"),
+    })
+}
+
+/// Why an `instance.env` does not name `login` as its millwright, if it does not.
+fn millwright_login_problem(text: &str, login: &str) -> Option<String> {
+    match env_value(text, "TEHAS_MILLWRIGHT_LOGIN") {
+        Some(l) if l == login => None,
+        Some(l) => Some(format!(
+            "TEHAS_MILLWRIGHT_LOGIN is {l:?}; set it to millwright's login {login:?}"
+        )),
+        None => Some(format!(
+            "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login {login:?}"
+        )),
+    }
+}
+
+fn chat(
+    c: ChatFile,
+    gateway: Option<&Gateway>,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<Chat> {
+    let start = problems.len();
+    let listen = c.listen.parse::<std::net::SocketAddr>();
+    if listen.is_err() {
+        problems.push(format!(
+            "industry.toml: chat listen {:?} is not an address and port",
+            c.listen
+        ));
+    }
+    let pass_minutes = c.pass_minutes.unwrap_or(PASS_MINUTES_DEFAULT);
+    if !(1..=PASS_MINUTES_MAX).contains(&pass_minutes) {
+        problems.push(format!(
+            "industry.toml: chat pass_minutes {pass_minutes} is not 1 to {PASS_MINUTES_MAX}"
+        ));
+    }
+    if c.app_id == 0 {
+        problems.push("industry.toml: chat app_id 0 is not an ID".to_owned());
+    }
+    if c.installation == 0 {
+        problems.push("industry.toml: chat installation 0 is not an ID".to_owned());
+    }
+    if !c.login.strip_suffix("[bot]").is_some_and(is_login) {
+        problems.push(format!(
+            "industry.toml: chat login {:?} is not an app's login, <slug>[bot]",
+            c.login
+        ));
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [chat] needs a [gateway]: its model calls go through it".to_owned(),
+        ),
+        Some(g) => {
+            if !g.servers.contains_key(&c.pool) {
+                problems.push(format!(
+                    "industry.toml: chat pool {:?} is not a pool with model servers",
+                    c.pool
+                ));
+            }
+            if !model_ids(&g.models).contains(&c.model) {
+                problems.push(format!(
+                    "industry.toml: chat model {:?} is not a model in {MODELS}",
+                    c.model
+                ));
+            }
+        }
+    }
+    if c.factories.is_empty() {
+        problems.push("industry.toml: chat factories is empty".to_owned());
+    }
+    for (i, name) in c.factories.iter().enumerate() {
+        if c.factories[..i].contains(name) {
+            problems.push(format!(
+                "industry.toml: chat factory {name:?} is named twice"
+            ));
+            continue;
+        }
+        let Some(f) = factories.get(name) else {
+            problems.push(format!(
+                "industry.toml: chat factory {name:?} is not in factories/"
+            ));
+            continue;
+        };
+        let at = format!("factories/{name}");
+        if !f.dir.join("millwright.env").is_file() {
+            problems.push(format!(
+                "{at}/millwright.env: missing; the chat's session reads the factory's settings from it"
+            ));
+        }
+        match std::fs::read_to_string(f.dir.join("instance.env")) {
+            Err(e) => problems.push(format!("{at}/instance.env: {e}")),
+            Ok(text) => {
+                if env_value(&text, "TEHAS_MCP").is_none_or(|v| v != "1") {
+                    problems.push(format!(
+                        "{at}/instance.env: set TEHAS_MCP=1; the chat reads the factory through its MCP server"
+                    ));
+                }
+                if let Some(p) = millwright_login_problem(&text, &c.login) {
+                    problems.push(format!("{at}/instance.env: {p}"));
+                }
+            }
+        }
+    }
+    if problems.len() != start {
+        return None;
+    }
+    Some(Chat {
+        listen: listen.ok()?,
+        factories: c.factories,
+        pass_minutes,
+        app_id: c.app_id,
+        installation: c.installation,
+        login: c.login,
+        model: c.model,
+        pool: c.pool,
     })
 }
 
@@ -1210,11 +1427,6 @@ fn millwright(
     if b.factories.is_empty() {
         problems.push("industry.toml: millwright factories is empty".to_owned());
     }
-    if factories.contains_key(MILLWRIGHT) {
-        problems.push(format!(
-            "factories/{MILLWRIGHT}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
-        ));
-    }
     let mut decides = BTreeMap::new();
     for name in &b.factories {
         let Some(f) = factories.get(name) else {
@@ -1246,6 +1458,10 @@ fn millwright(
 /// The name the sign-in service answers at, `login.<domain>`. No project
 /// may take it.
 pub const LOGIN_NAME: &str = "login";
+/// The chat's name, `chat.<domain>`. No project may take it.
+pub const CHAT_NAME: &str = "chat";
+/// The landing page's name, `industry.<domain>`. No project may take it.
+pub const INDUSTRY_NAME: &str = "industry";
 
 /// What the front proxy needs: industry.toml's `[front]` and, per factory,
 /// its repository and whether its dashboard is public.

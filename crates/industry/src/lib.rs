@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod create;
 pub mod edit;
+pub mod gate;
 pub mod github_app;
 pub mod host;
 pub mod lifecycle;

@@ -1118,3 +1118,313 @@ fn example_settings_load() {
         "https://models.example.org/v1"
     );
 }
+
+// --- The chat ---------------------------------------------------------------
+
+const CHAT: &str = "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
+app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+const CHAT_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#;
+const CHAT_ENV_MORE: &str = "TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+
+/// A repository with a gateway, `[chat]` for acme-web, and acme-web ready
+/// for it.
+fn chat_repo() -> Repo {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{CHAT}"));
+    repo.write("models.json", CHAT_MODELS);
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}"),
+    );
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_REPO=acme/web\nMW_ADAPTER=tehas\n",
+    );
+    repo.write("factories/acme-web/millwright.md", "Notes.\n");
+    repo
+}
+
+fn rewrite_industry(repo: &Repo, from: &str, to: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    assert!(text.contains(from), "{from:?} not in industry.toml");
+    repo.write("industry.toml", &text.replace(from, to));
+}
+
+#[test]
+fn chat_is_optional() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().chat, None);
+}
+
+#[test]
+fn chat_loads() {
+    let s = chat_repo().load().unwrap();
+    assert_eq!(
+        s.chat,
+        Some(settings::Chat {
+            listen: "0.0.0.0:8490".parse().unwrap(),
+            factories: vec!["acme-web".to_owned()],
+            pass_minutes: 10,
+            app_id: 123456,
+            installation: 7890123,
+            login: "acme-millwright[bot]".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn chat_pass_minutes_defaults_to_ten() {
+    let repo = chat_repo();
+    rewrite_industry(&repo, "pass_minutes = 10\n", "");
+    assert_eq!(repo.load().unwrap().chat.unwrap().pass_minutes, 10);
+}
+
+#[test]
+fn chat_problems_are_all_listed() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "factories = [\"acme-web\"]",
+        "factories = [\"acme-api\"]",
+    );
+    rewrite_industry(&repo, "pass_minutes = 10", "pass_minutes = 0");
+    rewrite_industry(&repo, "model = \"qwen3.8-flash-next\"", "model = \"other\"");
+    rewrite_industry(&repo, "pool = \"main\"", "pool = \"nope\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 4, "{problems:#?}");
+    for says in [
+        "chat factory \"acme-api\" is not in factories/",
+        "chat pass_minutes 0",
+        "chat model \"other\" is not a model in models.json",
+        "chat pool \"nope\" is not a pool with model servers",
+    ] {
+        assert!(
+            problems.iter().any(|p| p.contains(says)),
+            "{says:?} not in {problems:#?}"
+        );
+    }
+}
+
+#[test]
+fn chat_s_other_settings_are_checked() {
+    let cases = [
+        (
+            "listen = \"0.0.0.0:8490\"",
+            "listen = \"nowhere\"",
+            "chat listen",
+        ),
+        (
+            "pass_minutes = 10",
+            "pass_minutes = 121",
+            "chat pass_minutes 121",
+        ),
+        ("app_id = 123456", "app_id = 0", "chat app_id"),
+        (
+            "installation = 7890123",
+            "installation = 0",
+            "chat installation",
+        ),
+        (
+            "login = \"acme-millwright[bot]\"",
+            "login = \"acme-millwright\"",
+            "is not an app's login",
+        ),
+        (
+            "factories = [\"acme-web\"]",
+            "factories = []",
+            "chat factories is empty",
+        ),
+        (
+            "factories = [\"acme-web\"]",
+            "factories = [\"acme-web\", \"acme-web\"]",
+            "named twice",
+        ),
+        (
+            "pool = \"main\"",
+            "pool = \"main\"\nextra = 1",
+            "unknown field",
+        ),
+    ];
+    for (from, to, says) in cases {
+        let repo = chat_repo();
+        rewrite_industry(&repo, from, to);
+        refused(&repo, says);
+    }
+}
+
+#[test]
+fn chat_needs_the_gateway() {
+    let repo = Repo::new();
+    repo.write("industry.toml", &format!("{INDUSTRY}{CHAT}"));
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}"),
+    );
+    repo.write("factories/acme-web/millwright.env", "MW_ADAPTER=tehas\n");
+    refused(&repo, "[chat] needs a [gateway]");
+}
+
+#[test]
+fn chat_factory_needs_mcp_and_login() {
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_MILLWRIGHT_LOGIN=someone\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with("factories/acme-web/instance.env:") && p.contains("TEHAS_MCP=1")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("TEHAS_MILLWRIGHT_LOGIN is \"someone\"")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn chat_factory_needs_millwright_env() {
+    let repo = chat_repo();
+    repo.remove("factories/acme-web/millwright.env");
+    refused(&repo, "factories/acme-web/millwright.env");
+}
+
+#[test]
+fn millwright_files_are_files_a_factory_may_have() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/millwright.env", "MW_ADAPTER=tehas\n");
+    repo.write("factories/acme-web/millwright.md", "Notes.\n");
+    repo.load().unwrap();
+    assert!(
+        !settings::FACTORY_FILES.contains(&"millwright.env"),
+        "the skill's files are not the instance's: they are never copied to a factory"
+    );
+}
+
+#[test]
+fn chat_refuses_a_factory_named_millwright() {
+    // The chat's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
+    // name a factory called millwright would get.
+    let repo = chat_repo();
+    repo.factory("millwright");
+    let problems = repo.load().unwrap_err();
+    let named: Vec<_> = problems
+        .iter()
+        .filter(|p| p.contains("millwright's name at the gateway"))
+        .collect();
+    assert_eq!(named.len(), 1, "{problems:#?}");
+}
+
+#[test]
+fn millwright_and_chat_refuse_a_factory_named_millwright_once() {
+    let repo = millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{CHAT}"));
+    repo.factory("millwright");
+    let problems = repo.load().unwrap_err();
+    let named: Vec<_> = problems
+        .iter()
+        .filter(|p| p.contains("millwright's name at the gateway"))
+        .collect();
+    assert_eq!(named.len(), 1, "{problems:#?}");
+}
+
+#[test]
+fn a_secret_in_millwright_env_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_REPO=acme/web\nMW_GH_TOKEN=ghp_x\n",
+    );
+    refused(&repo, "millwright.env: MW_GH_TOKEN looks like a secret");
+}
+
+#[test]
+fn chat_and_industry_are_not_factory_names() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("chat").factory("industry");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert!(problems.iter().any(|p| p.starts_with("factories/chat:")));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with("factories/industry:"))
+    );
+    assert_eq!(settings::CHAT_NAME, "chat");
+    assert_eq!(settings::INDUSTRY_NAME, "industry");
+}
+
+#[test]
+fn mcp_key_env_forms_name() {
+    assert_eq!(
+        settings::mcp_key_env("acme-web"),
+        "INDUSTRY_MCP_KEY_ACME_WEB"
+    );
+    assert_eq!(settings::CHAT_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
+}
+
+/// chat_repo with `[millwright]` too, on the same pool. Millwright works
+/// acme-api: its login is a user's, the chat's an app's, and a factory names
+/// one TEHAS_MILLWRIGHT_LOGIN.
+fn chat_and_millwright_repo() -> Repo {
+    let repo = chat_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]")
+        ),
+    );
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next"}]}}}"#,
+    );
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/instance.env",
+        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
+    );
+    repo
+}
+
+#[test]
+fn chat_and_millwright_load_on_one_pool() {
+    let s = chat_and_millwright_repo().load().unwrap();
+    assert_eq!(s.chat.unwrap().pool, "main");
+    assert_eq!(s.millwright.unwrap().pool, "main");
+}
+
+#[test]
+fn chat_and_millwright_refuse_two_pools() {
+    // Both call the gateway with INDUSTRY_GATEWAY_KEY_MILLWRIGHT, and one key
+    // is one caller on one pool: the chat's pool would be ignored.
+    let repo = chat_and_millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let chat_pool = text.find("pool = \"main\"\n").unwrap();
+    let mut text = text;
+    text.replace_range(chat_pool..chat_pool + 13, "pool = \"slow\"");
+    repo.write("industry.toml", &text);
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].contains("chat pool \"slow\" is not millwright's pool \"main\""),
+        "{problems:#?}"
+    );
+}
