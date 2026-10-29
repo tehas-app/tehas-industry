@@ -5,6 +5,7 @@
 //! came.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -30,7 +31,9 @@ const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
 
 pub struct Store {
-    db: Connection,
+    // A mutex, so sessions on other threads append while the web server
+    // reads. Each call holds it for one short statement.
+    db: Mutex<Connection>,
 }
 
 fn sqlerr(e: rusqlite::Error) -> String {
@@ -46,7 +49,13 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Store { db })
+        Ok(Store { db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves no statement half done:
+        // SQLite rolls back what did not commit, so the connection is fine.
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Keep `line` of `factory`, and return its sequence number. Numbers grow
@@ -54,29 +63,42 @@ impl Store {
     /// it has.
     pub fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
         let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
-        self.db
-            .execute(
-                "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
-                params![factory, json],
-            )
-            .map_err(sqlerr)?;
-        Ok(self.db.last_insert_rowid())
+        let db = self.db();
+        db.execute(
+            "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+            params![factory, json],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
     }
 
     /// Up to `limit` lines of `factory` after sequence number `after`, oldest
     /// first.
     pub fn since(&self, factory: &str, after: i64, limit: u32) -> Result<Vec<(i64, Line)>, String> {
-        let mut q = self
-            .db
-            .prepare(
-                "SELECT seq, line FROM lines WHERE factory = ?1 AND seq > ?2
-                 ORDER BY seq LIMIT ?3",
-            )
-            .map_err(sqlerr)?;
+        self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1 AND seq > ?2
+             ORDER BY seq LIMIT ?3",
+            params![factory, after, limit],
+        )
+    }
+
+    /// The last `limit` lines of `factory`, oldest first: what a restarted
+    /// pi is told it said.
+    pub fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
+        let mut lines = self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1
+             ORDER BY seq DESC LIMIT ?2",
+            params![factory, limit],
+        )?;
+        lines.reverse();
+        Ok(lines.into_iter().map(|(_, l)| l).collect())
+    }
+
+    fn select(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<(i64, Line)>, String> {
+        let db = self.db();
+        let mut q = db.prepare(sql).map_err(sqlerr)?;
         let rows = q
-            .query_map(params![factory, after, limit], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_map(args, |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
             .map_err(sqlerr)?;
         let mut out = Vec::new();
         for row in rows {
@@ -120,7 +142,7 @@ impl Store {
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
-        self.db
+        self.db()
             .query_row(
                 "SELECT value FROM kv WHERE factory = ?1 AND key = ?2",
                 params![factory, key],
@@ -131,7 +153,7 @@ impl Store {
     }
 
     fn set(&self, factory: &str, key: &str, value: &str) -> Result<(), String> {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO kv (factory, key, value) VALUES (?1, ?2, ?3)
                  ON CONFLICT (factory, key) DO UPDATE SET value = excluded.value",

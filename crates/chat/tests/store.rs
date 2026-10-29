@@ -183,3 +183,29 @@ fn an_order_that_does_not_read_is_an_error() {
     let e = open(&d.db()).order("acme").err().unwrap();
     assert!(e.contains("acme"), "{e}");
 }
+
+#[test]
+fn recent_is_the_last_lines_oldest_first() {
+    let d = dir();
+    let s = open(&d.db());
+    for i in 0..5 {
+        s.append("acme-web", &line(Kind::Note, &format!("web {i}"), i))
+            .unwrap();
+        s.append("acme-api", &line(Kind::Note, &format!("api {i}"), i))
+            .unwrap();
+    }
+    let texts: Vec<String> = s
+        .recent("acme-web", 3)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.text)
+        .collect();
+    assert_eq!(texts, ["web 2", "web 3", "web 4"]);
+    assert!(s.recent("acme-none", 3).unwrap().is_empty());
+}
+
+#[test]
+fn store_is_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Store>();
+}

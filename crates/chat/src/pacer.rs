@@ -27,6 +27,9 @@ pub enum Input {
     Moved(String),
     /// pi is running and reads its stdin.
     Up,
+    /// pi is running again, and this is where it left off: it goes before
+    /// anything that waited.
+    Resumed(String),
     /// pi exited, at this time in seconds.
     Down(i64),
     /// pi settled: it will not continue on its own.
@@ -106,11 +109,10 @@ impl Pacer {
                 }
             }
             Input::Event(m) | Input::Moved(m) => self.waiting.push(m),
-            Input::Up => {
-                self.up = true;
-                self.running = false;
-                // A new pi owes no reports; pi-rukas says "0" on attach too.
-                self.jobs = 0;
+            Input::Up => self.up(),
+            Input::Resumed(summary) => {
+                self.up();
+                self.admin.insert(0, summary);
             }
             Input::Down(now) => {
                 self.up = false;
@@ -140,6 +142,13 @@ impl Pacer {
         }
         actions.extend(self.flush());
         actions
+    }
+
+    fn up(&mut self) {
+        self.up = true;
+        self.running = false;
+        // A new pi owes no reports; pi-rukas says "0" on attach too.
+        self.jobs = 0;
     }
 
     fn idle(&self) -> bool {

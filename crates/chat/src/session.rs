@@ -1,0 +1,533 @@
+//! One pi process per factory: started, fed what the pacer says, read, and
+//! started again when it stops.
+//!
+//! The session is the only writer to pi's stdin. Every record pi writes is
+//! appended as it came to `<state>/transcripts/<factory>.jsonl`; only the
+//! lines a turn gives (`rpc::Turn`) reach the store and the page.
+
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{broadcast, mpsc};
+
+use crate::line::{Kind, Line};
+use crate::pacer::{Action, Input, Pacer};
+use crate::rpc::{self, FromPi, ToPi, Turn};
+use crate::store::Store;
+
+/// The rules and the voice pi is given, beside the skill.
+pub const SYSTEM: &str = include_str!("system.md");
+
+/// How many of the factory's last lines a new pi is told.
+pub const RECENT: u32 = 30;
+
+/// How often the pacer hears the clock.
+const TICK: Duration = Duration::from_secs(30);
+
+/// What of industry-chat's own environment pi gets. Nothing else: whatever
+/// the service was started with is not pi's to read.
+const KEPT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
+
+/// How to run one factory's pi.
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub factory: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// pi's environment beside `KEPT_ENV`. Secrets go here, never in `args`.
+    pub env: Vec<(String, String)>,
+    /// The state directory: `system.md` and `transcripts/` are written here.
+    pub state: PathBuf,
+}
+
+/// pi's arguments: RPC mode, the system prompt from `<state>/system.md`,
+/// and the model. No session file: the transcript is industry-chat's, and a
+/// restarted pi is told where it left off.
+pub fn pi_args(state: &Path, model: &str) -> Vec<String> {
+    vec![
+        "--mode".into(),
+        "rpc".into(),
+        "--no-session".into(),
+        "--append-system-prompt".into(),
+        state.join("system.md").display().to_string(),
+        "--model".into(),
+        model.into(),
+    ]
+}
+
+/// Where a factory's pi reaches the factory, GitHub and the models.
+#[derive(Debug, Clone)]
+pub struct Reach {
+    /// The factory's MCP server.
+    pub mcp_url: String,
+    /// Its key, a file of mode 600; the skill's adapter reads it.
+    pub mcp_key_file: PathBuf,
+    /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
+    pub gh_config_dir: PathBuf,
+    /// The chat's key for the model gateway.
+    pub gateway_key_file: PathBuf,
+    /// The providers of the `models.json` pi reads, each pointed at the
+    /// gateway with its key as `$TEHAS_MODEL_KEY_<PROVIDER>`.
+    pub providers: Vec<String>,
+}
+
+/// pi's environment for `factory`: the skill's settings for the chat and the
+/// gateway key under each provider's name. The key is read from its file
+/// here, so it reaches pi in its environment and never on a command line.
+pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, String> {
+    let at = reach.gateway_key_file.display();
+    let key = std::fs::read_to_string(&reach.gateway_key_file).map_err(|e| format!("{at}: {e}"))?;
+    let key = key.trim_end_matches(['\n', '\r']);
+    // The error names the file, never what is in it.
+    if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(format!(
+            "{at}: a gateway key is at least {} characters with no spaces",
+            settings::GATEWAY_KEY_MIN
+        ));
+    }
+    let mut env = vec![
+        ("MW_FACTORY".to_string(), factory.to_string()),
+        ("MW_REACH".to_string(), "mcp".to_string()),
+        ("MW_GRANT".to_string(), "millwright".to_string()),
+        ("MW_MCP_URL".to_string(), reach.mcp_url.clone()),
+        (
+            "MW_MCP_KEY_FILE".to_string(),
+            reach.mcp_key_file.display().to_string(),
+        ),
+        (
+            "GH_CONFIG_DIR".to_string(),
+            reach.gh_config_dir.display().to_string(),
+        ),
+    ];
+    for p in &reach.providers {
+        env.push((settings::model_key_env(p), key.to_string()));
+    }
+    Ok(env)
+}
+
+/// A running session. Dropping it stops the session and its pi.
+pub struct Session {
+    tx: mpsc::UnboundedSender<Input>,
+}
+
+impl Session {
+    /// Starts pi for `spec.factory` and the task that keeps it. Must be
+    /// called within a tokio runtime. New lines go to `store`, and each new
+    /// line's sequence number is announced on `notify`.
+    pub fn start(
+        spec: Spec,
+        store: Arc<Store>,
+        pass_minutes: u32,
+        notify: broadcast::Sender<(String, i64)>,
+    ) -> Session {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (pi_tx, pi_rx) = mpsc::unbounded_channel();
+        let keeper = Keeper {
+            spec,
+            store,
+            notify,
+            pacer: Pacer::new(pass_minutes),
+            child: None,
+            stdin: None,
+            generation: 0,
+            turn: Turn::default(),
+            transcript: None,
+            pi_tx,
+            unsettled: Vec::new(),
+            resent: Vec::new(),
+        };
+        tokio::spawn(keeper.run(rx, pi_rx));
+        tokio::spawn(ticker(tx.downgrade()));
+        Session { tx }
+    }
+
+    pub fn input(&self, i: Input) {
+        // The keeper ends only when the session is dropped, so a send
+        // cannot fail while `self` is alive.
+        let _ = self.tx.send(i);
+    }
+}
+
+/// Sends the clock to the pacer every `TICK`, the first a `TICK` after the
+/// start, until the session is gone.
+async fn ticker(tx: mpsc::WeakUnboundedSender<Input>) {
+    let mut every = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let Some(tx) = tx.upgrade() else { return };
+        if tx.send(Input::Tick(now())).is_err() {
+            return;
+        }
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// One record from pi's stdout, or `None` when it closed, tagged with the
+/// process it came from.
+type FromChild = (u64, Option<String>);
+
+struct Keeper {
+    spec: Spec,
+    store: Arc<Store>,
+    notify: broadcast::Sender<(String, i64)>,
+    pacer: Pacer,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    /// Counts the processes started, so a record of an earlier one is not
+    /// taken for the current one's.
+    generation: u64,
+    turn: Turn,
+    transcript: Option<File>,
+    pi_tx: mpsc::UnboundedSender<FromChild>,
+    /// The administrator's messages handed to the current pi since its last
+    /// settle. A pi that stops before settling may not have read them, so
+    /// they go to the next one (spec: a message is never dropped).
+    unsettled: Vec<String>,
+    /// Those already handed to a new pi after a stop. One that is unsettled
+    /// at a second stop may be what stops pi, so it is not sent a third
+    /// time, and the chat says so.
+    resent: Vec<String>,
+}
+
+impl Keeper {
+    async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<Input>,
+        mut pi_rx: mpsc::UnboundedReceiver<FromChild>,
+    ) {
+        match self.prepare() {
+            Ok(()) => {
+                let first = self.spawn_input(false);
+                self.feed(first).await;
+            }
+            Err(e) => {
+                eprintln!("industry-chat: {}: {e}", self.spec.factory);
+                self.note(&format!(
+                    "Millwright could not start: {e}. A person needs to fix this and restart industry-chat."
+                ));
+                // Inputs are still taken and dropped, so the caller is not
+                // told the session is gone by a failing send.
+                while rx.recv().await.is_some() {}
+                return;
+            }
+        }
+        loop {
+            tokio::select! {
+                i = rx.recv() => match i {
+                    Some(i) => self.feed(i).await,
+                    None => break,
+                },
+                Some((generation, record)) = pi_rx.recv() => {
+                    if generation == self.generation {
+                        self.on_pi(record).await;
+                    }
+                }
+            }
+        }
+        // The child is killed when it is dropped.
+    }
+
+    /// The system prompt and the transcript, before any pi starts: a
+    /// session that cannot keep its transcript does not run.
+    fn prepare(&mut self) -> Result<(), String> {
+        let state = &self.spec.state;
+        let dir = state.join("transcripts");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let system = state.join("system.md");
+        std::fs::write(&system, SYSTEM).map_err(|e| format!("{}: {e}", system.display()))?;
+        let path = dir.join(format!("{}.jsonl", self.spec.factory));
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.transcript = Some(file);
+        Ok(())
+    }
+
+    /// Starts pi and says what the pacer should hear of it: `Resumed` with
+    /// the recent lines when there are any, `Up` when there are none, and
+    /// `Down` when it would not start.
+    fn spawn_input(&mut self, restarted: bool) -> Input {
+        // Read before the restart note is added: the note is not news to pi.
+        let summary = self.summary();
+        if let Err(e) = self.spawn() {
+            self.record(&serde_json::json!({ "industry-chat": "pi did not start", "error": e }));
+            return Input::Down(now());
+        }
+        if restarted {
+            self.note("Millwright stopped unexpectedly and was restarted.");
+        }
+        match summary {
+            Some(s) => Input::Resumed(s),
+            None => Input::Up,
+        }
+    }
+
+    fn spawn(&mut self) -> Result<(), String> {
+        let mut command = Command::new(&self.spec.program);
+        command
+            .args(&self.spec.args)
+            .env_clear()
+            .envs(
+                KEPT_ENV
+                    .iter()
+                    .filter_map(|k| std::env::var(k).ok().map(|v| (*k, v))),
+            )
+            .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.spec.program.display()))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("pi's stdin or stdout was not piped".into());
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let tx = self.pi_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(l)) = lines.next_line().await {
+                if tx.send((generation, Some(l))).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send((generation, None));
+        });
+        self.child = Some(child);
+        self.stdin = Some(stdin);
+        self.turn = Turn::default();
+        Ok(())
+    }
+
+    /// Hands `first` to the pacer and carries out what it asks, and what
+    /// carrying that out gives in turn.
+    async fn feed(&mut self, first: Input) {
+        self.feed_all(vec![first]).await;
+    }
+
+    /// As `feed`, for several inputs in order. What carrying one out gives
+    /// comes after all of them.
+    async fn feed_all(&mut self, first: Vec<Input>) {
+        let mut inputs = VecDeque::from(first);
+        while let Some(i) = inputs.pop_front() {
+            match &i {
+                // While no pi runs the pacer keeps them itself.
+                Input::Admin(m) if self.child.is_some() => self.unsettled.push(m.clone()),
+                Input::TurnEnd => {
+                    self.unsettled.clear();
+                    self.resent.clear();
+                }
+                _ => {}
+            }
+            for action in self.pacer.on(i) {
+                match action {
+                    Action::Send(m) => self.send(&m).await,
+                    Action::Restart => {
+                        let next = self.spawn_input(true);
+                        inputs.push_back(next);
+                    }
+                    Action::GiveUp(why) => {
+                        self.stop().await;
+                        self.note(&format!(
+                            "Millwright stopped: {why}. A person needs to look at it and restart industry-chat."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send(&mut self, m: &ToPi) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return;
+        };
+        let mut wire = m.wire();
+        wire.push('\n');
+        // A pi that stopped reading also closes its stdout; that brings the
+        // restart, and the message is in the restart's summary only if it
+        // was stored. The pacer cannot keep it: it was already handed over.
+        if let Err(e) = stdin.write_all(wire.as_bytes()).await {
+            self.record(&serde_json::json!({ "industry-chat": "write to pi failed", "error": e.to_string() }));
+        }
+    }
+
+    async fn on_pi(&mut self, record: Option<String>) {
+        let Some(raw) = record else {
+            let status = self.reap().await;
+            self.record(&serde_json::json!({
+                "industry-chat": "pi exited",
+                "status": status.map(|s| s.to_string()),
+            }));
+            // What the turn had so far is in the transcript; half a reply is
+            // not shown.
+            self.turn = Turn::default();
+            let mut inputs = vec![Input::Down(now())];
+            for m in std::mem::take(&mut self.unsettled) {
+                if self.resent.contains(&m) {
+                    self.note(&format!(
+                        "Millwright stopped twice while handling your message \"{}\", so it was not sent again.",
+                        short(&m)
+                    ));
+                } else {
+                    self.resent.push(m.clone());
+                    // After the stop, so the pacer keeps them for the next
+                    // pi, which hears them after where it left off.
+                    inputs.push(Input::Admin(m));
+                }
+            }
+            self.feed_all(inputs).await;
+            return;
+        };
+        self.raw(&raw);
+        if refused(&raw) {
+            self.note("Millwright could not take the last message. If it was yours, please send it again.");
+            self.feed(Input::TurnEnd).await;
+            return;
+        }
+        if handled(&raw) {
+            // No run started, so no settle will come.
+            self.feed(Input::TurnEnd).await;
+            return;
+        }
+        match rpc::parse(&raw) {
+            FromPi::TurnEnd => {
+                let turn = std::mem::take(&mut self.turn);
+                for l in turn.lines(now()) {
+                    self.append(&l);
+                }
+                self.feed(Input::TurnEnd).await;
+            }
+            FromPi::Jobs(n) => self.feed(Input::Jobs(n)).await,
+            e => self.turn.push(e),
+        }
+    }
+
+    async fn reap(&mut self) -> Option<ExitStatus> {
+        self.stdin = None;
+        let mut child = self.child.take()?;
+        // Its stdout closed, so it is stopping or stopped; a pi that closed
+        // its stdout and kept running would hold its slot for nothing.
+        let _ = child.start_kill();
+        child.wait().await.ok()
+    }
+
+    async fn stop(&mut self) {
+        let _ = self.reap().await;
+        // Records still on their way from the old process are not read.
+        self.generation += 1;
+    }
+
+    /// The factory's last lines as plain text, for a new pi.
+    fn summary(&self) -> Option<String> {
+        let lines = match self.store.recent(&self.spec.factory, RECENT) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("industry-chat: {}: {e}", self.spec.factory);
+                return None;
+            }
+        };
+        if lines.is_empty() {
+            return None;
+        }
+        let mut s = String::from(
+            "Where you left off: the chat's last lines, oldest first. \
+             Carry on from them; do not repeat what was already said.\n",
+        );
+        for l in lines {
+            let who = match l.kind {
+                Kind::Millwright | Kind::Question => "You",
+                Kind::Admin => "Administrator",
+                Kind::Factory | Kind::Folded => "Factory",
+                Kind::Note => "Note",
+                // What it was reading says nothing it needs.
+                Kind::Working => continue,
+            };
+            s.push_str(&format!("\n{who}: {}", l.text));
+        }
+        Some(s)
+    }
+
+    fn note(&self, text: &str) {
+        self.append(&Line {
+            kind: Kind::Note,
+            text: text.to_string(),
+            links: Vec::new(),
+            at: now(),
+        });
+    }
+
+    fn append(&self, line: &Line) {
+        match self.store.append(&self.spec.factory, line) {
+            Ok(seq) => {
+                // No page listening is not an error.
+                let _ = self.notify.send((self.spec.factory.clone(), seq));
+            }
+            Err(e) => eprintln!("industry-chat: {}: {e}", self.spec.factory),
+        }
+    }
+
+    /// One of industry-chat's own records in the transcript, beside pi's.
+    fn record(&mut self, v: &Value) {
+        self.raw(&v.to_string());
+    }
+
+    fn raw(&mut self, line: &str) {
+        let Some(f) = self.transcript.as_mut() else {
+            return;
+        };
+        if let Err(e) = writeln!(f, "{line}") {
+            eprintln!("industry-chat: {}: transcript: {e}", self.spec.factory);
+        }
+    }
+}
+
+/// The start of a message, to name it in a note.
+fn short(m: &str) -> String {
+    const MAX: usize = 60;
+    let first = m.lines().next().unwrap_or("");
+    if first.chars().count() > MAX || first.len() < m.len() {
+        let cut: String = first.chars().take(MAX).collect();
+        format!("{}...", cut.trim_end())
+    } else {
+        first.to_string()
+    }
+}
+
+/// pi answered a prompt with a failure: no run started for it.
+fn refused(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    v["type"] == "response" && v["command"] == "prompt" && v["success"] == false
+}
+
+/// An extension took the prompt: no run started for it.
+fn handled(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    v["type"] == "response"
+        && v["command"] == "prompt"
+        && v["success"] == true
+        && v["data"]["disposition"] == "handled"
+}

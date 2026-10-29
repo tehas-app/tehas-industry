@@ -201,3 +201,27 @@ fn downs_spread_over_hours_restart() {
         p.on(Input::Up);
     }
 }
+
+#[test]
+fn resumed_sends_the_summary_before_what_waited() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Down(100)), vec![Action::Restart]);
+    assert!(p.on(Input::Admin("are you there".into())).is_empty());
+    assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
+    assert_eq!(
+        p.on(Input::Resumed("Where you left off: x".into())),
+        vec![prompt("Where you left off: x\n\nare you there")]
+    );
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt("run 7 parked")]);
+}
+
+#[test]
+fn resumed_alone_is_one_prompt() {
+    let mut p = Pacer::new(10);
+    assert_eq!(
+        p.on(Input::Resumed("Where you left off: x".into())),
+        vec![prompt("Where you left off: x")]
+    );
+    // It is a turn like any other: the administrator steers it.
+    assert_eq!(p.on(Input::Admin("hi".into())), vec![steer("hi")]);
+}
