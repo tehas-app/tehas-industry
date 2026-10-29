@@ -587,6 +587,8 @@ impl Gh {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReport {
     pub view: View,
+    /// What the rule picked: the issues that carry `tehas:next` now.
+    pub next: Vec<u64>,
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
@@ -689,6 +691,7 @@ pub async fn sync(
     }
     Ok(SyncReport {
         view,
+        next: want,
         added: changes.add,
         removed: changes.remove,
         notes,

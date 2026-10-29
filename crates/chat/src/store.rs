@@ -94,6 +94,34 @@ impl Store {
         Ok(lines.into_iter().map(|(_, l)| l).collect())
     }
 
+    /// The sequence number of `factory`'s last line, 0 when it has none.
+    pub fn last_seq(&self, factory: &str) -> Result<i64, String> {
+        self.db()
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM lines WHERE factory = ?1",
+                params![factory],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)
+    }
+
+    /// Whether `factory`'s last question came after the administrator's
+    /// last message: the tab's dot.
+    pub fn waits_for_admin(&self, factory: &str) -> Result<bool, String> {
+        let kind: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT json_extract(line, '$.kind') AS k FROM lines
+                 WHERE factory = ?1 AND k IN ('question', 'admin')
+                 ORDER BY seq DESC LIMIT 1",
+                params![factory],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(kind.as_deref() == Some("question"))
+    }
+
     fn select(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<(i64, Line)>, String> {
         let db = self.db();
         let mut q = db.prepare(sql).map_err(sqlerr)?;

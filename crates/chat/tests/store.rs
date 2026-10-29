@@ -209,3 +209,34 @@ fn store_is_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<Store>();
 }
+
+#[test]
+fn waits_for_admin_after_a_question_until_a_reply() {
+    let d = dir();
+    let s = open(&d.db());
+    assert!(!s.waits_for_admin("acme").unwrap());
+    s.append("acme", &line(Kind::Admin, "hello", 1)).unwrap();
+    s.append("acme", &line(Kind::Question, "Can you approve #7?", 2))
+        .unwrap();
+    // Notes and other lines after the question do not answer it.
+    s.append("acme", &line(Kind::Note, "Viewer 1 has control", 3))
+        .unwrap();
+    s.append("acme", &line(Kind::Millwright, "Still waiting.", 4))
+        .unwrap();
+    assert!(s.waits_for_admin("acme").unwrap());
+    // Another factory's reply is not this one's.
+    s.append("other", &line(Kind::Admin, "done", 5)).unwrap();
+    assert!(s.waits_for_admin("acme").unwrap());
+    s.append("acme", &line(Kind::Admin, "done", 6)).unwrap();
+    assert!(!s.waits_for_admin("acme").unwrap());
+}
+
+#[test]
+fn last_seq_is_the_factory_s_own() {
+    let d = dir();
+    let s = open(&d.db());
+    assert_eq!(s.last_seq("acme").unwrap(), 0);
+    let a = s.append("acme", &line(Kind::Admin, "one", 1)).unwrap();
+    s.append("other", &line(Kind::Admin, "two", 2)).unwrap();
+    assert_eq!(s.last_seq("acme").unwrap(), a);
+}

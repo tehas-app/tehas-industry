@@ -1,0 +1,188 @@
+//! What runs beside the sessions: the factory's events handed to its
+//! session, its queue kept in step with GitHub, the App's token kept fresh
+//! for pi's `gh`, and industry's status for the landing page.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mcp::McpError;
+use serde_json::{Value, json};
+
+use crate::github::{self, Gh};
+use crate::pacer::Input;
+use crate::store::Store;
+use crate::web::{App, Sink};
+
+/// How often the factory's events are read.
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
+/// How often the queue is synced when nothing asks for it sooner.
+pub const SYNC_EVERY: Duration = Duration::from_secs(120);
+/// How often industry's status is read for the landing page.
+pub const STATUS_EVERY: Duration = Duration::from_secs(30);
+/// How often the App's token is checked; it is renewed five minutes before
+/// it expires, so this must be shorter than that.
+pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the watch and the queue need of one factory.
+pub struct Watched {
+    pub name: String,
+    pub repo: String,
+    /// Its size's `concurrency`.
+    pub lanes: u32,
+    /// `MW_RESERVED`, expanded.
+    pub reserved: BTreeSet<u64>,
+    /// The accounts whose blocked marker tehas counts: its allowed
+    /// labellers and the chat's login.
+    pub markers: BTreeSet<String>,
+    pub mcp: Arc<mcp::Client>,
+}
+
+/// The note for a factory whose tehas has no events tool yet.
+pub const NO_WATCH: &str =
+    "The live watch is not available until the factory's tehas has factory_events";
+
+/// Reads `f`'s events from the stored cursor every `WATCH_EVERY` and hands
+/// each to its session. With no cursor kept yet, the first read only takes
+/// the cursor: what happened before the chat ran is not news to it.
+pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<dyn Sink>) {
+    let mut said = false;
+    let mut every = tokio::time::interval(WATCH_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let cursor = match store.cursor(&f.name) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("industry-chat: {}: {e}", f.name);
+                continue;
+            }
+        };
+        let args = match &cursor {
+            Some(c) => json!({"after": c}),
+            None => json!({}),
+        };
+        let answer = match f.mcp.call("factory_events", args).await {
+            Ok(a) => a,
+            Err(McpError::Unavailable(_)) => {
+                if !said {
+                    app.note(&f.name, NO_WATCH);
+                    said = true;
+                }
+                continue;
+            }
+            Err(e) => {
+                eprintln!("industry-chat: {}: factory_events: {e}", f.name);
+                continue;
+            }
+        };
+        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        if cursor.is_some() {
+            for e in &events {
+                sink.input(Input::Event(e.to_string()));
+            }
+        }
+        let next = answer["next"]
+            .as_str()
+            .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
+        if let Some(next) = next
+            && let Err(e) = store.set_cursor(&f.name, next)
+        {
+            eprintln!("industry-chat: {}: {e}", f.name);
+        }
+        if !events.is_empty()
+            && let Some(wanted) = app.sync_wanted(&f.name)
+        {
+            wanted.notify_one();
+        }
+    }
+}
+
+/// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
+/// every move and event that asks, and every `SYNC_EVERY`. A sync that
+/// fails changes no label, and the tab says the queue is paused and why.
+pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
+    let Some(wanted) = app.sync_wanted(&f.name) else {
+        return;
+    };
+    loop {
+        let synced = async {
+            let order = store.order(&f.name)?;
+            let r = github::sync(
+                &gh,
+                &f.mcp,
+                &f.repo,
+                &order,
+                f.lanes,
+                &f.reserved,
+                &f.markers,
+            )
+            .await?;
+            app.synced(&f.name, r.view, r.next, r.notes).await
+        };
+        if let Err(why) = synced.await {
+            eprintln!("industry-chat: {}: queue paused: {why}", f.name);
+            app.paused(&f.name, why);
+        }
+        tokio::select! {
+            () = wanted.notified() => {}
+            () = tokio::time::sleep(SYNC_EVERY) => {}
+        }
+    }
+}
+
+/// Keeps pi's `gh` configuration in `dir` on a fresh installation token.
+pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf) {
+    let mut written = String::new();
+    loop {
+        match gh.token().await {
+            Ok(t) if t != written => match github::write_gh_config(&dir, &t) {
+                Ok(()) => written = t,
+                Err(e) => eprintln!("industry-chat: {}: {e}", dir.display()),
+            },
+            Ok(_) => {}
+            Err(e) => eprintln!("industry-chat: the App's token: {e}"),
+        }
+        tokio::time::sleep(TOKEN_EVERY).await;
+    }
+}
+
+/// How to ask industry for its status: through the gate, as
+/// `<program> <args...> status --json`.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// Industry's status once, as the gate prints it.
+pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+    let mut command = tokio::process::Command::new(&gate.program);
+    command
+        .args(&gate.args)
+        .args(["status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "the gate did not answer in time".to_owned())?
+        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    if !out.status.success() {
+        return Err(format!("the gate's status exited {}", out.status));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| "the gate's status is not JSON".to_owned())
+}
+
+/// Reads industry's status every `STATUS_EVERY` for the landing page. A
+/// failed read keeps the last one.
+pub async fn keep_status(app: Arc<App>, gate: Gate) {
+    loop {
+        match status_once(&gate).await {
+            Ok(v) => app.set_status(v),
+            Err(e) => eprintln!("industry-chat: industry status: {e}"),
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}

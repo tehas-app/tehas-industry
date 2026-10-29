@@ -1,0 +1,831 @@
+//! The HTTP side of industry-chat: the pages, each factory's lines and
+//! queue, the stream that keeps every window in step, and who is at the
+//! controls.
+//!
+//! The site is chosen by the `Host` header's first label: `chat` for the
+//! chat, `industry` for the landing page, anything else is not found. Every
+//! window of a factory sees the same lines and queue; only the window at the
+//! controls may send a message or move the queue, and the server, not the
+//! page, decides that.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::pin::Pin as StdPin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use queue::{Move, View};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, broadcast, mpsc};
+
+use crate::line::{Kind, Line};
+use crate::pacer::Input;
+use crate::presence::{Act, Presence};
+use crate::session::Session;
+use crate::store::Store;
+
+/// The largest request body taken: a message or a move is far smaller.
+pub const BODY_MAX: usize = 64 << 10;
+/// The most lines one answer or one read of the stream carries.
+const LINES_MAX: u32 = 500;
+/// How often an open stream checks who has control and keeps itself open.
+const STREAM_TICK: Duration = Duration::from_secs(15);
+
+type Out = BoxBody<Bytes, Infallible>;
+
+/// What a factory's session is handed. A trait, so tests can stand in for
+/// pi.
+pub trait Sink: Send + Sync {
+    fn input(&self, i: Input);
+}
+
+impl Sink for Session {
+    fn input(&self, i: Input) {
+        Session::input(self, i);
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// A std mutex's guard, poison or not: every value behind one here is whole
+/// between statements.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the last sync of a factory's queue saw.
+#[derive(Default)]
+struct Synced {
+    /// None until GitHub was first read.
+    view: Option<View>,
+    next: Vec<u64>,
+    /// Why the labels are left as they are, when the last sync failed.
+    paused: Option<String>,
+}
+
+struct Tab {
+    sink: Arc<dyn Sink>,
+    presence: Mutex<Presence>,
+    synced: Mutex<Synced>,
+    /// Held from reading the stored order to writing it, so two moves, or
+    /// a move and a sync, do not write over each other.
+    moves: tokio::sync::Mutex<()>,
+    sync: Arc<Notify>,
+}
+
+/// A change every open stream of the factory hears of.
+#[derive(Clone, Debug)]
+enum Change {
+    Queue(String),
+    Presence(String),
+}
+
+pub struct App {
+    store: Arc<Store>,
+    notify: broadcast::Sender<(String, i64)>,
+    changes: broadcast::Sender<Change>,
+    tabs: BTreeMap<String, Tab>,
+    status: Mutex<Option<Value>>,
+}
+
+/// Who asks: a window, by its id, or millwright through `industry-chat
+/// queue` on this machine.
+enum Who {
+    Viewer(String),
+    Millwright,
+}
+
+/// Which site a `Host` header names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Chat,
+    Industry,
+}
+
+fn site(host: &str) -> Option<Site> {
+    let name = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    let first = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    match first.as_str() {
+        settings::CHAT_NAME => Some(Site::Chat),
+        settings::INDUSTRY_NAME => Some(Site::Industry),
+        _ => None,
+    }
+}
+
+/// A viewer id as the page makes it. Checked so it can go into a log line
+/// or an event without escaping.
+fn is_viewer(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The value of `name` in a query string. Values here are ids and numbers,
+/// so nothing is decoded.
+fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    let mut r = Response::new(Full::new(body.into()).boxed());
+    *r.status_mut() = status;
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
+}
+
+fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
+    full(status, "application/json", v.to_string())
+}
+
+fn error(status: StatusCode, why: &str) -> Response<Out> {
+    json_answer(status, &json!({ "error": why }))
+}
+
+/// `error`, boxed: what a helper returns when it refuses the request.
+fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
+    Box::new(error(status, why))
+}
+
+fn not_found() -> Response<Out> {
+    full(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        "Not found.\n",
+    )
+}
+
+/// The first letter in lower case, so a note from `queue::describe` reads
+/// after a name: "Viewer 1 moved #9 ...".
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// An SSE body fed from a channel: the stream's task writes, hyper reads.
+/// When the window goes, hyper drops this and the task sees the channel
+/// closed.
+struct Sse(mpsc::Receiver<Bytes>);
+
+impl Body for Sse {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: StdPin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
+    let id = id.map(|i| format!("id: {i}\n")).unwrap_or_default();
+    // serde_json writes no newline, so the data is one line.
+    Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
+}
+
+impl App {
+    /// The server for `tabs`, the factories of `[chat]` with their
+    /// sessions. `notify` is the sessions' own: each new line's sequence
+    /// number, which the streams follow.
+    pub fn new(
+        store: Arc<Store>,
+        notify: broadcast::Sender<(String, i64)>,
+        tabs: Vec<(String, Arc<dyn Sink>)>,
+    ) -> Arc<App> {
+        let (changes, _) = broadcast::channel(256);
+        let tabs = tabs
+            .into_iter()
+            .map(|(name, sink)| {
+                (
+                    name,
+                    Tab {
+                        sink,
+                        presence: Mutex::new(Presence::new()),
+                        synced: Mutex::new(Synced::default()),
+                        moves: tokio::sync::Mutex::new(()),
+                        sync: Arc::new(Notify::new()),
+                    },
+                )
+            })
+            .collect();
+        Arc::new(App {
+            store,
+            notify,
+            changes,
+            tabs,
+            status: Mutex::new(None),
+        })
+    }
+
+    /// Answers connections on `listener` for ever.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            let (stream, peer) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("industry-chat: accept: {e}");
+                    continue;
+                }
+            };
+            let app = Arc::clone(&self);
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, peer));
+                // A window that went away is not the server's error.
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }
+
+    /// What the queue's keeper waits on: a move asks for a sync through it.
+    pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.tabs.get(factory).map(|t| Arc::clone(&t.sync))
+    }
+
+    /// A sync of `factory` went through: the order is put in step with
+    /// `view` and Priority loses what it no longer holds back, under the
+    /// lock a move takes, so a move made while GitHub was read is kept.
+    pub async fn synced(
+        &self,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+        notes: Vec<Line>,
+    ) -> Result<(), String> {
+        let tab = self
+            .tabs
+            .get(factory)
+            .ok_or_else(|| format!("{factory} is not a factory of [chat]"))?;
+        {
+            let _moves = tab.moves.lock().await;
+            let order = self.store.order(factory)?;
+            let order = queue::settle(&queue::reconcile(&order, &view), &view);
+            self.store.set_order(factory, &order)?;
+            let mut s = lock(&tab.synced);
+            s.view = Some(view);
+            s.next = next;
+            s.paused = None;
+        }
+        for n in &notes {
+            self.append(factory, n);
+        }
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+        Ok(())
+    }
+
+    /// A sync of `factory` failed, so no label changed: the tab says why.
+    pub fn paused(&self, factory: &str, why: String) {
+        let Some(tab) = self.tabs.get(factory) else {
+            return;
+        };
+        lock(&tab.synced).paused = Some(why);
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+    }
+
+    /// What `industry status --json` printed last, for the landing page.
+    pub fn set_status(&self, status: Value) {
+        *lock(&self.status) = Some(status);
+    }
+
+    /// What `industry status --json` printed last, if it has been read.
+    pub fn status(&self) -> Option<Value> {
+        lock(&self.status).clone()
+    }
+
+    /// A quiet note in `factory`'s chat.
+    pub fn note(&self, factory: &str, text: &str) {
+        self.append(
+            factory,
+            &Line {
+                kind: Kind::Note,
+                text: text.to_owned(),
+                links: Vec::new(),
+                at: now(),
+            },
+        );
+    }
+
+    fn append(&self, factory: &str, line: &Line) {
+        match self.store.append(factory, line) {
+            Ok(seq) => {
+                // No window listening is not an error.
+                let _ = self.notify.send((factory.to_owned(), seq));
+            }
+            Err(e) => eprintln!("industry-chat: {factory}: {e}"),
+        }
+    }
+
+    async fn handle(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Result<Response<Out>, Infallible> {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let Some(site) = site(host) else {
+            return Ok(not_found());
+        };
+        let path = req.uri().path().to_owned();
+        let query = req.uri().query().unwrap_or("").to_owned();
+        let method = req.method().clone();
+        if method == Method::GET && path == "/health" {
+            return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
+        }
+        if site == Site::Industry {
+            return Ok(match (&method, path.as_str()) {
+                (&Method::GET, "/") => self.landing(),
+                _ => not_found(),
+            });
+        }
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        Ok(match (&method, parts.as_slice()) {
+            (&Method::GET, [""]) => self.chat_page(),
+            (&Method::GET, ["api", "factories"]) => self.factories(),
+            (_, ["api", f, rest]) => {
+                let Some(tab) = self.tabs.get(*f) else {
+                    return Ok(not_found());
+                };
+                let f = (*f).to_owned();
+                match (&method, *rest) {
+                    (&Method::GET, "lines") => self.lines(&f, &query),
+                    (&Method::GET, "events") => Arc::clone(&self).events(&f, &query, &req),
+                    (&Method::GET, "queue") => match self.queue_json(&f) {
+                        Ok(v) => json_answer(StatusCode::OK, &v),
+                        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+                    },
+                    (&Method::POST, "say") => self.say(&f, tab, req).await,
+                    (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
+                    (&Method::POST, "control") => self.control(&f, tab, &req),
+                    _ => not_found(),
+                }
+            }
+            _ => not_found(),
+        })
+    }
+
+    fn landing(&self) -> Response<Out> {
+        // The landing page proper is drawn from `status()` (Task 13);
+        // until then it says the service is up.
+        full(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            "<!doctype html><meta charset=\"utf-8\"><title>Industry</title><p>Industry.</p>\n",
+        )
+    }
+
+    fn chat_page(&self) -> Response<Out> {
+        full(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            "<!doctype html><meta charset=\"utf-8\"><title>Millwright chat</title><p>Millwright chat.</p>\n",
+        )
+    }
+
+    fn factories(&self) -> Response<Out> {
+        let mut out = Vec::new();
+        for f in self.tabs.keys() {
+            let waiting = match self.store.waits_for_admin(f) {
+                Ok(w) => w,
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            out.push(json!({"name": f, "waiting": waiting}));
+        }
+        json_answer(StatusCode::OK, &Value::Array(out))
+    }
+
+    fn lines(&self, f: &str, query: &str) -> Response<Out> {
+        let after = match param(query, "after").map(str::parse::<i64>) {
+            None => 0,
+            Some(Ok(n)) => n,
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
+        };
+        match self.store.since(f, after, LINES_MAX) {
+            Ok(lines) => json_answer(
+                StatusCode::OK,
+                &Value::Array(
+                    lines
+                        .into_iter()
+                        .map(|(seq, line)| json!({"seq": seq, "line": line}))
+                        .collect(),
+                ),
+            ),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// The queue as the page draws it: the stored order in step with the
+    /// last view, the view, what the rule marks, and why it is paused.
+    fn queue_json(&self, f: &str) -> Result<Value, String> {
+        let tab = self.tabs.get(f).ok_or("no such factory")?;
+        let stored = self.store.order(f)?;
+        let s = lock(&tab.synced);
+        let order = match &s.view {
+            Some(v) => queue::reconcile(&stored, v),
+            None => stored,
+        };
+        Ok(json!({
+            "order": order,
+            "view": s.view,
+            "next": s.next,
+            "paused": s.paused,
+        }))
+    }
+
+    fn presence_json(&self, f: &str, you: &str) -> Value {
+        let Some(tab) = self.tabs.get(f) else {
+            return Value::Null;
+        };
+        let p = lock(&tab.presence);
+        let t = now();
+        json!({"here": p.here(t), "holder": p.holder(t), "you": you})
+    }
+
+    /// The window asking, from its `X-Viewer` header.
+    fn viewer(req: &Request<Incoming>) -> Result<String, Box<Response<Out>>> {
+        match req.headers().get("x-viewer").map(|v| v.to_str()) {
+            Some(Ok(v)) if is_viewer(v) => Ok(v.to_owned()),
+            Some(_) => Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "X-Viewer is not a viewer id",
+            )),
+            None => Err(refuse(StatusCode::BAD_REQUEST, "X-Viewer is missing")),
+        }
+    }
+
+    /// Who moves the queue: a window, or, with no `X-Viewer` and only from
+    /// this machine, millwright through `industry-chat queue`. Windows reach
+    /// the server through the host's proxy, never from the loopback.
+    fn mover(req: &Request<Incoming>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+        if req.headers().get("x-viewer").is_none() && peer.ip().is_loopback() {
+            return Ok(Who::Millwright);
+        }
+        Self::viewer(req).map(Who::Viewer)
+    }
+
+    /// The presence rule for an act of `viewer`: refused when someone else
+    /// has control, noted when it takes free control.
+    fn act(&self, f: &str, tab: &Tab, viewer: &str) -> Result<(), Box<Response<Out>>> {
+        let (act, name) = {
+            let mut p = lock(&tab.presence);
+            let act = p.act(viewer, now());
+            (act, p.name(viewer).unwrap_or_default())
+        };
+        match act {
+            Act::Locked { holder } => Err(Box::new(json_answer(
+                StatusCode::LOCKED,
+                &json!({
+                    "error": format!("{holder} has control of this chat."),
+                    "holder": holder,
+                }),
+            ))),
+            Act::Ok { took } => {
+                if took {
+                    self.note(f, &format!("{name} has control"));
+                    let _ = self.changes.send(Change::Presence(f.to_owned()));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn say(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["text"].as_str().map(str::to_owned),
+            Err(_) => None,
+        };
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        };
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        self.append(
+            f,
+            &Line {
+                kind: Kind::Admin,
+                text: text.clone(),
+                links: Vec::new(),
+                at: now(),
+            },
+        );
+        tab.sink.input(Input::Admin(text));
+        json_answer(StatusCode::OK, &json!({"ok": true}))
+    }
+
+    async fn move_queue(
+        &self,
+        f: &str,
+        tab: &Tab,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<Out> {
+        let who = match Self::mover(&req, peer) {
+            Ok(w) => w,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(m) = serde_json::from_slice::<Move>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
+        };
+        let name = match &who {
+            Who::Viewer(v) => {
+                if let Err(r) = self.act(f, tab, v) {
+                    return *r;
+                }
+                lock(&tab.presence).name(v).unwrap_or_default()
+            }
+            Who::Millwright => "Millwright".to_owned(),
+        };
+        let note = {
+            let _moves = tab.moves.lock().await;
+            let Some(view) = lock(&tab.synced).view.clone() else {
+                return error(
+                    StatusCode::CONFLICT,
+                    "The queue has not been read from GitHub yet. Try again in a minute.",
+                );
+            };
+            let order = match self.store.order(f) {
+                Ok(o) => queue::reconcile(&o, &view),
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let after = match queue::apply(&order, &view, &m) {
+                Ok(a) => a,
+                Err(why) => return error(StatusCode::CONFLICT, &why),
+            };
+            if let Err(e) = self.store.set_order(f, &after) {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+            format!(
+                "{name} {}",
+                lower_first(&queue::describe(&m, &after, &view))
+            )
+        };
+        self.note(f, &note);
+        // Millwright made its own move; it need not hear of it.
+        if let Who::Viewer(_) = who {
+            tab.sink.input(Input::Moved(note));
+        }
+        tab.sync.notify_one();
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    fn control(&self, f: &str, tab: &Tab, req: &Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let (lost, name) = {
+            let mut p = lock(&tab.presence);
+            let lost = p.take(&viewer, now());
+            (lost, p.name(&viewer).unwrap_or_default())
+        };
+        if lost.is_some() {
+            self.note(f, &format!("{name} took control"));
+        }
+        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        json_answer(StatusCode::OK, &json!({"holder": name}))
+    }
+
+    fn events(self: Arc<Self>, f: &str, query: &str, req: &Request<Incoming>) -> Response<Out> {
+        let Some(viewer) = param(query, "viewer").filter(|v| is_viewer(v)) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "viewer is missing or not a viewer id",
+            );
+        };
+        // A reconnecting EventSource says where it got to.
+        let after = req
+            .headers()
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| param(query, "after"))
+            .map(str::parse::<i64>);
+        let after = match after {
+            None => None,
+            Some(Ok(n)) => Some(n),
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
+        };
+        let start = match after {
+            Some(n) => n,
+            None => match self.store.last_seq(f) {
+                Ok(n) => n,
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            },
+        };
+        // Subscribed before anything is read, so nothing falls between.
+        let lines = self.notify.subscribe();
+        let changes = self.changes.subscribe();
+        let name = match self.tabs.get(f) {
+            Some(tab) => lock(&tab.presence).join(viewer, now()),
+            None => return not_found(),
+        };
+        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        let (tx, rx) = mpsc::channel(64);
+        let stream = Stream {
+            app: Arc::clone(&self),
+            factory: f.to_owned(),
+            viewer: viewer.to_owned(),
+            name,
+            last: start,
+            presence: Value::Null,
+            tx,
+        };
+        tokio::spawn(stream.run(lines, changes));
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
+    }
+}
+
+/// The body, or the answer when it is too big or cannot be read.
+async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
+    let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    if declared.is_some_and(|n| n > BODY_MAX) {
+        return Err(too_big());
+    }
+    match Limited::new(req.into_body(), BODY_MAX).collect().await {
+        Ok(b) => Ok(b.to_bytes()),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(too_big()),
+        Err(_) => Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "the request could not be read",
+        )),
+    }
+}
+
+/// One window's stream of a factory: its lines as they come, the queue
+/// when it changes, and who is here and at the controls.
+struct Stream {
+    app: Arc<App>,
+    factory: String,
+    viewer: String,
+    name: String,
+    /// The last line sent.
+    last: i64,
+    /// The presence last sent, so an unchanged one is not sent again.
+    presence: Value,
+    tx: mpsc::Sender<Bytes>,
+}
+
+impl Stream {
+    async fn run(
+        mut self,
+        mut lines: broadcast::Receiver<(String, i64)>,
+        mut changes: broadcast::Receiver<Change>,
+    ) {
+        let _ = self.go(&mut lines, &mut changes).await;
+        if let Some(tab) = self.app.tabs.get(&self.factory) {
+            lock(&tab.presence).leave(&self.viewer, now());
+        }
+        let _ = self
+            .app
+            .changes
+            .send(Change::Presence(self.factory.clone()));
+    }
+
+    /// Runs until the window goes; `Err` then.
+    async fn go(
+        &mut self,
+        lines: &mut broadcast::Receiver<(String, i64)>,
+        changes: &mut broadcast::Receiver<Change>,
+    ) -> Result<(), ()> {
+        self.presence().await?;
+        self.queue().await?;
+        self.lines().await?;
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
+        loop {
+            tokio::select! {
+                () = self.tx.closed() => return Err(()),
+                r = lines.recv() => match r {
+                    Ok((f, _)) if f == self.factory => self.lines().await?,
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => self.lines().await?,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                r = changes.recv() => match r {
+                    Ok(Change::Queue(f)) if f == self.factory => self.queue().await?,
+                    Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        self.queue().await?;
+                        self.presence().await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                _ = tick.tick() => {
+                    // A holder gone a minute frees control with no event
+                    // to say so; and a comment keeps proxies from closing
+                    // a quiet stream.
+                    self.presence().await?;
+                    self.send(Bytes::from_static(b": keep\n\n")).await?;
+                }
+            }
+        }
+    }
+
+    async fn send(&self, b: Bytes) -> Result<(), ()> {
+        self.tx.send(b).await.map_err(|_| ())
+    }
+
+    async fn presence(&mut self) -> Result<(), ()> {
+        let p = self.app.presence_json(&self.factory, &self.name);
+        if p == self.presence {
+            return Ok(());
+        }
+        self.presence = p.clone();
+        self.send(event("presence", None, &p)).await
+    }
+
+    async fn queue(&self) -> Result<(), ()> {
+        match self.app.queue_json(&self.factory) {
+            Ok(q) => self.send(event("queue", None, &q)).await,
+            Err(e) => {
+                eprintln!("industry-chat: {}: {e}", self.factory);
+                Ok(())
+            }
+        }
+    }
+
+    async fn lines(&mut self) -> Result<(), ()> {
+        loop {
+            let got = match self.app.store.since(&self.factory, self.last, LINES_MAX) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("industry-chat: {}: {e}", self.factory);
+                    return Ok(());
+                }
+            };
+            if got.is_empty() {
+                return Ok(());
+            }
+            for (seq, line) in got {
+                self.last = seq;
+                self.send(event("line", Some(seq), &json!({"seq": seq, "line": line})))
+                    .await?;
+            }
+        }
+    }
+}

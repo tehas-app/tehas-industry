@@ -584,6 +584,8 @@ async fn sync_marks_what_pick_chose() {
     );
     assert_eq!(report.added, vec![2]);
     assert_eq!(report.removed, vec![5]);
+    // What carries tehas:next now, for the page's "next up" line.
+    assert_eq!(report.next, vec![2]);
     assert_eq!(report.view.loose.len(), 3);
 }
 
