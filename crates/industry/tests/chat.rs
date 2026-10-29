@@ -200,7 +200,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
         let env = factory.join("instance.env");
         let mut text = std::fs::read_to_string(&env).unwrap();
-        text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+        text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
         std::fs::write(&env, text).unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();

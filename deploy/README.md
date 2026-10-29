@@ -234,18 +234,18 @@ has `[chat]` (see `crates/settings`).
    and on the settings repository (permissions in the spec, "First
    deployment"). The container clones the settings with the App's token.
 2. In a pull request to the settings: `[chat]`, and for each of its
-   factories `millwright.env`, `millwright.md`, and `TEHAS_MCP=1` and
-   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`.
-3. After the merge, `sudo industry init` asks for the App's key and each
-   factory's MCP key, and generates millwright's gateway key, which the chat
-   shares. Or set them yourself:
+   factories `millwright.env`, `millwright.md`, and
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`. Not
+   `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
+   refuses them there.
+3. After the merge, `sudo industry init` asks for the App's key, and
+   generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
+   millwright's gateway key, which the chat shares. Or set the App's key
+   yourself:
 
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
-   sudo industry secrets set INDUSTRY_MCP_KEY_ACME_WEB < mcp-key
    ```
-
-   The MCP key is made on the factory, as its user: `tehas mcp key`.
 4. Put the chat's programs and skills on the host. A release ships only
    `industry` and `industry-gateway`, and `industry upgrade` installs only
    those two, so until a release carries the chat (a follow-up for the
@@ -272,8 +272,10 @@ has `[chat]` (see `crates/settings`).
    gate as `industry` through sudo, and nothing else. Public key login to
    it needs sshd's `UsePAM yes`, Ubuntu's default. `chat create` stops with
    78 while that user is missing, has no shell or is in another group.
-6. `sudo industry factory create <project>` for each factory, so it runs
-   its MCP server and knows the App's login. Then `sudo industry chat
+6. `sudo industry factory create <project>` for each factory, so it knows
+   the App's login and runs its MCP server: create writes `TEHAS_MCP=1` and
+   the factory's key into its `~/.config/tehas/env` and switches
+   `tehas-mcp.service` on as the factory's user. Then `sudo industry chat
    create`.
 
 `chat create` stops with 78, before it touches anything, when `[chat]` or a

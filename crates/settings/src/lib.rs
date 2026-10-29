@@ -53,8 +53,9 @@
 //! The chat's part is optional too: a millwright session per factory named
 //! there, read by `industry-chat`. Each factory it names needs
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
-//! and `TEHAS_MCP=1` and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its
-//! `instance.env`.
+//! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
+//! MCP server is industry's to switch on: `TEHAS_MCP` and `TEHAS_MCP_KEYS`
+//! are refused there.
 //!
 //! ```toml
 //! [chat]
@@ -229,6 +230,19 @@ fn env_suffix(name: &str) -> String {
 
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// The settings of a factory's MCP server, which industry sets for a
+/// factory in `[chat]` (tehas `host/docs/mcp-server.md`, "Switching it on").
+pub const MCP_SETTINGS: [&str; 2] = ["TEHAS_MCP", "TEHAS_MCP_KEYS"];
+
+/// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
+/// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
+pub fn is_mcp_key(key: &str) -> bool {
+    key.len() >= 32
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
 
 /// The variable a factory reads the key of model provider `provider` from:
 /// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
@@ -1359,10 +1373,12 @@ fn chat(
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),
             Ok(text) => {
-                if env_value(&text, "TEHAS_MCP").is_none_or(|v| v != "1") {
-                    problems.push(format!(
-                        "{at}/instance.env: set TEHAS_MCP=1; the chat reads the factory through its MCP server"
-                    ));
+                for name in MCP_SETTINGS {
+                    if assignments(&text).any(|(n, _)| n == name) {
+                        problems.push(format!(
+                            "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the chat, take it out"
+                        ));
+                    }
                 }
                 if let Some(p) = millwright_login_problem(&text, &c.login) {
                     problems.push(format!("{at}/instance.env: {p}"));

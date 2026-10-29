@@ -7,7 +7,6 @@ use chat::config::{factory_config, loopback, providers, reserved, secret};
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
 TEHAS_DOMAIN=acme-web.example.org
-TEHAS_MCP=1
 ";
 
 #[test]

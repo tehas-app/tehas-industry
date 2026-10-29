@@ -262,7 +262,8 @@ Through the factory's own endpoints, never its files (AGENTS rule 1).
 
 **Reading: the factory's MCP server.** tehas runs a read-only MCP server
 on each factory (`tehasbot mcp serve`, on with `TEHAS_MCP=1`; tehas
-`host/docs/mcp-server.md`), behind bearer keys, logs masked. Its tools
+`host/docs/mcp-server.md`), behind bearer keys, logs masked. Industry
+switches it on for each factory in `[chat]` (see "Settings"). Its tools
 already give status, issues, endings, a running cycle's console, the
 ten-day report, sessions, logs, failures and one issue's story. The skill's
 tehas adapter gets an MCP way in beside its SSH one, chosen by a setting in
@@ -347,7 +348,19 @@ In industry's settings repository:
   `millwright.md`, as `hosts/tehas-tehas/` has today.
 - The App's key, the gateway key and each factory's MCP key are industry
   secrets on the host, handed to the container's state as files of mode 600.
-- A factory in `[chat]` must set `TEHAS_MCP=1` in its `instance.env`.
+- Industry switches on the MCP server of each factory in `[chat]`.
+  `industry init` generates the factory's key, `INDUSTRY_MCP_KEY_<PROJECT>`,
+  in industry's secrets, as it generates the gateway keys. `industry
+  factory create` writes `TEHAS_MCP=1` and `TEHAS_MCP_KEYS` with that key
+  into the factory's `~/.config/tehas/env`, where tehas reads them, with the
+  factory's other tokens, and enables and restarts `tehas-mcp.service` as
+  the factory's user (tehas `host/docs/mcp-server.md`, "Switching it on").
+  The chat reads with the same secret. A factory in `[chat]` without a key
+  of at least 32 characters of `A-Za-z0-9_-` is refused before its machine
+  is touched.
+- The settings check refuses `TEHAS_MCP` and `TEHAS_MCP_KEYS` in a `[chat]`
+  factory's `instance.env`: industry sets them, and `instance.env` is in a
+  repository.
 
 ### What the grant lets it do
 
@@ -393,15 +406,16 @@ take, and `industry settings check` refuses a factory called either.
    Issues and Pull requests read and write, Metadata read; Contents read on
    the factory's repository, Contents write on the settings repository only (for priority pull requests); no
    Administration.
-2. The owner stores the App's key on the host as an industry secret, and
-   makes the factory's MCP key (`tehas mcp key`, as the factory's user)
-   and stores it the same way.
+2. The owner stores the App's key on the host as an industry secret.
+   No one makes the factory's MCP key: `industry init` generates it once
+   `[chat]` names the factory (step 3).
 3. A pull request to the settings repository adds `[chat]`,
    `factories/<project>/millwright.env` and `millwright.md`, and
-   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` and `TEHAS_MCP=1` in the
-   factory's `instance.env`.
-4. After the merge, `industry factory create <project>` gives the factory the
-   login and its MCP server; the chat container is made; the machine
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in the factory's
+   `instance.env`. Not `TEHAS_MCP`: industry sets it.
+4. After the merge, `industry init` generates the MCP key and `industry
+   factory create <project>` gives the factory the login and switches its
+   MCP server on with that key; the chat container is made; the machine
    repository's pull request adds the two names.
 5. Check: the landing page lists the factory; `chat.<domain>` shows its
    tab with events arriving; "how is epic N doing" is answered from `chain`.

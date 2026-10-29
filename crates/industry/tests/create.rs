@@ -14,6 +14,7 @@ use industry::create::{
     From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, app_key,
     create, endpoint, factory_tokens, fetch_steps, gateway_models, install_steps, instance_env,
     machine_steps, merge_tokens, providers, release_files, release_steps, run_steps, tokens,
+    with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -45,6 +46,8 @@ struct Fake {
     inputs: RefCell<BTreeMap<String, String>>,
     /// The fake GitHub publishes releases without an installer.
     no_installer: std::cell::Cell<bool>,
+    /// What each single-file push carried, by where it went on the machine.
+    pushed: RefCell<BTreeMap<String, String>>,
 }
 
 impl Fake {
@@ -79,6 +82,11 @@ impl Fake {
         // The clone makes the checkout, as git would.
         if line.starts_with("git clone") {
             std::fs::create_dir_all(args.last().unwrap())?;
+        }
+        // A file pushed is read now: the scratch directory is gone after.
+        if line.starts_with("incus file push /") {
+            let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
+            self.pushed.borrow_mut().insert(args[3].clone(), text);
         }
         // The download writes the release's files, as gh would.
         if line.starts_with("gh release download") {
@@ -230,6 +238,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         app_key: None,
+        mcp: false,
     }
 }
 
@@ -1361,4 +1370,190 @@ fn a_mint_that_fails_touches_no_machine() {
         "{:#?}",
         fake.calls()
     );
+}
+
+// --- The MCP server of a factory in [chat] -----------------------------------
+
+const MCP_KEY: &str = "mcpkey0123456789abcdefghijklmnopqrstuv";
+
+fn chat_of(factories: &[&str]) -> settings::Chat {
+    settings::Chat {
+        listen: "127.0.0.1:8490".parse().unwrap(),
+        factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+        pass_minutes: 10,
+        app_id: 1,
+        installation: 2,
+        login: "acme-chat[bot]".to_owned(),
+        model: "m".to_owned(),
+        pool: "main".to_owned(),
+    }
+}
+
+impl Dirs {
+    /// Industry's secrets with acme-web's MCP key, as init generates it.
+    fn mcp_key(&self, key: &str) {
+        let shared = self.secrets.join(SHARED);
+        std::fs::write(&shared, format!("INDUSTRY_MCP_KEY_ACME_WEB={key}\n")).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+const ENV_AT: &str = "acme-web/home/tehas/.config/tehas/env";
+const ENABLE: &str = "runuser -u tehas -- systemctl --user enable tehas-mcp.service";
+const RESTART: &str = "runuser -u tehas -- systemctl --user restart tehas-mcp.service";
+
+#[test]
+fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
+    let all = format!("GH_TOKEN=gh\nINDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\n");
+    assert_eq!(
+        with_mcp(
+            "GH_TOKEN=gh\nTEHAS_MCP=0\nexport TEHAS_MCP_KEYS=\"old\"\n",
+            &all,
+            "acme-web"
+        )
+        .unwrap(),
+        format!(
+            "GH_TOKEN=gh\n# Set by industry: the chat reads this factory through its MCP server.\n\
+             TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n"
+        ),
+        "industry's lines alone, whatever the secrets set"
+    );
+}
+
+#[test]
+fn a_chat_factory_needs_a_good_mcp_key() {
+    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("init"),
+        "{e}"
+    );
+    for bad in [
+        "short",
+        "has a space 0123456789abcdefghijklmnop",
+        "quote\"0123456789abcdefghijklmnopqrstu",
+    ] {
+        let all = format!("INDUSTRY_MCP_KEY_ACME_WEB={bad}\n");
+        let e = with_mcp("", &all, "acme-web").unwrap_err();
+        assert!(
+            e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
+            "{bad:?}: {e}"
+        );
+        assert!(!e.contains(bad), "the key is never shown: {e}");
+    }
+}
+
+#[test]
+fn the_install_switches_the_mcp_server_on_last_when_asked() {
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    for from in [checkout(), From::Release { setup: &setup }] {
+        let src = Sources {
+            mcp: true,
+            ..sources(&files, from)
+        };
+        let steps = install_steps(
+            &machine(),
+            Ids {
+                uid: 1001,
+                gid: 1002,
+            },
+            &src,
+        );
+        let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+        assert_eq!(
+            order[order.len() - 3..],
+            [
+                "install.sh --check",
+                "switch the MCP server on",
+                "start the MCP server with the key"
+            ],
+            "after tehas has installed its unit"
+        );
+        assert_eq!(
+            args(&steps[steps.len() - 2]),
+            format!(
+                "exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+                 --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+                 -- {ENABLE}"
+            )
+        );
+        assert!(args(steps.last().unwrap()).ends_with(RESTART));
+        assert!(
+            steps
+                .iter()
+                .all(|s| s.unless.is_none() || !s.what.contains("MCP"))
+        );
+    }
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &sources(&files, checkout()),
+    );
+    assert!(!steps.iter().any(|s| s.what.contains("MCP")));
+}
+
+#[test]
+fn create_switches_a_chat_factorys_mcp_server_on() {
+    let d = Dirs::new();
+    d.mcp_key(MCP_KEY);
+    let mut s = d.release();
+    s.chat = Some(chat_of(&["acme-web"]));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
+        "{env}"
+    );
+    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(
+        !calls.iter().any(|c| c.contains(MCP_KEY)),
+        "the key is in the tokens file, never a command line"
+    );
+    let at = |end: &str| {
+        calls
+            .iter()
+            .position(|c| c.ends_with(end))
+            .unwrap_or_else(|| panic!("{end} not in {calls:#?}"))
+    };
+    let tokens = calls
+        .iter()
+        .position(|c| c.contains(&format!("{ENV_AT} --uid")))
+        .unwrap();
+    let check = at("./install.sh --check");
+    assert!(tokens < check && check < at(ENABLE) && at(ENABLE) < at(RESTART));
+    assert_eq!(at(RESTART), calls.len() - 1);
+}
+
+#[test]
+fn a_chat_factory_without_a_good_mcp_key_touches_nothing() {
+    for key in [None, Some("short")] {
+        let d = Dirs::new();
+        if let Some(k) = key {
+            d.mcp_key(k);
+        }
+        let mut s = d.release();
+        s.chat = Some(chat_of(&["acme-web"]));
+        let fake = fresh_release_machine();
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{e}");
+        assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+    }
+}
+
+#[test]
+fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
+    let d = Dirs::new();
+    d.mcp_key(MCP_KEY);
+    let mut s = d.release();
+    s.chat = Some(chat_of(&["acme-api"]));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains("TEHAS_MCP"), "{env}");
+    assert!(!fake.calls().iter().any(|c| c.contains("tehas-mcp")));
 }

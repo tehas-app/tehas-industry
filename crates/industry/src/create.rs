@@ -548,6 +548,9 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
+    /// Switch the factory's MCP server on: it is in `[chat]`, and its
+    /// tokens carry the switch and the key.
+    pub mcp: bool,
 }
 
 /// Where an upgrade from a checkout stages the new checkout and keeps the
@@ -793,6 +796,28 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             )]);
         }
     }
+    if src.mcp {
+        // tehas installs the unit and never switches it on (tehas
+        // host/docs/mcp-server.md, "Switching it on"). A restart, not
+        // enable --now, so a run again starts it with the key it was given.
+        let unit = "tehas-mcp.service";
+        steps.extend([
+            as_user(
+                m,
+                ids,
+                &home,
+                "switch the MCP server on",
+                &["systemctl", "--user", "enable", unit],
+            ),
+            as_user(
+                m,
+                ids,
+                &home,
+                "start the MCP server with the key",
+                &["systemctl", "--user", "restart", unit],
+            ),
+        ]);
+    }
     steps
 }
 
@@ -949,6 +974,35 @@ pub fn factory_tokens(
             out.push_str(&format!("{}={key}\n", settings::model_key_env(p)));
         }
     }
+    Ok(out)
+}
+
+/// The tokens of a factory in `[chat]`: `tokens` with its MCP server
+/// switched on and given the factory's key from industry's secrets
+/// (`all`), the one the chat reads with. tehas reads both from
+/// `~/.config/tehas/env`; a line of the secrets that sets either is left
+/// out, so the server has industry's key alone.
+pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
+    let key_env = settings::mcp_key_env(name);
+    let key = value_of(all, &key_env).ok_or_else(|| {
+        format!(
+            "{name} is in [chat] and has no MCP key: set {key_env} in industry's secrets (init generates it)"
+        )
+    })?;
+    if !settings::is_mcp_key(&key) {
+        return Err(format!(
+            "{key_env}: an MCP key is at least 32 characters of A-Za-z0-9_-"
+        ));
+    }
+    let mut out: String = tokens
+        .lines()
+        .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(&format!(
+        "# Set by industry: the chat reads this factory through its MCP server.\n\
+         TEHAS_MCP=1\nTEHAS_MCP_KEYS={key}\n"
+    ));
     Ok(out)
 }
 
@@ -1125,6 +1179,13 @@ pub fn install<R: Runner>(
     if app.is_some() {
         tokens = without_github_token(&tokens);
     }
+    let mcp = settings
+        .chat
+        .as_ref()
+        .is_some_and(|c| c.factories.iter().any(|f| f == name));
+    if mcp {
+        tokens = with_mcp(&tokens, &all_tokens, name)?;
+    }
     let mut instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()
         .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
@@ -1219,6 +1280,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key: app_key_file.as_deref(),
+                mcp,
             };
             run_steps(runner, &install_steps(&m, ids, &src), say)
         }
@@ -1286,6 +1348,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key: app_key_file.as_deref(),
+                mcp,
             };
             run_steps(runner, &install_steps(&m, ids, &src), say)
         }
