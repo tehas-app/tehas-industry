@@ -186,6 +186,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             models: "{}".to_owned(),
         }),
         millwright: None,
+        chat: None,
     }
 }
 

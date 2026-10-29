@@ -471,6 +471,7 @@ impl Dirs {
             )]),
             gateway: None,
             millwright: None,
+            chat: None,
         };
         Dirs {
             root,
