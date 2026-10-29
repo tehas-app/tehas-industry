@@ -22,7 +22,7 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +50,9 @@ pub struct Step {
     pub stdin: Option<String>,
     /// Its exit status does not count: it only waits.
     pub wait_only: bool,
+    /// Its failure quotes the last line it printed on standard error: tehas
+    /// names there what it refused.
+    pub last_error: bool,
 }
 
 impl Step {
@@ -63,6 +66,7 @@ impl Step {
             check: "incus",
             stdin: None,
             wait_only: false,
+            last_error: false,
         }
     }
 
@@ -109,6 +113,16 @@ pub trait Runner {
     ) -> io::Result<Output> {
         let _ = env;
         self.run(program, args)
+    }
+    /// `run_env`, keeping the last line the command printed on standard
+    /// error for its failure. A runner that cannot keep it keeps `run_env`.
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.run_env(program, args, env)
     }
     /// `ask`, with `env` set for the command: a token for a command whose
     /// output is needed.
@@ -188,6 +202,41 @@ impl Runner for System {
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.run_env(program, args, &[])
+    }
+
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+        // Each line still reaches the terminal as it comes.
+        let mut last = String::new();
+        if let Some(pipe) = child.stderr.take() {
+            let mut terminal = io::stderr();
+            for line in io::BufReader::new(pipe).split(b'\n') {
+                let line = line?;
+                let _ = terminal.write_all(&line);
+                let _ = terminal.write_all(b"\n");
+                let text = first_line(&line);
+                if !text.is_empty() {
+                    last = text;
+                }
+            }
+        }
+        let status = child.wait()?;
+        Ok(Output {
+            status: status.code(),
+            stdout: Vec::new(),
+            stderr: last,
+        })
     }
 
     fn run_env(
@@ -610,11 +659,30 @@ pub fn as_user(m: &Machine<'_>, ids: Ids, cwd: &str, what: &str, cmd: &[&str]) -
     Step::new(what, "incus", args)
 }
 
+/// The install in three parts, for what a failure puts back.
+pub struct Parts {
+    /// tehas's checkout and the directories: before any file of the
+    /// factory's is replaced.
+    pub prepare: Vec<Step>,
+    /// The instance and the tokens pushed, through the tehas command that
+    /// takes them (`tehas setup`, or `install.sh` from a checkout). A failure
+    /// here puts the factory's previous files back.
+    pub apply: Vec<Step>,
+    /// After tehas has taken the files.
+    pub finish: Vec<Step>,
+}
+
 /// Put tehas, the instance and the tokens in place, then run tehas's own
 /// commands: for a checkout `bootstrap.sh` and `install.sh`, as root and
 /// then as the factory's user; for a release `tehas setup` as the user, the
 /// release itself having been installed by [`release_steps`].
 pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> {
+    let p = install_parts(m, ids, src);
+    [p.prepare, p.apply, p.finish].concat()
+}
+
+/// [`install_steps`], in its [`Parts`].
+pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
     let home = m.home();
     let platform = m.platform();
     let current = m.current();
@@ -718,6 +786,8 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             &instance,
         ]),
     ));
+    let prepare = std::mem::take(&mut steps);
+    let mut finish = Vec::new();
     for f in src.instance_files {
         let from = match (f.as_str(), src.models) {
             ("instance.env", _) => src.instance_env.to_path_buf(),
@@ -769,9 +839,12 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
                 },
                 user("bootstrap.sh user", &["./bootstrap.sh", "user"]),
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"]),
-                user("install.sh", &["./install.sh"]),
-                user("install.sh --check", &["./install.sh", "--check"]),
+                Step {
+                    last_error: true,
+                    ..user("install.sh", &["./install.sh"])
+                },
             ]);
+            finish.push(user("install.sh --check", &["./install.sh", "--check"]));
         }
         From::Release { setup } => {
             // tehas is not on the user's PATH before its first install, so
@@ -780,20 +853,23 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             let mut cmd = vec![tehas.as_str()];
             let args = setup.args();
             cmd.extend(args.iter().map(String::as_str));
-            steps.push(as_user(m, ids, &home, "tehas setup", &cmd));
+            steps.push(Step {
+                last_error: true,
+                ..as_user(m, ids, &home, "tehas setup", &cmd)
+            });
             if src.app_key.is_some() {
-                steps.push(incus(
+                finish.push(incus(
                     "remove the app key setup was given",
                     root(&["rm", "-f", "--", &app_key_for_setup(m.user)]),
                 ));
             }
-            steps.extend([as_user(
+            finish.push(as_user(
                 m,
                 ids,
                 &current,
                 "install.sh --check",
                 &["./install.sh", "--check"],
-            )]);
+            ));
         }
     }
     if src.mcp {
@@ -801,7 +877,7 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
         // host/docs/mcp-server.md, "Switching it on"). A restart, not
         // enable --now, so a run again starts it with the key it was given.
         let unit = "tehas-mcp.service";
-        steps.extend([
+        finish.extend([
             as_user(
                 m,
                 ids,
@@ -818,7 +894,200 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
             ),
         ]);
     }
+    Parts {
+        prepare,
+        apply: steps,
+        finish,
+    }
+}
+
+/// What of `~/.config/tehas` a create replaces: the instance, the tokens,
+/// the line naming the instance and the app's key, each as tehas reads it.
+/// The key `tehas setup` is given is removed too, but never kept: it is
+/// only ever this run's.
+pub const REPLACED: [&str; 4] = ["instance", "env", "instance-dir", "github-app.pem"];
+
+/// Where a create keeps the factory's previous files until tehas has taken
+/// the new ones.
+pub fn kept_on_machine(user: &str) -> String {
+    format!("/home/{user}/.config/tehas/industry-kept")
+}
+
+/// Which of [`REPLACED`] the machine has now, listed as the factory's user
+/// once `~/.config/tehas` is there. An instance directory counts only with a
+/// file in it: an empty one is the one this run made. A copy left by a create
+/// that did not finish stops the run: it may hold the files that worked, and
+/// only a person can tell.
+pub fn previous<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
+    let config = format!("{}/.config/tehas", m.home());
+    let kept = kept_on_machine(m.user);
+    let list = as_user(
+        m,
+        ids,
+        &m.home(),
+        "list the factory's files",
+        &[
+            "find",
+            &config,
+            "-mindepth",
+            "1",
+            "-maxdepth",
+            "2",
+            "-printf",
+            "%P\n",
+        ],
+    );
+    let out = runner
+        .ask(list.program, &list.args)
+        .map_err(|e| format!("{}: {e}", list.what))?;
+    if !out.ok() {
+        return Err(format!("{}: {}", list.what, out.failure()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let found: Vec<&str> = text.lines().collect();
+    let left = "industry-kept";
+    if found
+        .iter()
+        .any(|l| *l == left || l.starts_with(&format!("{left}/")))
+    {
+        return Err(format!(
+            "{kept} on {} holds the files a create kept and did not put back: \
+             put them back in {config} or remove {kept}, then create again",
+            m.name
+        ));
+    }
+    Ok(REPLACED
+        .iter()
+        .filter(|name| match **name {
+            "instance" => found.iter().any(|l| l.starts_with("instance/")),
+            other => found.contains(&other),
+        })
+        .map(|name| (*name).to_owned())
+        .collect())
+}
+
+/// Copy `kept`, of [`REPLACED`], aside as the factory's user, before anything
+/// is pushed. Nothing when there is nothing to keep: a first create.
+pub fn keep_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let config = format!("{}/.config/tehas", m.home());
+    let dir = kept_on_machine(m.user);
+    let mut cp = vec!["cp".to_owned(), "-a".to_owned(), "--".to_owned()];
+    cp.extend(kept.iter().map(|k| format!("{config}/{k}")));
+    cp.push(format!("{dir}/"));
+    let cp: Vec<&str> = cp.iter().map(String::as_str).collect();
+    let home = m.home();
+    vec![
+        as_user(
+            m,
+            ids,
+            &home,
+            "make the place for the previous files",
+            &["mkdir", "-m", "700", "--", &dir],
+        ),
+        as_user(m, ids, &home, "keep the previous files", &cp),
+    ]
+}
+
+/// Remove what this run pushed and put `kept` back, as the factory's user.
+/// With nothing kept, the first create's files are removed and nothing is
+/// put back.
+pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+    let config = format!("{}/.config/tehas", m.home());
+    let dir = kept_on_machine(m.user);
+    let home = m.home();
+    let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
+    rm.extend(REPLACED.iter().map(|k| format!("{config}/{k}")));
+    rm.push(app_key_for_setup(m.user));
+    let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
+    let mut steps = vec![as_user(
+        m,
+        ids,
+        &home,
+        "remove the files this run pushed",
+        &rm,
+    )];
+    if !kept.is_empty() {
+        let mut mv = vec!["mv".to_owned(), "-t".to_owned(), config, "--".to_owned()];
+        mv.extend(kept.iter().map(|k| format!("{dir}/{k}")));
+        let mv: Vec<&str> = mv.iter().map(String::as_str).collect();
+        steps.extend([
+            as_user(m, ids, &home, "put the previous files back", &mv),
+            as_user(
+                m,
+                ids,
+                &home,
+                "remove the empty place they were kept",
+                &["rmdir", "--", &dir],
+            ),
+        ]);
+    }
     steps
+}
+
+/// Remove the copies once tehas has taken the new files, or when keeping
+/// them failed before anything was pushed.
+pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Vec<Step> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let dir = kept_on_machine(m.user);
+    vec![as_user(
+        m,
+        ids,
+        &m.home(),
+        "remove the copies of the previous files",
+        &["rm", "-rf", "--", &dir],
+    )]
+}
+
+/// Run the install, keeping the factory's previous files until tehas has
+/// taken the new ones, and putting them back when it does not: tehas reads
+/// the instance on every command, so a refused one left in place stops the
+/// factory.
+fn apply<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    src: &Sources<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let parts = install_parts(m, ids, src);
+    run_steps(runner, &parts.prepare, say)?;
+    let kept = previous(runner, m, ids)?;
+    if let Err(e) = run_steps(runner, &keep_steps(m, ids, &kept), say) {
+        // Nothing is pushed yet: the files in place are the previous ones.
+        return Err(match run_steps(runner, &forget_steps(m, ids, &kept), say) {
+            Ok(()) => e,
+            Err(f) => format!("{e}; {f}"),
+        });
+    }
+    if let Err(e) = run_steps(runner, &parts.apply, say) {
+        return Err(
+            match (
+                run_steps(runner, &restore_steps(m, ids, &kept), say),
+                kept.is_empty(),
+            ) {
+                (Ok(()), false) => format!(
+                    "{e}; the previous files are back in place ({})",
+                    kept.join(", ")
+                ),
+                (Ok(()), true) => {
+                    format!("{e}; nothing was there before, so the files pushed are removed")
+                }
+                (Err(r), false) => format!(
+                    "{e}; putting the previous files back failed too ({r}): they are in {} on {}",
+                    kept_on_machine(m.user),
+                    m.name
+                ),
+                (Err(r), true) => format!("{e}; removing the files pushed failed too ({r})"),
+            },
+        );
+    }
+    run_steps(runner, &forget_steps(m, ids, &kept), say)?;
+    run_steps(runner, &parts.finish, say)
 }
 
 /// The factory's `instance.env` with its size's concurrency. tehas sources
@@ -852,6 +1121,7 @@ pub fn run_steps<R: Runner>(
         say(&step.what);
         let out = match &step.stdin {
             Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
+            None if step.last_error => runner.run_last_error(step.program, &step.args, &step.env),
             None => runner.run_env(step.program, &step.args, &step.env),
         }
         .map_err(|e| format!("{}: {e}", step.what))?;
@@ -1282,7 +1552,7 @@ pub fn install<R: Runner>(
                 app_key: app_key_file.as_deref(),
                 mcp,
             };
-            run_steps(runner, &install_steps(&m, ids, &src), say)
+            apply(runner, &m, ids, &src, say)
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given is checked before anything is
@@ -1350,7 +1620,7 @@ pub fn install<R: Runner>(
                 app_key: app_key_file.as_deref(),
                 mcp,
             };
-            run_steps(runner, &install_steps(&m, ids, &src), say)
+            apply(runner, &m, ids, &src, say)
         }
     }
 }

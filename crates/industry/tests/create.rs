@@ -12,9 +12,9 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, app_key,
-    create, endpoint, factory_tokens, fetch_steps, gateway_models, install_steps, instance_env,
-    machine_steps, merge_tokens, providers, release_files, release_steps, run_steps, tokens,
-    with_mcp,
+    create, endpoint, factory_tokens, fetch_steps, forget_steps, gateway_models, install_steps,
+    instance_env, keep_steps, machine_steps, merge_tokens, providers, release_files, release_steps,
+    restore_steps, run_steps, tokens, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -48,9 +48,130 @@ struct Fake {
     no_installer: std::cell::Cell<bool>,
     /// What each single-file push carried, by where it went on the machine.
     pushed: RefCell<BTreeMap<String, String>>,
+    /// The machine's files by path, a directory as None: what the pushes
+    /// and the factory user's file commands leave there.
+    files: RefCell<BTreeMap<String, Option<String>>>,
 }
 
 impl Fake {
+    fn answer_err(&self, starts: &str, status: i32, stderr: &str) {
+        self.answers.borrow_mut().insert(
+            starts.to_owned(),
+            Output {
+                status: Some(status),
+                stdout: Vec::new(),
+                stderr: stderr.to_owned(),
+            },
+        );
+    }
+
+    /// Put a file on the machine, as an earlier create left it.
+    fn file(&self, path: &str, text: &str) {
+        self.files
+            .borrow_mut()
+            .insert(path.to_owned(), Some(text.to_owned()));
+    }
+
+    /// The machine's files under `dir`, as (path, text).
+    fn files_under(&self, dir: &str) -> Vec<(String, String)> {
+        let prefix = format!("{dir}/");
+        self.files
+            .borrow()
+            .iter()
+            .filter(|(p, _)| p.starts_with(&prefix))
+            .filter_map(|(p, t)| t.clone().map(|t| (p.clone(), t)))
+            .collect()
+    }
+
+    /// The factory user's file commands on the machine, run on `files`.
+    fn as_user(&self, cmd: &[String]) -> Option<Output> {
+        let mut files = self.files.borrow_mut();
+        let under = |files: &BTreeMap<String, Option<String>>, p: &str| -> Vec<String> {
+            let prefix = format!("{p}/");
+            files
+                .keys()
+                .filter(|k| k.as_str() == p || k.starts_with(&prefix))
+                .cloned()
+                .collect()
+        };
+        let base = |p: &str| p.rsplit('/').next().unwrap().to_owned();
+        let done = |status: i32, stdout: String| {
+            Some(Output {
+                status: Some(status),
+                stdout: stdout.into_bytes(),
+                stderr: String::new(),
+            })
+        };
+        let rest: Vec<&str> = cmd[1..]
+            .iter()
+            .map(String::as_str)
+            .filter(|a| *a != "--")
+            .collect();
+        match cmd[0].as_str() {
+            "find" => {
+                let dir = rest[0];
+                let mut seen = std::collections::BTreeSet::new();
+                for k in files.keys() {
+                    let Some(rel) = k.strip_prefix(&format!("{dir}/")) else {
+                        continue;
+                    };
+                    let parts: Vec<&str> = rel.split('/').collect();
+                    for n in 1..=parts.len().min(2) {
+                        seen.insert(parts[..n].join("/"));
+                    }
+                }
+                done(0, seen.into_iter().map(|l| format!("{l}\n")).collect())
+            }
+            "mkdir" => {
+                let dir = *rest.last().unwrap();
+                if !under(&files, dir).is_empty() {
+                    return done(1, String::new());
+                }
+                files.insert(dir.to_owned(), None);
+                done(0, String::new())
+            }
+            "cp" => {
+                let (to, from) = rest[1..].split_last().unwrap();
+                for f in from {
+                    for k in under(&files, f) {
+                        let v = files[&k].clone();
+                        let rel = &k[f.len()..];
+                        files.insert(format!("{to}{}{rel}", base(f)), v);
+                    }
+                }
+                done(0, String::new())
+            }
+            "mv" => {
+                let to = rest[1];
+                for f in &rest[2..] {
+                    for k in under(&files, f) {
+                        let v = files.remove(&k).unwrap();
+                        let rel = &k[f.len()..];
+                        files.insert(format!("{to}/{}{rel}", base(f)), v);
+                    }
+                }
+                done(0, String::new())
+            }
+            "rm" => {
+                for f in &rest[1..] {
+                    for k in under(&files, f) {
+                        files.remove(&k);
+                    }
+                }
+                done(0, String::new())
+            }
+            "rmdir" => {
+                let dir = rest[0];
+                if under(&files, dir).len() > 1 {
+                    return done(1, String::new());
+                }
+                files.remove(dir);
+                done(0, String::new())
+            }
+            _ => None,
+        }
+    }
+
     fn answer(&self, starts: &str, status: i32, stdout: &str) {
         self.answers.borrow_mut().insert(
             starts.to_owned(),
@@ -86,7 +207,11 @@ impl Fake {
         // A file pushed is read now: the scratch directory is gone after.
         if line.starts_with("incus file push /") {
             let text = std::fs::read_to_string(&args[2]).unwrap_or_default();
-            self.pushed.borrow_mut().insert(args[3].clone(), text);
+            self.pushed
+                .borrow_mut()
+                .insert(args[3].clone(), text.clone());
+            let path = args[3].strip_prefix("acme-web").unwrap_or(&args[3]);
+            self.files.borrow_mut().insert(path.to_owned(), Some(text));
         }
         // The download writes the release's files, as gh would.
         if line.starts_with("gh release download") {
@@ -106,26 +231,38 @@ impl Fake {
             .filter(|(ran, _, _)| line.starts_with(ran.as_str()))
             .map(|(_, starts, out)| (starts.clone(), out.clone()))
             .collect();
-        let reply = self.lookup(line);
+        let reply = match self.answered(line) {
+            Some(out) => Ok(out),
+            None => {
+                // The factory user's own commands, as the machine would
+                // answer them.
+                let user = args.iter().position(|a| a == "runuser");
+                match user.and_then(|i| self.as_user(&args[i + 4..])) {
+                    Some(out) => Ok(out),
+                    None => self.lookup(line),
+                }
+            }
+        };
         for (starts, out) in now {
             self.answers.borrow_mut().insert(starts, out);
         }
         reply
     }
 
-    fn lookup(&self, line: &str) -> io::Result<Output> {
+    fn answered(&self, line: &str) -> Option<Output> {
         let answers = self.answers.borrow();
-        let found = answers
+        answers
             .iter()
             .filter(|(k, _)| line.starts_with(k.as_str()))
-            .max_by_key(|(k, _)| k.len());
-        Ok(found.map_or(
-            Output {
-                status: Some(0),
-                ..Output::default()
-            },
-            |(_, o)| o.clone(),
-        ))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, o)| o.clone())
+    }
+
+    fn lookup(&self, line: &str) -> io::Result<Output> {
+        Ok(self.answered(line).unwrap_or(Output {
+            status: Some(0),
+            ..Output::default()
+        }))
     }
 
     fn calls(&self) -> Vec<String> {
@@ -1556,4 +1693,247 @@ fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(!env.contains("TEHAS_MCP"), "{env}");
     assert!(!fake.calls().iter().any(|c| c.contains("tehas-mcp")));
+}
+
+// --- A refused setup puts the previous files back ---------------------------
+
+const CONFIG: &str = "/home/tehas/.config/tehas";
+const LIVE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
+const REFUSED: &str =
+    "TEHAS_MILLWRIGHT_LOGIN is not valid: expected one GitHub login (see instance.env)";
+
+fn setup_line() -> String {
+    format!(
+        "incus exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+         -- runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup"
+    )
+}
+
+/// A factory made before: the user is there, tehas at the tag, and the files
+/// an earlier create left.
+fn running_factory() -> Fake {
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    fake.file(LIVE_ENV, "TEHAS_REPO=acme/web\n# the one that works\n");
+    fake.file(&format!("{CONFIG}/instance/models.json"), MODELS);
+    fake.file(&format!("{CONFIG}/instance/settings.json"), "{}\n");
+    fake.file(&format!("{CONFIG}/env"), "GH_TOKEN=ghp_the_old_one\n");
+    fake.file(
+        &format!("{CONFIG}/instance-dir"),
+        &format!("{CONFIG}/instance\n"),
+    );
+    fake
+}
+
+#[test]
+fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let before = fake.files_under(CONFIG);
+    fake.answer_err(&setup_line(), 78, REFUSED);
+    let mut said = Vec::new();
+    let e = create(
+        &fake,
+        &d.release(),
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .unwrap_err();
+    assert!(
+        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        "{e}"
+    );
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(
+        fake.files_under(CONFIG),
+        before,
+        "the files tehas accepted last, and nothing kept beside them"
+    );
+    assert!(
+        fake.pushed.borrow()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        "the new one was pushed before setup refused it"
+    );
+    let calls = fake.calls();
+    let setup = calls
+        .iter()
+        .position(|c| c.starts_with(&setup_line()))
+        .unwrap();
+    assert!(
+        !calls[setup..]
+            .iter()
+            .any(|c| c.contains("./install.sh --check")),
+        "nothing after setup runs"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(TOKEN) || c.contains("ghp_the_old_one"))
+    );
+}
+
+#[test]
+fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    fake.answer_err(&setup_line(), 78, REFUSED);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        "{e}"
+    );
+    assert!(e.contains("nothing was there before"), "{e}");
+    assert!(
+        fake.pushed
+            .borrow()
+            .contains_key(&format!("acme-web{LIVE_ENV}")),
+        "pushed, then removed"
+    );
+    assert_eq!(fake.files_under(CONFIG), [], "nothing half-made is left");
+}
+
+#[test]
+fn a_successful_create_leaves_no_copies() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let files = fake.files_under(CONFIG);
+    assert!(
+        !files.iter().any(|(p, _)| p.contains("industry-kept")),
+        "{files:#?}"
+    );
+    assert!(
+        fake.files
+            .borrow()
+            .keys()
+            .all(|p| !p.contains("industry-kept"))
+    );
+    let live = files.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
+    assert!(live.1.contains("TEHAS_TICKET_CONCURRENCY=1"), "the new one");
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    assert!(
+        at("-- cp -a --") < at(&format!("acme-web{LIVE_ENV}")),
+        "copied aside before the push"
+    );
+}
+
+#[test]
+fn a_copy_left_from_a_create_that_did_not_finish_stops_before_the_push() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    fake.file(&format!("{CONFIG}/industry-kept/env"), "GH_TOKEN=older\n");
+    let before = fake.files_under(CONFIG);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains(&format!("{CONFIG}/industry-kept")), "{e}");
+    assert!(
+        fake.pushed.borrow().is_empty(),
+        "{:#?}",
+        fake.pushed.borrow()
+    );
+    assert_eq!(fake.files_under(CONFIG), before);
+}
+
+#[test]
+fn a_machine_whose_files_cannot_be_listed_is_not_touched() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    fake.answer_err(
+        &format!(
+            "ask: incus exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- find"
+        ),
+        1,
+        "find: permission denied",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(fake.pushed.borrow().is_empty());
+}
+
+#[test]
+fn a_failure_after_setup_accepted_the_files_keeps_them() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    fake.answer(
+        &format!(
+            "incus exec acme-web --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- ./install.sh --check"
+        ),
+        1,
+        "",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert_eq!(e, "install.sh --check: exit 1");
+    let files = fake.files_under(CONFIG);
+    let live = files.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
+    assert!(
+        live.1.contains("TEHAS_TICKET_CONCURRENCY=1"),
+        "tehas took it"
+    );
+    assert!(!files.iter().any(|(p, _)| p.contains("industry-kept")));
+}
+
+#[test]
+fn a_refused_setup_of_an_app_removes_the_key_it_was_given() {
+    let d = Dirs::new();
+    d.with_app(&b64(APP_KEY));
+    let fake = running_factory();
+    fake.answer_err(&setup_line(), 78, REFUSED);
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains(REFUSED), "{e}");
+    assert!(
+        !fake
+            .files
+            .borrow()
+            .contains_key(&format!("{CONFIG}/github-app.pem.setup")),
+        "{:#?}",
+        fake.files.borrow()
+    );
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("BEGIN") || c.contains(APP_TOKEN))
+    );
+}
+
+#[test]
+fn keeping_and_putting_back_carry_no_secret_in_their_args() {
+    let kept = vec!["instance".to_owned(), "env".to_owned()];
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    let steps: Vec<Step> = keep_steps(&machine(), ids, &kept)
+        .into_iter()
+        .chain(restore_steps(&machine(), ids, &kept))
+        .chain(forget_steps(&machine(), ids, &kept))
+        .collect();
+    assert!(!steps.is_empty());
+    for s in &steps {
+        assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
+        assert!(
+            s.args.iter().any(|a| a == "runuser"),
+            "as the factory's user: {}",
+            s.what
+        );
+        assert!(
+            !s.args
+                .iter()
+                .any(|a| a.contains("GH_TOKEN") || a.contains(TOKEN)),
+            "{}",
+            s.what
+        );
+    }
 }

@@ -91,6 +91,21 @@ checks the installer's signature, pushes the files into the machine, runs the
 installer as root (which prepares the machine and places the release), pushes
 the instance directory and the tokens, then runs `tehas setup` as the
 factory's user with the values of `instance.env` and `install.sh --check`.
+
+Before the push, `create` copies the factory's current instance directory,
+tokens and app key aside, as the factory's user, into
+`~/.config/tehas/industry-kept` on the machine. tehas reads the instance on
+every command, so a file it refuses would stop the factory's dispatcher and
+Protolab. When anything from the push through `tehas setup` fails, `create`
+removes what it pushed, puts the copies back and says so; its error quotes
+the line tehas printed, such as `TEHAS_MILLWRIGHT_LOGIN is not valid`. On a
+first create there is nothing to put back: the files pushed are removed, so
+nothing half-made is left. Once setup has taken the files the copies are
+removed. A failure after that, such as `install.sh --check`, leaves the new
+files, since tehas has accepted them. A copy left by a `create` that was
+killed stops the next one before it touches anything: put the files back
+from it, or remove it, then run `create` again.
+
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
 older than v0.10.0 has no installer and is refused before any machine is
