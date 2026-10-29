@@ -414,3 +414,28 @@ fn skills_that_cannot_be_kept_are_left_as_they_are() {
     drop(calls);
     std::fs::remove_dir_all(r).unwrap();
 }
+
+#[test]
+fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
+    let (r, l, h) = host();
+    // An earlier upgrade that stopped after its unpack leaves its release
+    // here; a skill file it had must not reach the new skills.
+    let (_, _, new) = paths(&l);
+    std::fs::create_dir_all(format!("{new}/skills/gone")).unwrap();
+    std::fs::write(format!("{new}/skills/gone/SKILL.md"), "stale").unwrap();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let work = l.home().join("upgrade").display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(line))
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let cleared = at(&format!("rm -rf {work}"));
+    assert!(cleared < at(&format!("install -d -m 0700 {new}")));
+    assert!(cleared < at("gh release download"));
+    assert!(cleared < at("tar -xzf"));
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}

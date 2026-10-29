@@ -132,6 +132,14 @@ pub fn run<R: Runner>(
     run_steps(
         r,
         &[
+            // An upgrade that stopped after its unpack leaves its release
+            // here, and the skills are copied as a whole directory: a file
+            // left from that release would be installed with this one.
+            Step::new(
+                "clear what an earlier upgrade left",
+                "rm",
+                vec!["-rf".into(), path(&work)],
+            ),
             Step::new(
                 "a directory for the release",
                 "install",
