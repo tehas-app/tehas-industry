@@ -33,8 +33,22 @@ const RUNNING: &str = "tehas:running";
 const BLOCKED: &str = "tehas:blocked";
 const EPIC: &str = "epic";
 const MARKER: &str = "tehas:blocked by=";
+/// The marker as the dispatcher reads it: only inside an HTML comment.
+const HOLD: &str = "<!-- tehas:blocked by=";
+const HOLD_END: &str = " -->";
 /// tehas reads up to 20 numbers from a marker.
 const MARKER_MAX: usize = 20;
+/// Labels of the flows the dispatcher keeps a tehas:blocked issue out of
+/// its ready list for.
+const FLOWS: [&str; 7] = [
+    RUNNING,
+    "tehas:awaiting-merge",
+    "tehas:question",
+    "tehas:planning",
+    "tehas:refreshing",
+    "tehas:plan",
+    "tehas:refine",
+];
 
 const API: &str = "https://api.github.com";
 const AGENT: &str = "tehas-industry-chat";
@@ -75,7 +89,7 @@ fn bare(login: &str) -> &str {
 }
 
 /// The numbers of the first marker in `body`, none when it has none that
-/// reads.
+/// reads. This is the adapter's looser reading, for an epic's parts.
 fn marker(body: &str) -> Option<Vec<u64>> {
     let at = body.find(MARKER)? + MARKER.len();
     let rest = &body[at..];
@@ -99,15 +113,54 @@ fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Option<Vec<u64
         .last()
 }
 
-/// Whether tehas counts a comment's marker: written by one of `markers`, and
-/// not last edited by anyone else.
-fn by_allowed(comment: &Value, markers: &BTreeSet<String>) -> bool {
-    let allowed = |v: &Value| {
-        v["login"]
-            .as_str()
-            .is_some_and(|l| markers.iter().any(|m| bare(m) == bare(l)))
-    };
-    allowed(&comment["author"]) && (comment["editor"].is_null() || allowed(&comment["editor"]))
+/// The numbers of the first marker in `body` that reads as tehas's
+/// `blockers` reads one: `<!-- tehas:blocked by=12,34 -->`, each number 1
+/// to 9 digits with no leading zero, at most 20. Prose that names the
+/// marker is not one.
+fn hold(body: &str) -> Option<Vec<u64>> {
+    let mut from = 0;
+    while let Some(i) = body[from..].find(HOLD) {
+        from += i + HOLD.len();
+        let rest = &body[from..];
+        let len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_digit() || *b == b',')
+            .count();
+        if !rest[len..].starts_with(HOLD_END) {
+            continue;
+        }
+        let parts: Vec<&str> = rest[..len].split(',').collect();
+        let ok = parts.len() <= MARKER_MAX
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 9 && !p.starts_with('0'));
+        if ok {
+            return Some(parts.iter().filter_map(|p| p.parse().ok()).collect());
+        }
+    }
+    None
+}
+
+/// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it.
+/// It takes the newest comment by one of `markers` that carries a marker,
+/// and holds on nothing it can name when there is none, when someone else
+/// edited it, or when it does not read.
+fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Option<Vec<u64>> {
+    fn login(v: &Value) -> Option<&str> {
+        v["login"].as_str().map(bare)
+    }
+    let newest = nodes(&issue["comments"])
+        .filter(|c| {
+            c["body"]
+                .as_str()
+                .is_some_and(|b| b.contains("<!-- tehas:blocked"))
+                && login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
+        })
+        .last()?;
+    if !newest["editor"].is_null() && login(&newest["editor"]) != login(&newest["author"]) {
+        return None;
+    }
+    hold(newest["body"].as_str().unwrap_or(""))
 }
 
 /// The `#N` of a body's list items, in order.
@@ -176,7 +229,7 @@ pub fn state(
     // As the dispatcher reads it: the label holds, and only a marker it
     // counts says on what. Without one, tehas holds the issue all the same.
     if labels.contains(BLOCKED) {
-        match last_marker(issue, |c| by_allowed(c, markers)) {
+        match held_by(issue, markers) {
             None => return State::Waits(Vec::new()),
             Some(on) => {
                 let on: Vec<u64> = on.into_iter().filter(|b| open.contains(b)).collect();
@@ -186,7 +239,10 @@ pub fn state(
             }
         }
     }
-    if labels.contains(READY) {
+    // The dispatcher starts an issue labelled tehas:blocked in no other flow
+    // once its blockers are closed, as if it carried tehas:ready.
+    let blocked_alone = labels.contains(BLOCKED) && !FLOWS.iter().any(|f| labels.contains(f));
+    if labels.contains(READY) || blocked_alone {
         State::CanStart
     } else {
         State::NeedsApproval

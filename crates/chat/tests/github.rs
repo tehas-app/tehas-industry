@@ -175,15 +175,131 @@ fn marker_by_stranger_is_ignored() {
         "comments": {"nodes": [
             {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
             {"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
-            // Written by an allowed account, then edited by someone else.
-            {"author": {"login": "acme-owner"}, "editor": {"login": "stranger"}, "body": "<!-- tehas:blocked by=10 -->"},
         ]},
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[2, 5, 10]), &markers()),
+        github::state(&i, &none(), &set(&[2, 5]), &markers()),
         State::Waits(vec![2])
     );
+}
+
+#[test]
+fn newest_marker_edited_by_another_account_holds() {
+    // The dispatcher takes the newest marker by an allowed account and holds
+    // the issue when someone other than its author edited it.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+            {"author": {"login": "acme-owner"}, "editor": {"login": "acme-millwright"}, "body": "<!-- tehas:blocked by=10 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[2, 10]), &markers()),
+        State::Waits(vec![])
+    );
+    // Edited by its own author, it reads.
+    let mut j = i.clone();
+    j["comments"]["nodes"][1]["editor"] = json!({"login": "acme-owner"});
+    assert_eq!(
+        github::state(&j, &none(), &set(&[2, 10]), &markers()),
+        State::Waits(vec![10])
+    );
+}
+
+#[test]
+fn prose_mention_is_not_a_marker() {
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+            {"author": {"login": "acme-millwright"}, "editor": null, "body": "I set tehas:blocked by=3 on this one."},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[2, 3]), &markers()),
+        State::Waits(vec![2])
+    );
+}
+
+#[test]
+fn newest_marker_that_does_not_read_holds() {
+    // tehas holds an issue whose newest marker cannot be read, and does not
+    // fall back to an older one.
+    for bad in [
+        "<!-- tehas:blocked by=02 -->",
+        "<!-- tehas:blocked by=2,,3 -->",
+        "<!-- tehas:blocked by=2 and 3 -->",
+        "<!-- tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21 -->",
+    ] {
+        let i = json!({
+            "number": 11,
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+            "comments": {"nodes": [
+                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+                {"author": {"login": "acme-owner"}, "editor": null, "body": bad},
+            ]},
+            "closedByPullRequestsReferences": {"nodes": []},
+        });
+        assert_eq!(
+            github::state(&i, &none(), &set(&[2]), &markers()),
+            State::Waits(vec![]),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn state_blocked_only_with_closed_blockers_can_start() {
+    // The dispatcher lists an issue labelled tehas:blocked in no other flow
+    // as ready, and starts it once its blockers are closed.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[11]), &markers()),
+        State::CanStart
+    );
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5, 11]), &markers()),
+        State::Waits(vec![5])
+    );
+}
+
+#[test]
+fn state_blocked_in_another_flow_needs_approval() {
+    for flow in [
+        "tehas:awaiting-merge",
+        "tehas:question",
+        "tehas:planning",
+        "tehas:refreshing",
+        "tehas:plan",
+        "tehas:refine",
+    ] {
+        let i = json!({
+            "number": 11,
+            "labels": {"nodes": [{"name": "tehas:blocked"}, {"name": flow}]},
+            "comments": {"nodes": [
+                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            ]},
+            "closedByPullRequestsReferences": {"nodes": []},
+        });
+        assert_eq!(
+            github::state(&i, &none(), &set(&[11]), &markers()),
+            State::NeedsApproval,
+            "{flow}"
+        );
+    }
 }
 
 #[test]
