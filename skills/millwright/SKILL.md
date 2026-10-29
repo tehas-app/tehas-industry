@@ -235,10 +235,13 @@ With `MW_GRANT=millwright` the millwright acts as its own login under the
 factory's millwright grant, not as an account the owner approves with.
 Queue only what the grant allows: a retry of an issue a person approved,
 its body unchanged since, fewer times than the factory's
-`TEHAS_MILLWRIGHT_MAX_RETRIES`. Order the queue with `tehas:next` and
-`tehas:blocked`, and change an issue only through the grant's change
-marker (the adapter's README). Change the queue's order only with
-`scripts/queue`, never by setting `tehas:next` by hand. Anything else that
+`TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
+`scripts/queue`: `industry-chat` puts `tehas:next` on what it picks and
+takes it off every other issue, so never set or remove `tehas:next` by
+hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
+issue must wait for another; the queue reads it and does not start the
+issue before its blockers close. Change an issue only through the grant's
+change marker (the adapter's README). Anything else that
 starts work (a new or reshaped issue's first approval, a planning session)
 is a person's: prepare it, then ask the person in the chat with the
 issue's link.

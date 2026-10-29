@@ -55,10 +55,10 @@ fn count(v: &Value) -> u64 {
     }
 }
 
-/// One run of `factory_sessions` or `factory_issue` with the keys of the SSH
-/// path's `tehas history --json` `.cycles[]` where the two differ. The rest
-/// is kept as the server gives it. `issue` fills in a run of one issue's
-/// story, which does not repeat the number.
+/// One run of `factory_sessions` with the keys of the SSH path's
+/// `tehas history --json` `.cycles[]` where the two differ. The rest is kept
+/// as the server gives it. `issue` fills in the number for a run that does
+/// not carry it.
 pub fn history_line(run: &Value, issue: Option<u64>) -> Value {
     let mut out = Map::new();
     for (k, v) in run.as_object().into_iter().flatten() {

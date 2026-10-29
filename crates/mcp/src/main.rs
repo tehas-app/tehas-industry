@@ -169,20 +169,17 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 println!("{line}");
             }
         }
-        Command::History { issue: Some(n) } => {
-            let story = call(client, "factory_issue", json!({"issue": n})).await?;
-            // The story's attempts are oldest first already.
-            for run in story["attempts"].as_array().into_iter().flatten() {
-                if verbs::ended(run) {
-                    println!("{}", verbs::history_line(run, Some(n)));
-                }
-            }
-        }
-        Command::History { issue: None } => {
+        Command::History { issue } => {
+            // `factory_issue` would tell the story in one call, but it is a
+            // tool error for an issue that never ran, and that would read as
+            // a factory that did not answer. The sessions filter is empty.
             let mut runs = Vec::new();
             let mut before: Option<String> = None;
             for _ in 0..PAGES_MAX {
                 let mut args = json!({"limit": 200});
+                if let Some(n) = issue {
+                    args["issue"] = json!(n);
+                }
                 if let Some(b) = &before {
                     args["before"] = json!(b);
                 }
@@ -195,7 +192,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
             // The server gives the newest first; `tehas history` the oldest.
             for run in runs.iter().rev().filter(|r| verbs::ended(r)) {
-                println!("{}", verbs::history_line(run, None));
+                println!("{}", verbs::history_line(run, issue));
             }
         }
         Command::Events { after, mark } => {

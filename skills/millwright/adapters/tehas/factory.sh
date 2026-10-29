@@ -10,7 +10,8 @@
 #   MW_ERAS_FILE   optional, for eras: "<ISO time> <image tag>" lines the host
 #                  has pruned; default ~/.config/millwright/$MW_FACTORY.eras
 # With mcp it reads the factory's read-only MCP server through industry-mcp,
-# which needs MW_MCP_URL and MW_MCP_KEY_FILE. The verbs the server has no
+# which needs MW_MCP_URL and MW_MCP_KEY_FILE. MW_FOLLOW_EVERY, optional, is
+# the seconds between follow's polls (15 unset). The verbs the server has no
 # tool for exit 69. chain reads only GitHub, either way.
 #
 # Verbs that read the factory's files instead of its API are marked GAP: each
@@ -75,6 +76,15 @@ if [ "$reach" = mcp ]; then
       # A poll of the events since the cursor the mark keeps, over and over:
       # the server answers and closes, it does not stream.
       mark="${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.follow-mcp"
+      # A bad interval would poll the server as fast as it answers.
+      every=${MW_FOLLOW_EVERY-15}
+      case $every in
+        '' | *[!0-9]*) every=0 ;;
+      esac
+      if [ "$((10#$every))" -lt 1 ]; then
+        echo "millwright: MW_FOLLOW_EVERY is whole seconds, at least 1, not ${MW_FOLLOW_EVERY}" >&2
+        exit 78
+      fi
       while :; do
         industry-mcp events --mark "$mark"
         rc=$?
@@ -82,7 +92,7 @@ if [ "$reach" = mcp ]; then
         # A bad argument or a setting (an emptied key file) is not an outage.
         case $rc in 64 | 78) exit "$rc" ;; esac
         [ "$rc" -eq 0 ] || { echo "millwright: the event stream ended" >&2; exit 1; }
-        sleep "${MW_FOLLOW_EVERY:-15}"
+        sleep "$((10#$every))"
       done
       ;;
     decisions) no_mcp decisions factory_decisions ;;

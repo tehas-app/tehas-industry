@@ -455,6 +455,18 @@ MCP_EVENTS_RC=78 mf follow >/dev/null 2>&1
 check "mcp reach: a setting error mid-watch is 78, not the stream ending" 78 $?
 MCP_EVENTS_RC=3 mf follow >/dev/null 2>&1
 check "mcp reach: any other failure ends the stream" 1 $?
+# A malformed poll interval would poll the server as fast as it answers.
+: >"$MCP_LOG"
+for bad in abc 0 00 1.5 -3; do
+  m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_FOLLOW_EVERY="$bad"
+  MCP_EVENTS_RC=0 mf follow >/dev/null 2>&1
+  check "mcp reach: MW_FOLLOW_EVERY=$bad exits 78" 78 $?
+done
+m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_FOLLOW_EVERY=
+MCP_EVENTS_RC=0 mf follow >/dev/null 2>&1
+check "mcp reach: an empty MW_FOLLOW_EVERY exits 78" 78 $?
+check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-chat"
 chmod +x "$tmp/bin/industry-chat"
 check "queue hands its arguments to industry-chat, with the factory" "chat queue m1 move 12 1" \

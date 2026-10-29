@@ -57,13 +57,14 @@ through `industry-mcp`, and needs no SSH settings:
 MW_REACH=mcp
 MW_MCP_URL=https://<factory host>/mcp   # the factory's MCP URL
 MW_MCP_KEY_FILE=~/.config/millwright/<factory>.mcp-key   # mode 600
+MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 ```
 
 | Verb | Over MCP |
 | --- | --- |
 | `status` | `factory_status`, as JSON |
 | `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped` |
-| `history [issue]` | `factory_sessions`, or `factory_issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
+| `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
 | `decisions` | exits 69 until tehas has `factory_decisions` |
 | `park-evidence` | exits 69 until tehas has `factory_park` |

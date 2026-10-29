@@ -167,19 +167,26 @@ fn history_keeps_ssh_keys() {
 }
 
 #[test]
-fn history_of_an_issue_reads_its_story() {
+fn history_of_an_issue_filters_the_sessions() {
     let fake = fake::start(Script::default().tool(
-        "factory_issue",
-        json!({"api": 1, "issue": 12, "attempts": [
-            {"id": "work-12-1", "kind": "work", "started": "2026-10-28T10:00:00Z",
+        "factory_sessions",
+        json!({"api": 1, "sessions": [
+            {"id": "work-12-2", "kind": "work", "issue": 12, "started": "2026-10-29T10:00:00Z",
+             "ended": "2026-10-29T11:00:00Z", "outcome": "parked"},
+            {"id": "work-12-1", "kind": "work", "issue": 12, "started": "2026-10-28T10:00:00Z",
              "ended": "2026-10-28T11:00:00Z", "outcome": "pr",
              "prUrl": "https://github.com/acme/acme-web/pull/9"},
         ]}),
     ));
     let out = stdout(&run(&fake, "issue", &["history", "--issue", "12"]));
-    let line: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(line["issue"], 12);
-    assert_eq!(line["pr"], "https://github.com/acme/acme-web/pull/9");
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    // Oldest first, as `tehas history --json --issue` gives them.
+    assert_eq!(lines[0]["pr"], "https://github.com/acme/acme-web/pull/9");
+    assert_eq!(lines[1]["outcome"], "parked");
     let asked: Vec<Value> = fake
         .seen()
         .iter()
@@ -188,8 +195,19 @@ fn history_of_an_issue_reads_its_story() {
         .collect();
     assert_eq!(
         asked,
-        [json!({"name": "factory_issue", "arguments": {"issue": 12}})]
+        [json!({"name": "factory_sessions", "arguments": {"issue": 12, "limit": 200}})]
     );
+}
+
+#[test]
+fn history_of_an_issue_that_never_ran_is_empty() {
+    // `factory_issue` would be a tool error here, which the adapter would
+    // read as a factory that did not answer. The SSH path prints nothing.
+    let fake =
+        fake::start(Script::default().tool("factory_sessions", json!({"api": 1, "sessions": []})));
+    let out = run(&fake, "neverran", &["history", "--issue", "41"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout(&out), "");
 }
 
 #[test]
