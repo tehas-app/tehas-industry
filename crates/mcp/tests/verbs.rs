@@ -76,15 +76,38 @@ fn status_sweep_prints_shared_words() {
 }
 
 #[test]
-fn status_sweep_has_no_free_slot_while_issues_are_in_line() {
-    // The server does not say how many slots a factory has. An issue in
-    // line would have started on the last poll if a slot were free.
+fn status_sweep_has_no_free_slot_while_issues_wait_behind_a_build() {
+    // The server does not say how many slots a factory has. With a cycle
+    // building and issues in line, the line may be waiting for that slot.
     let fake = fake::start(sweep_script(status(
-        json!({"queue": {"inLine": 2, "stopped": 0}}),
+        json!({"queue": {"inLine": 2, "building": 1, "stopped": 0}}),
     )));
     let out = stdout(&run(&fake, "inline", &["status-sweep"]));
     assert!(out.contains("\nfree 0\n"), "{out}");
     assert!(out.contains("\nqueued 2\n"), "{out}");
+}
+
+#[test]
+fn status_sweep_has_a_free_slot_when_nothing_builds() {
+    // inLine counts held issues too (an open blocker, an open planning
+    // session). With nothing building, a slot is free whatever is in line.
+    let fake = fake::start(sweep_script(status(json!({
+        "queue": {"inLine": 1, "building": 0, "stopped": 0},
+        "cycles": [],
+    }))));
+    let out = stdout(&run(&fake, "held", &["status-sweep"]));
+    assert!(out.contains("\nfree 1\n"), "{out}");
+    assert!(out.contains("\nqueued 1\n"), "{out}");
+}
+
+#[test]
+fn status_sweep_counts_a_running_cycle_as_building() {
+    // A running cycle holds a slot even if the queue figure misses it.
+    let fake = fake::start(sweep_script(status(
+        json!({"queue": {"inLine": 1, "building": 0, "stopped": 0}}),
+    )));
+    let out = stdout(&run(&fake, "running", &["status-sweep"]));
+    assert!(out.contains("\nfree 0\n"), "{out}");
 }
 
 #[test]

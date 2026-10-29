@@ -23,16 +23,24 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
     let in_line = count(&status["queue"]["inLine"]);
     // The server does not say how many slots the factory has or how many
     // are free. Nothing starts while it is paused, stale or without a
-    // limit it can use, and an issue in line would have taken a free slot
-    // on the last poll. Otherwise a slot may be free, and one is the most
-    // that is known.
+    // limit it can use. With nothing building, a slot is free: inLine
+    // counts issues the dispatcher holds (an open blocker, an open planning
+    // session), so a held issue does not mean the slot was taken. With a
+    // cycle building and issues in line, the line may be waiting for that
+    // slot. Otherwise a slot may be free, and one is the most that is known.
     let blocked = stale
         || status["paused"].as_bool() == Some(true)
         || matches!(
             status["limit"]["state"].as_str(),
             Some("expired" | "unreadable")
         );
-    let free = u64::from(!blocked && in_line == 0);
+    let building = count(&status["queue"]["building"]) > 0
+        || status["cycles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["running"].as_bool() == Some(true));
+    let free = u64::from(!blocked && (in_line == 0 || !building));
     lines.push(format!("free {free}"));
     lines.push(format!("waiting {}", count(&status["demand"]["waiting"])));
     lines.push(format!("queued {in_line}"));

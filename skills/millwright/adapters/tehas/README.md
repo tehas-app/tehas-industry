@@ -72,9 +72,14 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `chain` | unchanged: it reads only GitHub |
 
 The server does not say how many slots are free. The sweep's `free` is 0
-while the factory is paused, stale or without a usable limit, or while an
-issue is in line (it would have taken a free slot on the last poll), and 1
-otherwise: a slot may be free, and one is all that is known. `stopped` is
+while the factory is paused, stale or without a usable limit, or while a
+cycle is building and an issue is in line (the line may be waiting for that
+slot), and 1 otherwise: a slot may be free, and one is all that is known.
+With nothing building, a slot is free whatever is in line. The sweep's
+`queued` over MCP is tehas's `inLine`, which counts the issues the dispatcher
+holds too (an open blocker, an open planning session), so it is not the SSH
+path's startable count: check what is in line before taking `queued` as
+work that can start. `stopped` is
 the time the issue was last updated, not the time the stop label went on.
 When a verb exits 69, say in the report what was not read and why.
 
