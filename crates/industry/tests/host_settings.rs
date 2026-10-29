@@ -263,6 +263,37 @@ fn chat_alone_gets_millwrights_gateway_key() {
 }
 
 #[test]
+fn chat_asks_for_its_apps_key_and_each_mcp_key() {
+    let (root, l) = host();
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[chat]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let factory = dir.join("factories/acme-web");
+    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    let env = factory.join("instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    std::fs::write(&env, text).unwrap();
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    for name in ["INDUSTRY_CHAT_APP_KEY", "INDUSTRY_MCP_KEY_ACME_WEB"] {
+        assert!(
+            needs.secrets.iter().any(|s| s == name),
+            "{name} in {:?}",
+            needs.secrets
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn preseed_without_clone_waits() {
     let (root, l) = host();
     std::fs::remove_dir_all(l.settings()).unwrap();

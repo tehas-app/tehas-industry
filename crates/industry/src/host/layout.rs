@@ -35,6 +35,11 @@ impl Layout {
         self.at("usr/local/bin")
     }
 
+    /// The millwright skills the chat's container gets, one directory each.
+    pub fn skills(&self) -> PathBuf {
+        self.at("usr/local/share/industry/skills")
+    }
+
     /// The industry user's home, which holds the deploy key.
     pub fn home(&self) -> PathBuf {
         self.at("var/lib/industry")
@@ -58,6 +63,11 @@ impl Layout {
     /// The system units.
     pub fn units(&self) -> PathBuf {
         self.at("etc/systemd/system")
+    }
+
+    /// The host's SSH key, which the chat's container pins for the gate.
+    pub fn host_key(&self) -> PathBuf {
+        self.at("etc/ssh/ssh_host_ed25519_key.pub")
     }
 
     /// The answers `init` was given. No secret is in it.

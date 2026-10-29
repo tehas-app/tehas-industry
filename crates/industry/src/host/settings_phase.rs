@@ -318,6 +318,12 @@ fn secrets<R: Runner, P: Prompt>(
     if s.millwright.is_some() {
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
     }
+    // The chat's App key is the base64 of its .pem file, as industry's own
+    // app key is kept; each MCP key is made on its factory (tehas mcp key).
+    if let Some(chat) = &s.chat {
+        asked.push(settings::CHAT_APP_KEY.to_owned());
+        asked.extend(chat.factories.iter().map(|f| settings::mcp_key_env(f)));
+    }
     // The chat calls the gateway with millwright's key.
     if s.millwright.is_some() || s.chat.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));

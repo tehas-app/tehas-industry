@@ -1,0 +1,938 @@
+//! `industry chat create` (spec `2026-10-29-millwright-chat.md`, "The
+//! container"): the Incus system container `millwright`, beside the
+//! factories, that runs `industry-chat`.
+//!
+//! Like `factory create` it works the steps out first and runs them in
+//! order, each skipped when what it makes is there. It runs in three parts,
+//! because two of them need what the one before made:
+//!
+//! 1. [`container_steps`]: the container, its user and directories, its
+//!    tools, pi and pi-rukas at the versions pinned here, and the gate's key
+//!    pair, made in the container so the private key never leaves it.
+//! 2. [`clone_steps`], only while the container has no clone of the
+//!    settings: gh's files with a token of the chat's App, and the clone.
+//!    The pull timer keeps it fresh after that with the token serve renews.
+//! 3. [`chat_steps`]: the gate's public key in the host user's
+//!    `authorized_keys`, as a forced command, then the files, programs,
+//!    skills and units. Those are written as one: when the container says it
+//!    has applied exactly them (a digest), they are left alone and the chat
+//!    is not restarted.
+//!
+//! Every secret reaches the container on a command's standard input, never
+//! on its command line (AGENTS.md rule 5). Everything that can be checked is
+//! checked before the first step (rule 2).
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+
+use settings::envfile::value_of;
+use sha2::{Digest, Sha256};
+
+use crate::create::{self, Runner, Step, run_steps};
+use crate::host::layout::{Layout, USER as HOST_USER};
+use crate::host::settings_phase;
+use crate::host::units::chat_units;
+
+/// The container, and the user that runs the chat in it.
+pub const CONTAINER: &str = "millwright";
+pub const USER: &str = "millwright";
+pub const HOME: &str = "/home/millwright";
+/// The chat's state: transcripts, its database, gh's files and the clone.
+pub const STATE: &str = "/var/lib/industry-chat";
+/// The read-only clone of the settings repository.
+pub const CLONE: &str = "/var/lib/industry-chat/settings";
+/// The secrets, as files of mode 600 named by their variables.
+pub const SECRETS: &str = "/var/lib/industry-chat/secrets";
+/// gh's configuration, which serve keeps the App's token in.
+pub const GH: &str = "/var/lib/industry-chat/gh";
+/// The digest of what the last run wrote, last of all.
+const APPLIED: &str = "/var/lib/industry-chat/applied";
+/// The gate's private key, as serve reads it.
+pub const GATE_KEY: &str = "INDUSTRY_CHAT_GATE_KEY";
+/// The comment that marks the gate's line in `authorized_keys`.
+const GATE_COMMENT: &str = "industry-chat-gate";
+
+/// pi, as npm names it, at the version industry pins.
+pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
+pub const PI_VERSION: &str = "1.3.0";
+pub const PI_RUKAS_REPO: &str = "https://github.com/trail-openers/pi-rukas.git";
+/// pi-rukas v0.14.41, by its commit: upstream re-points a tag now and then.
+pub const PI_RUKAS_COMMIT: &str = "67d2e8cca5ef5c276e2c5d792de4917d075105a5";
+const PI_RUKAS: &str = "/home/millwright/pi-rukas";
+/// Written in the pi-rukas clone once its installer has run at a commit.
+const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
+
+/// The skills installed in the container. Improve and release stay in the
+/// owner's own sessions.
+pub const SKILLS: [&str; 5] = [
+    "millwright",
+    "millwright-audit",
+    "millwright-diagnose",
+    "millwright-shape",
+    "millwright-triage",
+];
+/// The programs pushed in from the host.
+pub const PROGRAMS: [&str; 2] = ["industry-chat", "industry-mcp"];
+/// What the chat and the skills run: node and npm for pi, git and gh, jq
+/// and sqlite3 for the skill's scripts, ssh for the gate.
+const PACKAGES: [&str; 9] = [
+    "nodejs",
+    "npm",
+    "git",
+    "gh",
+    "jq",
+    "sqlite3",
+    "openssh-client",
+    "ca-certificates",
+    "curl",
+];
+const TOOLS: &str = "command -v node && command -v npm && command -v git && command -v gh \
+                     && command -v jq && command -v sqlite3 && command -v ssh && command -v curl";
+
+/// With port isolation the chat reaches the host and the outside, never a
+/// factory's machine directly: it reads a factory only through its MCP
+/// name on the host.
+const ISOLATION: &str = "security.port_isolation=true";
+const ISOLATED: &str = "eth0,security.port_isolation=true";
+
+/// Why `create` stopped: a setting or secret (78), or a failure (1).
+#[derive(Debug)]
+pub enum Stop {
+    Settings(String),
+    Failed(String),
+}
+
+/// A file written in the container, given on the command's standard input.
+pub struct Put {
+    pub path: String,
+    pub owner: &'static str,
+    pub mode: &'static str,
+    pub text: String,
+}
+
+/// What the container is made from, all of it read and checked before the
+/// first step. It holds the secrets, so it has no `Debug`.
+pub struct ChatMachine<'a> {
+    pub image: &'a str,
+    /// The host's programs, `industry-chat` and `industry-mcp` among them.
+    pub bin: &'a Path,
+    /// The skills on the host, one directory each.
+    pub skills: &'a Path,
+    /// The settings repository, as the clone reaches it.
+    pub settings_url: String,
+    /// The line the gate's key gets in `authorized_keys`, without the key.
+    pub gate_command: String,
+    /// The host user's `authorized_keys`.
+    pub authorized_keys: PathBuf,
+    /// The files, in the order they are written.
+    pub puts: Vec<Put>,
+}
+
+/// What the container answered once its first part was made.
+pub struct Found {
+    /// The gate's public key, `ssh-ed25519 <base64>`.
+    pub gate_public: String,
+    /// The host user's `authorized_keys` as it is.
+    pub authorized: String,
+    /// The digest the container says it has applied.
+    pub applied: Option<String>,
+    /// The digest of what this run would write.
+    pub digest: String,
+}
+
+fn strings(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// `incus exec` in the container, as root.
+fn exec(args: &[&str]) -> Vec<String> {
+    let mut out = strings(&["exec", CONTAINER, "--"]);
+    out.extend(strings(args));
+    out
+}
+
+/// `incus exec` in the container as its user, in `cwd`, with `env`.
+/// runuser is no login, so the home is named here.
+fn as_user(cwd: &str, env: &[&str], args: &[&str]) -> Vec<String> {
+    let mut out = strings(&[
+        "exec",
+        CONTAINER,
+        "--cwd",
+        cwd,
+        "--env",
+        "HOME=/home/millwright",
+        "--env",
+        "USER=millwright",
+    ]);
+    for e in env {
+        out.push("--env".to_owned());
+        out.push((*e).to_owned());
+    }
+    out.extend(strings(&["--", "runuser", "-u", USER, "--"]));
+    out.extend(strings(args));
+    out
+}
+
+fn incus(what: &str, args: Vec<String>) -> Step {
+    Step::new(what, "incus", args)
+}
+
+/// Skipped when `args` exits 0 under incus.
+fn unless(mut step: Step, args: Vec<String>) -> Step {
+    step.check = "incus";
+    step.unless = Some(args);
+    step
+}
+
+fn dir(path: &str, mode: &str) -> Step {
+    unless(
+        incus(
+            &format!("make {path}"),
+            exec(&["install", "-d", "-m", mode, "-o", USER, "-g", USER, path]),
+        ),
+        exec(&["test", "-d", path]),
+    )
+}
+
+fn put(p: &Put) -> Step {
+    incus(
+        &format!("write {}", p.path),
+        exec(&[
+            "install",
+            "-m",
+            p.mode,
+            "-o",
+            p.owner,
+            "-g",
+            p.owner,
+            "/dev/stdin",
+            &p.path,
+        ]),
+    )
+    .input(p.text.clone())
+}
+
+/// The container, its user, its directories and tools, pi and pi-rukas,
+/// and the gate's key pair.
+pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
+    let isolation_on = format!(
+        "test \"$(incus config device get {CONTAINER} eth0 security.port_isolation)\" = true"
+    );
+    let pi_at = format!("test \"$(pi --version)\" = {PI_VERSION}");
+    let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {PI_RUKAS_COMMIT}");
+    let rukas_installed = format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = {PI_RUKAS_COMMIT}");
+    let gate_key = format!("{SECRETS}/{GATE_KEY}");
+    let mut apt_install = strings(&[
+        "exec",
+        CONTAINER,
+        "--env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "--",
+        "apt-get",
+        "install",
+        "-y",
+        "-q",
+        "--no-install-recommends",
+    ]);
+    apt_install.extend(strings(&PACKAGES));
+    let mut steps = vec![
+        // No nesting: the chat runs no Docker, so pi-rukas has no sandbox
+        // image here and nothing in the container can start one.
+        unless(
+            incus(
+                "make the chat's container",
+                strings(&[
+                    "launch",
+                    c.image,
+                    CONTAINER,
+                    "-c",
+                    "limits.cpu=2",
+                    "-c",
+                    "limits.memory=4GiB",
+                    "--device",
+                    ISOLATED,
+                ]),
+            ),
+            strings(&["info", CONTAINER]),
+        ),
+        unless(
+            incus("start it", strings(&["start", CONTAINER])),
+            exec(&["true"]),
+        ),
+        Step {
+            wait_only: true,
+            ..incus(
+                "wait for systemd",
+                exec(&["systemctl", "is-system-running", "--wait"]),
+            )
+        },
+        // A container made by hand, or before isolation, gets it too.
+        unless(
+            incus(
+                "give the container its own network device",
+                strings(&["config", "device", "override", CONTAINER, "eth0", ISOLATION]),
+            ),
+            strings(&[
+                "config",
+                "device",
+                "get",
+                CONTAINER,
+                "eth0",
+                "security.port_isolation",
+            ]),
+        ),
+        incus(
+            "isolate it from the factories",
+            strings(&["config", "device", "set", CONTAINER, "eth0", ISOLATION]),
+        )
+        .unless_cmd("sh", &["-c", &isolation_on]),
+        unless(
+            incus(
+                "make the chat's user",
+                exec(&["useradd", "--create-home", "--shell", "/bin/bash", USER]),
+            ),
+            exec(&["id", "-u", USER]),
+        ),
+        dir(STATE, "0750"),
+        dir(SECRETS, "0700"),
+        dir(GH, "0700"),
+    ];
+    for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
+        steps.push(dir(&format!("{HOME}/{d}"), "0700"));
+    }
+    steps.push(dir(&format!("{HOME}/.pi/agent/skills"), "0755"));
+    let tools = exec(&["sh", "-c", TOOLS]);
+    steps.extend([
+        unless(
+            incus(
+                "refresh the package index",
+                exec(&["apt-get", "update", "-q"]),
+            ),
+            tools.clone(),
+        ),
+        unless(incus("install the tools", apt_install), tools),
+        // --ignore-scripts as pi's own instructions have it: pi needs no
+        // lifecycle script, and none of its dependencies runs one here.
+        unless(
+            incus(
+                &format!("install pi {PI_VERSION}"),
+                exec(&[
+                    "npm",
+                    "install",
+                    "-g",
+                    "--ignore-scripts",
+                    &format!("{PI_PACKAGE}@{PI_VERSION}"),
+                ]),
+            ),
+            exec(&["sh", "-c", &pi_at]),
+        ),
+        unless(
+            incus(
+                "clone pi-rukas",
+                as_user(
+                    HOME,
+                    &[],
+                    &["git", "clone", "--quiet", PI_RUKAS_REPO, PI_RUKAS],
+                ),
+            ),
+            exec(&["test", "-d", &format!("{PI_RUKAS}/.git")]),
+        ),
+        unless(
+            incus(
+                "fetch pi-rukas",
+                as_user(
+                    HOME,
+                    &[],
+                    &[
+                        "git", "-C", PI_RUKAS, "fetch", "--quiet", "--tags", "--force", "origin",
+                    ],
+                ),
+            ),
+            as_user(HOME, &[], &["sh", "-c", &rukas_at]),
+        ),
+        unless(
+            incus(
+                "move pi-rukas to the pinned commit",
+                as_user(
+                    HOME,
+                    &[],
+                    &[
+                        "git",
+                        "-C",
+                        PI_RUKAS,
+                        "checkout",
+                        "-q",
+                        "--detach",
+                        PI_RUKAS_COMMIT,
+                    ],
+                ),
+            ),
+            as_user(HOME, &[], &["sh", "-c", &rukas_at]),
+        ),
+        // Its installer skips the sandbox image where there is no Docker,
+        // as here. The mark says which commit was installed, so a moved
+        // clone is installed again.
+        unless(
+            incus(
+                "install pi-rukas",
+                as_user(
+                    PI_RUKAS,
+                    &[],
+                    &[
+                        "sh",
+                        "-c",
+                        &format!("./install.sh && git rev-parse HEAD > {PI_RUKAS_INSTALLED}"),
+                    ],
+                ),
+            ),
+            as_user(HOME, &[], &["sh", "-c", &rukas_installed]),
+        ),
+        unless(
+            incus(
+                "make the gate's key pair",
+                as_user(
+                    HOME,
+                    &[],
+                    &[
+                        "ssh-keygen",
+                        "-q",
+                        "-t",
+                        "ed25519",
+                        "-N",
+                        "",
+                        "-C",
+                        GATE_COMMENT,
+                        "-f",
+                        &gate_key,
+                    ],
+                ),
+            ),
+            exec(&["test", "-s", &gate_key]),
+        ),
+    ]);
+    steps
+}
+
+/// gh's files with `token`, a token of the chat's App, and the clone of the
+/// settings. git asks gh for the token, so it is in no URL and no config.
+pub fn clone_steps(c: &ChatMachine<'_>, token: &str) -> Vec<Step> {
+    let gh_env = format!("GH_CONFIG_DIR={GH}");
+    vec![
+        put(&Put {
+            path: format!("{GH}/config.yml"),
+            owner: USER,
+            mode: "0600",
+            text: "version: \"1\"\n".to_owned(),
+        }),
+        put(&Put {
+            path: format!("{GH}/hosts.yml"),
+            owner: USER,
+            mode: "0600",
+            text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
+        }),
+        // A push URL that is no repository: the chat only reads the clone.
+        unless(
+            incus(
+                "clone the settings",
+                as_user(
+                    HOME,
+                    &[&gh_env],
+                    &[
+                        "git",
+                        "clone",
+                        "--quiet",
+                        "--config",
+                        "credential.helper=!gh auth git-credential",
+                        "--config",
+                        "remote.origin.pushurl=read-only",
+                        &c.settings_url,
+                        CLONE,
+                    ],
+                ),
+            ),
+            exec(&["test", "-d", &format!("{CLONE}/.git")]),
+        ),
+    ]
+}
+
+/// `authorized_keys` with the gate's line for `public` in place of any
+/// earlier one, every other line kept.
+pub fn authorized(existing: &str, command: &str, public: &str) -> String {
+    let mut out: String = existing
+        .lines()
+        .filter(|l| !l.trim_end().ends_with(&format!(" {GATE_COMMENT}")))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(&gate_line(command, public));
+    out.push('\n');
+    out
+}
+
+fn gate_line(command: &str, public: &str) -> String {
+    format!("restrict,command=\"{command}\" {public} {GATE_COMMENT}")
+}
+
+/// The gate's key on the host, then, unless the container has applied them
+/// already, the files, programs, skills and units, and a restart.
+pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
+    let ssh = c
+        .authorized_keys
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let keys = c.authorized_keys.display().to_string();
+    let line = gate_line(&c.gate_command, &f.gate_public);
+    let mut steps = vec![
+        Step::new(
+            "make the industry user's .ssh",
+            "install",
+            strings(&["-d", "-m", "0700", &ssh]),
+        )
+        .unless_cmd("test", &["-d", &ssh]),
+        Step::new(
+            "let the gate's key run the gate, and nothing else",
+            "install",
+            strings(&["-m", "0600", "/dev/stdin", &keys]),
+        )
+        .input(authorized(&f.authorized, &c.gate_command, &f.gate_public))
+        .unless_cmd("grep", &["-qxF", &line, &keys]),
+    ];
+    if f.applied.as_deref() == Some(f.digest.as_str()) {
+        return steps;
+    }
+    let (units, files): (Vec<&Put>, Vec<&Put>) = c
+        .puts
+        .iter()
+        .partition(|p| p.path.starts_with("/etc/systemd/"));
+    steps.extend(files.into_iter().map(put));
+    for p in PROGRAMS {
+        steps.push(incus(
+            &format!("push {p}"),
+            vec![
+                "file".into(),
+                "push".into(),
+                c.bin.join(p).display().to_string(),
+                format!("{CONTAINER}/usr/local/bin/{p}"),
+                "--uid".into(),
+                "0".into(),
+                "--gid".into(),
+                "0".into(),
+                "--mode".into(),
+                "0755".into(),
+            ],
+        ));
+    }
+    let skills = format!("{HOME}/.pi/agent/skills");
+    for s in SKILLS {
+        let at = format!("{skills}/{s}");
+        // Cleared first, so a file a release removed does not stay.
+        steps.extend([
+            incus(
+                &format!("clear the skill {s}"),
+                exec(&["rm", "-rf", "--", &at]),
+            ),
+            incus(
+                &format!("push the skill {s}"),
+                vec![
+                    "file".into(),
+                    "push".into(),
+                    "--recursive".into(),
+                    c.skills.join(s).display().to_string(),
+                    format!("{CONTAINER}{skills}/"),
+                ],
+            ),
+            incus(
+                &format!("give the skill {s} to {USER}"),
+                exec(&["chown", "-R", &format!("{USER}:{USER}"), &at]),
+            ),
+        ]);
+    }
+    steps.extend(units.into_iter().map(put));
+    steps.extend([
+        incus(
+            "systemd: read the units",
+            exec(&["systemctl", "daemon-reload"]),
+        ),
+        incus(
+            "pull the settings every five minutes",
+            exec(&["systemctl", "enable", "--now", "industry-chat-pull.timer"]),
+        ),
+        incus(
+            "start the chat at boot",
+            exec(&["systemctl", "enable", "industry-chat.service"]),
+        ),
+        // Restarted, not only started: a new program or secret is read
+        // when serve starts. The sessions resume from the state.
+        incus(
+            "start the chat with what was written",
+            exec(&["systemctl", "restart", "industry-chat.service"]),
+        ),
+        put(&Put {
+            path: APPLIED.to_owned(),
+            owner: "root",
+            mode: "0600",
+            text: format!("{}\n", f.digest),
+        }),
+    ]);
+    steps
+}
+
+/// The digest of everything [`chat_steps`] writes after the gate's key: the
+/// files, the programs and the skills, read from the host.
+pub fn digest(c: &ChatMachine<'_>) -> Result<String, String> {
+    let mut h = Sha256::new();
+    let mut part = |name: &str, bytes: &[u8]| {
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    for p in &c.puts {
+        part(
+            &format!("{} {} {}", p.path, p.owner, p.mode),
+            p.text.as_bytes(),
+        );
+    }
+    for p in PROGRAMS {
+        let path = c.bin.join(p);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        part(p, &bytes);
+    }
+    for s in SKILLS {
+        let mut files = Vec::new();
+        walk(&c.skills.join(s), &mut files)?;
+        files.sort();
+        for path in files {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rel = path.strip_prefix(c.skills).unwrap_or(&path);
+            part(&rel.display().to_string(), &bytes);
+        }
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in entries {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let t = e
+            .file_type()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        if t.is_dir() {
+            walk(&e.path(), out)?;
+        } else {
+            out.push(e.path());
+        }
+    }
+    Ok(())
+}
+
+/// `https://github.com/<owner>/<name>.git` for a GitHub remote, as git
+/// clones it over SSH or HTTPS. None for anything else.
+pub fn github_https(remote: &str) -> Option<String> {
+    let r = remote.trim();
+    let path = r
+        .strip_prefix("git@github.com:")
+        .or_else(|| r.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| r.strip_prefix("https://github.com/"))?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    settings::is_repo(path).then(|| format!("https://github.com/{path}.git"))
+}
+
+/// An ed25519 public key, `ssh-ed25519 <base64>`, from a `.pub` line.
+pub fn ed25519(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let (kind, key) = (words.next()?, words.next()?);
+    let base64 = key
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
+    (kind == "ssh-ed25519" && base64 && key.len() > 16).then(|| format!("{kind} {key}"))
+}
+
+/// One word a secret may be: no space, no newline, nothing unprintable.
+fn word(v: &str) -> bool {
+    !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The secrets the container gets, as (variable, file contents), checked.
+/// Every problem names the variable, never its value.
+fn chat_secrets(tokens: &str, chat: &settings::Chat) -> Result<Vec<(String, String)>, Stop> {
+    let mut problems = Vec::new();
+    let mut out = Vec::new();
+    let missing = |name: &str| format!("{name} is not in industry's secrets");
+    match value_of(tokens, settings::CHAT_APP_KEY) {
+        None => problems.push(missing(settings::CHAT_APP_KEY)),
+        Some(b64) => match github_app::pem_of_base64(&b64)
+            .and_then(|pem| github_app::jwt(chat.app_id, &pem, github_app::now()).map(|_| pem))
+        {
+            Ok(pem) => out.push((settings::CHAT_APP_KEY.to_owned(), pem)),
+            Err(_) => problems.push(format!(
+                "{}: not the base64 of the App's .pem file (base64 -w0 key.pem)",
+                settings::CHAT_APP_KEY
+            )),
+        },
+    }
+    let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
+    match value_of(tokens, &gateway) {
+        None => problems.push(missing(&gateway)),
+        Some(k) if k.len() < settings::GATEWAY_KEY_MIN || !word(&k) => problems.push(format!(
+            "{gateway}: a gateway key is at least {} characters with no spaces",
+            settings::GATEWAY_KEY_MIN
+        )),
+        Some(k) => out.push((gateway, k)),
+    }
+    for f in &chat.factories {
+        let name = settings::mcp_key_env(f);
+        match value_of(tokens, &name) {
+            None => problems.push(missing(&name)),
+            Some(k) if !word(&k) => problems.push(format!("{name}: not one word")),
+            Some(k) => out.push((name, k)),
+        }
+    }
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(Stop::Settings(problems.join("\n")))
+    }
+}
+
+/// The files the container gets: the secrets, the gate's SSH settings,
+/// pi's models, each factory's local settings for the skill, and the units.
+fn puts(
+    secrets: Vec<(String, String)>,
+    bridge: Ipv4Addr,
+    host_key: &str,
+    models: String,
+    settings_dir: &str,
+    factories: &[String],
+) -> Vec<Put> {
+    let mut out: Vec<Put> = secrets
+        .into_iter()
+        .map(|(name, value)| Put {
+            path: format!("{SECRETS}/{name}"),
+            owner: USER,
+            mode: "0600",
+            text: format!("{}\n", value.trim_end()),
+        })
+        .collect();
+    out.push(Put {
+        path: format!("{HOME}/.ssh/config"),
+        owner: USER,
+        mode: "0600",
+        text: format!(
+            "# Written by industry chat create: the gate, the one command the chat\n\
+             # may run on the host, as industry.\n\
+             Host gate\n    HostName {bridge}\n    User {HOST_USER}\n    \
+             IdentityFile {SECRETS}/{GATE_KEY}\n    IdentitiesOnly yes\n    BatchMode yes\n    \
+             StrictHostKeyChecking yes\n    UserKnownHostsFile {HOME}/.ssh/known_hosts\n"
+        ),
+    });
+    out.push(Put {
+        path: format!("{HOME}/.ssh/known_hosts"),
+        owner: USER,
+        mode: "0644",
+        text: format!("{bridge} {host_key}\n"),
+    });
+    // The keys are $TEHAS_MODEL_KEY_<PROVIDER>, which serve puts in pi's
+    // environment from the gateway key's file: no key is in this file.
+    out.push(Put {
+        path: format!("{HOME}/.pi/agent/models.json"),
+        owner: USER,
+        mode: "0600",
+        text: models,
+    });
+    for f in factories {
+        out.push(Put {
+            path: format!("{HOME}/.config/millwright/{f}.env"),
+            owner: USER,
+            mode: "0600",
+            text: format!(
+                "# Written by industry chat create. Read after millwright.env, so a\n\
+                 # value here wins.\n\
+                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\n"
+            ),
+        });
+    }
+    for (name, text) in chat_units(settings_dir) {
+        out.push(Put {
+            path: format!("/etc/systemd/system/{name}"),
+            owner: "root",
+            mode: "0644",
+            text,
+        });
+    }
+    out
+}
+
+fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<String> {
+    r.ask(program, args)
+        .ok()
+        .filter(|o| o.ok())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+}
+
+/// A path that can stand in the gate's forced command: absolute, with no
+/// space or quote to break the line.
+fn plain_path(p: &Path) -> Result<String, Stop> {
+    let s = p.display().to_string();
+    if p.is_absolute() && !s.contains([' ', '"', '\\', '\n', '\'']) {
+        Ok(s)
+    } else {
+        Err(Stop::Failed(format!(
+            "{s}: the gate's command needs an absolute path with no space or quote"
+        )))
+    }
+}
+
+/// Make the chat's container or bring it up to date. `repo` is the
+/// settings directory, `secrets` industry's secrets (the shared layer with
+/// millwright's over it), `skills` the skills to install.
+pub fn create<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    skills: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let chat = s
+        .chat
+        .as_ref()
+        .ok_or_else(|| Stop::Settings("industry.toml has no [chat]".to_owned()))?;
+    let g = s
+        .gateway
+        .as_ref()
+        .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".to_owned()))?;
+    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let settings::Backend::Incus { image, .. } = &s.backend;
+    let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
+    let secret_files = chat_secrets(&tokens, chat)?;
+    let pem = secret_files
+        .iter()
+        .find(|(n, _)| n == settings::CHAT_APP_KEY)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let models = create::gateway_models(&g.models, &g.url, &chat.pool).map_err(Stop::Settings)?;
+
+    let bin = l.bin();
+    for p in PROGRAMS {
+        if !bin.join(p).is_file() {
+            return Err(Stop::Failed(format!(
+                "{}: missing; the chat's container runs it",
+                bin.join(p).display()
+            )));
+        }
+    }
+    for k in SKILLS {
+        if !skills.join(k).join("SKILL.md").is_file() {
+            return Err(Stop::Failed(format!(
+                "{}: no SKILL.md; the chat's container installs that skill",
+                skills.join(k).display()
+            )));
+        }
+    }
+    let host_key_file = l.host_key();
+    let host_key = std::fs::read_to_string(&host_key_file)
+        .ok()
+        .and_then(|t| ed25519(&t))
+        .ok_or_else(|| {
+            Stop::Failed(format!(
+                "{}: not the host's ed25519 key, which the container pins",
+                host_key_file.display()
+            ))
+        })?;
+    let repo_s = repo.display().to_string();
+    let remote = asked(
+        r,
+        "git",
+        &strings(&["-C", &repo_s, "remote", "get-url", "origin"]),
+    )
+    .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
+    let settings_url = github_https(&remote).ok_or_else(|| {
+        Stop::Settings(format!(
+            "{repo_s}: origin {remote:?} is not a GitHub repository, which the chat's App can read"
+        ))
+    })?;
+    let prefix = asked(
+        r,
+        "git",
+        &strings(&["-C", &repo_s, "rev-parse", "--show-prefix"]),
+    )
+    .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
+        return Err(Stop::Settings(format!(
+            "{repo_s}: the settings directory {prefix:?} cannot be named in the container"
+        )));
+    }
+    let settings_dir = if prefix.is_empty() {
+        CLONE.to_owned()
+    } else {
+        format!("{CLONE}/{prefix}")
+    };
+    let keys = l.home().join(".ssh/authorized_keys");
+    let existing = match std::fs::read_to_string(&keys) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // A file that is there and cannot be read is not replaced: its other
+        // keys would be lost.
+        Err(e) => return Err(Stop::Failed(format!("{}: {e}", keys.display()))),
+    };
+    let gate_command = format!(
+        "{} millwright-gate --repo {} --state {}",
+        plain_path(&bin.join("industry"))?,
+        plain_path(repo)?,
+        plain_path(&l.state("loop"))?
+    );
+    let c = ChatMachine {
+        image,
+        bin: &bin,
+        skills,
+        settings_url,
+        gate_command,
+        authorized_keys: keys,
+        puts: puts(
+            secret_files,
+            bridge,
+            &host_key,
+            models,
+            &settings_dir,
+            &chat.factories,
+        ),
+    };
+    let digest = digest(&c).map_err(Stop::Failed)?;
+
+    run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
+    let cloned = r
+        .ask("incus", &exec(&["test", "-d", &format!("{CLONE}/.git")]))
+        .is_ok_and(|o| o.ok());
+    if cloned {
+        say("the settings clone: already there");
+    } else {
+        let token =
+            crate::github_app::mint(r, chat.app_id, chat.installation, &pem, github_app::now())
+                .map_err(Stop::Failed)?;
+        run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
+    }
+    let public = asked(
+        r,
+        "incus",
+        &exec(&["cat", &format!("{SECRETS}/{GATE_KEY}.pub")]),
+    )
+    .and_then(|t| ed25519(&t))
+    .ok_or_else(|| {
+        Stop::Failed("the gate's public key in the container is not an ed25519 key".to_owned())
+    })?;
+    let found = Found {
+        gate_public: public,
+        authorized: existing,
+        applied: asked(r, "incus", &exec(&["cat", APPLIED])),
+        digest,
+    };
+    if found.applied.as_deref() == Some(found.digest.as_str()) {
+        say("the chat's files, programs and skills: already applied");
+    }
+    run_steps(r, &chat_steps(&c, &found), say).map_err(Stop::Failed)
+}

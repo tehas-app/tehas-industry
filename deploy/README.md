@@ -220,3 +220,62 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 many issues waited, what the model was given and decided, and why the others
 were skipped. The first run reads every issue and comment of the repository
 into the tickets index; later runs read only what changed.
+
+## The chat
+
+A millwright per factory, always on, as a chat beside its queue (spec
+`docs/specs/2026-10-29-millwright-chat.md`). It runs in one Incus system
+container, `millwright`, beside the factories. Off until `industry.toml`
+has `[chat]` (see `crates/settings`).
+
+1. Make the chat's GitHub App and install it on each factory's repository
+   and on the settings repository (permissions in the spec, "First
+   deployment"). The container clones the settings with the App's token.
+2. In a pull request to the settings: `[chat]`, and for each of its
+   factories `millwright.env`, `millwright.md`, and `TEHAS_MCP=1` and
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`.
+3. After the merge, `sudo industry init` asks for the App's key and each
+   factory's MCP key, and generates millwright's gateway key, which the chat
+   shares. Or set them yourself:
+
+   ```
+   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
+   sudo industry secrets set INDUSTRY_MCP_KEY_ACME_WEB < mcp-key
+   ```
+
+   The MCP key is made on the factory, as its user: `tehas mcp key`.
+4. `sudo industry factory create <project>` for each factory, so it runs
+   its MCP server and knows the App's login. Then `sudo industry chat
+   create`.
+
+`chat create` stops with 78, before it touches anything, when `[chat]` or a
+secret it needs is missing. It is safe to run again, and it is how the
+container gets a new industry release or a changed secret:
+
+- the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
+- its user `millwright` and the state in `/var/lib/industry-chat`, kept
+  across runs: the chat's database, transcripts, gh's token and the clone;
+- the tools the skills need (node, npm, git, gh, jq, sqlite3, ssh), pi and
+  pi-rukas at the versions `crates/industry/src/chat.rs` pins, without
+  pi-rukas's sandbox image;
+- `industry-chat` and `industry-mcp` from `/usr/local/bin`, and the skills
+  from `/usr/local/share/industry/skills` (or `--skills DIR`), all but
+  improve and release, which stay in the owner's own sessions;
+- the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
+  each given on standard input, never on a command line;
+- a read-only clone of the settings, pulled every five minutes by
+  `industry-chat-pull.timer` in the container;
+- pi's `models.json`, pointed at the gateway's `[chat] pool`, with the key
+  in pi's environment, not in the file;
+- for each factory the skill's local settings,
+  `~/.config/millwright/<project>.env`: the factory's folder in the clone,
+  `MW_REACH=mcp` and `MW_GRANT=millwright`;
+- the gate: a key pair made in the container, its public key in
+  `/var/lib/industry/.ssh/authorized_keys` as the forced command `industry
+  millwright-gate`, and the container's `ssh gate` pointed at the host's
+  address on the bridge, `[gateway] listen`, with the host's key pinned;
+- `industry-chat.service` in the container, restarted when any of the
+  above changed. A run that changed nothing restarts nothing.
+
+`incus exec millwright -- journalctl -u industry-chat` shows the chat, and
+`journalctl _COMM=sshd` on the host the gate's logins.

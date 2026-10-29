@@ -26,6 +26,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
+       industry chat create --repo DIR --secrets DIR [--skills DIR]
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -59,6 +60,15 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   factory drain <project> or factory undrain <project> for a
                   factory of [chat], with --state for status. Anything else
                   exits 77, and settings without [chat] exit 78
+  chat create     make the chat's container, millwright, or bring it up to
+                  date: the container, pi and pi-rukas at the pinned
+                  versions, the skills from --skills (by default
+                  /usr/local/share/industry/skills), industry-chat and
+                  industry-mcp from /usr/local/bin, the secrets as files of
+                  mode 600, a clone of the settings, and the gate's key as a
+                  forced command in the industry user's authorized_keys.
+                  Settings without [chat], or a secret it needs missing,
+                  exit 78 before anything runs. Safe to run again
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -131,6 +141,11 @@ enum Args {
         repo: PathBuf,
         state: Option<PathBuf>,
     },
+    Chat {
+        repo: PathBuf,
+        secrets: PathBuf,
+        skills: PathBuf,
+    },
     Factory {
         op: Op,
         name: String,
@@ -187,6 +202,22 @@ fn args() -> Option<Args> {
                 }
             }
             return Some(Args::Gate { repo: repo?, state });
+        }
+        "chat" if it.next().as_deref() == Some("create") => {
+            let (mut repo, mut secrets, mut skills) = (None, None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                    "--skills" => skills = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::Chat {
+                repo: repo?,
+                secrets: credentials(secrets)?,
+                skills: skills.unwrap_or_else(|| industry::host::layout::Layout::system().skills()),
+            });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
         "factory" => {
@@ -331,6 +362,11 @@ async fn main() -> ExitCode {
             secrets,
         } => millwright(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
+        Args::Chat {
+            repo,
+            secrets,
+            skills,
+        } => chat_create(&repo, &secrets, &skills),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -432,6 +468,39 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
         Err(industry::millwright::Stop::Failed(e)) => {
             say(&format!("failed: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `chat create`: 78 for a setting or secret, before anything is touched.
+fn chat_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    // The gate's forced command names the settings by an absolute path.
+    let repo = match repo.canonicalize() {
+        Ok(r) => r,
+        Err(e) => {
+            log(&format!("{}: {e}", repo.display()));
+            return ExitCode::from(78);
+        }
+    };
+    let l = industry::host::layout::Layout::system();
+    let runner = industry::create::System;
+    let mut say = |line: &str| log(&format!("chat: {line}"));
+    match industry::chat::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
+        Ok(()) => {
+            say("the chat's container is up to date");
+            ExitCode::SUCCESS
+        }
+        Err(industry::chat::Stop::Settings(e)) => {
+            e.lines().for_each(&mut say);
+            ExitCode::from(78)
+        }
+        Err(industry::chat::Stop::Failed(e)) => {
+            say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
     }
