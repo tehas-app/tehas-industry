@@ -415,6 +415,40 @@ pull request there.
 - A page that reads like a log: tool calls and raw output on screen.
 - Millwright's prompts, skills or service landing in tehas.
 
+## The front end: now and next
+
+Discussed with the owner on 2026-10-29.
+
+**Now, for the prototype:** plain HTML, CSS and JavaScript, embedded in the
+binary, no framework and no build step, as the plan's Tasks 12 and 13 say.
+
+**Next, once the prototype runs:** htmx 4 (released 2026-08-28; it sends
+with `fetch`, and its SSE extension, `hx-sse:connect`, is separate from core
+and rebuilt for 4), SortableJS for the queue's dragging, and `maud` for the
+server's HTML. Every file pinned to an exact version and embedded; the
+newest 4.0.x patch, read from the htmx 4 docs and not from 2.x examples.
+Why: the chat's state is shared and lives on the server, so the server
+rendering the HTML keeps every viewer on one truth, puts the display logic
+in Rust, escapes by default, and makes a future dashboard panel one route
+returning a fragment. It changes Tasks 12 and 13 only.
+
+**Considered and not chosen:**
+
+- Alpine.js. It keeps state in each browser, which a shared chat would
+  then have to keep in step. It may come later for one panel that needs
+  state only in the browser.
+- askama in place of `maud`. Also checked when it compiles and escaping by
+  default, with templates in files; `maud` fits small fragments that live
+  beside the Rust code. Either would do.
+- htmx on tehas's own pages. They are static files under Caddy, read-only,
+  drawn from `/live/` JSON by pure, tested view functions, and tehas is a
+  separate product. Nothing to gain there.
+
+**For either:** beesknees26 says no motion, so no view transitions or swap
+animations. Reuse the panel, card and pill rules of tehas's
+`host/fun/business.css` beside the tokens, so the chat looks of a piece
+with the factory's dashboard.
+
 ## Left to the builder
 
 - Server-sent events or a WebSocket; the page's framework, if any.
