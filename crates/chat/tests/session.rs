@@ -307,8 +307,27 @@ async fn admin_waiting_after_restart_follows_the_summary() {
     r.session.input(Input::Admin("then this".into()));
     // "then this" reaches the dying pi as a steer, waits while it is down,
     // or steers the next pi's first turn; it is never lost, and the next
-    // pi hears where it left off first.
-    let records = r.log_until("records-2", |t| t.contains("then this")).await;
+    // pi hears where it left off first. The keeper can see pi 1 exit before
+    // it reads "then this"; then "die" alone is resent, pi 2 dies on it too,
+    // and "then this" goes on to pi 3. Either way is right.
+    let mut records = String::new();
+    for _ in 0..200 {
+        if let Some(t) = ["records-2", "records-3"]
+            .map(|n| r.log(n))
+            .into_iter()
+            .find(|t| t.contains("then this"))
+        {
+            records = t;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        records.contains("then this"),
+        "timed out: {:?} {:?}",
+        r.log("records-2"),
+        r.log("records-3")
+    );
     let first = records.lines().next().unwrap();
     assert!(first.contains("Where you left off"), "{first}");
     let summary_at = records.find("Where you left off").unwrap();
