@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
@@ -104,6 +104,7 @@ pub struct App {
 
 /// Who asks: a window, by its id, or millwright through `industry-chat
 /// queue` on this machine.
+#[derive(Debug, PartialEq, Eq)]
 enum Who {
     Viewer(String),
     Millwright,
@@ -139,6 +140,26 @@ fn is_viewer(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The window an `X-Viewer` header names, or why it names none.
+fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
+    match header.map(|v| v.to_str()) {
+        Some(Ok(v)) if is_viewer(v) => Ok(v.to_owned()),
+        Some(_) => Err("X-Viewer is not a viewer id"),
+        None => Err("X-Viewer is missing"),
+    }
+}
+
+/// Who moves the queue: a window, or, with no `X-Viewer` and only from
+/// this machine, millwright through `industry-chat queue`. Windows reach
+/// the server through the host's proxy, never from the loopback, so a
+/// missing header from anywhere else is refused, not taken as millwright.
+fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
+    if header.is_none() && peer.is_loopback() {
+        return Ok(Who::Millwright);
+    }
+    viewer_of(header).map(Who::Viewer)
 }
 
 /// The value of `name` in a query string. Values here are ids and numbers,
@@ -479,24 +500,12 @@ impl App {
 
     /// The window asking, from its `X-Viewer` header.
     fn viewer(req: &Request<Incoming>) -> Result<String, Box<Response<Out>>> {
-        match req.headers().get("x-viewer").map(|v| v.to_str()) {
-            Some(Ok(v)) if is_viewer(v) => Ok(v.to_owned()),
-            Some(_) => Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "X-Viewer is not a viewer id",
-            )),
-            None => Err(refuse(StatusCode::BAD_REQUEST, "X-Viewer is missing")),
-        }
+        viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    /// Who moves the queue: a window, or, with no `X-Viewer` and only from
-    /// this machine, millwright through `industry-chat queue`. Windows reach
-    /// the server through the host's proxy, never from the loopback.
     fn mover(req: &Request<Incoming>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
-        if req.headers().get("x-viewer").is_none() && peer.ip().is_loopback() {
-            return Ok(Who::Millwright);
-        }
-        Self::viewer(req).map(Who::Viewer)
+        mover_of(req.headers().get("x-viewer"), peer.ip())
+            .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
     /// The presence rule for an act of `viewer`: refused when someone else
@@ -827,5 +836,48 @@ impl Stream {
                     .await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn no_viewer_from_afar_is_refused() {
+        assert_eq!(mover_of(None, AFAR), Err("X-Viewer is missing"));
+        let v6 = "2001:db8::7".parse().unwrap();
+        assert_eq!(mover_of(None, v6), Err("X-Viewer is missing"));
+    }
+
+    #[test]
+    fn no_viewer_from_this_machine_is_millwright() {
+        assert_eq!(mover_of(None, HERE), Ok(Who::Millwright));
+        assert_eq!(
+            mover_of(None, IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)),
+            Ok(Who::Millwright)
+        );
+    }
+
+    #[test]
+    fn valid_viewer_is_that_window_from_anywhere() {
+        let h = HeaderValue::from_static("w1");
+        assert_eq!(mover_of(Some(&h), AFAR), Ok(Who::Viewer("w1".into())));
+        assert_eq!(mover_of(Some(&h), HERE), Ok(Who::Viewer("w1".into())));
+    }
+
+    #[test]
+    fn bad_viewer_is_refused_even_from_this_machine() {
+        let h = HeaderValue::from_static("not a viewer id");
+        assert_eq!(mover_of(Some(&h), HERE), Err("X-Viewer is not a viewer id"));
+        assert_eq!(mover_of(Some(&h), AFAR), Err("X-Viewer is not a viewer id"));
+        let empty = HeaderValue::from_static("");
+        assert_eq!(
+            mover_of(Some(&empty), HERE),
+            Err("X-Viewer is not a viewer id")
+        );
     }
 }

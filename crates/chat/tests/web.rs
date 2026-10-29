@@ -669,10 +669,19 @@ async fn big_body_is_413() {
 }
 
 #[tokio::test]
-async fn act_without_a_viewer_from_afar_is_refused() {
-    // Only industry-chat's own queue command, on this machine, may move
-    // without a viewer; the test's requests come from the loopback, so a
-    // bad viewer id stands in for a missing one from afar.
+async fn move_with_a_bad_viewer_is_400_and_moves_nothing() {
+    // A missing X-Viewer from afar is refused too; the test's requests come
+    // from the loopback, so the unit tests of mover_of in web.rs cover that.
+    let s = server().await;
+    let (status, body) = s.queue("not a viewer id", pin9(0)).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
+    assert!(s.session.got().is_empty());
+    assert!(s.notes().is_empty(), "{:?}", s.notes());
+}
+
+#[tokio::test]
+async fn say_with_a_bad_viewer_is_400() {
     let s = server().await;
     let (status, _) = s.say("not a viewer id", "hi").await;
     assert_eq!(status, 400);
