@@ -170,6 +170,14 @@ a person's approval (with its GitHub link). Items that cannot start stay in
 their place. A line above the columns says what goes next when a slot
 frees.
 
+**Working on now.** Above Priority, the issues that run now, each with its
+epic if it has one. It is there to look at only: no grip, no drop, no
+button. Nothing on the page stops a run part way, since that wastes the
+work done so far (AGENTS rule 3 holds here too). A running issue is not
+moved either: it leaves Bugs and chores while it runs, stays fixed in its
+epic's parts, and the queue refuses to pin or move it, from the page or
+from the chat.
+
 **What starts next.** When a slot frees, in this order:
 
 1. **A single issue in Priority** goes next. Once it starts it leaves the

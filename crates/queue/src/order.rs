@@ -42,6 +42,14 @@ impl View {
             Some(not_open(issue))
         }
     }
+
+    /// Why `issue` is not moved, when it is running. Its run goes on
+    /// wherever it sits, so a move would only say something untrue, and
+    /// the page offers no way to stop it.
+    fn running(&self, issue: u64) -> Option<String> {
+        (self.state(issue) == Some(&State::Running))
+            .then(|| format!("#{issue} is running: it stays where it is until it finishes."))
+    }
 }
 
 fn not_open(issue: u64) -> String {
@@ -76,6 +84,11 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
                 let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
                 return Err(not_open(n));
             }
+            if let Pin::Issue(n) = *pin
+                && let Some(why) = view.running(n)
+            {
+                return Err(why);
+            }
             out.priority = place(&order.priority, pin.clone(), *at);
         }
         // Not pinned is not an error: a drag and a chat change may race, and
@@ -98,6 +111,9 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             }
             if !view.loose.contains_key(issue) {
                 return Err(not_open(*issue));
+            }
+            if let Some(why) = view.running(*issue) {
+                return Err(why);
             }
             out.loose = place(&order.loose, *issue, *at);
         }
@@ -172,10 +188,10 @@ fn name(pin: &Pin) -> String {
 pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
     match *pin {
         Pin::Issue(n) => match view.state(n) {
-            // apply refuses such a pin; say so rather than promise a start.
+            // apply refuses these pins; say so rather than promise a start.
             None => Some("the factory does not have it".into()),
-            Some(State::CanStart) => None,
             Some(State::Running) => Some("it is already running".into()),
+            Some(State::CanStart) => None,
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Reserved) => Some("it is reserved, so it does not start".into()),
             Some(State::Waits(on)) if on.is_empty() => Some("it waits on other issues".into()),

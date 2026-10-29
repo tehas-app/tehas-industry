@@ -134,6 +134,7 @@ const Chat = (() => {
       compose,
     );
 
+    const now = el("div", { class: "now" });
     const prio = el("div", { class: "prio list", "data-list": "prio" });
     const nextUp = el("div", { class: "next" });
     const epics = el("div", { class: "list", "data-list": "epics" });
@@ -141,6 +142,7 @@ const Chat = (() => {
     const queueBody = el(
       "div",
       { class: "queue" },
+      el("div", {}, el("p", { class: "label", text: "Working on now: runs to its end, nothing here stops it" }), now),
       el("div", {}, el("p", { class: "label", text: "Priority: goes next, ahead of everything" }), prio),
       nextUp,
       el(
@@ -213,7 +215,7 @@ const Chat = (() => {
           : "";
       chatPanel.classList.toggle("is-reader", reader);
       queuePanel.classList.toggle("is-reader", reader);
-      for (const item of root.querySelectorAll(".item")) item.setAttribute("draggable", reader ? "false" : "true");
+      for (const item of root.querySelectorAll(".item:not(.fixed)")) item.setAttribute("draggable", reader ? "false" : "true");
     }
 
     function locked(answer) {
@@ -350,11 +352,19 @@ const Chat = (() => {
         : el("span", { class: "pill", "data-state": s.kind, text: s.text });
     }
 
-    // An item to drag: an epic or an issue, in a list (`from`).
+    // An item to drag: an epic or an issue, in a list (`from`). A running
+    // issue is not dragged: it runs to its end wherever it sits.
     function itemNode(kind, n, title, s, meta, from, extra) {
+      const fixed = kind === "issue" && s.kind === "run";
       const node = el(
         "div",
-        { class: "item", "data-kind": kind, "data-n": n, "data-from": from, draggable: isReader() ? "false" : "true" },
+        {
+          class: fixed ? "item fixed" : "item",
+          "data-kind": kind,
+          "data-n": n,
+          "data-from": from,
+          draggable: fixed || isReader() ? "false" : "true",
+        },
         el("span", { class: "grip", "aria-hidden": "true", text: "⋮⋮" }),
         numberNode(n),
         el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
@@ -363,7 +373,7 @@ const Chat = (() => {
       );
       node.addEventListener("dragstart", (e) => {
         e.stopPropagation();
-        if (isReader()) {
+        if (fixed || isReader()) {
           e.preventDefault();
           return;
         }
@@ -428,6 +438,38 @@ const Chat = (() => {
       return itemNode("epic", e.epic, e.title, epicState(e), meta, "epics", list);
     }
 
+    // What runs now, to look at only: no grip, no drop, no buttons, so
+    // nothing on the page stops work part way and wastes it.
+    function workNode(n, title, epic) {
+      const meta = epic ? "part of epic #" + epic.epic + " " + epic.title : null;
+      return el(
+        "div",
+        { class: "work", "data-n": n },
+        numberNode(n),
+        el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
+        pillNode(stateOf("Running"), n),
+      );
+    }
+
+    // Running issues, epic parts first in the epics' order, then bugs and
+    // chores in theirs.
+    function running() {
+      const out = [];
+      const epicIds = q.order.epics.filter((n) => q.view.epics[n]);
+      for (const n of Object.keys(q.view.epics).map(Number)) if (!epicIds.includes(n)) epicIds.push(n);
+      for (const n of epicIds) {
+        const e = q.view.epics[n];
+        for (const p of e.parts || []) if (p.state === "Running") out.push(workNode(p.issue, p.title, e));
+      }
+      const looseIds = q.order.loose.filter((n) => q.view.loose[n]);
+      for (const n of Object.keys(q.view.loose).map(Number)) if (!looseIds.includes(n)) looseIds.push(n);
+      for (const n of looseIds) {
+        const i = q.view.loose[n];
+        if (i.state === "Running") out.push(workNode(n, i.title, null));
+      }
+      return out;
+    }
+
     function nextText() {
       if (q.paused) return [el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read."];
       if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start."];
@@ -445,12 +487,15 @@ const Chat = (() => {
 
     function drawQueue() {
       if (!q || !q.view) {
+        now.replaceChildren();
         prio.replaceChildren();
         epics.replaceChildren();
         loose.replaceChildren();
         nextUp.replaceChildren(q && q.paused ? "The queue is paused: " + q.paused : "Reading the queue from GitHub…");
         return;
       }
+      now.replaceChildren(...running());
+      if (!now.children.length) now.append(el("p", { class: "empty", text: "Nothing is running." }));
       prio.replaceChildren(...q.order.priority.map(pinNode).filter(Boolean));
       epics.replaceChildren(
         ...q.order.epics
@@ -459,7 +504,7 @@ const Chat = (() => {
       );
       loose.replaceChildren(
         ...q.order.loose
-          .filter((n) => q.view.loose[n] && !isPinned("issue", n))
+          .filter((n) => q.view.loose[n] && q.view.loose[n].state !== "Running" && !isPinned("issue", n))
           .map((n) => {
             const i = q.view.loose[n];
             return itemNode("issue", n, i.title, stateOf(i.state), null, "loose", null);

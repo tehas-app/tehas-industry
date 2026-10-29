@@ -239,6 +239,46 @@ const tests = {
     check(again[1].body === JSON.stringify({ kind: "loose", issue: 9, at: 0 }), "move: " + again[1].body);
   },
 
+  async running_work_is_shown_not_handled() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Running";
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    await settle();
+    const now = p.root.querySelector(".now");
+    const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
+    check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
+    check(now.textContent.includes("part of epic #1 Maps"), "the part does not name its epic: " + now.textContent);
+    check(!now.querySelector("button, [draggable], .grip, input"), "something in Working on now can be handled");
+    check(!now.querySelector(".item"), "a running row is a queue item");
+    // A running bug leaves its column; a running part stays in its epic,
+    // fixed in place.
+    check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
+    const part = p.root.querySelector('.item.part[data-n="2"]');
+    check(part && part.getAttribute("draggable") === "false", "the running part can be dragged");
+    check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
+
+    // Dropping it anyway posts nothing, and taking control back does not
+    // free it.
+    drag(part, p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a running issue's drop was posted");
+    at(p, "Viewer 1");
+    at(p, "Viewer 2");
+    await settle();
+    check(part.getAttribute("draggable") === "false", "the running part was made draggable again");
+  },
+
+  async nothing_running_says_so() {
+    const p = await page();
+    p.stream().send("queue", queue());
+    await settle();
+    check(p.root.querySelector(".now").textContent === "Nothing is running.", p.root.querySelector(".now").textContent);
+  },
+
   async refused_move_is_a_note() {
     const p = await page({ routes: { "POST /api/acme-web/queue": [409, { error: "#10 is not open, or the factory does not have it." }] } });
     at(p, null);

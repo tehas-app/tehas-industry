@@ -189,6 +189,39 @@ fn issue_moved_as_an_epic_is_refused() {
 }
 
 #[test]
+fn running_issue_is_not_moved() {
+    let v = view(
+        vec![(1, vec![(2, Running), (3, CanStart)])],
+        vec![(7, Running), (8, CanStart)],
+    );
+    let o = order(vec![], vec![1], vec![7, 8]);
+    let moves = [
+        Move::Pin {
+            pin: Pin::Issue(2),
+            at: 0,
+        },
+        Move::Pin {
+            pin: Pin::Issue(7),
+            at: 0,
+        },
+        Move::Loose { issue: 7, at: 1 },
+    ];
+    for m in &moves {
+        let err = apply(&o, &v, m).unwrap_err();
+        assert!(err.contains("is running"), "{m:?}: {err}");
+    }
+    // The rest of the queue still moves around it: the epic of a running
+    // part, and the issues that wait.
+    assert!(apply(&o, &v, &Move::Epic { epic: 1, at: 0 }).is_ok());
+    assert!(apply(&o, &v, &Move::Loose { issue: 8, at: 0 }).is_ok());
+    let m = Move::Pin {
+        pin: Pin::Epic(1),
+        at: 0,
+    };
+    assert!(apply(&o, &v, &m).is_ok());
+}
+
+#[test]
 fn unknown_issue_is_refused() {
     let moves = [
         Move::Pin {
@@ -400,10 +433,6 @@ fn describe_says_why_a_pin_does_not_go_next() {
     assert_eq!(
         note(&o, &v, &pin(Pin::Issue(9), 0)),
         "Moved #9 to place 1 in Priority: it needs approval"
-    );
-    assert_eq!(
-        note(&o, &v, &pin(Pin::Issue(10), 0)),
-        "Moved #10 to place 1 in Priority: it is already running"
     );
     assert_eq!(
         note(&o, &v, &pin(Pin::Epic(1), 0)),
