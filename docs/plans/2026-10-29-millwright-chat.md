@@ -540,14 +540,23 @@ git add crates/chat
 git commit -m "chat: one pi session per factory, restarted when it stops"
 ```
 
-### Task 12: The HTTP server and the watch
+### Task 12: The HTTP server, the watch, and who is at the controls
 
 **Files:**
-- Create: `crates/chat/src/web.rs`, `crates/chat/src/main.rs`
-- Test: `crates/chat/tests/web.rs`
+- Create: `crates/chat/src/web.rs`, `crates/chat/src/main.rs`, `crates/chat/src/presence.rs`
+- Test: `crates/chat/tests/web.rs`, `crates/chat/tests/presence.rs`
 
 **Interfaces:**
 - Consumes: Tasks 2, 7 to 11, `settings::load` for `[chat]`.
+- Produces, in `presence.rs` (pure, the clock passed in), one `Presence` per factory:
+  - `pub struct Presence` with `pub fn new() -> Presence`.
+  - `pub fn join(&mut self, viewer: &str, now: i64) -> String`: a window opened the stream; returns its name, "Viewer N", N counting up per factory and kept for that viewer id.
+  - `pub fn leave(&mut self, viewer: &str, now: i64)`: its last stream closed.
+  - `pub fn here(&self, now: i64) -> u32`: windows with an open stream.
+  - `pub fn holder(&self, now: i64) -> Option<String>`: who has control. A holder that left more than 60 seconds ago holds nothing.
+  - `pub enum Act { Ok { took: bool }, Locked { holder: String } }` and `pub fn act(&mut self, viewer: &str, now: i64) -> Act`: a message or a move from `viewer`. Free control is taken (`took: true`); the holder's own act is `Ok { took: false }`; anyone else is `Locked`.
+  - `pub fn take(&mut self, viewer: &str, now: i64) -> Option<String>`: forced; returns the name of the one who lost control, if anyone had it.
+- The viewer id is a random id the page makes once per window and keeps in `sessionStorage`, sent as the header `X-Viewer` on every request and as `?viewer=` on the stream. It is not a secret and proves nothing: there is no login yet.
 - Produces:
   - CLI: `industry-chat serve --repo DIR --state DIR --secrets DIR` (secrets: `INDUSTRY_CHAT_APP_KEY`, the gateway key, each `mcp_key_env(p)`, and the gate's SSH key, as files) and `industry-chat queue <factory> <move json>` (POSTs to the local server; the address from `[chat] listen`, loopback).
   - Routes, by the `Host` header's first label (`chat` or `industry`; anything else 404):
@@ -557,6 +566,9 @@ git commit -m "chat: one pi session per factory, restarted when it stops"
     - `POST /api/<f>/say` `{"text": "..."}` → `Input::Admin`, and the text appended as an `Admin` line.
     - `GET /api/<f>/queue` → `{"order":..., "view":..., "next":[...], "paused": null | "why"}`.
     - `POST /api/<f>/queue` with a `queue::Move` → `apply`, `set_order`, a `Note` line with `describe`, `Input::Moved` to the session, then a `sync`. A refused move answers 409 with the reason.
+    - `POST /api/<f>/control` → `take`; a `Note` line "Viewer N took control" when someone lost it.
+    - `say` and `queue` POSTs first call `act`: `Locked` answers 423 with the holder's name and changes nothing; `took: true` adds a `Note` line "Viewer N has control".
+    - The stream also sends `presence` with `{"here": n, "holder": name|null, "you": name}` whenever either changes, and on connect.
     - `GET /health` → `ok`.
   - The watch: per factory, every 30 seconds, `industry-mcp events` from the stored cursor; new lines go to the session as `Input::Event`. On exit 69, one `Note`: "The live watch is not available until the factory's tehas has factory_events", and the pass still runs.
   - The queue: `reconcile`, `settle`, then `sync` after every move, every `Factory` event and every two minutes. Lanes are the factory's size `concurrency` from the settings.
@@ -567,7 +579,9 @@ git commit -m "chat: one pi session per factory, restarted when it stops"
   - `say_appends_and_reaches_session`.
   - `move_is_noted_in_chat_and_stored`.
   - `refused_move_is_409_with_reason`.
-  - `racing_moves_last_wins_both_noted`: two moves of #9 to different places, sent back to back → the stored order has the second, and two `Note` lines.
+  - `racing_moves_last_wins_both_noted`: two moves of #9 to different places from the holder, sent back to back → the stored order has the second, and two `Note` lines.
+  - Presence, in `tests/presence.rs`: `names_count_up_per_factory`, `same_viewer_keeps_its_name`, `first_act_takes_free_control`, `holder_acts_freely`, `other_is_locked`, `take_moves_control_and_names_loser`, `holder_gone_a_minute_frees_control` (left at t, `act` by another at t+61 → `took: true`; at t+59 → `Locked`), `here_counts_open_windows`.
+  - In `tests/web.rs`: `locked_say_is_423_and_not_sent` (the session double receives nothing), `locked_move_is_423_and_order_unchanged`, `take_control_is_noted_for_everyone`, `stream_sends_presence_on_connect_and_change`.
   - `events_stream_sends_new_lines`.
   - `unknown_host_is_404`, `unknown_factory_is_404`, `big_body_is_413`.
   - `queue_cli_posts_move`.
@@ -605,10 +619,11 @@ git commit -m "chat: the HTTP server, the watch and the queue's sync"
 - The landing page: the pools and their ceilings, each factory with its tag, priority, allowance and why it is held (from `industry status --json`), and per factory a link to `<project>.<domain>` and to its tab in chat. Rendered on the server; every value goes through `fn escape(s: &str) -> String`.
 - The last tab open is kept in `localStorage`, inside `try`.
 - All text from GitHub or pi is set with `textContent`, never `innerHTML`.
+- Presence: the chat's header shows "N people here" and who has control. A reader's message box and drag handles are disabled, with a **Take control** button. It confirms with the spec's exact warning, "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.", then POSTs `control`. When control is free, the box is enabled and the first send takes it. A 423 from the server turns the page into a reader at once.
 
 - [ ] **Step 1: Write the failing tests**:
   - Rust: `chat_page_is_served`, `landing_lists_factories_from_status` (a fixture `industry status --json`), `escape_escapes` (`<script>` → `&lt;script&gt;`).
-  - `chat.test.html`: `titles_are_text_not_html` (an item titled `<img src=x onerror=alert(1)>` renders as that text), `drop_posts_one_move`, `tab_switch_shows_one_console`.
+  - `chat.test.html`: `titles_are_text_not_html` (an item titled `<img src=x onerror=alert(1)>` renders as that text), `drop_posts_one_move`, `tab_switch_shows_one_console`, `reader_cannot_type_or_drag`, `take_control_warns_first` (the confirm text is the spec's, and cancelling sends nothing).
 
 - [ ] **Step 2: Run them to see them fail**
 
