@@ -43,6 +43,14 @@ writes the spec. No heading is parsed, so write for that model:
   room left on every run (#931), and the next run of #932 fitted, trimming
   other bash. When the change needs new bash, say which file's lines come
   out, or put the logic in Rust; a change in `host/` costs no room.
+- An issue that moves bash into Rust must lower the count, and the gate does
+  not check that: only that the count is at or under the ceiling. A target
+  written as a number ("at least 80 fewer lines") was missed twice on
+  2026-10-29: the cycles moved the logic and rewrote the bash to the same
+  length. Name what goes instead: the functions to delete and what each file
+  keeps (for example "`lib/limit.sh` keeps only `tehas_limit_read`, which calls
+  the console"), and say that `scripts/bash-lines.max` is lowered in the same
+  change. Check the count on the pull request before you mark it ready.
 - A change to what `libexec/dispatch` writes or reads (a label, a marker, a
   setting) changes the Rust dispatcher too: name `console/dispatch/src/` and
   its fixtures in `console/dispatch/tests/fixtures/`, or the run is fenced
