@@ -54,7 +54,8 @@ pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
 /// One factory's settings for the chat, from its `instance.env` and
 /// `millwright.env`, with every problem listed. The MCP URL is
 /// `MW_MCP_URL` from `millwright.env` when it sets one, else the factory's
-/// dashboard name, where tehas serves `/mcp`.
+/// dashboard name, where tehas serves `/mcp`. That name is plain http: the
+/// host's Caddy file (`host/names.rs`) has `auto_https off` and nothing on 443.
 pub fn factory_config(
     name: &str,
     instance_env: &str,
@@ -85,7 +86,7 @@ pub fn factory_config(
         env_value(instance_env, "TEHAS_DOMAIN").filter(|d| settings::is_domain(d)),
     ) {
         (Some(u), _) => u,
-        (None, Some(d)) => format!("https://{d}/mcp"),
+        (None, Some(d)) => format!("http://{d}/mcp"),
         (None, None) => {
             problems.push(
                 "no MCP URL: set MW_MCP_URL in millwright.env or TEHAS_DOMAIN in instance.env"

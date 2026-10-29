@@ -42,7 +42,7 @@ fn factory_config_from_the_settings() {
             "acme-millwright[bot]".to_string()
         ])
     );
-    assert_eq!(c.mcp_url, "https://acme-web.example.org/mcp");
+    assert_eq!(c.mcp_url, "http://acme-web.example.org/mcp");
 }
 
 #[test]
