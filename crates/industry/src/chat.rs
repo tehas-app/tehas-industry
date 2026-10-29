@@ -1035,10 +1035,20 @@ pub fn create<R: Runner>(
             ))
         })?;
     let repo_s = repo.display().to_string();
+    // The checkout is industry's and this runs as root, which git refuses
+    // without safe.directory. These only read.
     let remote = asked(
         r,
         "git",
-        &strings(&["-C", &repo_s, "remote", "get-url", "origin"]),
+        &strings(&[
+            "-C",
+            &repo_s,
+            "-c",
+            "safe.directory=*",
+            "remote",
+            "get-url",
+            "origin",
+        ]),
     )
     .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
     let settings_url = github_https(&remote).ok_or_else(|| {
@@ -1049,7 +1059,14 @@ pub fn create<R: Runner>(
     let prefix = asked(
         r,
         "git",
-        &strings(&["-C", &repo_s, "rev-parse", "--show-prefix"]),
+        &strings(&[
+            "-C",
+            &repo_s,
+            "-c",
+            "safe.directory=*",
+            "rev-parse",
+            "--show-prefix",
+        ]),
     )
     .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
     let prefix = prefix.trim_end_matches('/');

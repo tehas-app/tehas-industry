@@ -284,11 +284,15 @@ fn host_answers(f: &Fake) {
 fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
     f.answer(
-        &format!("git -C {r} remote get-url origin"),
+        &format!("git -C {r} -c safe.directory=* remote get-url origin"),
         0,
         "git@github.com:example-org/industry-settings.git\n",
     );
-    f.answer(&format!("git -C {r} rev-parse --show-prefix"), 0, "\n");
+    f.answer(
+        &format!("git -C {r} -c safe.directory=* rev-parse --show-prefix"),
+        0,
+        "\n",
+    );
 }
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
@@ -774,7 +778,10 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     f.answer(
-        &format!("git -C {} rev-parse --show-prefix", w.repo.display()),
+        &format!(
+            "git -C {} -c safe.directory=* rev-parse --show-prefix",
+            w.repo.display()
+        ),
         0,
         "industry/\n",
     );
@@ -921,7 +928,10 @@ fn settings_not_on_github_are_78() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     f.answer(
-        &format!("git -C {} remote get-url origin", w.repo.display()),
+        &format!(
+            "git -C {} -c safe.directory=* remote get-url origin",
+            w.repo.display()
+        ),
         0,
         "/srv/git/settings.git\n",
     );

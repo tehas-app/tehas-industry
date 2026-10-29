@@ -44,8 +44,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, and chat create with
-  millwright's";
+  run as industry with that factory's secrets, and chat create as root
+  with millwright's";
 
 fn say(line: &str) {
     eprintln!("industry: {line}");
@@ -105,18 +105,19 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
     a
 }
 
-/// `systemd-run`'s arguments for `chat create` as the industry user, with
-/// the shared layer and, when the host has one, millwright's: the chat
-/// shares millwright's gateway key.
+/// `systemd-run`'s arguments for `chat create` as root, with the shared
+/// layer and, when the host has one, millwright's: the chat shares
+/// millwright's gateway key. Root, not industry: it writes the gate's
+/// sudoers rule and the gate user's key, which only root may change.
+/// industry is in incus-admin, root on the host, so this gives nothing
+/// away.
 pub fn elevate_chat(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
         "--wait",
         "--collect",
         "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
+        "--uid=root",
         "-p",
         &format!("LoadCredentialEncrypted={}", creds::layer(None)),
     ]
