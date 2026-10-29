@@ -39,6 +39,9 @@ pub enum FromPi {
     Text(String),
     /// A tool started; its arguments as JSON.
     ToolStart(String),
+    /// The model began a new message. A retry after a provider error, or an
+    /// answer to a steer, comes as a new message in the same run.
+    MessageStart,
     /// pi will not continue on its own.
     TurnEnd,
     /// Subagent reports pi-rukas still owes.
@@ -59,6 +62,7 @@ pub fn parse(line: &str) -> FromPi {
                 _ => FromPi::Other,
             }
         }
+        Some("message_start") if record["message"]["role"] == "assistant" => FromPi::MessageStart,
         Some("tool_execution_start") => FromPi::ToolStart(record["args"].to_string()),
         // Not agent_end: retries, compaction and steering can follow it.
         Some("agent_settled") => FromPi::TurnEnd,
@@ -79,8 +83,9 @@ pub fn parse(line: &str) -> FromPi {
 /// One turn's records, collected.
 #[derive(Debug, Default)]
 pub struct Turn {
-    /// The reply text, split where a tool started: text before a tool call
-    /// is the model narrating its work, not its answer.
+    /// The reply text, split where a tool started or a new message began:
+    /// text before a tool call is the model narrating its work, and text of
+    /// an earlier message is a failed attempt or a reply already overtaken.
     segments: Vec<String>,
     /// Set once a tool starts: the issue the turn's tools first named.
     working: Option<Option<u64>>,
@@ -93,6 +98,7 @@ impl Turn {
                 Some(s) => s.push_str(&t),
                 None => self.segments.push(t),
             },
+            FromPi::MessageStart => self.segments.push(String::new()),
             FromPi::ToolStart(args) => {
                 self.segments.push(String::new());
                 if !matches!(self.working, Some(Some(_))) {

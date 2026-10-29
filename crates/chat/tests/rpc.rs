@@ -226,3 +226,63 @@ fn kind_is_lower_case_on_the_wire() {
     let v = serde_json::to_value(&line).unwrap();
     assert_eq!(v["kind"], "question");
 }
+
+fn said(turn: &Turn) -> Vec<String> {
+    turn.lines(1)
+        .into_iter()
+        .filter(|l| matches!(l.kind, Kind::Millwright | Kind::Question))
+        .map(|l| l.text)
+        .collect()
+}
+
+#[test]
+fn a_new_assistant_message_starts_a_new_reply() {
+    let turn = turn_of(vec![
+        FromPi::Text("All quiet.".into()),
+        FromPi::MessageStart,
+        FromPi::Text("Yes, I will look at #6.".into()),
+    ]);
+    assert_eq!(said(&turn), vec!["Yes, I will look at #6."]);
+}
+
+#[test]
+fn only_an_assistant_message_start_is_a_boundary() {
+    let assistant = r#"{"type":"message_start","message":{"role":"assistant","content":[]}}"#;
+    assert!(matches!(parse(assistant), FromPi::MessageStart));
+    for role in ["user", "system", "toolResult"] {
+        let other = format!(r#"{{"type":"message_start","message":{{"role":"{role}"}}}}"#);
+        assert!(matches!(parse(&other), FromPi::Other), "{role}");
+    }
+}
+
+#[test]
+fn a_retried_message_replaces_the_failed_partial_one() {
+    // pi's docs/json.md: a provider error part way through, then auto_retry.
+    let records = [
+        r#"{"type":"message_start","message":{"role":"assistant","content":[]}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"It print"}}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"529 overloaded"}}"#,
+        r#"{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"529 overloaded"}"#,
+        r#"{"type":"message_start","message":{"role":"assistant","content":[]}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"It printed "}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"`hello`."}}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}"#,
+        r#"{"type":"auto_retry_end","success":true,"attempt":2}"#,
+        r#"{"type":"agent_settled"}"#,
+    ];
+    let mut turn = Turn::default();
+    for r in records {
+        turn.push(parse(r));
+    }
+    assert_eq!(said(&turn), vec!["It printed `hello`."]);
+}
+
+#[test]
+fn an_empty_assistant_message_keeps_the_last_reply() {
+    let turn = turn_of(vec![
+        FromPi::MessageStart,
+        FromPi::Text("All quiet.".into()),
+        FromPi::MessageStart,
+    ]);
+    assert_eq!(said(&turn), vec!["All quiet."]);
+}
