@@ -181,6 +181,9 @@ host files over ssh, deleting remote branches without the owner's explicit
 word. Under auto mode on 2026-10-26, also: taking a label off an issue in
 review, closing a pull request or an issue (even superseded ones), and
 removing a host's workspaces by exact path, though each had been checked.
+On 2026-10-29 a local `rm -rf` of a worktree path that did not exist, put
+before `git worktree add`, was refused: leave it out and let the add fail
+when the path is taken.
 Prepare the command, say why it is safe, and give it to the owner to run with
 `!`. Pushing to a cycle's branch was refused too, but pushing a new branch was
 not: when a cycle's pull request needs a commit (a conflict fix, a test fix),
