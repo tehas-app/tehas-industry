@@ -15,7 +15,9 @@ factory's name, `<PROJECT>` the same name in capitals with `-` as `_`, and
   `crates/mcp`) and the gate are on main. `industry chat create`, and `init`
   asking for the chat's secrets, are in the open pull request "industry chat
   create: the millwright container". No industry release carries the chat
-  yet.
+  yet. The next one does: its tarball has `industry-chat`, `industry-mcp`
+  and the chat's skills, and `install`, `bootstrap` and `upgrade` put them
+  on the host.
 - **tehas.** The chat reads a factory through its MCP server. The live watch
   needs `factory_events`, which is not released: the epic tehas-app/tehas#1027,
   with #1023 (`factory_events`) first. Until it ships, the chat runs with
@@ -29,7 +31,8 @@ factory's name, `<PROJECT>` the same name in capitals with `-` as `_`, and
 - **The settings repository.** A draft pull request adds the chat's
   settings for the first factory: `[chat]` in `industry.toml`, commented
   out; `factories/<project>/millwright.env` and `millwright.md`; and
-  `TEHAS_MCP=1` and `TEHAS_MILLWRIGHT_LOGIN` in its `instance.env`. Its CI
+  `TEHAS_MILLWRIGHT_LOGIN` in its `instance.env`. If it also sets
+  `TEHAS_MCP=1` there, that line comes out (step 4.5). Its CI
   is red until an industry release knows `millwright.env` and
   `millwright.md`. Do not weaken the check: wait for the release.
 
@@ -39,17 +42,20 @@ These are build work, not owner steps. The owner steps below assume them.
 
 1. The pull request "industry chat create: the millwright container" merged.
 2. `industry init` writing the chat's Caddy lines: `chat.<domain>` and
-   `industry.<domain>` to the `millwright` container on port 8490, and
-   `handle /mcp` on each `<project>.<domain>` to the factory's port 8082
-   (`crates/industry/src/host/names.rs`). Not written yet.
-3. `industry factory create` giving a factory in `[chat]` its MCP server:
-   the key in the factory's `TEHAS_MCP_KEYS`, and `tehas-mcp.service`
-   switched on (tehas `host/docs/mcp-server.md`, "Switching it on"). Not
-   written yet. Until it is, the chat's MCP calls to that factory fail and
-   millwright says so.
-4. An industry release with all of the above. If its notes say it does not
-   ship `industry-chat`, `industry-mcp` and the skills, put them on the host
-   by hand as `deploy/README.md`, "The chat", step 4, says.
+   `industry.<domain>` to the `millwright` container on the port of
+   `[chat] listen`, and `handle /mcp` on each `<project>.<domain>` in
+   `[chat]` to the factory's port 8082
+   (`crates/industry/src/host/names.rs`). Written, with `[chat]` set only.
+3. `industry init` generating each `[chat]` factory's MCP key,
+   `INDUSTRY_MCP_KEY_<PROJECT>`, and `industry factory create` giving the
+   factory its MCP server: `TEHAS_MCP=1` and the key in `TEHAS_MCP_KEYS`,
+   in the factory's `~/.config/tehas/env`, and `tehas-mcp.service`
+   switched on (tehas `host/docs/mcp-server.md`, "Switching it on").
+4. An industry release with all of the above. It ships `industry-chat`,
+   `industry-mcp` and the skills. `industry upgrade` runs the program on
+   the host, and one from before the chat puts only `industry` and
+   `industry-gateway` in place, so such a host upgrades twice
+   (`deploy/README.md`, "The chat", step 4).
 
 ## The steps
 
@@ -94,8 +100,18 @@ These are build work, not owner steps. The owner steps below assume them.
 
    Check: `sudo industry doctor` passes. `ls -l
    /usr/local/bin/industry-chat /usr/local/bin/industry-mcp
-   /usr/local/share/industry/skills` lists all three; if not, install them
-   by hand (`deploy/README.md`, "The chat", step 4).
+   /usr/local/share/industry/skills` lists all three. If not, the host was
+   on a release from before the chat, whose upgrade puts only `industry`
+   and `industry-gateway` in place. Run the upgrade again, now with the new
+   program; `--force` because the tag is no longer newer:
+
+   ```
+   sudo industry upgrade --force --version <industry release>
+   ```
+
+   Check: it ends with `upgraded to <industry release>`, and the `ls -l`
+   above lists all three. If they are still missing, the release is older
+   than the chat: upgrade to one that has it.
 
 2. Re-run CI on the draft PR in the settings repository: "Re-run all jobs"
    on its failed run.
@@ -146,11 +162,10 @@ In the PR's branch, then push.
    Correct them if they are wrong.
 4. If findings should go to a backlog, set `MW_BACKLOG` to it and check the
    App is installed there (step 3.3). Otherwise leave it out.
-5. Settle where `TEHAS_MCP=1` belongs. tehas reads it as a host setting in
-   `~/.config/tehas/env`, while industry's check wants it in
-   `instance.env`. It works from `instance.env`, since tehas sources that
-   file. One of the two docs should change; until then leave it where
-   the check wants it.
+5. Take `TEHAS_MCP=1` out of `factories/<project>/instance.env` if the
+   draft has it, and set no `TEHAS_MCP_KEYS` there. Industry writes both
+   into the factory's `~/.config/tehas/env`, where tehas reads them, and
+   the check refuses them in `instance.env`.
 
 Check: `industry settings check --repo .` passes in the branch, and the PR's
 CI is green. Then "Ready for review", review, merge.
@@ -167,44 +182,33 @@ Check after the merge: within five minutes `git -C
 
 ### 6. Store the secrets
 
-1. Make the factory's MCP key, as the factory's user (the `user` in its
-   `factory.toml`), on its machine:
-
-   ```
-   sudo incus exec <project> -- runuser -l <factory user> -c 'tehas mcp key' > mcp-key
-   ```
-
-   Check: `mcp-key` holds one line of at least 32 characters of
-   `A-Za-z0-9_-`. It is written nowhere else: keep it off every repository
-   and every log.
-
-2. Run init. With `[chat]` in the settings it asks for the App's key and
-   each chat factory's MCP key, and generates millwright's gateway key.
+1. Run init. With `[chat]` in the settings it asks for the App's key, and
+   generates each chat factory's MCP key and millwright's gateway key. No
+   one makes the MCP key on the factory.
 
    ```
    sudo industry init
    ```
 
    Give it the App's key (the `.pem` from step 3.2, as base64: `base64 -w0
-   app.pem`) for `INDUSTRY_CHAT_APP_KEY`, and the contents of `mcp-key` for
-   `INDUSTRY_MCP_KEY_<PROJECT>`. Or set them yourself:
+   app.pem`) for `INDUSTRY_CHAT_APP_KEY`. Or set it yourself:
 
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
-   sudo industry secrets set INDUSTRY_MCP_KEY_<PROJECT> < mcp-key
    ```
 
-   Check: `sudo industry secrets list` names `INDUSTRY_CHAT_APP_KEY`,
+   Check: init says `generated INDUSTRY_MCP_KEY_<PROJECT>`, and `sudo
+   industry secrets list` names `INDUSTRY_CHAT_APP_KEY`,
    `INDUSTRY_MCP_KEY_<PROJECT>` and millwright's gateway key. `getent passwd
    industry-gate` shows the gate's user with `/bin/sh`.
 
-3. Delete the local copies.
+2. Delete the local copy.
 
    ```
-   shred -u app.pem mcp-key
+   shred -u app.pem
    ```
 
-   Check: `ls app.pem mcp-key` finds neither.
+   Check: `ls app.pem` finds nothing.
 
 ### 7. Bring the factory and the chat up
 
@@ -214,8 +218,15 @@ Check after the merge: within five minutes `git -C
    sudo industry factory create <project>
    ```
 
-   Check: it ends without an error, and `industry status --state
-   /var/lib/industry/state/loop` shows the factory not held.
+   It writes `TEHAS_MCP=1` and the key init generated into the factory's
+   `~/.config/tehas/env`, and switches `tehas-mcp.service` on as the
+   factory's user.
+
+   Check: it ends without an error, its last two lines are `switch the MCP
+   server on` and `start the MCP server with the key`, and `industry status
+   --state /var/lib/industry/state/loop` shows the factory not held. `sudo
+   incus exec <project> -- systemctl --user --machine=<factory user>@
+   is-active tehas-mcp.service` prints `active`.
 
 2. Make the chat's container.
 

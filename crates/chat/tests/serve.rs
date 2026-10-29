@@ -96,7 +96,7 @@ fn setup(mcp_url: &str) -> Setup {
     let factory = repo.join("factories/acme-web");
     append(
         &factory.join("instance.env"),
-        "TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",
+        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",
     );
     std::fs::write(
         factory.join("millwright.env"),

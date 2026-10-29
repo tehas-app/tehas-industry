@@ -200,7 +200,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
         let env = factory.join("instance.env");
         let mut text = std::fs::read_to_string(&env).unwrap();
-        text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+        text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
         std::fs::write(&env, text).unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
@@ -208,7 +208,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
-    for s in chat::SKILLS {
+    for s in chat::skill_names() {
         std::fs::create_dir_all(skills.join(s)).unwrap();
         std::fs::write(skills.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
     }
@@ -863,10 +863,55 @@ fn a_missing_program_stops_before_any_step() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("industry-mcp"), "{e}"),
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains("industry-mcp"), "{e}");
+            // A host on a release from before the chat upgrades with that
+            // release's program, which puts only its own two in place.
+            assert!(
+                e.contains("--force --version"),
+                "it says what puts it there: {e}"
+            );
+        }
         other => panic!("{other:?}"),
     }
     assert!(f.ran().is_empty());
+}
+
+#[test]
+fn a_missing_skill_stops_before_any_step() {
+    let w = full_world();
+    let skill = chat::skill_names().next().unwrap();
+    std::fs::remove_file(w.root.join("skills").join(skill).join("SKILL.md")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(skill), "{e}");
+            assert!(e.contains("--force --version"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn the_chat_gets_every_skill_but_improve_and_release() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_dir())
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n != "millwright-improve" && n != "millwright-release")
+        .collect();
+    found.sort();
+    let mut listed: Vec<&str> = chat::skill_names().collect();
+    listed.sort_unstable();
+    assert_eq!(listed, found);
+    for s in chat::skill_names() {
+        assert!(dir.join(s).join("SKILL.md").is_file(), "{s}");
+    }
 }
 
 #[test]

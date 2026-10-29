@@ -10,8 +10,9 @@
 #
 # The tarball is checked against its sha256 file and against industry's
 # release key, written below, with a trusted comment that must name this
-# release's file. Then the programs go to /usr/local/bin. Next:
-# sudo industry init.
+# release's file. Then the programs go to /usr/local/bin and the chat's
+# skills to /usr/local/share/industry/skills, replacing what was there.
+# Next: sudo industry init.
 #
 # Exit: 0 installed, 64 a bad argument, 77 not root, 1 a failure.
 set -eu
@@ -19,6 +20,9 @@ set -eu
 REPO=tehas-app/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
+PROGRAMS="industry industry-gateway industry-chat industry-mcp"
+# Where industry chat create takes the chat's skills from.
+SKILLS=/usr/local/share/industry/skills
 
 die() {
   echo "install: $1" >&2
@@ -72,5 +76,18 @@ gh release download "$version" -R "$REPO" -D "$dir" -p "$name" -p "$name.sha256"
 said=$(minisign -V -P "$KEY" -m "$dir/$name" -x "$dir/$name.minisig") || die "$name: the signature does not hold"
 printf '%s\n' "$said" | grep -qx "Trusted comment: industry $version $name" ||
   die "$name was not signed as industry $version's"
-tar -xzf "$dir/$name" -C /usr/local/bin industry industry-gateway
-echo "installed industry $version in /usr/local/bin. Next: sudo industry init"
+mkdir "$dir/x"
+tar -xzf "$dir/$name" -C "$dir/x"
+# All of it or none of it: a release without one of them is refused.
+for p in $PROGRAMS; do
+  [ -f "$dir/x/$p" ] || die "$name has no $p"
+done
+[ -d "$dir/x/skills" ] || die "$name has no skills"
+for p in $PROGRAMS; do
+  install -m 0755 "$dir/x/$p" "/usr/local/bin/$p"
+done
+# Replaced, not merged, so a skill or file the release dropped does not stay.
+install -d -m 0755 "$(dirname "$SKILLS")"
+rm -rf "$SKILLS"
+cp -R "$dir/x/skills" "$SKILLS"
+echo "installed industry $version in /usr/local/bin, its skills in $SKILLS. Next: sudo industry init"

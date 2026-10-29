@@ -267,7 +267,8 @@ fn network<R: Runner>(
     Ok(())
 }
 
-/// A gateway key: 40 letters and digits from the kernel's random source.
+/// A gateway or MCP key: 40 letters and digits from the kernel's random
+/// source, so it is one tehas takes in `TEHAS_MCP_KEYS` too.
 pub fn new_key() -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
@@ -319,10 +320,11 @@ fn secrets<R: Runner, P: Prompt>(
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
     }
     // The chat's App key is the base64 of its .pem file, as industry's own
-    // app key is kept; each MCP key is made on its factory (tehas mcp key).
+    // app key is kept. Each factory's MCP key is industry's: factory create
+    // gives it to the factory's server, and the chat reads with it.
     if let Some(chat) = &s.chat {
         asked.push(settings::CHAT_APP_KEY.to_owned());
-        asked.extend(chat.factories.iter().map(|f| settings::mcp_key_env(f)));
+        generated.extend(chat.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The chat calls the gateway with millwright's key.
     if s.millwright.is_some() || s.chat.is_some() {

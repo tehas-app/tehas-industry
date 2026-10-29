@@ -1,5 +1,7 @@
 //! The factories' names on the tailnet: Caddy on the bridge address picks
-//! the factory by the name's second label from the right.
+//! the factory by the name's second label from the right, and with `[chat]`
+//! sends the chat's names to its container and each chat factory's `/mcp`
+//! to that factory's MCP server.
 
 mod common;
 
@@ -7,8 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
+use industry::chat::CONTAINER;
 use industry::host::layout::Layout;
-use industry::host::names::{apply, caddyfile};
+use industry::host::names::{ChatNames, apply, caddyfile};
 
 fn root() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -23,7 +26,7 @@ fn root() -> PathBuf {
 
 #[test]
 fn the_caddyfile_routes_dashboards_and_edges_by_name() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap());
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), None);
     assert!(c.contains("default_bind 192.0.2.1"), "{c}");
     assert!(c.contains("auto_https off") && c.contains("admin off"));
     let dash = c.find("http://*.tehas {").unwrap();
@@ -31,6 +34,73 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
     assert!(c[dash..edge].contains("port 8080") && c[edge..].contains("port 8081"));
     assert_eq!(c.matches("name {labels.1}.incus").count(), 2);
     assert_eq!(c.matches("resolvers 192.0.2.1:53").count(), 2);
+    assert!(
+        !c.contains("chat.tehas") && !c.contains("industry.tehas"),
+        "{c}"
+    );
+    assert!(!c.contains("/mcp") && !c.contains("8082"), "{c}");
+}
+
+fn chat() -> ChatNames {
+    ChatNames {
+        port: 8490,
+        factories: vec!["acme-web".into(), "acme-api".into()],
+    }
+}
+
+/// The site block that starts with `head`, up to the next site.
+fn site<'a>(c: &'a str, head: &str) -> &'a str {
+    let start = c
+        .find(head)
+        .unwrap_or_else(|| panic!("no {head:?} in\n{c}"));
+    let rest = &c[start..];
+    let end = rest[1..].find("\nhttp://").map_or(rest.len(), |i| i + 1);
+    &rest[..end]
+}
+
+#[test]
+fn with_chat_its_names_go_to_the_container() {
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let s = site(&c, "http://chat.tehas, http://industry.tehas {");
+    assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
+    assert_eq!(CONTAINER, "millwright");
+    assert!(
+        s.contains("port 8490") && s.contains("resolvers 192.0.2.1:53"),
+        "{s}"
+    );
+    // The wildcards are still there for every other factory.
+    assert!(c.contains("http://*.tehas {") && c.contains("http://*.*.tehas {"));
+}
+
+#[test]
+fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    for f in ["acme-web", "acme-api"] {
+        let s = site(&c, &format!("http://{f}.tehas {{"));
+        let mcp = s.find("handle /mcp {").unwrap_or_else(|| panic!("{s}"));
+        let rest = s[mcp..].find("handle {").unwrap_or_else(|| panic!("{s}")) + mcp;
+        let (mcp, rest) = (&s[mcp..rest], &s[rest..]);
+        assert!(
+            mcp.contains("request_body {") && mcp.contains("max_size 64KB"),
+            "{mcp}"
+        );
+        assert!(mcp.contains(&format!("name {f}.incus")) && mcp.contains("port 8082"));
+        // Its own site wins over the wildcard, so it serves the dashboard too.
+        assert!(rest.contains(&format!("name {f}.incus")) && rest.contains("port 8080"));
+        assert!(!rest.contains("8082"), "{rest}");
+    }
+    // A factory not in [chat] keeps only the wildcard: no /mcp for it.
+    assert_eq!(c.matches("handle /mcp {").count(), 2, "{c}");
+}
+
+#[test]
+fn chat_and_industry_cannot_be_factories() {
+    // The chat's names are exact sites; a factory under either would be
+    // shadowed. The settings refuse both names (settings tests,
+    // chat_and_industry_are_not_factory_names); this keeps the names here
+    // and there the same.
+    assert_eq!(settings::CHAT_NAME, "chat");
+    assert_eq!(settings::INDUSTRY_NAME, "industry");
 }
 
 #[test]
@@ -41,7 +111,7 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     h.answer("sh -c command -v caddy", 1, "");
     h.answer("systemctl is-enabled --quiet caddy", 1, "");
     let ip = "192.0.2.1".parse().unwrap();
-    assert!(apply(&h, &l, "tehas", ip, &mut |_| {}).unwrap());
+    assert!(apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
     assert!(h.ran("apt-get install -y -q caddy"));
     assert!(h.ran("systemctl daemon-reload"));
     assert!(h.ran("systemctl restart caddy"));
@@ -52,7 +122,14 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(dropin.contains("StartLimitIntervalSec=0") && dropin.contains("Restart=on-failure"));
 
     let h = Host::default();
-    assert!(!apply(&h, &l, "tehas", ip, &mut |_| {}).unwrap());
+    assert!(!apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
     assert!(!h.ran("systemctl restart caddy") && !h.ran("apt-get") && !h.ran("systemctl enable"));
+
+    // [chat] added: the file changes and Caddy is restarted for it.
+    let h = Host::default();
+    assert!(apply(&h, &l, "tehas", ip, Some(&chat()), &mut |_| {}).unwrap());
+    assert!(h.ran("systemctl restart caddy"));
+    let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
     std::fs::remove_dir_all(r).unwrap();
 }

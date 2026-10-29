@@ -247,7 +247,7 @@ fn chat_alone_gets_millwrights_gateway_key() {
     std::fs::write(factory.join("millwright.env"), "").unwrap();
     let env = factory.join("instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
     std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
@@ -263,7 +263,7 @@ fn chat_alone_gets_millwrights_gateway_key() {
 }
 
 #[test]
-fn chat_asks_for_its_apps_key_and_each_mcp_key() {
+fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     let (root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
@@ -278,18 +278,41 @@ fn chat_asks_for_its_apps_key_and_each_mcp_key() {
     std::fs::write(factory.join("millwright.env"), "").unwrap();
     let env = factory.join("instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
     std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    for name in ["INDUSTRY_CHAT_APP_KEY", "INDUSTRY_MCP_KEY_ACME_WEB"] {
-        assert!(
-            needs.secrets.iter().any(|s| s == name),
-            "{name} in {:?}",
-            needs.secrets
-        );
-    }
+    let mut said = Vec::new();
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        needs.secrets.iter().any(|s| s == "INDUSTRY_CHAT_APP_KEY"),
+        "{:?}",
+        needs.secrets
+    );
+    // No one makes the MCP key on the factory: industry does, and factory
+    // create gives it to the factory's server.
+    assert!(
+        !needs
+            .secrets
+            .iter()
+            .any(|s| s.starts_with("INDUSTRY_MCP_KEY_")),
+        "{:?}",
+        needs.secrets
+    );
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, "INDUSTRY_MCP_KEY_ACME_WEB")
+        .unwrap_or_else(|| panic!("no MCP key in {written}"));
+    assert!(settings::is_mcp_key(&key), "{key}");
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_MCP_KEY_ACME_WEB"),
+        "{said:?}"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

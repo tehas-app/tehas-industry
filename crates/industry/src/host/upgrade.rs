@@ -1,6 +1,7 @@
 //! `industry upgrade` (spec, "upgrade"): when a person runs it. The release
-//! is checked before anything changes, the programs before it are kept as
-//! `.prev`, and a failed check puts them back. It never touches a factory.
+//! is checked before anything changes, the programs and the chat's skills
+//! before it are kept as `.prev`, and a failed check puts them back. It
+//! never touches a factory.
 
 use std::path::Path;
 
@@ -12,7 +13,18 @@ use super::release;
 use super::settings_phase;
 use crate::create::{Runner, Step, run_steps};
 
+/// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
+/// The chat's programs, which a host from an earlier release may not have.
+/// The skills beside them come from the same release.
+const CHAT_PROGRAMS: [&str; 2] = crate::chat::PROGRAMS;
+
+/// What was in place before the swap, so a rollback puts back only that and
+/// takes away what the host did not have.
+struct Kept {
+    chat: Vec<&'static str>,
+    skills: bool,
+}
 
 fn version(v: &str) -> Result<(u64, u64, u64), String> {
     let bare = v.strip_prefix('v').unwrap_or(v);
@@ -120,6 +132,14 @@ pub fn run<R: Runner>(
     run_steps(
         r,
         &[
+            // An upgrade that stopped after its unpack leaves its release
+            // here, and the skills are copied as a whole directory: a file
+            // left from that release would be installed with this one.
+            Step::new(
+                "clear what an earlier upgrade left",
+                "rm",
+                vec!["-rf".into(), path(&work)],
+            ),
             Step::new(
                 "a directory for the release",
                 "install",
@@ -165,34 +185,20 @@ pub fn run<R: Runner>(
         ));
     }
 
-    let path = |p: &Path| p.display().to_string();
-    let mut swap = Vec::new();
-    for p in PROGRAMS {
-        swap.push(Step::new(
-            &format!("keep {p} as {p}.prev"),
-            "cp",
-            vec![
-                "-p".into(),
-                path(&bin.join(p)),
-                path(&bin.join(format!("{p}.prev"))),
-            ],
-        ));
-    }
-    for p in PROGRAMS {
-        swap.push(Step::new(
-            &format!("put {tag}'s {p} in place"),
-            "install",
-            vec![
-                "-m".into(),
-                "0755".into(),
-                path(&new.join(p)),
-                path(&bin.join(p)),
-            ],
-        ));
-    }
-    if let Err(e) = run_steps(r, &swap, say) {
-        // Halfway is worse than either release: the old programs go back.
-        restore(r, &bin, say)?;
+    let kept = Kept {
+        chat: CHAT_PROGRAMS
+            .into_iter()
+            .filter(|p| bin.join(p).is_file())
+            .collect(),
+        skills: l.skills().is_dir(),
+    };
+    let (keep, put) = swap(l, &new, &tag, &kept);
+    // A copy that fails here has changed nothing in use, so nothing goes
+    // back: a rollback would put a partial copy over what works.
+    run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    if let Err(e) = run_steps(r, &put, say) {
+        // Halfway is worse than either release: the old ones go back.
+        restore(r, l, &kept, say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
     let s = settings_phase::load(&dir)?;
@@ -204,31 +210,120 @@ pub fn run<R: Runner>(
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
-            restore(r, &bin, say).map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
+            restore(r, l, &kept, say).map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             let _ = settle(r, l, &s, say);
             Err(failed)
         }
     }
 }
 
-/// The programs kept as `.prev` put back in place.
-fn restore<R: Runner>(r: &R, bin: &Path, say: &mut impl FnMut(&str)) -> Result<(), String> {
-    let path = |p: &Path| p.display().to_string();
-    let back: Vec<Step> = PROGRAMS
-        .iter()
-        .map(|p| {
+fn path(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn prev(p: &Path) -> std::path::PathBuf {
+    let mut name = p.file_name().unwrap_or_default().to_owned();
+    name.push(".prev");
+    p.with_file_name(name)
+}
+
+/// The steps that keep what is there as `.prev`, and those that put the
+/// release's programs and skills in place. The skills are replaced, not
+/// merged, so a skill or file the release dropped does not stay.
+fn swap(l: &Layout, new: &Path, tag: &str, kept: &Kept) -> (Vec<Step>, Vec<Step>) {
+    let bin = l.bin();
+    let skills = l.skills();
+    let mut keep = Vec::new();
+    for p in PROGRAMS.iter().chain(&kept.chat) {
+        keep.push(Step::new(
+            &format!("keep {p} as {p}.prev"),
+            "cp",
+            vec!["-p".into(), path(&bin.join(p)), path(&prev(&bin.join(p)))],
+        ));
+    }
+    if kept.skills {
+        keep.extend([
+            Step::new(
+                "clear the skills kept before",
+                "rm",
+                vec!["-rf".into(), path(&prev(&skills))],
+            ),
+            Step::new(
+                "keep the skills as skills.prev",
+                "cp",
+                vec!["-a".into(), path(&skills), path(&prev(&skills))],
+            ),
+        ]);
+    }
+    let mut put = Vec::new();
+    for p in PROGRAMS.iter().chain(&CHAT_PROGRAMS) {
+        put.push(Step::new(
+            &format!("put {tag}'s {p} in place"),
+            "install",
+            vec![
+                "-m".into(),
+                "0755".into(),
+                path(&new.join(p)),
+                path(&bin.join(p)),
+            ],
+        ));
+    }
+    let parent = skills.parent().unwrap_or(&skills).to_owned();
+    put.extend([
+        Step::new(
+            "a directory for the skills",
+            "install",
+            vec!["-d".into(), "-m".into(), "0755".into(), path(&parent)],
+        ),
+        Step::new("clear the skills", "rm", vec!["-rf".into(), path(&skills)]),
+        Step::new(
+            &format!("put {tag}'s skills in place"),
+            "cp",
+            vec!["-a".into(), path(&new.join("skills")), path(&skills)],
+        ),
+    ]);
+    (keep, put)
+}
+
+/// What was kept as `.prev` put back in place, and what the host did not
+/// have before taken away.
+fn restore<R: Runner>(
+    r: &R,
+    l: &Layout,
+    kept: &Kept,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let bin = l.bin();
+    let skills = l.skills();
+    let mut back = Vec::new();
+    for p in PROGRAMS.iter().chain(&CHAT_PROGRAMS) {
+        let at = bin.join(p);
+        back.push(if PROGRAMS.contains(p) || kept.chat.contains(p) {
             Step::new(
                 &format!("put {p}.prev back"),
                 "install",
-                vec![
-                    "-m".into(),
-                    "0755".into(),
-                    path(&bin.join(format!("{p}.prev"))),
-                    path(&bin.join(p)),
-                ],
+                vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
             )
-        })
-        .collect();
+        } else {
+            Step::new(
+                &format!("take away {p}, which was not here"),
+                "rm",
+                vec!["-f".into(), path(&at)],
+            )
+        });
+    }
+    back.push(Step::new(
+        "clear the new skills",
+        "rm",
+        vec!["-rf".into(), path(&skills)],
+    ));
+    if kept.skills {
+        back.push(Step::new(
+            "put the skills back",
+            "cp",
+            vec!["-a".into(), path(&prev(&skills)), path(&skills)],
+        ));
+    }
     run_steps(r, &back, say)
 }
 

@@ -240,3 +240,202 @@ fn neither_an_app_nor_a_token_stops_the_upgrade() {
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
     std::fs::remove_dir_all(r).unwrap();
 }
+
+const CHAT: [&str; 2] = ["industry-chat", "industry-mcp"];
+
+/// A host where an earlier release put the chat's programs and skills.
+fn with_the_chat(l: &Layout) {
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in CHAT {
+        std::fs::write(l.bin().join(p), "old").unwrap();
+    }
+    std::fs::create_dir_all(l.skills().join("millwright")).unwrap();
+    std::fs::write(l.skills().join("millwright/SKILL.md"), "old").unwrap();
+}
+
+fn paths(l: &Layout) -> (String, String, String) {
+    (
+        l.bin().display().to_string(),
+        l.skills().display().to_string(),
+        l.home().join("upgrade/new").display().to_string(),
+    )
+}
+
+#[test]
+fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
+    let (r, l, h) = host();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, skills, new) = paths(&l);
+    for p in [
+        "industry",
+        "industry-gateway",
+        "industry-chat",
+        "industry-mcp",
+    ] {
+        assert!(
+            h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let cleared = at(&format!("rm -rf {skills}"));
+    let copied = at(&format!("cp -a {new}/skills {skills}"));
+    assert!(
+        cleared < copied,
+        "replaced, so a dropped file does not stay"
+    );
+    assert!(copied < at(&format!("{bin}/industry init --units-only")));
+    // Nothing of the chat was there to keep.
+    assert!(!calls.iter().any(|c| c.contains("industry-chat.prev")));
+    assert!(!calls.iter().any(|c| c.contains("skills.prev")));
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn an_upgrade_keeps_the_chats_programs_and_skills_as_prev() {
+    let (r, l, h) = host();
+    with_the_chat(&l);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, skills, _) = paths(&l);
+    for p in CHAT {
+        assert!(h.ran(&format!("cp -p {bin}/{p} {bin}/{p}.prev")), "{p}");
+    }
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).unwrap();
+    let kept = at(&format!("cp -a {skills} {skills}.prev"));
+    assert!(at(&format!("rm -rf {skills}.prev")) < kept);
+    assert!(kept < at(&format!("rm -rf {skills}")));
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_failed_check_puts_the_chats_programs_and_skills_back() {
+    let (r, l, h) = host();
+    with_the_chat(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, skills, new) = paths(&l);
+    let calls = h.calls.borrow();
+    let after = calls
+        .iter()
+        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .unwrap();
+    let back = &calls[after + 1..];
+    for p in CHAT {
+        assert!(
+            back.contains(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
+            "{p}: {back:#?}"
+        );
+    }
+    let cleared = back
+        .iter()
+        .position(|c| c == &format!("rm -rf {skills}"))
+        .expect("the new skills cleared");
+    let restored = back
+        .iter()
+        .position(|c| c == &format!("cp -a {skills}.prev {skills}"))
+        .expect("the old skills back");
+    assert!(cleared < restored);
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_failed_check_takes_away_what_the_host_did_not_have() {
+    let (r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, skills, new) = paths(&l);
+    let calls = h.calls.borrow();
+    let after = calls
+        .iter()
+        .position(|c| c == &format!("cp -a {new}/skills {skills}"))
+        .unwrap();
+    let back = &calls[after + 1..];
+    for p in CHAT {
+        assert!(back.contains(&format!("rm -f {bin}/{p}")), "{p}: {back:#?}");
+    }
+    assert!(back.contains(&format!("rm -rf {skills}")), "{back:#?}");
+    assert!(!back.iter().any(|c| c.contains("skills.prev")), "{back:#?}");
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_release_without_the_skills_puts_the_old_one_back() {
+    let (r, l, h) = host();
+    with_the_chat(&l);
+    let (bin, skills, new) = paths(&l);
+    h.answer(&format!("cp -a {new}/skills"), 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("is back in place"), "{e}");
+    for p in [
+        "industry",
+        "industry-gateway",
+        "industry-chat",
+        "industry-mcp",
+    ] {
+        assert!(
+            h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
+            "{p}"
+        );
+    }
+    assert!(h.ran(&format!("cp -a {skills}.prev {skills}")));
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn skills_that_cannot_be_kept_are_left_as_they_are() {
+    let (r, l, h) = host();
+    with_the_chat(&l);
+    let (bin, skills, _) = paths(&l);
+    h.answer(&format!("cp -a {skills} {skills}.prev"), 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("nothing was changed"), "{e}");
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c == &format!("rm -rf {skills}")),
+        "the skills in use stay: {calls:#?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("install -m 0755") && c.ends_with(&format!("{bin}/industry")))
+    );
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
+    let (r, l, h) = host();
+    // An earlier upgrade that stopped after its unpack leaves its release
+    // here; a skill file it had must not reach the new skills.
+    let (_, _, new) = paths(&l);
+    std::fs::create_dir_all(format!("{new}/skills/gone")).unwrap();
+    std::fs::write(format!("{new}/skills/gone/SKILL.md"), "stale").unwrap();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let work = l.home().join("upgrade").display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(line))
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let cleared = at(&format!("rm -rf {work}"));
+    assert!(cleared < at(&format!("install -d -m 0700 {new}")));
+    assert!(cleared < at("gh release download"));
+    assert!(cleared < at("tar -xzf"));
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}

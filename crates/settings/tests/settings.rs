@@ -1124,7 +1124,7 @@ fn example_settings_load() {
 const CHAT: &str = "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
 app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 const CHAT_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#;
-const CHAT_ENV_MORE: &str = "TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+const CHAT_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
 
 /// A repository with a gateway, `[chat]` for acme-web, and acme-web ready
 /// for it.
@@ -1273,26 +1273,60 @@ fn chat_needs_the_gateway() {
 }
 
 #[test]
-fn chat_factory_needs_mcp_and_login() {
+fn chat_factory_needs_the_login() {
     let repo = chat_repo();
     repo.write(
         "factories/acme-web/instance.env",
         &format!("{ENV}TEHAS_MILLWRIGHT_LOGIN=someone\n"),
     );
     let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 2, "{problems:#?}");
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.starts_with("factories/acme-web/instance.env:") && p.contains("TEHAS_MCP=1")),
-        "{problems:#?}"
-    );
+    assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(
         problems
             .iter()
             .any(|p| p.contains("TEHAS_MILLWRIGHT_LOGIN is \"someone\"")),
         "{problems:#?}"
     );
+}
+
+#[test]
+fn chat_factory_leaves_its_mcp_server_to_industry() {
+    // tehas reads the switch and the keys from ~/.config/tehas/env, which
+    // factory create writes; in instance.env they would be in a repository.
+    for (line, name) in [
+        ("TEHAS_MCP=1\n", "TEHAS_MCP "),
+        ("export TEHAS_MCP=0\n", "TEHAS_MCP "),
+        (
+            "TEHAS_MCP_KEYS=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "TEHAS_MCP_KEYS ",
+        ),
+    ] {
+        let repo = chat_repo();
+        repo.write(
+            "factories/acme-web/instance.env",
+            &format!("{ENV}{CHAT_ENV_MORE}{line}"),
+        );
+        let problems = repo.load().unwrap_err();
+        assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
+        let p = &problems[0];
+        assert!(
+            p.starts_with("factories/acme-web/instance.env:")
+                && p.contains(name)
+                && p.contains("industry sets"),
+            "{line:?}: {p}"
+        );
+    }
+}
+
+#[test]
+fn a_factory_outside_the_chat_may_set_its_mcp_server() {
+    let repo = chat_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/instance.env",
+        &format!("{ENV}TEHAS_MCP=1\n"),
+    );
+    repo.load().unwrap();
 }
 
 #[test]
@@ -1377,6 +1411,21 @@ fn mcp_key_env_forms_name() {
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
     assert_eq!(settings::CHAT_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
+}
+
+#[test]
+fn an_mcp_key_is_long_and_of_tehas_s_alphabet() {
+    // tehas's own rule for TEHAS_MCP_KEYS: at least 32 of A-Za-z0-9_-.
+    assert!(settings::is_mcp_key("abcdefghijklmnopqrstuvwxyzAB_-09"));
+    for bad in [
+        "",
+        "abcdefghijklmnopqrstuvwxyzAB_-0",
+        "abcdefghijklmnopqrstuvwxyzAB_-0 9",
+        "abcdefghijklmnopqrstuvwxyzAB_-0\"9",
+        "abcdefghijklmnopqrstuvwxyzAB_-0$9",
+    ] {
+        assert!(!settings::is_mcp_key(bad), "{bad:?}");
+    }
 }
 
 /// chat_repo with `[millwright]` too, on the same pool. Millwright works

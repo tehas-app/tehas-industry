@@ -14,7 +14,7 @@ sudo industry init
 ```
 
 or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`,
-which brings the program over ssh and runs `init` there. `init` asks for the
+which brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, asks for each token the
 settings name, generates each factory's gateway key, starts the units and
 checks them. A second run changes nothing that is right. `init --preseed
@@ -52,7 +52,8 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/share/industry/skills` | The skills `industry chat create` puts in the chat's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
@@ -156,9 +157,12 @@ repository.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
-that refuses the current settings, keeps the programs as `.prev`, writes the
-units, restarts them and checks them, and puts `.prev` back when the check
-fails. It never touches a factory.
+that refuses the current settings, keeps the programs and the chat's skills
+as `.prev`, puts the release's in place, writes the units, restarts them and
+checks them, and puts `.prev` back when the check fails. A program or the
+skills the host did not have before are taken away again. It never touches a
+factory, nor the chat's container: run `sudo industry chat create` after it
+to give the chat the new programs and skills.
 
 ## When something goes wrong
 
@@ -190,8 +194,8 @@ call of the pool. Set the key right with `industry secrets set`.
 servers only when it starts. Run `sudo systemctl restart industry-gateway`.
 
 **`industry upgrade` failed its check.** It has already put the `.prev`
-programs back and restarted them. `journalctl -u industry-gateway -u
-industry-loop` shows why it failed.
+programs and skills back and restarted the units. `journalctl -u
+industry-gateway -u industry-loop` shows why it failed.
 
 **A settings merge has not arrived.** Read `journalctl -u industry-pull`.
 Look at the checkout as its owner, with `sudo -u industry git -C
@@ -234,35 +238,27 @@ has `[chat]` (see `crates/settings`).
    and on the settings repository (permissions in the spec, "First
    deployment"). The container clones the settings with the App's token.
 2. In a pull request to the settings: `[chat]`, and for each of its
-   factories `millwright.env`, `millwright.md`, and `TEHAS_MCP=1` and
-   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`.
-3. After the merge, `sudo industry init` asks for the App's key and each
-   factory's MCP key, and generates millwright's gateway key, which the chat
-   shares. Or set them yourself:
+   factories `millwright.env`, `millwright.md`, and
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`. Not
+   `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
+   refuses them there.
+3. After the merge, `sudo industry init` asks for the App's key, and
+   generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
+   millwright's gateway key, which the chat shares. Or set the App's key
+   yourself:
 
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
-   sudo industry secrets set INDUSTRY_MCP_KEY_ACME_WEB < mcp-key
    ```
-
-   The MCP key is made on the factory, as its user: `tehas mcp key`.
-4. Put the chat's programs and skills on the host. A release ships only
-   `industry` and `industry-gateway`, and `industry upgrade` installs only
-   those two, so until a release carries the chat (a follow-up for the
-   release workflow, `scripts/pack-release.sh` and the upgrade), build them
-   from a checkout at the host's release tag and install them by hand:
-
-   ```
-   cargo build --release --locked -p chat -p mcp
-   sudo install -m 0755 target/release/industry-chat target/release/industry-mcp /usr/local/bin/
-   sudo install -d -m 0755 /usr/local/share/industry/skills
-   sudo cp -r skills/millwright skills/millwright-audit skills/millwright-diagnose \
-     skills/millwright-shape skills/millwright-triage /usr/local/share/industry/skills/
-   ```
-
-   Do it again after each upgrade, so the chat runs the host's release.
-   `chat create` stops with 1, before it touches anything, while one of
-   them is missing.
+4. The chat's programs and skills come with the release: `install`,
+   `bootstrap` and `upgrade` put `industry-chat` and `industry-mcp` in
+   `/usr/local/bin` and the skills in `/usr/local/share/industry/skills`.
+   On a host installed from a release before the chat, `sudo industry
+   upgrade` runs that release's program, which puts only `industry` and
+   `industry-gateway` in place. Run it a second time, now with the new
+   program, to bring the rest: `sudo industry upgrade --force --version
+   <the same tag>`. Or run `deploy/install` again. `chat create` stops
+   with 1, before it touches anything, while one of them is missing.
 5. `sudo industry init` again on a host set up before the chat: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in
@@ -272,8 +268,10 @@ has `[chat]` (see `crates/settings`).
    gate as `industry` through sudo, and nothing else. Public key login to
    it needs sshd's `UsePAM yes`, Ubuntu's default. `chat create` stops with
    78 while that user is missing, has no shell or is in another group.
-6. `sudo industry factory create <project>` for each factory, so it runs
-   its MCP server and knows the App's login. Then `sudo industry chat
+6. `sudo industry factory create <project>` for each factory, so it knows
+   the App's login and runs its MCP server: create writes `TEHAS_MCP=1` and
+   the factory's key into its `~/.config/tehas/env` and switches
+   `tehas-mcp.service` on as the factory's user. Then `sudo industry chat
    create`.
 
 `chat create` stops with 78, before it touches anything, when `[chat]` or a

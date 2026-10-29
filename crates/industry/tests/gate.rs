@@ -120,7 +120,7 @@ fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
         let factory = repo.join("factories/acme-web");
         append(
             &factory.join("instance.env"),
-            "TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
+            "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
         );
         std::fs::write(
             factory.join("millwright.env"),
