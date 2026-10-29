@@ -496,7 +496,9 @@ fn secrets_travel_on_stdin() {
         .find(|l| l.contains("/var/lib/industry-chat/secrets/INDUSTRY_MCP_KEY_ACME_WEB"))
         .unwrap();
     assert!(
-        push.contains("install -m 0600 -o millwright -g millwright /dev/stdin"),
+        push.ends_with(
+            "put /var/lib/industry-chat/secrets/INDUSTRY_MCP_KEY_ACME_WEB millwright:millwright 0600"
+        ),
         "{push}"
     );
     let hosts = f.input_of("/var/lib/industry-chat/gh/hosts.yml").unwrap();
@@ -1165,4 +1167,67 @@ fn written_on_the_host(first: &Fake, w: &World) {
     let at = w.l.sudoers_gate();
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::fs::write(&at, text).unwrap();
+}
+
+/// Nothing run in the container opens `/dev/stdin`: under `incus exec` fd 0
+/// is the host's pipe, which an unprivileged container cannot open again.
+#[test]
+fn nothing_in_the_container_opens_dev_stdin() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let inside: Vec<String> = f
+        .ran()
+        .into_iter()
+        .filter(|l| l.starts_with("incus ") && l.contains("/dev/stdin"))
+        .collect();
+    assert!(inside.is_empty(), "{inside:#?}");
+}
+
+/// The put script as the container runs it, here on a real pipe: the text
+/// lands whole, with the mode asked for, and nothing is left beside it.
+#[test]
+fn put_writes_its_standard_input() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("industry-put-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = dir.join("secret");
+    std::fs::write(&at, "the old value, longer than the new one\n").unwrap();
+    let id = |flag: &str| {
+        String::from_utf8(Command::new("id").arg(flag).output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let me = format!("{}:{}", id("-un"), id("-gn"));
+    for _ in 0..2 {
+        let mut child = Command::new("sh")
+            .args(["-c", chat::PUT_SH, "put"])
+            .arg(&at)
+            .args([me.as_str(), "0640"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"new value\n")
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), "new value\n");
+    let mode = std::fs::metadata(&at).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["secret"], "nothing left beside it");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

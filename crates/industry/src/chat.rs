@@ -290,19 +290,24 @@ fn dir(path: &str, mode: &str) -> Step {
     )
 }
 
+/// Writes standard input to `$1`, owned by `$2` (`user:group`) with mode `$3`: beside it
+/// first, then renamed over it. It reads fd 0 with cat because under
+/// `incus exec` fd 0 is the host's pipe, which a process in an
+/// unprivileged container may read but not open again as `/dev/stdin`.
+pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
+    && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+
 fn put(p: &Put) -> Step {
     incus(
         &format!("write {}", p.path),
         exec(&[
-            "install",
-            "-m",
-            p.mode,
-            "-o",
-            p.owner,
-            "-g",
-            p.owner,
-            "/dev/stdin",
+            "sh",
+            "-c",
+            PUT_SH,
+            "put",
             &p.path,
+            &format!("{0}:{0}", p.owner),
+            p.mode,
         ]),
     )
     .input(p.text.clone())
