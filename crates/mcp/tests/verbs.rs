@@ -60,11 +60,14 @@ fn sweep_script(status: Value) -> Script {
 
 #[test]
 fn status_sweep_prints_shared_words() {
-    let fake = fake::start(sweep_script(status(json!({}))));
+    let fake = fake::start(sweep_script(status(json!({
+        "queue": {"inLine": 2, "building": 0, "stopped": 1},
+        "cycles": [],
+    }))));
     let out = stdout(&run(&fake, "sweep", &["status-sweep"]));
     assert_eq!(
         out,
-        "health warn One cycle failed.\nfree 1\nwaiting 1\nqueued 0\nstopped 12 2026-10-29T08:00:00Z\n"
+        "health warn One cycle failed.\nfree 1\nwaiting 1\nqueued 2\nstopped 12 2026-10-29T08:00:00Z\n"
     );
     let asked: Vec<Value> = fake
         .seen()
