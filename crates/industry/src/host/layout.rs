@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 /// The account the units run as. `init` makes it.
 pub const USER: &str = "industry";
+/// Its login shell. sshd runs the chat gate's forced command through it, so
+/// it cannot be nologin. The account has no password, and its one key in
+/// `authorized_keys` is `restrict` with that command forced.
+pub const SHELL: &str = "/bin/sh";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {

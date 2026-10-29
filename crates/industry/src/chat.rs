@@ -73,11 +73,35 @@ pub const SKILLS: [&str; 5] = [
 ];
 /// The programs pushed in from the host.
 pub const PROGRAMS: [&str; 2] = ["industry-chat", "industry-mcp"];
-/// What the chat and the skills run: node and npm for pi, git and gh, jq
-/// and sqlite3 for the skill's scripts, ssh for the gate.
-const PACKAGES: [&str; 9] = [
-    "nodejs",
-    "npm",
+/// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
+/// at least 22.19.0) and checked by its sha256, as tehas pins it. The
+/// distro's node is whatever version the image has.
+pub const NODE_VERSION: &str = "22.22.1";
+const NODE_TARBALLS: [(&str, &str, &str); 2] = [
+    (
+        "x86_64",
+        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-x64.tar.gz",
+        "07c8aafa60644fb81adefa1ee7da860eb1920851ffdc9a37020ab0be47fbc10e",
+    ),
+    (
+        "aarch64",
+        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-arm64.tar.gz",
+        "1d1690e9aba47e887a275abc6d8f7317e571a0700deaef493f768377e99155f5",
+    ),
+];
+
+/// node's tarball and its sha256 for an architecture as Rust names it. The
+/// container runs on the host, so it has the host's.
+pub fn node_tarball(arch: &str) -> Option<(&'static str, &'static str)> {
+    NODE_TARBALLS
+        .iter()
+        .find(|(a, _, _)| *a == arch)
+        .map(|(_, url, sha)| (*url, *sha))
+}
+
+/// What the chat and the skills run besides node: git and gh, jq and
+/// sqlite3 for the skill's scripts, ssh for the gate, curl for node.
+const PACKAGES: [&str; 7] = [
     "git",
     "gh",
     "jq",
@@ -86,8 +110,8 @@ const PACKAGES: [&str; 9] = [
     "ca-certificates",
     "curl",
 ];
-const TOOLS: &str = "command -v node && command -v npm && command -v git && command -v gh \
-                     && command -v jq && command -v sqlite3 && command -v ssh && command -v curl";
+const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
+                     && command -v ssh && command -v curl";
 
 /// With port isolation the chat reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
@@ -114,6 +138,8 @@ pub struct Put {
 /// first step. It holds the secrets, so it has no `Debug`.
 pub struct ChatMachine<'a> {
     pub image: &'a str,
+    /// node's tarball and its sha256, from [`node_tarball`].
+    pub node: (&'a str, &'a str),
     /// The host's programs, `industry-chat` and `industry-mcp` among them.
     pub bin: &'a Path,
     /// The skills on the host, one directory each.
@@ -219,6 +245,23 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
         "test \"$(incus config device get {CONTAINER} eth0 security.port_isolation)\" = true"
     );
     let pi_at = format!("test \"$(pi --version)\" = {PI_VERSION}");
+    let node_at = format!("test \"$(node --version)\" = v{NODE_VERSION}");
+    let (node_url, node_sha) = c.node;
+    let top = node_url
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(".tar.gz");
+    // Into /usr/local, where npm then puts pi, without the tarball's own
+    // notes at its top. The last test makes the step fail when node is not
+    // the pinned one, whatever the image had.
+    let node_install = format!(
+        "curl -fsSL --proto =https -o /tmp/node.tar.gz {node_url} \
+         && echo '{node_sha}  /tmp/node.tar.gz' | sha256sum -c --quiet \
+         && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+         --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
+         --exclude={top}/LICENSE && rm -f /tmp/node.tar.gz && {node_at}"
+    );
     let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {PI_RUKAS_COMMIT}");
     let rukas_installed = format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = {PI_RUKAS_COMMIT}");
     let gate_key = format!("{SECRETS}/{GATE_KEY}");
@@ -311,6 +354,13 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
             tools.clone(),
         ),
         unless(incus("install the tools", apt_install), tools),
+        unless(
+            incus(
+                &format!("install node {NODE_VERSION}"),
+                exec(&["sh", "-c", &node_install]),
+            ),
+            exec(&["sh", "-c", &node_at]),
+        ),
         // --ignore-scripts as pi's own instructions have it: pi needs no
         // lifecycle script, and none of its dependencies runs one here.
         unless(
@@ -505,22 +555,29 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
     steps.extend(files.into_iter().map(put));
+    // Beside the program, then renamed over it: the chat may be running
+    // it, and a rename leaves either the old program or the new one.
     for p in PROGRAMS {
-        steps.push(incus(
-            &format!("push {p}"),
-            vec![
-                "file".into(),
-                "push".into(),
-                c.bin.join(p).display().to_string(),
-                format!("{CONTAINER}/usr/local/bin/{p}"),
-                "--uid".into(),
-                "0".into(),
-                "--gid".into(),
-                "0".into(),
-                "--mode".into(),
-                "0755".into(),
-            ],
-        ));
+        let at = format!("/usr/local/bin/{p}");
+        let new = format!("/usr/local/bin/.{p}.new");
+        steps.extend([
+            incus(
+                &format!("push {p}"),
+                vec![
+                    "file".into(),
+                    "push".into(),
+                    c.bin.join(p).display().to_string(),
+                    format!("{CONTAINER}{new}"),
+                    "--uid".into(),
+                    "0".into(),
+                    "--gid".into(),
+                    "0".into(),
+                    "--mode".into(),
+                    "0755".into(),
+                ],
+            ),
+            incus(&format!("put {p} in place"), exec(&["mv", "-f", &new, &at])),
+        ]);
     }
     let skills = format!("{HOME}/.pi/agent/skills");
     for s in SKILLS {
@@ -785,6 +842,29 @@ fn plain_path(p: &Path) -> Result<String, Stop> {
     }
 }
 
+/// sshd runs the gate's forced command through the host user's login shell,
+/// so with nologin every `ssh gate` fails. `init` gives the user a shell.
+fn gate_shell<R: Runner>(r: &R) -> Result<(), Stop> {
+    let line = asked(r, "getent", &strings(&["passwd", HOST_USER])).unwrap_or_default();
+    let shell = line
+        .lines()
+        .next()
+        .and_then(|l| l.split(':').nth(6))
+        .unwrap_or("");
+    let none = shell.is_empty()
+        || !shell.starts_with('/')
+        || shell.ends_with("/nologin")
+        || shell.ends_with("/false");
+    if none {
+        return Err(Stop::Settings(format!(
+            "the {HOST_USER} user's shell is {shell:?}, and sshd runs the gate's command \
+             through it; run sudo industry init, which gives it {}",
+            crate::host::layout::SHELL
+        )));
+    }
+    Ok(())
+}
+
 /// Make the chat's container or bring it up to date. `repo` is the
 /// settings directory, `secrets` industry's secrets (the shared layer with
 /// millwright's over it), `skills` the skills to install.
@@ -809,6 +889,13 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let secret_files = chat_secrets(&tokens, chat)?;
+    gate_shell(r)?;
+    let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
+        Stop::Failed(format!(
+            "no node is pinned for {}; the chat's container needs one",
+            std::env::consts::ARCH
+        ))
+    })?;
     let pem = secret_files
         .iter()
         .find(|(n, _)| n == settings::CHAT_APP_KEY)
@@ -888,6 +975,7 @@ pub fn create<R: Runner>(
     );
     let c = ChatMachine {
         image,
+        node,
         bin: &bin,
         skills,
         settings_url,

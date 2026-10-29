@@ -251,6 +251,11 @@ fn fresh(f: &Fake) {
 /// What the host and the container answer on every run.
 fn host_answers(f: &Fake) {
     f.answer(
+        "getent passwd industry",
+        0,
+        "industry:x:998:998::/var/lib/industry:/bin/sh\n",
+    );
+    f.answer(
         "git -C",
         0,
         "git@github.com:example-org/industry-settings.git\n",
@@ -323,6 +328,7 @@ fn steps_in_order() {
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-chat",
         "apt-get install",
+        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-",
         "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0",
         "git clone --quiet https://github.com/trail-openers/pi-rukas.git",
         "./install.sh",
@@ -746,5 +752,79 @@ fn the_unit_runs_serve_as_millwright() {
     assert!(units.iter().any(|(n, _)| n == "industry-chat-pull.timer"));
     for (_, text) in &units {
         assert!(!text.contains('@'), "a placeholder is left: {text}");
+    }
+}
+
+#[test]
+fn a_nologin_industry_user_is_78_before_any_step() {
+    for shell in ["/usr/sbin/nologin", "/bin/false", ""] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        f.answer(
+            "getent passwd industry",
+            0,
+            &format!("industry:x:998:998::/var/lib/industry:{shell}\n"),
+        );
+        match run(&f, &w) {
+            Err(Stop::Settings(e)) => assert!(e.contains("industry init"), "{shell}: {e}"),
+            other => panic!("{shell}: {other:?}"),
+        }
+        assert!(f.ran().is_empty(), "{shell}: {:?}", f.ran());
+    }
+}
+
+#[test]
+fn node_is_pinned_by_its_sha256_and_checked() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let apt = &ran[position(&ran, "apt-get install")];
+    assert!(
+        !apt.contains("nodejs") && !apt.contains(" npm"),
+        "the distro's node is not the pinned one: {apt}"
+    );
+    let node = &ran[position(&ran, "https://nodejs.org/dist/v22.22.1/")];
+    let (tarball, sha) = chat::node_tarball(std::env::consts::ARCH).unwrap();
+    assert!(node.contains(tarball) && node.contains(sha), "{node}");
+    assert!(node.contains("sha256sum -c"), "{node}");
+    assert!(
+        node.contains("test \"$(node --version)\" = v22.22.1"),
+        "the install fails when node is not the pinned one: {node}"
+    );
+    assert_eq!(
+        chat::node_tarball("x86_64").unwrap(),
+        (
+            "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-x64.tar.gz",
+            "07c8aafa60644fb81adefa1ee7da860eb1920851ffdc9a37020ab0be47fbc10e"
+        )
+    );
+    assert!(chat::node_tarball("riscv64").is_none());
+}
+
+#[test]
+fn programs_are_pushed_aside_then_renamed_into_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    for p in chat::PROGRAMS {
+        let push = &ran[position(&ran, &format!("{}/{p} millwright/", w.l.bin().display()))];
+        assert!(
+            push.contains(&format!("millwright/usr/local/bin/.{p}.new ")),
+            "a running program is never written over: {push}"
+        );
+        let mv = position(
+            &ran,
+            &format!("mv -f /usr/local/bin/.{p}.new /usr/local/bin/{p}"),
+        );
+        assert!(position(&ran, &format!("{p} millwright/")) < mv);
+        assert!(mv < position(&ran, "systemctl restart industry-chat.service"));
     }
 }

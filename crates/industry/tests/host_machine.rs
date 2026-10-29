@@ -149,3 +149,36 @@ fn no_reload_when_no_file_changed() {
             .collect::<Vec<_>>()
     );
 }
+
+/// sshd runs a forced command through the user's login shell, so the
+/// chat's gate cannot run while industry's shell is nologin.
+#[test]
+fn the_industry_user_has_a_shell_the_gate_can_run_in() {
+    let all = steps(&Layout::system(), &report(&[]), true);
+    let user = all.iter().find(|s| s.program == "useradd").unwrap();
+    let at = user.args.iter().position(|a| a == "--shell").unwrap();
+    assert_eq!(user.args[at + 1], industry::host::layout::SHELL);
+    assert_eq!(industry::host::layout::SHELL, "/bin/sh");
+    assert!(
+        !all.iter()
+            .any(|s| s.args.iter().any(|a| a.contains("nologin")))
+    );
+    let l = lines(&[]);
+    let made = position(&l, "useradd --system");
+    let shell = position(&l, "usermod --shell /bin/sh industry");
+    assert!(made < shell, "a host made before gets the shell too");
+    let s = all
+        .iter()
+        .find(|s| s.program == "usermod" && s.args.first().map(String::as_str) == Some("--shell"))
+        .unwrap();
+    assert_eq!(s.check, "sh");
+    assert!(
+        s.unless
+            .as_ref()
+            .unwrap()
+            .join(" ")
+            .contains("getent passwd industry | cut -d: -f7)\" = /bin/sh"),
+        "{:?}",
+        s.unless
+    );
+}

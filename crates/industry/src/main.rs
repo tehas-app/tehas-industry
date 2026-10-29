@@ -67,8 +67,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   industry-mcp from /usr/local/bin, the secrets as files of
                   mode 600, a clone of the settings, and the gate's key as a
                   forced command in the industry user's authorized_keys.
-                  Settings without [chat], or a secret it needs missing,
-                  exit 78 before anything runs. Safe to run again
+                  Settings without [chat], a secret it needs missing, or
+                  industry's shell still nologin (run init) exit 78 before
+                  anything runs. A release does not ship industry-chat,
+                  industry-mcp or the skills yet: put them there first (see
+                  deploy/README.md). Safe to run again
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is

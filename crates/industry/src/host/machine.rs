@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::layout::{Layout, USER};
+use super::layout::{Layout, SHELL, USER};
 use super::preflight::{self, BRIDGE, Fix, Report};
 use super::units::units;
 use crate::create::Step;
@@ -88,11 +88,26 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
                 "--home-dir".to_owned(),
                 l.home().display().to_string(),
                 "--shell".to_owned(),
-                "/usr/sbin/nologin".to_owned(),
+                SHELL.to_owned(),
                 USER.to_owned(),
             ],
         )
         .unless_cmd("id", &[USER]),
+    );
+    // A host made before the chat has industry on nologin.
+    out.push(
+        Step::new(
+            "industry's shell, for the chat's gate",
+            "usermod",
+            args(&["--shell", SHELL, USER]),
+        )
+        .unless_cmd(
+            "sh",
+            &[
+                "-c",
+                &format!("test \"$(getent passwd {USER} | cut -d: -f7)\" = {SHELL}"),
+            ],
+        ),
     );
     out.push(
         Step::new(

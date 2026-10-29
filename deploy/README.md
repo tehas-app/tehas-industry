@@ -244,7 +244,30 @@ has `[chat]` (see `crates/settings`).
    ```
 
    The MCP key is made on the factory, as its user: `tehas mcp key`.
-4. `sudo industry factory create <project>` for each factory, so it runs
+4. Put the chat's programs and skills on the host. A release ships only
+   `industry` and `industry-gateway`, and `industry upgrade` installs only
+   those two, so until a release carries the chat (a follow-up for the
+   release workflow, `scripts/pack-release.sh` and the upgrade), build them
+   from a checkout at the host's release tag and install them by hand:
+
+   ```
+   cargo build --release --locked -p chat -p mcp
+   sudo install -m 0755 target/release/industry-chat target/release/industry-mcp /usr/local/bin/
+   sudo install -d -m 0755 /usr/local/share/industry/skills
+   sudo cp -r skills/millwright skills/millwright-audit skills/millwright-diagnose \
+     skills/millwright-shape skills/millwright-triage /usr/local/share/industry/skills/
+   ```
+
+   Do it again after each upgrade, so the chat runs the host's release.
+   `chat create` stops with 1, before it touches anything, while one of
+   them is missing.
+5. `sudo industry init` again on a host set up before the chat: it gives
+   the `industry` user the shell `/bin/sh`. sshd runs the gate's forced
+   command through that user's login shell, so with `nologin` no `ssh gate`
+   can run. The user has no password, and its one key is `restrict` with the
+   gate forced. Public key login to it needs sshd's `UsePAM yes`, Ubuntu's
+   default. `chat create` stops with 78 while the shell is `nologin`.
+6. `sudo industry factory create <project>` for each factory, so it runs
    its MCP server and knows the App's login. Then `sudo industry chat
    create`.
 
@@ -255,10 +278,12 @@ container gets a new industry release or a changed secret:
 - the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
 - its user `millwright` and the state in `/var/lib/industry-chat`, kept
   across runs: the chat's database, transcripts, gh's token and the clone;
-- the tools the skills need (node, npm, git, gh, jq, sqlite3, ssh), pi and
-  pi-rukas at the versions `crates/industry/src/chat.rs` pins, without
+- the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
+  packages; node from nodejs.org, checked by its sha256, and pi and
+  pi-rukas, all at the versions `crates/industry/src/chat.rs` pins, without
   pi-rukas's sandbox image;
-- `industry-chat` and `industry-mcp` from `/usr/local/bin`, and the skills
+- `industry-chat` and `industry-mcp` from `/usr/local/bin`, each pushed
+  beside the one in the container and renamed over it, and the skills
   from `/usr/local/share/industry/skills` (or `--skills DIR`), all but
   improve and release, which stay in the owner's own sessions;
 - the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
