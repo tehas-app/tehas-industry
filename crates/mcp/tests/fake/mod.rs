@@ -128,6 +128,19 @@ async fn answer(
     }
     let id = body["id"].clone();
     let method = body["method"].as_str().unwrap_or("");
+    // As tehas does: after initialize, a request without the version header
+    // is 2025-03-26 by the transport's rule, and tehas does not speak it.
+    let version = headers.get("mcp-protocol-version").map(String::as_str);
+    if method != "initialize" && version != Some("2025-11-25") {
+        let requested = version.unwrap_or("2025-03-26");
+        return json_reply(
+            400,
+            json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": -32022, "message": "Unsupported protocol version",
+                "data": {"supported": ["2025-11-25"], "requested": requested},
+            }}),
+        );
+    }
     let message = match method {
         "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {
             "protocolVersion": "2025-11-25",
@@ -181,6 +194,14 @@ async fn answer(
             .body(Full::new(Bytes::from(message.to_string())))
             .unwrap()
     }
+}
+
+fn json_reply(status: u16, message: Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::from_u16(status).unwrap())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(message.to_string())))
+        .unwrap()
 }
 
 fn empty(status: u16) -> Response<Full<Bytes>> {

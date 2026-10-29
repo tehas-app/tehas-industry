@@ -42,6 +42,13 @@ async fn sends_bearer_and_no_origin() {
         assert!(!seen.headers.contains_key("origin"), "{seen:?}");
         assert!(seen.headers.contains_key("content-length"), "{seen:?}");
     }
+    // The version header comes with every request after initialize, and
+    // only then: tehas refuses a later request without it.
+    let seen = fake.seen();
+    assert!(!seen[0].headers.contains_key("mcp-protocol-version"));
+    for s in &seen[1..] {
+        assert_eq!(s.headers["mcp-protocol-version"], "2025-11-25", "{s:?}");
+    }
 }
 
 #[tokio::test]
