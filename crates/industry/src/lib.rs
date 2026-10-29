@@ -2,6 +2,7 @@
 //! turn of the loop, and what the loop keeps on disk.
 
 pub mod backend;
+pub mod chat;
 pub mod create;
 pub mod edit;
 pub mod gate;

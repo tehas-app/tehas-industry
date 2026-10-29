@@ -1,0 +1,1041 @@
+//! `industry chat create` against a fake runner, as `tests/create.rs` runs
+//! `factory create`: which commands it runs, in what order, what a second
+//! run leaves alone, and that no secret is on a command line.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use base64::Engine;
+use industry::backend::Output;
+use industry::chat::{self, Stop};
+use industry::create::Runner;
+use industry::host::layout::Layout;
+
+const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
+const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
+const APP_TOKEN: &str = "ghs_minted_for_the_clone";
+const GATE_PUBLIC: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate";
+const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
+
+/// Answers by the start of a command line; anything else exits 0. A
+/// command run (not asked) is recorded apart, so a second run can be
+/// shown to make nothing.
+#[derive(Default)]
+struct Fake {
+    answers: RefCell<BTreeMap<String, (i32, String)>>,
+    asked: RefCell<Vec<String>>,
+    ran: RefCell<Vec<String>>,
+    envs: RefCell<Vec<(String, String)>>,
+    inputs: RefCell<Vec<(String, String)>>,
+    /// Steps that fail when run, by the start of their command line.
+    fails: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn answer(&self, starts: &str, status: i32, stdout: &str) {
+        self.answers
+            .borrow_mut()
+            .insert(starts.to_owned(), (status, stdout.to_owned()));
+    }
+
+    /// What a command answers. Only what is asked, and the token minted on
+    /// curl's stdin, is answered from the table: a step that runs succeeds.
+    fn reply(&self, line: &str, asked: bool) -> Output {
+        if !asked {
+            let failed = self.fails.borrow().iter().any(|f| line.starts_with(f));
+            return Output {
+                status: Some(if failed { 1 } else { 0 }),
+                stderr: if failed {
+                    "failed".into()
+                } else {
+                    String::new()
+                },
+                ..Output::default()
+            };
+        }
+        let answers = self.answers.borrow();
+        let best = answers
+            .iter()
+            .filter(|(k, _)| line.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len());
+        let (status, stdout) = best.map_or((0, String::new()), |(_, v)| v.clone());
+        Output {
+            status: Some(status),
+            stdout: stdout.into_bytes(),
+            stderr: if status == 0 {
+                String::new()
+            } else {
+                "failed".into()
+            },
+        }
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.ran.borrow().clone()
+    }
+
+    fn input_of(&self, contains: &str) -> Option<String> {
+        self.inputs
+            .borrow()
+            .iter()
+            .find(|(l, _)| l.contains(contains))
+            .map(|(_, t)| t.clone())
+    }
+
+    /// Every command line, asked or run, and every environment value.
+    fn every_line(&self) -> Vec<String> {
+        let mut all = self.asked.borrow().clone();
+        all.extend(self.ran.borrow().iter().cloned());
+        all.extend(self.envs.borrow().iter().map(|(k, v)| format!("{k}={v}")));
+        all
+    }
+}
+
+fn line(program: &str, args: &[String]) -> String {
+    format!("{program} {}", args.join(" "))
+}
+
+impl Runner for Fake {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = line(program, args);
+        self.asked.borrow_mut().push(l.clone());
+        Ok(self.reply(&l, true))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = line(program, args);
+        self.ran.borrow_mut().push(l.clone());
+        Ok(self.reply(&l, false))
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.envs.borrow_mut().extend(env.iter().cloned());
+        self.run(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let l = line(program, args);
+        // The token minted for the clone is asked for, not a change.
+        if program == "curl" {
+            self.asked.borrow_mut().push(l.clone());
+        } else {
+            self.ran.borrow_mut().push(l.clone());
+        }
+        self.inputs
+            .borrow_mut()
+            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
+        Ok(self.reply(&l, program == "curl"))
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn write_mode(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A host under a directory of its own: the example settings with a
+/// `[chat]`, the programs, the skills, its host key and industry's secrets.
+struct World {
+    root: PathBuf,
+    l: Layout,
+    repo: PathBuf,
+    secrets: PathBuf,
+    skills: PathBuf,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const CHAT: &str = "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+                    app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
+                    model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+
+fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "industry-chat-create-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let l = Layout::under(&root);
+    let repo = l.settings();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &repo,
+    );
+    if chat {
+        let toml = repo.join("industry.toml");
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str(CHAT);
+        std::fs::write(&toml, text).unwrap();
+        let factory = repo.join("factories/acme-web");
+        std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
+        let env = factory.join("instance.env");
+        let mut text = std::fs::read_to_string(&env).unwrap();
+        text.push_str("TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+        std::fs::write(&env, text).unwrap();
+    }
+    std::fs::create_dir_all(l.bin()).unwrap();
+    for p in ["industry-chat", "industry-mcp"] {
+        std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
+    }
+    let skills = root.join("skills");
+    for s in chat::SKILLS {
+        std::fs::create_dir_all(skills.join(s)).unwrap();
+        std::fs::write(skills.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
+    }
+    let host_key = l.host_key();
+    std::fs::create_dir_all(host_key.parent().unwrap()).unwrap();
+    std::fs::write(&host_key, HOST_KEY).unwrap();
+    let dir = root.join("secrets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text: String = secrets.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    write_mode(&dir.join("industry.env"), &text, 0o600);
+    World {
+        root,
+        l,
+        repo,
+        secrets: dir,
+        skills,
+    }
+}
+
+fn app_key_b64() -> String {
+    base64::engine::general_purpose::STANDARD.encode(APP_KEY)
+}
+
+fn all_secrets() -> Vec<(&'static str, String)> {
+    vec![
+        ("INDUSTRY_CHAT_APP_KEY", app_key_b64()),
+        ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
+        ("INDUSTRY_MCP_KEY_ACME_WEB", MCP_KEY.to_owned()),
+    ]
+}
+
+fn full_world() -> World {
+    let s = all_secrets();
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    world(true, &pairs)
+}
+
+/// What a container made from scratch answers: nothing is there yet.
+fn fresh(f: &Fake) {
+    f.answer("incus info millwright", 1, "");
+    f.answer("incus exec millwright --", 1, "");
+    f.answer("sh -c test", 1, "");
+    f.answer("test -d", 1, "");
+    f.answer("grep -qxF", 1, "");
+    host_answers(f);
+}
+
+/// What the host and the container answer on every run.
+fn host_answers(f: &Fake) {
+    f.answer(
+        "getent passwd industry-gate",
+        0,
+        "industry-gate:x:997:997::/var/lib/industry-gate:/bin/sh\n",
+    );
+    f.answer("id -nG industry-gate", 0, "industry-gate\n");
+    f.answer(
+        "git -C",
+        0,
+        "git@github.com:example-org/industry-settings.git\n",
+    );
+    f.answer(
+        "incus exec millwright -- cat /var/lib/industry-chat/secrets/INDUSTRY_CHAT_GATE_KEY.pub",
+        0,
+        GATE_PUBLIC,
+    );
+    f.answer(
+        "curl",
+        0,
+        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"x\"}}"),
+    );
+}
+
+fn fix_repo_answers(f: &Fake, w: &World) {
+    let r = w.repo.display().to_string();
+    f.answer(
+        &format!("git -C {r} remote get-url origin"),
+        0,
+        "git@github.com:example-org/industry-settings.git\n",
+    );
+    f.answer(&format!("git -C {r} rev-parse --show-prefix"), 0, "\n");
+}
+
+fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    let mut said = Vec::new();
+    let s = settings::load(&w.repo);
+    let s = match s {
+        Ok(s) => s,
+        Err(p) => panic!("{p}"),
+    };
+    chat::create(
+        f,
+        &w.l,
+        &s,
+        &w.repo,
+        &w.secrets,
+        &w.skills,
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .map(|()| said)
+}
+
+fn position(lines: &[String], contains: &str) -> usize {
+    lines
+        .iter()
+        .position(|l| l.contains(contains))
+        .unwrap_or_else(|| panic!("no line with {contains:?} in {lines:#?}"))
+}
+
+#[test]
+fn steps_in_order() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let launch = position(&ran, "incus launch images:ubuntu/26.04 millwright");
+    assert!(ran[launch].contains("--device eth0,security.port_isolation=true"));
+    assert!(ran[launch].contains("-c limits.cpu=2 -c limits.memory=4GiB"));
+    assert!(
+        !ran[launch].contains("nesting"),
+        "no nesting: the chat runs no Docker"
+    );
+    let order = [
+        "incus launch",
+        "useradd --create-home --shell /bin/bash millwright",
+        "install -d -m 0750 -o millwright -g millwright /var/lib/industry-chat",
+        "apt-get install",
+        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-",
+        "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0",
+        "git clone --quiet https://github.com/trail-openers/pi-rukas.git",
+        "./install.sh",
+        "ssh-keygen",
+        "/var/lib/industry-chat/gh/hosts.yml",
+        "git clone --quiet --config credential.helper=!gh auth git-credential",
+        "/etc/sudoers.d/.industry-gate.new",
+        "visudo -cf",
+        "/etc/sudoers.d/industry-gate",
+        "/var/lib/industry-gate/.ssh/authorized_keys",
+        "/var/lib/industry-chat/secrets/INDUSTRY_CHAT_APP_KEY",
+        "/home/millwright/.ssh/config",
+        "/home/millwright/.pi/agent/models.json",
+        "/home/millwright/.config/millwright/acme-web.env",
+        "incus file push",
+        "/etc/systemd/system/industry-chat.service",
+        "systemctl daemon-reload",
+        "systemctl enable --now industry-chat-pull.timer",
+        "systemctl enable industry-chat.service",
+        "systemctl restart industry-chat.service",
+        "/var/lib/industry-chat/applied",
+    ];
+    let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
+    for (i, pair) in at.windows(2).enumerate() {
+        assert!(
+            pair[0] < pair[1],
+            "{:?} comes before {:?}: {ran:#?}",
+            order[i],
+            order[i + 1]
+        );
+    }
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("docker") || l.contains("--build")),
+        "no sandbox image"
+    );
+}
+
+#[test]
+fn second_run_changes_nothing() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-chat/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    let again = Fake::default();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    again.answer(
+        "incus exec millwright -- cat /var/lib/industry-chat/applied",
+        0,
+        &applied,
+    );
+    run(&again, &w).unwrap();
+    let ran: Vec<String> = again
+        .ran()
+        .into_iter()
+        .filter(|l| !l.contains("systemctl is-system-running"))
+        .collect();
+    assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
+    assert!(
+        !again.asked.borrow().iter().any(|l| l.starts_with("curl")),
+        "no token is minted when the clone is there"
+    );
+}
+
+#[test]
+fn a_changed_secret_is_applied_again() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first.input_of("/var/lib/industry-chat/applied").unwrap();
+
+    let mut s = all_secrets();
+    s[2].1 = "mcpkey-acme-web-rotated-0123456789".to_owned();
+    let text: String = s.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    write_mode(&w.secrets.join("industry.env"), &text, 0o600);
+    let again = Fake::default();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    again.answer(
+        "incus exec millwright -- cat /var/lib/industry-chat/applied",
+        0,
+        &applied,
+    );
+    run(&again, &w).unwrap();
+    assert_eq!(
+        again.input_of("INDUSTRY_MCP_KEY_ACME_WEB").unwrap().trim(),
+        "mcpkey-acme-web-rotated-0123456789"
+    );
+    position(&again.ran(), "systemctl restart industry-chat.service");
+}
+
+#[test]
+fn secrets_travel_on_stdin() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let secret_words = [
+        GATEWAY_KEY,
+        MCP_KEY,
+        APP_TOKEN,
+        "BEGIN RSA PRIVATE KEY",
+        &app_key_b64()[..40],
+    ];
+    for l in f.every_line() {
+        for s in secret_words {
+            assert!(!l.contains(s), "a secret on a command line: {l}");
+        }
+    }
+    let pem = f
+        .input_of("/var/lib/industry-chat/secrets/INDUSTRY_CHAT_APP_KEY")
+        .unwrap();
+    assert!(
+        pem.contains("PRIVATE KEY"),
+        "the app's key arrives as its .pem file, as serve reads it"
+    );
+    assert_eq!(
+        f.input_of("/var/lib/industry-chat/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT")
+            .unwrap()
+            .trim(),
+        GATEWAY_KEY
+    );
+    assert_eq!(
+        f.input_of("/var/lib/industry-chat/secrets/INDUSTRY_MCP_KEY_ACME_WEB")
+            .unwrap()
+            .trim(),
+        MCP_KEY
+    );
+    let push = f
+        .ran()
+        .into_iter()
+        .find(|l| l.contains("/var/lib/industry-chat/secrets/INDUSTRY_MCP_KEY_ACME_WEB"))
+        .unwrap();
+    assert!(
+        push.contains("install -m 0600 -o millwright -g millwright /dev/stdin"),
+        "{push}"
+    );
+    let hosts = f.input_of("/var/lib/industry-chat/gh/hosts.yml").unwrap();
+    assert!(
+        hosts.contains(APP_TOKEN),
+        "the clone's token reaches gh's file"
+    );
+    let models = f
+        .input_of("/home/millwright/.pi/agent/models.json")
+        .unwrap();
+    assert!(
+        !models.contains(GATEWAY_KEY),
+        "pi reads the key from its env"
+    );
+}
+
+#[test]
+fn gate_key_is_forced_command() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let keygen = &ran[position(&ran, "ssh-keygen")];
+    assert!(
+        keygen.contains("runuser -u millwright -- ssh-keygen -q -t ed25519 -N  -C industry-chat-gate -f /var/lib/industry-chat/secrets/INDUSTRY_CHAT_GATE_KEY"),
+        "made in the container as its user, so the private key never leaves it: {keygen}"
+    );
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    let ran = f.ran();
+    let install = &ran[position(&ran, &keys.display().to_string())];
+    assert!(
+        install.starts_with("install -m 0644 -o root -g root /dev/stdin "),
+        "root's, so the gate's user cannot change its own key: {install}"
+    );
+    let dir = &ran[position(&ran, &w.l.gate_home().join(".ssh").display().to_string())];
+    assert!(
+        dir.starts_with("install -d -m 0755 -o root -g root "),
+        "{dir}"
+    );
+    let text = f
+        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .unwrap();
+    let want = format!(
+        "restrict,command=\"sudo -n -u industry {} millwright-gate --repo {} --state {}\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate\n",
+        w.l.bin().join("industry").display(),
+        w.repo.display(),
+        w.l.state("loop").display()
+    );
+    assert_eq!(text, want);
+    assert!(
+        f.input_of(&format!("{}/.ssh/authorized_keys", w.l.home().display()))
+            .is_none(),
+        "industry's own keys are not the gate's"
+    );
+}
+
+#[test]
+fn the_gate_users_keys_hold_the_gate_key_only() {
+    let w = full_world();
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let text = f
+        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .unwrap();
+    assert!(!text.contains("AAAAOther"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+/// An earlier build put the gate's key in industry's own keys.
+#[test]
+fn an_old_gate_line_leaves_industrys_keys() {
+    let w = full_world();
+    let keys = w.l.home().join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(
+        &keys,
+        "ssh-ed25519 AAAAOther someone\nrestrict,command=\"x\" ssh-ed25519 AAAAOld industry-chat-gate\n",
+    )
+    .unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let sed = &ran[position(
+        &ran,
+        &format!(
+            "sed -i / industry-chat-gate[[:space:]]*$/d {}",
+            keys.display()
+        ),
+    )];
+    assert!(
+        sed.starts_with("sed -i "),
+        "the file keeps its owner and mode: {sed}"
+    );
+
+    std::fs::write(&keys, "ssh-ed25519 AAAAOther someone\n").unwrap();
+    let again = Fake::default();
+    fresh(&again);
+    fix_repo_answers(&again, &w);
+    run(&again, &w).unwrap();
+    assert!(!again.ran().iter().any(|l| l.starts_with("sed")));
+}
+
+#[test]
+fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let new = "/etc/sudoers.d/.industry-gate.new";
+    let install = &ran[position(
+        &ran,
+        &format!("/dev/stdin {}", w.root.join(&new[1..]).display()),
+    )];
+    assert!(
+        install.starts_with("install -m 0440 -o root -g root /dev/stdin "),
+        "{install}"
+    );
+    let text = f
+        .input_of(&w.root.join(&new[1..]).display().to_string())
+        .unwrap();
+    let want = format!(
+        "# Written by industry chat create: the chat's gate key logs in as\n\
+         # industry-gate, which may run the gate as industry and nothing else.\n\
+         Defaults:industry-gate env_keep = \"SSH_ORIGINAL_COMMAND\"\n\
+         industry-gate ALL = (industry) NOPASSWD: {} millwright-gate --repo {} --state {}\n",
+        w.l.bin().join("industry").display(),
+        w.repo.display(),
+        w.l.state("loop").display()
+    );
+    assert_eq!(text, want);
+    let check = position(
+        &ran,
+        &format!("visudo -cf {}", w.root.join(&new[1..]).display()),
+    );
+    let mv = position(
+        &ran,
+        &format!(
+            "mv -f {} {}",
+            w.root.join(&new[1..]).display(),
+            w.l.sudoers_gate().display()
+        ),
+    );
+    let keys = position(
+        &ran,
+        &w.l.gate_home()
+            .join(".ssh/authorized_keys")
+            .display()
+            .to_string(),
+    );
+    assert!(
+        position(
+            &ran,
+            &format!("/dev/stdin {}", w.root.join(&new[1..]).display())
+        ) < check
+    );
+    assert!(check < mv && mv < keys, "{ran:#?}");
+}
+
+#[test]
+fn a_drop_in_visudo_refuses_is_never_put_in_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.fails.borrow_mut().push("visudo".to_owned());
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.starts_with("mv -f") && l.contains("sudoers")),
+        "{ran:#?}"
+    );
+    assert!(
+        !ran.iter().any(|l| l.contains("authorized_keys")),
+        "{ran:#?}"
+    );
+}
+
+#[test]
+fn the_gate_command_takes_only_plain_paths() {
+    let ok = chat::gate_command(
+        Path::new("/usr/local/bin/industry"),
+        Path::new("/var/lib/industry/settings"),
+        Path::new("/var/lib/industry/state/loop"),
+    )
+    .unwrap();
+    assert_eq!(
+        ok,
+        "/usr/local/bin/industry millwright-gate --repo /var/lib/industry/settings \
+         --state /var/lib/industry/state/loop"
+    );
+    // sudoers reads these as its own syntax, and sshd's command= ends at a quote.
+    for bad in [
+        "settings", "/a b", "/a\"b", "/a'b", "/a\\b", "/a,b", "/a:b", "/a=b", "/a*b", "/a?b",
+        "/a[b", "/a#b", "/a!b", "/a\tb",
+    ] {
+        assert!(
+            chat::gate_command(
+                Path::new("/usr/local/bin/industry"),
+                Path::new(bad),
+                Path::new("/var/lib/industry/state/loop"),
+            )
+            .is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn ssh_config_names_the_bridge_and_pins_the_host_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let config = f.input_of("/home/millwright/.ssh/config").unwrap();
+    for want in [
+        "Host gate\n",
+        "HostName 192.0.2.1\n",
+        "User industry-gate\n",
+        "IdentityFile /var/lib/industry-chat/secrets/INDUSTRY_CHAT_GATE_KEY\n",
+        "IdentitiesOnly yes\n",
+        "BatchMode yes\n",
+        "StrictHostKeyChecking yes\n",
+    ] {
+        assert!(config.contains(want), "{want:?} in {config}");
+    }
+    let known = f.input_of("/home/millwright/.ssh/known_hosts").unwrap();
+    assert_eq!(
+        known,
+        "192.0.2.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost\n"
+    );
+}
+
+#[test]
+fn pi_reaches_the_gateway_with_the_chats_pool() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let models = f
+        .input_of("/home/millwright/.pi/agent/models.json")
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(
+        v["providers"]["fleet"]["baseUrl"],
+        "http://192.0.2.1:8480/main/v1"
+    );
+    assert_eq!(v["providers"]["fleet"]["apiKey"], "$TEHAS_MODEL_KEY_FLEET");
+}
+
+#[test]
+fn each_factory_gets_the_skills_local_settings() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let env = f
+        .input_of("/home/millwright/.config/millwright/acme-web.env")
+        .unwrap();
+    let lines: Vec<&str> = env.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        [
+            "MW_SETTINGS_DIR=/var/lib/industry-chat/settings/factories/acme-web",
+            "MW_REACH=mcp",
+            "MW_GRANT=millwright",
+        ]
+    );
+}
+
+#[test]
+fn the_settings_clone_is_read_only_and_follows_the_prefix() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        &format!("git -C {} rev-parse --show-prefix", w.repo.display()),
+        0,
+        "industry/\n",
+    );
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let clone = &ran[position(&ran, "industry-settings.git")];
+    assert!(
+        clone.contains(
+            "https://github.com/example-org/industry-settings.git /var/lib/industry-chat/settings"
+        ),
+        "{clone}"
+    );
+    assert!(clone.contains("--config remote.origin.pushurl="), "{clone}");
+    let env = f
+        .input_of("/home/millwright/.config/millwright/acme-web.env")
+        .unwrap();
+    assert!(
+        env.contains(
+            "MW_SETTINGS_DIR=/var/lib/industry-chat/settings/industry/factories/acme-web\n"
+        ),
+        "{env}"
+    );
+    let unit = f
+        .input_of("/etc/systemd/system/industry-chat.service")
+        .unwrap();
+    assert!(
+        unit.contains("--repo /var/lib/industry-chat/settings/industry "),
+        "{unit}"
+    );
+}
+
+#[test]
+fn no_chat_is_78() {
+    let w = world(false, &[]);
+    let f = Fake::default();
+    let s = settings::load(&w.repo).unwrap();
+    let got = chat::create(&f, &w.l, &s, &w.repo, &w.secrets, &w.skills, &mut |_| {});
+    assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
+    assert!(f.ran().is_empty() && f.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_missing_secret_is_78_before_any_step() {
+    for missing in [
+        "INDUSTRY_CHAT_APP_KEY",
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+        "INDUSTRY_MCP_KEY_ACME_WEB",
+    ] {
+        let s = all_secrets();
+        let pairs: Vec<(&str, &str)> = s
+            .iter()
+            .filter(|(k, _)| *k != missing)
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        let w = world(true, &pairs);
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        let got = run(&f, &w);
+        match got {
+            Err(Stop::Settings(e)) => assert!(e.contains(missing), "{e}"),
+            other => panic!("{missing}: {other:?}"),
+        }
+        assert!(f.ran().is_empty(), "{missing}: {:?}", f.ran());
+    }
+}
+
+#[test]
+fn a_bad_app_key_is_78() {
+    let mut s = all_secrets();
+    s[0].1 = "bm90IGEga2V5".to_owned();
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn a_missing_program_stops_before_any_step() {
+    let w = full_world();
+    std::fs::remove_file(w.l.bin().join("industry-mcp")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("industry-mcp"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn settings_not_on_github_are_78() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        &format!("git -C {} remote get-url origin", w.repo.display()),
+        0,
+        "/srv/git/settings.git\n",
+    );
+    assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn the_unit_runs_serve_as_millwright() {
+    let units = industry::host::units::chat_units("/var/lib/industry-chat/settings");
+    let (_, serve) = units
+        .iter()
+        .find(|(n, _)| n == "industry-chat.service")
+        .unwrap();
+    assert!(serve.contains("\nUser=millwright\n"), "{serve}");
+    assert!(serve.contains("\nRestart=always\n"), "{serve}");
+    assert!(
+        serve.contains(
+            "ExecStart=/usr/local/bin/industry-chat serve --repo /var/lib/industry-chat/settings \
+             --state /var/lib/industry-chat --secrets /var/lib/industry-chat/secrets \
+             --pi /usr/local/bin/pi --gate gate\n"
+        ),
+        "{serve}"
+    );
+    let (_, pull) = units
+        .iter()
+        .find(|(n, _)| n == "industry-chat-pull.service")
+        .unwrap();
+    assert!(pull.contains("\nUser=millwright\n"), "{pull}");
+    assert!(
+        pull.contains("git -C /var/lib/industry-chat/settings pull --ff-only --quiet"),
+        "{pull}"
+    );
+    assert!(
+        pull.contains("GH_CONFIG_DIR=/var/lib/industry-chat/gh"),
+        "{pull}"
+    );
+    assert!(units.iter().any(|(n, _)| n == "industry-chat-pull.timer"));
+    for (_, text) in &units {
+        assert!(!text.contains('@'), "a placeholder is left: {text}");
+    }
+}
+
+#[test]
+fn a_gate_user_without_a_shell_is_78_before_any_step() {
+    for shell in ["/usr/sbin/nologin", "/bin/false", "", "none"] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        if shell == "none" {
+            f.answer("getent passwd industry-gate", 2, "");
+        } else {
+            f.answer(
+                "getent passwd industry-gate",
+                0,
+                &format!("industry-gate:x:997:997::/var/lib/industry-gate:{shell}\n"),
+            );
+        }
+        match run(&f, &w) {
+            Err(Stop::Settings(e)) => assert!(e.contains("industry init"), "{shell}: {e}"),
+            other => panic!("{shell}: {other:?}"),
+        }
+        assert!(f.ran().is_empty(), "{shell}: {:?}", f.ran());
+    }
+}
+
+/// incus-admin is root on the host, and the gate's user has a shell.
+#[test]
+fn a_gate_user_in_any_other_group_is_78_before_any_step() {
+    for groups in [
+        "industry-gate incus-admin",
+        "industry-gate sudo",
+        "",
+        "fails",
+    ] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        if groups == "fails" {
+            f.answer("id -nG industry-gate", 1, "");
+        } else {
+            f.answer("id -nG industry-gate", 0, &format!("{groups}\n"));
+        }
+        match run(&f, &w) {
+            Err(Stop::Settings(e)) => assert!(e.contains("industry-gate"), "{groups}: {e}"),
+            other => panic!("{groups}: {other:?}"),
+        }
+        assert!(f.ran().is_empty(), "{groups}: {:?}", f.ran());
+    }
+}
+
+#[test]
+fn node_is_pinned_by_its_sha256_and_checked() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let apt = &ran[position(&ran, "apt-get install")];
+    assert!(
+        !apt.contains("nodejs") && !apt.contains(" npm"),
+        "the distro's node is not the pinned one: {apt}"
+    );
+    let node = &ran[position(&ran, "https://nodejs.org/dist/v22.22.1/")];
+    let (tarball, sha) = chat::node_tarball(std::env::consts::ARCH).unwrap();
+    assert!(node.contains(tarball) && node.contains(sha), "{node}");
+    assert!(node.contains("sha256sum -c"), "{node}");
+    assert!(
+        node.contains("test \"$(node --version)\" = v22.22.1"),
+        "the install fails when node is not the pinned one: {node}"
+    );
+    assert_eq!(
+        chat::node_tarball("x86_64").unwrap(),
+        (
+            "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-x64.tar.gz",
+            "07c8aafa60644fb81adefa1ee7da860eb1920851ffdc9a37020ab0be47fbc10e"
+        )
+    );
+    assert!(chat::node_tarball("riscv64").is_none());
+}
+
+#[test]
+fn programs_are_pushed_aside_then_renamed_into_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    for p in chat::PROGRAMS {
+        let push = &ran[position(&ran, &format!("{}/{p} millwright/", w.l.bin().display()))];
+        assert!(
+            push.contains(&format!("millwright/usr/local/bin/.{p}.new ")),
+            "a running program is never written over: {push}"
+        );
+        let mv = position(
+            &ran,
+            &format!("mv -f /usr/local/bin/.{p}.new /usr/local/bin/{p}"),
+        );
+        assert!(position(&ran, &format!("{p} millwright/")) < mv);
+        assert!(mv < position(&ran, "systemctl restart industry-chat.service"));
+    }
+}
+
+/// What the first run wrote on the host, as the host would have it: the
+/// fake runs nothing, so a second run would find nothing.
+fn written_on_the_host(first: &Fake, w: &World) {
+    let keys = w.l.gate_home().join(".ssh/authorized_keys");
+    let text = first
+        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .unwrap();
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(&keys, text).unwrap();
+    let new = w.root.join("etc/sudoers.d/.industry-gate.new");
+    let text = first.input_of(&new.display().to_string()).unwrap();
+    let at = w.l.sudoers_gate();
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, text).unwrap();
+}

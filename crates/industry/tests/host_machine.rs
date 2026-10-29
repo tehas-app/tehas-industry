@@ -149,3 +149,77 @@ fn no_reload_when_no_file_changed() {
             .collect::<Vec<_>>()
     );
 }
+
+/// industry is in incus-admin, which is root on the host, so it never has
+/// a login shell, and a host given one by an earlier build loses it.
+#[test]
+fn the_industry_user_has_no_login_shell() {
+    let all = steps(&Layout::system(), &report(&[]), true);
+    let user = all.iter().find(|s| s.program == "useradd").unwrap();
+    assert_eq!(user.args.last().map(String::as_str), Some("industry"));
+    let at = user.args.iter().position(|a| a == "--shell").unwrap();
+    assert_eq!(user.args[at + 1], "/usr/sbin/nologin");
+    assert_eq!(industry::host::layout::SHELL, "/usr/sbin/nologin");
+    let l = lines(&[]);
+    let made = position(&l, "useradd --system");
+    let back = position(&l, "usermod --shell /usr/sbin/nologin industry");
+    assert!(made < back);
+    let s = all
+        .iter()
+        .find(|s| s.program == "usermod" && s.args.first().map(String::as_str) == Some("--shell"))
+        .unwrap();
+    assert_eq!(s.check, "sh");
+    assert!(
+        s.unless
+            .as_ref()
+            .unwrap()
+            .join(" ")
+            .contains("getent passwd industry | cut -d: -f7)\" = /usr/sbin/nologin"),
+        "{:?}",
+        s.unless
+    );
+    assert!(
+        !l.iter().any(|x| x.ends_with("--shell /bin/sh industry")),
+        "{l:#?}"
+    );
+}
+
+/// sshd runs a forced command through the user's login shell, so the gate's
+/// key logs in as a user of its own with a shell, which sudo lets run the
+/// gate as industry and nothing else.
+#[test]
+fn the_gate_user_has_a_shell_and_no_group() {
+    let all = steps(&Layout::system(), &report(&[]), true);
+    let l = lines(&[]);
+    let gate = all
+        .iter()
+        .find(|s| {
+            s.program == "useradd" && s.args.last().map(String::as_str) == Some("industry-gate")
+        })
+        .unwrap();
+    assert_eq!(
+        gate.args.join(" "),
+        "--system --no-create-home --home-dir /var/lib/industry-gate --shell /bin/sh \
+         --user-group industry-gate"
+    );
+    assert_eq!(
+        (gate.check, gate.unless.as_ref().unwrap().join(" ")),
+        ("id", "industry-gate".to_owned())
+    );
+    assert!(position(&l, "useradd --system") < position(&l, "useradd --system --no-create-home"));
+    // Its home is root's, so the account owns nothing on the host, and
+    // sshd's StrictModes accepts it.
+    let home = position(
+        &l,
+        "install -d -m 0755 -o root -g root /var/lib/industry-gate",
+    );
+    assert!(position(&l, "useradd --system --no-create-home") < home);
+    for x in &l {
+        if x.contains("industry-gate") {
+            assert!(
+                !x.contains("-G") && !x.contains("incus-admin") && !x.contains("passwd"),
+                "never in a group, never a password: {x}"
+            );
+        }
+    }
+}

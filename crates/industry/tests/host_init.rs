@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::{Host, Script};
 use industry::host::answers::{Answers, save};
 use industry::host::check;
-use industry::host::cli::{elevate, is_root};
+use industry::host::cli::{elevate, elevate_chat, is_root};
 use industry::host::init::{Outcome, Stop, run};
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
@@ -257,6 +257,27 @@ fn elevate_loads_the_factory_layer() {
             "-- /usr/local/bin/industry factory create acme-web --repo /var/lib/industry/settings"
         ),
         "{line}"
+    );
+}
+
+#[test]
+fn elevate_chat_loads_millwrights_layer_when_there() {
+    let l = Layout::system();
+    let line = elevate_chat(&l, &l.settings(), true).join(" ");
+    assert!(
+        line.starts_with("--pipe --wait --collect --quiet --uid=industry"),
+        "{line}"
+    );
+    assert!(line.contains("-p LoadCredentialEncrypted=industry.env"));
+    assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
+    assert!(
+        line.ends_with("-- /usr/local/bin/industry chat create --repo /var/lib/industry/settings"),
+        "{line}"
+    );
+    let without = elevate_chat(&l, &l.settings(), false).join(" ");
+    assert!(
+        !without.contains("millwright.env"),
+        "a layer that is not there would stop the unit: {without}"
     );
 }
 

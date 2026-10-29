@@ -55,6 +55,8 @@ decided on its last turn.
 | `/usr/local/bin/industry`, `industry-gateway` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
+| `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
+| `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
@@ -220,3 +222,98 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 many issues waited, what the model was given and decided, and why the others
 were skipped. The first run reads every issue and comment of the repository
 into the tickets index; later runs read only what changed.
+
+## The chat
+
+A millwright per factory, always on, as a chat beside its queue (spec
+`docs/specs/2026-10-29-millwright-chat.md`). It runs in one Incus system
+container, `millwright`, beside the factories. Off until `industry.toml`
+has `[chat]` (see `crates/settings`).
+
+1. Make the chat's GitHub App and install it on each factory's repository
+   and on the settings repository (permissions in the spec, "First
+   deployment"). The container clones the settings with the App's token.
+2. In a pull request to the settings: `[chat]`, and for each of its
+   factories `millwright.env`, `millwright.md`, and `TEHAS_MCP=1` and
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`.
+3. After the merge, `sudo industry init` asks for the App's key and each
+   factory's MCP key, and generates millwright's gateway key, which the chat
+   shares. Or set them yourself:
+
+   ```
+   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
+   sudo industry secrets set INDUSTRY_MCP_KEY_ACME_WEB < mcp-key
+   ```
+
+   The MCP key is made on the factory, as its user: `tehas mcp key`.
+4. Put the chat's programs and skills on the host. A release ships only
+   `industry` and `industry-gateway`, and `industry upgrade` installs only
+   those two, so until a release carries the chat (a follow-up for the
+   release workflow, `scripts/pack-release.sh` and the upgrade), build them
+   from a checkout at the host's release tag and install them by hand:
+
+   ```
+   cargo build --release --locked -p chat -p mcp
+   sudo install -m 0755 target/release/industry-chat target/release/industry-mcp /usr/local/bin/
+   sudo install -d -m 0755 /usr/local/share/industry/skills
+   sudo cp -r skills/millwright skills/millwright-audit skills/millwright-diagnose \
+     skills/millwright-shape skills/millwright-triage /usr/local/share/industry/skills/
+   ```
+
+   Do it again after each upgrade, so the chat runs the host's release.
+   `chat create` stops with 1, before it touches anything, while one of
+   them is missing.
+5. `sudo industry init` again on a host set up before the chat: it makes
+   the user `industry-gate`, which the gate's key logs in as. sshd runs a
+   forced command through the user's login shell, and `industry` is in
+   `incus-admin`, which is root on the host, so `industry` keeps `nologin`
+   and the gate gets a user of its own with `/bin/sh`: no password, no
+   group but its own, a home that is root's. `chat create` lets it run the
+   gate as `industry` through sudo, and nothing else. Public key login to
+   it needs sshd's `UsePAM yes`, Ubuntu's default. `chat create` stops with
+   78 while that user is missing, has no shell or is in another group.
+6. `sudo industry factory create <project>` for each factory, so it runs
+   its MCP server and knows the App's login. Then `sudo industry chat
+   create`.
+
+`chat create` stops with 78, before it touches anything, when `[chat]` or a
+secret it needs is missing. It is safe to run again, and it is how the
+container gets a new industry release or a changed secret:
+
+- the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
+- its user `millwright` and the state in `/var/lib/industry-chat`, kept
+  across runs: the chat's database, transcripts, gh's token and the clone;
+- the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
+  packages; node from nodejs.org, checked by its sha256, and pi and
+  pi-rukas, all at the versions `crates/industry/src/chat.rs` pins, without
+  pi-rukas's sandbox image;
+- `industry-chat` and `industry-mcp` from `/usr/local/bin`, each pushed
+  beside the one in the container and renamed over it, and the skills
+  from `/usr/local/share/industry/skills` (or `--skills DIR`), all but
+  improve and release, which stay in the owner's own sessions;
+- the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
+  each given on standard input, never on a command line;
+- a read-only clone of the settings, pulled every five minutes by
+  `industry-chat-pull.timer` in the container;
+- pi's `models.json`, pointed at the gateway's `[chat] pool`, with the key
+  in pi's environment, not in the file;
+- for each factory the skill's local settings,
+  `~/.config/millwright/<project>.env`: the factory's folder in the clone,
+  `MW_REACH=mcp` and `MW_GRANT=millwright`;
+- the gate: a key pair made in the container; its public key as the only
+  line of `/var/lib/industry-gate/.ssh/authorized_keys`, root's and mode
+  644, `restrict` with the forced command `sudo -n -u industry
+  /usr/local/bin/industry millwright-gate --repo <settings> --state
+  /var/lib/industry/state/loop`; `/etc/sudoers.d/industry-gate`, mode 440,
+  which lets `industry-gate` run exactly that command as `industry`
+  without a password and keeps only `SSH_ORIGINAL_COMMAND`, checked with
+  `visudo -cf` beside the one in use before it is renamed into place; and
+  the container's `ssh gate` as `industry-gate`, pointed at the host's
+  address on the bridge, `[gateway] listen`, with the host's key pinned.
+  A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
+  is taken out;
+- `industry-chat.service` in the container, restarted when any of the
+  above changed. A run that changed nothing restarts nothing.
+
+`incus exec millwright -- journalctl -u industry-chat` shows the chat, and
+`journalctl _COMM=sshd` on the host the gate's logins.

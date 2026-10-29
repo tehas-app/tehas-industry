@@ -43,7 +43,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets";
+  run as industry with that factory's secrets, and chat create with
+  millwright's";
 
 fn say(line: &str) {
     eprintln!("industry: {line}");
@@ -101,6 +102,66 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
     a.push("--repo".to_owned());
     a.push(settings.display().to_string());
     a
+}
+
+/// `systemd-run`'s arguments for `chat create` as the industry user, with
+/// the shared layer and, when the host has one, millwright's: the chat
+/// shares millwright's gateway key.
+pub fn elevate_chat(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    if millwright_layer {
+        a.push("-p".to_owned());
+        a.push(format!(
+            "LoadCredentialEncrypted={}",
+            creds::layer(Some(settings::MILLWRIGHT))
+        ));
+    }
+    a.push("--".to_owned());
+    a.push(l.bin().join("industry").display().to_string());
+    a.extend(["chat".to_owned(), "create".to_owned(), "--repo".to_owned()]);
+    a.push(settings.display().to_string());
+    a
+}
+
+/// `chat create` on a host init set up: run as root, without `--repo`.
+fn chat(rest: &[String]) -> Option<ExitCode> {
+    if rest != ["create"] {
+        return None;
+    }
+    let l = Layout::system();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let a = answers::load(&l).ok().flatten()?;
+    if !is_root(&status) {
+        return None;
+    }
+    let dir = settings_phase::settings_dir(&l, &a);
+    let layer = l
+        .credstore()
+        .join(creds::layer(Some(settings::MILLWRIGHT)))
+        .is_file();
+    let ran = std::process::Command::new("systemd-run")
+        .args(elevate_chat(&l, &dir, layer))
+        .status();
+    Some(match ran {
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            say(&format!("systemd-run: {e}"));
+            ExitCode::from(1)
+        }
+    })
 }
 
 const OPS: [&str; 7] = [
@@ -461,6 +522,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             check_settings(&rest[1..])
         }
         "factory" => return factory(rest),
+        "chat" => return chat(rest),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.

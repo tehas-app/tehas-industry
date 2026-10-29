@@ -1,4 +1,5 @@
-//! The system units, from `deploy/system/`, with the layout's paths in them.
+//! The system units, from `deploy/system/`, with the layout's paths in them,
+//! and the units inside the chat's container, from `deploy/chat/`.
 
 use std::path::Path;
 
@@ -67,6 +68,35 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
     ALWAYS
         .iter()
         .chain(extra)
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}
+
+const CHAT: [(&str, &str); 3] = [
+    (
+        "industry-chat.service",
+        include_str!("../../../../deploy/chat/industry-chat.service"),
+    ),
+    (
+        "industry-chat-pull.service",
+        include_str!("../../../../deploy/chat/industry-chat-pull.service"),
+    ),
+    (
+        "industry-chat-pull.timer",
+        include_str!("../../../../deploy/chat/industry-chat-pull.timer"),
+    ),
+];
+
+/// The units inside the chat's container, from `deploy/chat/`, as (file
+/// name, contents). `settings` is the directory with `industry.toml` in the
+/// container's clone, the clone itself or a directory in it.
+pub fn chat_units(settings: &str) -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@SETTINGS@", settings)
+            .replace("@CLONE@", crate::chat::CLONE)
+            .replace("@STATE@", crate::chat::STATE)
+    };
+    CHAT.iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }

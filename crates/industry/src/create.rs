@@ -45,8 +45,8 @@ pub struct Step {
     pub unless: Option<Vec<String>>,
     /// The program `unless` runs: incus, unless a step says otherwise.
     pub check: &'static str,
-    /// Given on its standard input. Not a secret's way in: a secret is in
-    /// `env`, or in a credential.
+    /// Given on its standard input, and never shown: a secret on its way
+    /// into a credential or a file of the chat's container travels here.
     pub stdin: Option<String>,
     /// Its exit status does not count: it only waits.
     pub wait_only: bool,

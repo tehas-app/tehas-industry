@@ -1,11 +1,12 @@
 //! init's machine phase: what the host needs before any setting is read.
 //! Incus with its storage, the tools `create` uses, the `industry` user and
-//! its directories, the units written but not started, and the preflight's
-//! fixes. The network waits for the settings, which name its address.
+//! its directories, the chat gate's user `industry-gate`, the units written
+//! but not started, and the preflight's fixes. The network waits for the
+//! settings, which name its address.
 
 use std::path::Path;
 
-use super::layout::{Layout, USER};
+use super::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 use super::preflight::{self, BRIDGE, Fix, Report};
 use super::units::units;
 use crate::create::Step;
@@ -88,12 +89,47 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
                 "--home-dir".to_owned(),
                 l.home().display().to_string(),
                 "--shell".to_owned(),
-                "/usr/sbin/nologin".to_owned(),
+                SHELL.to_owned(),
                 USER.to_owned(),
             ],
         )
         .unless_cmd("id", &[USER]),
     );
+    // An earlier build of the chat gave industry a shell.
+    out.push(
+        Step::new(
+            "industry without a login shell",
+            "usermod",
+            args(&["--shell", SHELL, USER]),
+        )
+        .unless_cmd(
+            "sh",
+            &[
+                "-c",
+                &format!("test \"$(getent passwd {USER} | cut -d: -f7)\" = {SHELL}"),
+            ],
+        ),
+    );
+    // The chat's gate logs in as this user, never as industry. It is put in
+    // no group: it is sudoers that lets it run the gate as industry.
+    out.push(
+        Step::new(
+            "the chat gate's user",
+            "useradd",
+            vec![
+                "--system".to_owned(),
+                "--no-create-home".to_owned(),
+                "--home-dir".to_owned(),
+                l.gate_home().display().to_string(),
+                "--shell".to_owned(),
+                GATE_SHELL.to_owned(),
+                "--user-group".to_owned(),
+                GATE_USER.to_owned(),
+            ],
+        )
+        .unless_cmd("id", &[GATE_USER]),
+    );
+    out.push(dir("the gate user's home", &l.gate_home(), "root", "0755"));
     out.push(
         Step::new(
             "industry in incus-admin",
