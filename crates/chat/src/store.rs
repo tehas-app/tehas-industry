@@ -1,0 +1,143 @@
+//! What industry-chat keeps between restarts: each factory's chat lines, the
+//! administrator's order of its queue, and its events cursor.
+//!
+//! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
+//! came.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::line::Line;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS lines (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    line TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lines_factory ON lines (factory, seq);
+CREATE TABLE IF NOT EXISTS kv (
+    factory TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (factory, key)
+);
+";
+
+const ORDER: &str = "order";
+const CURSOR: &str = "cursor";
+
+pub struct Store {
+    db: Connection,
+}
+
+fn sqlerr(e: rusqlite::Error) -> String {
+    format!("store: {e}")
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store, String> {
+        let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // WAL lets the page read lines while a session appends them.
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+        db.execute_batch(SCHEMA)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Store { db })
+    }
+
+    /// Keep `line` of `factory`, and return its sequence number. Numbers grow
+    /// across all factories, so a page asks for what came after the last one
+    /// it has.
+    pub fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
+        let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
+        self.db
+            .execute(
+                "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+                params![factory, json],
+            )
+            .map_err(sqlerr)?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Up to `limit` lines of `factory` after sequence number `after`, oldest
+    /// first.
+    pub fn since(&self, factory: &str, after: i64, limit: u32) -> Result<Vec<(i64, Line)>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT seq, line FROM lines WHERE factory = ?1 AND seq > ?2
+                 ORDER BY seq LIMIT ?3",
+            )
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, after, limit], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(sqlerr)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, json) = row.map_err(sqlerr)?;
+            let line =
+                serde_json::from_str(&json).map_err(|e| format!("store: line {seq}: {e}"))?;
+            out.push((seq, line));
+        }
+        Ok(out)
+    }
+
+    /// The administrator's order of `factory`'s queue, empty when none was
+    /// kept.
+    pub fn order(&self, factory: &str) -> Result<queue::Order, String> {
+        match self.get(factory, ORDER)? {
+            None => Ok(queue::Order {
+                priority: Vec::new(),
+                epics: Vec::new(),
+                loose: Vec::new(),
+            }),
+            // A kept order that does not read is an error, not an empty
+            // order: an empty one would lose the administrator's priority.
+            Some(json) => {
+                serde_json::from_str(&json).map_err(|e| format!("store: order of {factory}: {e}"))
+            }
+        }
+    }
+
+    pub fn set_order(&self, factory: &str, o: &queue::Order) -> Result<(), String> {
+        let json = serde_json::to_string(o).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, ORDER, &json)
+    }
+
+    /// Where `factory`'s events were last read to.
+    pub fn cursor(&self, factory: &str) -> Result<Option<String>, String> {
+        self.get(factory, CURSOR)
+    }
+
+    pub fn set_cursor(&self, factory: &str, cursor: &str) -> Result<(), String> {
+        self.set(factory, CURSOR, cursor)
+    }
+
+    fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT value FROM kv WHERE factory = ?1 AND key = ?2",
+                params![factory, key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    fn set(&self, factory: &str, key: &str, value: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO kv (factory, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (factory, key) DO UPDATE SET value = excluded.value",
+                params![factory, key, value],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+}

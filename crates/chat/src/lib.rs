@@ -4,3 +4,4 @@
 pub mod line;
 pub mod pacer;
 pub mod rpc;
+pub mod store;

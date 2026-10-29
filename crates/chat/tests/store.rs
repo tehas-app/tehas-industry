@@ -1,0 +1,185 @@
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use chat::line::{Kind, Line};
+use chat::store::Store;
+use queue::{Order, Pin};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Dir {
+    fn db(&self) -> PathBuf {
+        self.0.join("chat.db")
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "chat-store-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+fn line(kind: Kind, text: &str, at: i64) -> Line {
+    Line {
+        kind,
+        text: text.to_string(),
+        links: Vec::new(),
+        at,
+    }
+}
+
+fn open(p: &Path) -> Store {
+    Store::open(p).unwrap()
+}
+
+#[test]
+fn lines_survive_reopen() {
+    let d = dir();
+    let first = line(Kind::Admin, "start #2 first", 100);
+    let second = Line {
+        kind: Kind::Question,
+        text: "Can you approve #7?".into(),
+        links: vec!["https://github.com/acme/acme-web/issues/7".into()],
+        at: 101,
+    };
+    let (a, b) = {
+        let s = open(&d.db());
+        (
+            s.append("acme", &first).unwrap(),
+            s.append("acme", &second).unwrap(),
+        )
+    };
+    assert!(b > a);
+    let s = open(&d.db());
+    assert_eq!(
+        s.since("acme", 0, 10).unwrap(),
+        vec![(a, first), (b, second)]
+    );
+}
+
+#[test]
+fn since_pages_in_order() {
+    let d = dir();
+    let s = open(&d.db());
+    let seqs: Vec<i64> = (0..5)
+        .map(|i| {
+            s.append("acme", &line(Kind::Millwright, &format!("line {i}"), i))
+                .unwrap()
+        })
+        .collect();
+
+    let page = s.since("acme", 0, 2).unwrap();
+    assert_eq!(page.iter().map(|(n, _)| *n).collect::<Vec<_>>(), seqs[..2]);
+    assert_eq!(page[0].1.text, "line 0");
+
+    let next = s.since("acme", page[1].0, 2).unwrap();
+    assert_eq!(next.iter().map(|(n, _)| *n).collect::<Vec<_>>(), seqs[2..4]);
+
+    let last = s.since("acme", next[1].0, 2).unwrap();
+    assert_eq!(last.iter().map(|(n, _)| *n).collect::<Vec<_>>(), seqs[4..]);
+
+    assert!(s.since("acme", seqs[4], 2).unwrap().is_empty());
+}
+
+#[test]
+fn factories_are_separate() {
+    let d = dir();
+    let s = open(&d.db());
+    s.append("acme", &line(Kind::Note, "acme restarted", 1))
+        .unwrap();
+    s.append("acme-web", &line(Kind::Note, "acme-web restarted", 2))
+        .unwrap();
+    s.set_order(
+        "acme",
+        &Order {
+            priority: vec![Pin::Issue(9)],
+            epics: vec![],
+            loose: vec![9],
+        },
+    )
+    .unwrap();
+    s.set_cursor("acme", "41").unwrap();
+
+    let web = s.since("acme-web", 0, 10).unwrap();
+    assert_eq!(web.len(), 1);
+    assert_eq!(web[0].1.text, "acme-web restarted");
+    assert_eq!(s.since("acme", 0, 10).unwrap()[0].1.text, "acme restarted");
+    assert!(s.order("acme-web").unwrap().priority.is_empty());
+    assert_eq!(s.cursor("acme-web").unwrap(), None);
+    assert_eq!(s.cursor("acme").unwrap().as_deref(), Some("41"));
+}
+
+#[test]
+fn order_round_trips() {
+    let d = dir();
+    let o = Order {
+        priority: vec![Pin::Epic(1), Pin::Issue(9)],
+        epics: vec![1, 4],
+        loose: vec![9, 6, 2],
+    };
+    {
+        let s = open(&d.db());
+        s.set_order("acme", &o).unwrap();
+        let later = Order {
+            priority: vec![],
+            ..o.clone()
+        };
+        s.set_order("acme", &later).unwrap();
+        s.set_order("acme", &o).unwrap();
+        s.set_cursor("acme", "7").unwrap();
+        s.set_cursor("acme", "8").unwrap();
+    }
+    let s = open(&d.db());
+    assert_eq!(s.order("acme").unwrap(), o);
+    assert_eq!(s.cursor("acme").unwrap().as_deref(), Some("8"));
+}
+
+#[test]
+fn empty_order_when_none() {
+    let d = dir();
+    let s = open(&d.db());
+    assert_eq!(
+        s.order("acme").unwrap(),
+        Order {
+            priority: vec![],
+            epics: vec![],
+            loose: vec![],
+        }
+    );
+    assert_eq!(s.cursor("acme").unwrap(), None);
+}
+
+#[test]
+fn a_store_that_cannot_open_says_where() {
+    let d = dir();
+    let missing = d.0.join("no-such-dir").join("chat.db");
+    let e = Store::open(&missing).err().unwrap();
+    assert!(e.contains("chat.db"), "{e}");
+}
+
+#[test]
+fn an_order_that_does_not_read_is_an_error() {
+    let d = dir();
+    open(&d.db());
+    let db = rusqlite::Connection::open(d.db()).unwrap();
+    db.execute(
+        "INSERT INTO kv (factory, key, value) VALUES ('acme', 'order', 'not json')",
+        [],
+    )
+    .unwrap();
+    let e = open(&d.db()).order("acme").err().unwrap();
+    assert!(e.contains("acme"), "{e}");
+}
