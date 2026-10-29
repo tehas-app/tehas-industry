@@ -530,6 +530,102 @@ async fn sync_with_nothing_to_start_says_so() {
 }
 
 #[tokio::test]
+async fn sync_takes_next_off_running_and_reserved_without_a_note() {
+    // tehas leaves tehas:next on an issue it starts, so the issue the queue
+    // just started still carries it. Taking it off is no news to anyone.
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![2, 6, 8],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gh_fake.writes(),
+        vec![("remove".to_owned(), 6), ("remove".to_owned(), 8)]
+    );
+    assert_eq!(report.removed, vec![6, 8]);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[tokio::test]
+async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![3],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    // Two lanes free, but #2 and #5 are reserved: nothing can start.
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        3,
+        &set(&[2, 5]),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 3)]);
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["I took tehas:next off #3: it waits on #2"]
+    );
+}
+
+#[tokio::test]
+async fn sync_says_an_epic_does_not_start_itself() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![2, 4],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 4)]);
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["I took tehas:next off #4: it is an epic, and only its parts start"]
+    );
+}
+
+#[tokio::test]
 async fn sync_already_in_step_writes_nothing() {
     let gh_fake = fake_github::start(fake_github::Script {
         pages: pages(),

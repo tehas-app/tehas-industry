@@ -169,7 +169,7 @@ fn name(pin: &Pin) -> String {
 }
 
 /// Why `pin` does not start when its turn comes, or `None` when it does.
-fn held_back(pin: &Pin, view: &View) -> Option<String> {
+pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
     match *pin {
         Pin::Issue(n) => match view.state(n) {
             // apply refuses such a pin; say so rather than promise a start.

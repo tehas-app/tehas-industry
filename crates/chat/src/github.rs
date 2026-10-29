@@ -21,7 +21,7 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use queue::{Epic, Item, Order, State, View};
+use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -574,6 +574,21 @@ fn names(ns: &[u64]) -> String {
         .join(", ")
 }
 
+/// Why `tehas:next` came off `n`, for the chat, or `None` when that is no
+/// news. tehas leaves the label on an issue it starts, so a running issue
+/// loses it on the next sync, and a reserved one never had a turn.
+fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
+    match view.state(n) {
+        Some(State::Running | State::Reserved) => None,
+        Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
+        Some(State::CanStart) => Some(format!("the queue puts {} first", names(want))),
+        None if view.epics.contains_key(&n) => {
+            Some("it is an epic, and only its parts start".to_owned())
+        }
+        _ => queue::held_back(&Pin::Issue(n), view),
+    }
+}
+
 /// Puts `tehas:next` on what the queue rule picks for `order` and takes it
 /// off every other open issue. `factory_status` is read first: when it
 /// cannot be read, no label changes. `markers` are the accounts whose
@@ -604,20 +619,17 @@ pub async fn sync(
         gh.add_next(repo, n).await?;
     }
     let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
-    let instead = if want.is_empty() {
-        "no slot is free for it now".to_owned()
-    } else {
-        format!("the queue puts {} first", names(&want))
-    };
     let mut notes = Vec::new();
     for &n in &changes.remove {
         gh.remove_next(repo, n).await?;
-        notes.push(Line {
-            kind: Kind::Note,
-            text: format!("I took {NEXT} off #{n}: {instead}"),
-            links: Vec::new(),
-            at,
-        });
+        if let Some(why) = why_off(n, &view, &want) {
+            notes.push(Line {
+                kind: Kind::Note,
+                text: format!("I took {NEXT} off #{n}: {why}"),
+                links: Vec::new(),
+                at,
+            });
+        }
     }
     Ok(SyncReport {
         view,
