@@ -469,6 +469,8 @@ fn pi_env_refuses_a_missing_or_bad_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
     let r = start();
+    // pi 1 has read the store, so "first" is not also where it left off.
+    r.file("pid-1").await;
     // As the page does: the line is stored, then handed to the session.
     let say = |m: &str| {
         r.store.append(FACTORY, &line(Kind::Admin, m)).unwrap();
@@ -491,4 +493,94 @@ async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
     assert!(!third.contains("die"), "{third}");
     // What was answered before the stops is still where it left off.
     assert!(third.contains("Administrator: first"), "{third}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_pi_gets_the_system_prompt_even_when_it_was_removed() {
+    let r = start();
+    assert_eq!(r.file("system-1").await, chat::session::SYSTEM);
+    std::fs::remove_file(r.state().join("system.md")).unwrap();
+    r.session.input(Input::Admin("die".into()));
+    // pi takes a missing file's path as the prompt text, so a pi must never
+    // start without it.
+    assert_eq!(r.file("system-2").await, chat::session::SYSTEM);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
+    let d = dir();
+    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let state = d.0.join("state");
+    let (notify, _) = broadcast::channel(64);
+    let mut sessions = Vec::new();
+    for i in 0..12 {
+        let log = d.0.join(format!("log-{i}"));
+        std::fs::create_dir_all(&log).unwrap();
+        let spec = Spec {
+            factory: format!("factory-{i}"),
+            program: fake_pi(),
+            args: pi_args(&state, "example-model"),
+            env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
+            state: state.clone(),
+        };
+        sessions.push((log, Session::start(spec, store.clone(), 10, notify.clone())));
+    }
+    for (log, _) in &sessions {
+        let path = log.join("system-1");
+        let mut text = String::new();
+        for _ in 0..200 {
+            text = std::fs::read_to_string(&path).unwrap_or_default();
+            if !text.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(text, chat::session::SYSTEM, "{}", path.display());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_queued_as_pi_settles_is_answered() {
+    let r = start();
+    r.session.input(Input::Admin("strand".into()));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    // The pacer still counts pi as running, so this goes as a steer, and
+    // the fake settles before it reads it.
+    r.session.input(Input::Admin("then this".into()));
+    r.until("a reply to the steer too", |l| said(l) == 2).await;
+    let records = r.log("records-1");
+    let steer_at = records
+        .lines()
+        .position(|l| l.contains("then this") && l.contains("\"steer\""))
+        .unwrap_or_else(|| panic!("no steer: {records}"));
+    assert!(
+        records
+            .lines()
+            .skip(steer_at + 1)
+            .any(|l| l.contains("\"prompt\"")),
+        "no turn started for the steer: {records}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_queued_as_pi_settles_reaches_the_next_pi_when_pi_stops() {
+    let r = start();
+    r.session.input(Input::Admin("strand".into()));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    // The fake stops on the turn that reads it.
+    r.session.input(Input::Admin("die".into()));
+    let second = r.log_until("records-2", |t| t.contains("die\"")).await;
+    assert!(second.contains("Where you left off"), "{second}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_answered_before_a_queued_steer_is_not_sent_again() {
+    let r = start();
+    r.session.input(Input::Admin("strand".into()));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    r.session.input(Input::Admin("die".into()));
+    let second = r.log_until("records-2", |t| t.contains("die\"")).await;
+    // "strand" was answered before pi stopped; it is in the summary only.
+    let first = second.lines().next().unwrap();
+    assert!(!first.contains("\\n\\nstrand"), "{first}");
 }

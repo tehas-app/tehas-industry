@@ -46,6 +46,8 @@ pub enum FromPi {
     TurnEnd,
     /// Subagent reports pi-rukas still owes.
     Jobs(u32),
+    /// The steers pi holds that no step has read yet, as pi has them.
+    Steering(Vec<String>),
     Other,
 }
 
@@ -66,6 +68,18 @@ pub fn parse(line: &str) -> FromPi {
         Some("tool_execution_start") => FromPi::ToolStart(record["args"].to_string()),
         // Not agent_end: retries, compaction and steering can follow it.
         Some("agent_settled") => FromPi::TurnEnd,
+        // The whole queue each time, so the latest one is what is left.
+        Some("queue_update") => FromPi::Steering(
+            record["steering"]
+                .as_array()
+                .map(|a| {
+                    // Anything not text still counts as held.
+                    a.iter()
+                        .map(|m| m.as_str().unwrap_or_default().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
         Some("extension_ui_request")
             if record["method"] == "setStatus" && record["statusKey"] == JOBS_KEY =>
         {
@@ -105,7 +119,7 @@ impl Turn {
                     self.working = Some(issue_in(&args));
                 }
             }
-            FromPi::TurnEnd | FromPi::Jobs(_) | FromPi::Other => {}
+            FromPi::TurnEnd | FromPi::Jobs(_) | FromPi::Steering(_) | FromPi::Other => {}
         }
     }
 

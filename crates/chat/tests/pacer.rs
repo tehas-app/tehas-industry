@@ -225,3 +225,32 @@ fn resumed_alone_is_one_prompt() {
     // It is a turn like any other: the administrator steers it.
     assert_eq!(p.on(Input::Admin("hi".into())), vec![steer("hi")]);
 }
+
+#[test]
+fn a_stranded_steer_starts_a_turn_when_idle() {
+    let mut p = idle_at(0);
+    assert_eq!(
+        p.on(Input::Stranded),
+        vec![prompt(chat::pacer::STRANDED_PROMPT)]
+    );
+    // That turn runs, so a second notice of the same steer starts nothing.
+    assert!(p.on(Input::Stranded).is_empty());
+}
+
+#[test]
+fn a_stranded_steer_waits_for_a_run_already_going() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("first".into()));
+    // The running turn reads what is queued at its next step.
+    assert!(p.on(Input::Stranded).is_empty());
+    let mut p = idle_at(0);
+    p.on(Input::Jobs(1));
+    assert!(p.on(Input::Stranded).is_empty());
+}
+
+#[test]
+fn a_stranded_steer_is_nothing_while_down() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(10));
+    assert!(p.on(Input::Stranded).is_empty());
+}

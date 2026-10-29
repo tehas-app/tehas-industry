@@ -286,3 +286,11 @@ fn an_empty_assistant_message_keeps_the_last_reply() {
     ]);
     assert_eq!(said(&turn), vec!["All quiet."]);
 }
+
+#[test]
+fn queue_update_gives_the_steering_left() {
+    let left = r#"{"type":"queue_update","steering":["prioritize #2"],"followUp":[]}"#;
+    assert_eq!(parse(left), FromPi::Steering(vec!["prioritize #2".into()]));
+    let none = r#"{"type":"queue_update","steering":[],"followUp":["later"]}"#;
+    assert_eq!(parse(none), FromPi::Steering(Vec::new()));
+}

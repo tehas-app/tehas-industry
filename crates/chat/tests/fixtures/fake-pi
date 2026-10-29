@@ -4,11 +4,16 @@
 # Reads JSON records on stdin. A prompt is answered with the recorded turn
 # beside this script; a prompt that is "die", or ends in a paragraph "die"
 # after where it left off, exits 1, and "refuse" is answered as pi answers a
-# prompt it does not take. Steers are only recorded.
+# prompt it does not take. The fake has always settled when it reads, so a
+# steer is queued and answered as pi 1.3.0 does when idle, and the next
+# prompt reads what is queued first; it exits 1 when that is "die". A prompt
+# "strand" is answered only once the next steer arrives, so the steer comes
+# as the run settles.
 #
 # Each start is numbered in $FAKE_PI_LOG/starts. Start n writes its pid to
-# pid-n, its arguments one a line to args-n, and every record it reads to
-# records-n, so a test sees what reached which process.
+# pid-n, its arguments one a line to args-n, the system prompt file it was
+# given to system-n (MISSING when there was none), and every record it reads
+# to records-n, so a test sees what reached which process.
 set -uo pipefail
 
 log=${FAKE_PI_LOG:?FAKE_PI_LOG names the folder the fake writes to}
@@ -18,15 +23,48 @@ echo "$n" >"$log/starts"
 echo "$$" >"$log/pid-$n"
 printf '%s\n' "$@" >"$log/args-$n"
 
+# The prompt file is read once, as pi reads it at its start. It is moved
+# into place so a test never reads half of it.
+previous=""
+for a in "$@"; do
+  if [[ $previous == --append-system-prompt ]]; then
+    cat "$a" >"$log/.system-$n" 2>/dev/null || echo MISSING >"$log/.system-$n"
+    mv "$log/.system-$n" "$log/system-$n"
+  fi
+  previous=$a
+done
+
+strand=0
+queued=()
 while IFS= read -r record; do
   printf '%s\n' "$record" >>"$log/records-$n"
+  if [[ $record == *'"type":"steer"'* ]]; then
+    if ((strand)); then
+      strand=0
+      cat "$here/pi-turn.jsonl"
+    fi
+    # The message as a JSON string, its quotes and escapes kept.
+    queued+=("$(sed -E 's/.*"message":("([^"\\]|\\.)*").*/\1/' <<<"$record")")
+    steering=$(IFS=,; echo "${queued[*]}")
+    echo "{\"type\":\"queue_update\",\"steering\":[$steering],\"followUp\":[]}"
+    echo '{"type":"response","command":"steer","success":true,"data":{"disposition":"queued"}}'
+    continue
+  fi
   # The key order of a record is not fixed, so each part is matched alone.
   [[ $record == *'"type":"prompt"'* ]] || continue
+  if ((${#queued[@]})); then
+    for q in "${queued[@]}"; do
+      [[ $q == '"die"' ]] && exit 1
+    done
+    queued=()
+    echo '{"type":"queue_update","steering":[],"followUp":[]}'
+  fi
   case "$record" in
     *'"message":"die"'* | *'\n\ndie"'*) exit 1 ;;
     *'"message":"refuse"'*)
       echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
       ;;
+    *'"message":"strand"'*) strand=1 ;;
     *) cat "$here/pi-turn.jsonl" ;;
   esac
 done

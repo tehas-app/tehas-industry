@@ -10,6 +10,11 @@ use std::collections::VecDeque;
 /// What the pass asks pi for.
 pub const PASS_PROMPT: &str = "Run one millwright pass.";
 
+/// What starts a turn for a steer pi queued as its run settled. pi puts
+/// the queued steer after this prompt.
+pub const STRANDED_PROMPT: &str =
+    "The administrator's message that follows came as you finished. Answer it.";
+
 /// More stops than this within `STOP_WINDOW` gives up (fail closed): a pi
 /// that keeps stopping is broken in a way a restart will not mend.
 const STOPS_ALLOWED: usize = 4;
@@ -36,6 +41,9 @@ pub enum Input {
     TurnEnd,
     /// Subagent reports pi-rukas still owes.
     Jobs(u32),
+    /// pi holds a steer that came as its run settled. pi queues a steer
+    /// even when idle, and no step reads it until a run starts.
+    Stranded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +147,12 @@ impl Pacer {
                 }
             }
             Input::Jobs(n) => self.jobs = n,
+            // A run going, or a report owed, reads it at its next step.
+            Input::Stranded => {
+                if self.idle() {
+                    actions.push(self.prompt(STRANDED_PROMPT.to_string()));
+                }
+            }
         }
         actions.extend(self.flush());
         actions

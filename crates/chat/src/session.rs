@@ -12,6 +12,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -149,6 +150,8 @@ impl Session {
             unsettled: Vec::new(),
             resent: Vec::new(),
             dropped: Vec::new(),
+            steers: Vec::new(),
+            queue: Vec::new(),
         };
         tokio::spawn(keeper.run(rx, pi_rx));
         tokio::spawn(ticker(tx.downgrade()));
@@ -212,6 +215,13 @@ struct Keeper {
     /// summary while they are among the recent lines, so no later pi reads
     /// them either.
     dropped: Vec<String>,
+    /// The messages sent as steers since the messages last settled, and
+    /// whether pi has answered each. pi queues a steer that reaches it as
+    /// its run settles, and no step reads it until a run starts, so a
+    /// settle does not settle a steer pi may still hold.
+    steers: Vec<(String, bool)>,
+    /// The steers pi's latest queue update says it holds.
+    queue: Vec<String>,
 }
 
 impl Keeper {
@@ -258,8 +268,7 @@ impl Keeper {
         let state = &self.spec.state;
         let dir = state.join("transcripts");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let system = state.join("system.md");
-        std::fs::write(&system, SYSTEM).map_err(|e| format!("{}: {e}", system.display()))?;
+        write_system(state)?;
         let path = dir.join(format!("{}.jsonl", self.spec.factory));
         let file = OpenOptions::new()
             .create(true)
@@ -291,6 +300,12 @@ impl Keeper {
     }
 
     fn spawn(&mut self) -> Result<(), String> {
+        // pi takes a missing file's path as the prompt text and reads an
+        // empty one as no prompt, so a pi never starts without the rules.
+        let system = self.spec.state.join("system.md");
+        if std::fs::read_to_string(&system).ok().as_deref() != Some(SYSTEM) {
+            write_system(&self.spec.state)?;
+        }
         let mut command = Command::new(&self.spec.program);
         command
             .args(&self.spec.args)
@@ -326,6 +341,8 @@ impl Keeper {
         self.child = Some(child);
         self.stdin = Some(stdin);
         self.turn = Turn::default();
+        self.steers.clear();
+        self.queue.clear();
         Ok(())
     }
 
@@ -343,9 +360,14 @@ impl Keeper {
             match &i {
                 // While no pi runs the pacer keeps them itself.
                 Input::Admin(m) if self.child.is_some() => self.unsettled.push(m.clone()),
+                // The run read what it was prompted with; only a steer can
+                // be waiting for the next one.
                 Input::TurnEnd => {
-                    self.unsettled.clear();
-                    self.resent.clear();
+                    let held = self.held_steers();
+                    self.unsettled.retain(|m| held.contains(m));
+                    let unsettled = &self.unsettled;
+                    self.resent.retain(|m| unsettled.contains(m));
+                    self.steers.retain(|(m, _)| held.contains(m));
                 }
                 _ => {}
             }
@@ -367,10 +389,31 @@ impl Keeper {
         }
     }
 
+    /// The steers pi may still hold: those it has not answered yet, and
+    /// those its queue lists. pi lists a steer as it expands it, so when
+    /// the queue holds one no steer's text matches, every answered steer is
+    /// taken as held.
+    fn held_steers(&self) -> Vec<String> {
+        let listed = self
+            .steers
+            .iter()
+            .filter(|(m, answered)| *answered && self.queue.contains(m))
+            .count();
+        let unknown = self.queue.len() > listed;
+        self.steers
+            .iter()
+            .filter(|(m, answered)| !answered || unknown || self.queue.contains(m))
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+
     async fn send(&mut self, m: &ToPi) {
         let Some(stdin) = self.stdin.as_mut() else {
             return;
         };
+        if let ToPi::Steer(text) = m {
+            self.steers.push((text.clone(), false));
+        }
         let mut wire = m.wire();
         wire.push('\n');
         // A pi that stopped reading also closes its stdout; that brings the
@@ -417,6 +460,16 @@ impl Keeper {
             self.feed(Input::TurnEnd).await;
             return;
         }
+        if answers_steer(&raw) {
+            // pi answers steers in the order they came.
+            if let Some(s) = self.steers.iter_mut().find(|(_, answered)| !answered) {
+                s.1 = true;
+            }
+            if !self.queue.is_empty() {
+                self.feed(Input::Stranded).await;
+            }
+            return;
+        }
         if handled(&raw) {
             // No run started, so no settle will come.
             self.feed(Input::TurnEnd).await;
@@ -428,9 +481,21 @@ impl Keeper {
                 for l in turn.lines(now()) {
                     self.append(&l);
                 }
-                self.feed(Input::TurnEnd).await;
+                let mut inputs = vec![Input::TurnEnd];
+                if !self.queue.is_empty() {
+                    inputs.push(Input::Stranded);
+                }
+                self.feed_all(inputs).await;
             }
             FromPi::Jobs(n) => self.feed(Input::Jobs(n)).await,
+            FromPi::Steering(queue) => {
+                self.queue = queue;
+                // A pacer that is idle has seen the settle, so no run will
+                // read what pi holds; one that is not leaves it to the run.
+                if !self.queue.is_empty() {
+                    self.feed(Input::Stranded).await;
+                }
+            }
             e => self.turn.push(e),
         }
     }
@@ -539,6 +604,24 @@ impl Keeper {
     }
 }
 
+/// Writes `<state>/system.md` whole: into a file of its own, then moved
+/// over the old one. Sessions share the file, and a pi starting while
+/// another session writes it must read the whole prompt, not half of it.
+fn write_system(state: &Path) -> Result<(), String> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let path = state.join("system.md");
+    let tmp = state.join(format!(
+        ".system.md.{}.{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::write(&tmp, SYSTEM).and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The start of a message, to name it in a note.
 fn short(m: &str) -> String {
     const MAX: usize = 60;
@@ -557,6 +640,14 @@ fn refused(raw: &str) -> bool {
         return false;
     };
     v["type"] == "response" && v["command"] == "prompt" && v["success"] == false
+}
+
+/// pi's answer to a steer, whether it queued it or not.
+fn answers_steer(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    v["type"] == "response" && v["command"] == "steer"
 }
 
 /// An extension took the prompt: no run started for it.
