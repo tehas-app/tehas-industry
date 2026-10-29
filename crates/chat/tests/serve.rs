@@ -1,0 +1,328 @@
+//! `industry-chat serve` as a whole: the example settings with `[chat]`,
+//! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+
+mod fake_github;
+#[path = "../../mcp/tests/fake/mod.rs"]
+mod fake_mcp;
+
+const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
+const REPLY: &str = "It printed `hello-from-shell`.";
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "chat-serve-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn append(path: &Path, text: &str) {
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::write(path, format!("{old}{text}")).unwrap();
+}
+
+fn write_mode(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Setup {
+    d: Dir,
+    repo: PathBuf,
+    port: u16,
+}
+
+/// The example settings with `[chat]` for acme-web, its MCP at `mcp_url`.
+fn setup(mcp_url: &str) -> Setup {
+    let d = dir();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let repo = d.0.join("repo");
+    copy_tree(&example, &repo);
+    let port = free_port();
+    append(
+        &repo.join("industry.toml"),
+        &format!(
+            "\n[chat]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
+             app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        ),
+    );
+    let factory = repo.join("factories/acme-web");
+    append(
+        &factory.join("instance.env"),
+        "TEHAS_MCP=1\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",
+    );
+    std::fs::write(
+        factory.join("millwright.env"),
+        format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.0.join("state")).unwrap();
+    std::fs::create_dir_all(d.0.join("log")).unwrap();
+    std::fs::create_dir_all(d.0.join("bin")).unwrap();
+    Setup { d, repo, port }
+}
+
+impl Setup {
+    fn secrets(&self) -> PathBuf {
+        let s = self.d.0.join("secrets");
+        std::fs::create_dir_all(&s).unwrap();
+        let pem = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../github-app/tests/fixtures/test-app-key.pem"),
+        )
+        .unwrap();
+        write_mode(&s.join("INDUSTRY_CHAT_APP_KEY"), &pem, 0o600);
+        write_mode(
+            &s.join("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"),
+            GATEWAY_KEY,
+            0o600,
+        );
+        write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
+        write_mode(&s.join("INDUSTRY_CHAT_GATE_KEY"), "not a real key", 0o600);
+        s
+    }
+
+    /// fake-pi, with its log folder, which the session's clean environment
+    /// would not pass; and a fake `ssh` that answers the gate's status.
+    fn fakes(&self) {
+        let bin = self.d.0.join("bin");
+        let fake_pi = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi");
+        write_mode(
+            &bin.join("pi"),
+            &format!(
+                "#!/bin/sh\necho \"$INDUSTRY_CHAT_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                fake_pi.display(),
+                log = self.d.0.join("log").display(),
+            ),
+            0o755,
+        );
+        write_mode(
+            &bin.join("ssh"),
+            "#!/bin/sh\necho '{\"pools\":[]}'\n",
+            0o755,
+        );
+    }
+
+    fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-chat"));
+        let bin = self.d.0.join("bin");
+        c.arg("serve")
+            .arg("--repo")
+            .arg(&self.repo)
+            .arg("--state")
+            .arg(self.d.0.join("state"))
+            .arg("--secrets")
+            .arg(secrets)
+            .arg("--pi")
+            .arg(bin.join("pi"))
+            .arg("--github-api")
+            .arg(github)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        c
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "chat.example.org")
+            .header("x-viewer", "w1")
+            .body(Full::new(Bytes::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            )))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn up(&self) {
+        for _ in 0..200 {
+            if TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("industry-chat did not listen");
+    }
+}
+
+#[tokio::test]
+async fn without_chat_is_78() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    std::fs::write(
+        s.repo.join("industry.toml"),
+        std::fs::read_to_string(s.repo.join("industry.toml"))
+            .unwrap()
+            .split("\n[chat]")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    s.fakes();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[chat]"));
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn missing_or_open_secrets_are_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    std::fs::remove_file(secrets.join("INDUSTRY_MCP_KEY_ACME_WEB")).unwrap();
+    std::fs::set_permissions(
+        secrets.join("INDUSTRY_CHAT_GATE_KEY"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
+    assert!(err.contains("INDUSTRY_CHAT_GATE_KEY"), "{err}");
+    assert!(!err.contains(GATEWAY_KEY), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn serves_a_factory_end_to_end() {
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool("factory_status", json!({"status": "pass", "cycles": []}))
+            .tool("factory_events", json!({"events": [], "next": "c1"})),
+    );
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"__typename": "Issue", "number": 9, "title": "Fix <b>map</b>",
+                   "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
+                   "subIssues": {"nodes": []}, "comments": {"nodes": []},
+                   "closedByPullRequestsReferences": {"nodes": []}}]}}}});
+    let gh = fake_github::start(fake_github::Script {
+        pages: vec![page],
+        ..Default::default()
+    });
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+
+    let (status, body) = s.ask("GET", "/api/factories", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web"}])
+    );
+
+    // The queue is read from GitHub, and the rule marks #9.
+    let mut q = Value::Null;
+    for _ in 0..200 {
+        q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
+        if !q["view"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
+    assert_eq!(q["next"], json!([9]));
+    assert!(gh.writes().contains(&("add".to_owned(), 9)));
+
+    // A message reaches pi and its reply comes back as a line.
+    let (status, _) = s
+        .ask("POST", "/api/acme-web/say", Some(json!({"text": "hello"})))
+        .await;
+    assert_eq!(status, 200);
+    let mut texts = Vec::new();
+    for _ in 0..200 {
+        let lines: Value =
+            serde_json::from_str(&s.ask("GET", "/api/acme-web/lines?after=0", None).await.1)
+                .unwrap();
+        texts = lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["line"]["text"].as_str().unwrap_or("").to_owned())
+            .collect();
+        if texts.iter().any(|t| t == REPLY) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
+
+    // pi was told where the server is, and its gh has the App's token.
+    let listen = std::fs::read_to_string(s.d.0.join("log/listen")).unwrap();
+    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
+    let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
+    assert!(hosts.contains(fake_github::TOKEN));
+}

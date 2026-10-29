@@ -60,7 +60,7 @@ pub struct Changes {
 }
 
 impl View {
-    pub(crate) fn state(&self, issue: u64) -> Option<&State> {
+    pub fn state(&self, issue: u64) -> Option<&State> {
         if let Some(item) = self.loose.get(&issue) {
             return Some(&item.state);
         }

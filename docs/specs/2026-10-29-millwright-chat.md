@@ -101,7 +101,9 @@ The conversation holds three kinds of line:
 | The administrator | a message from the administrator | the box at the bottom |
 | The factory | a small, quiet note in the stream: "2 pull requests read, no conflicts" | an event millwright was handed |
 
-While millwright works, one line says it is working ("Reading #943"). Tool
+When a turn that used tools ends, one quiet line says what millwright
+looked at ("Millwright read #943"). It is kept with the turn, so it says what
+was done, not what is being done: there is no live "working" signal yet. Tool
 calls, their arguments and output, thinking, and the pass's prompt are not
 shown. They stay in the transcript on disk for whoever debugs it.
 
@@ -288,7 +290,8 @@ GitHub.
 the administrator's request in the chat: drain and its undoing. The
 container reaches them over SSH to the host, as a dedicated user whose
 `authorized_keys` forces one command, `industry millwright-gate`. The gate
-allows `industry factory drain <project>` and `industry factory undrain
+allows `industry status --json`, which changes nothing and feeds the landing
+page, and `industry factory drain <project>` and `industry factory undrain
 <project>` for factories in `[chat]`, and nothing else. A drain started
 from the chat is shown in the factory's tab until it is undone.
 
@@ -322,9 +325,9 @@ Three layers, so no single one has to hold:
    Contents write on a factory's repository, so it cannot push code even if
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
-   branch)*. The MCP keys read only. The gate allows only drain and undrain.
-   The container has no factory's credentials and no deploy key that can
-   write.
+   branch)*. The MCP keys read only. The gate allows only `status --json`,
+   drain and undrain. The container has no factory's credentials and no
+   deploy key that can write.
 3. **What GitHub enforces.** Branch protection on each factory's default
    branch refuses a direct push and a merge without review.
 

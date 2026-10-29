@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>chat.js tests</title>
+<!-- Open in a browser (headless Chrome is enough). Each check runs the page's
+     own script against a stand-in server; the title ends as PASS or FAIL and
+     the body lists every check. Not served by industry-chat. -->
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="chat.css">
+<style>
+  #report { font: 13px/1.5 monospace; padding: 12px; white-space: pre-wrap; }
+  #stage { width: 1280px; }
+</style>
+</head>
+<body>
+<pre id="report"></pre>
+<div id="stage"></div>
+<script src="chat.js"></script>
+<script>
+"use strict";
+
+// A stand-in for the server: routes answer what a test set, and every
+// request is kept.
+function fakeServer(routes) {
+  const calls = [];
+  const fetch = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    const call = { method, url, headers: opts.headers || {}, body: opts.body };
+    calls.push(call);
+    const key = method + " " + url.split("?")[0];
+    const answer = routes[key];
+    if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    const [status, body] = typeof answer === "function" ? answer(call) : answer;
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
+}
+
+// A stand-in for EventSource: a test makes it send events.
+function fakeStreams() {
+  const all = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.on = {};
+      all.push(this);
+    }
+    addEventListener(name, fn) {
+      (this.on[name] = this.on[name] || []).push(fn);
+    }
+    close() {
+      this.closed = true;
+    }
+    send(name, data) {
+      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
+    }
+  }
+  return { EventSource: FakeEventSource, all, open: () => all.filter((s) => !s.closed) };
+}
+
+function memory() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
+
+function item(issue, title, state) {
+  return { issue, title, state };
+}
+
+function view() {
+  return {
+    epics: {
+      1: { epic: 1, title: "Maps", parts: [item(2, "Draw the map", "CanStart"), item(3, "Tiles", "NeedsApproval")] },
+    },
+    loose: { 9: item(9, "Fix the header", "CanStart"), 10: item(10, "Bump a client", { Waits: [9] }) },
+  };
+}
+
+function queue(order) {
+  return {
+    order: order || { priority: [], epics: [1], loose: [9, 10] },
+    view: view(),
+    next: [2],
+    paused: null,
+  };
+}
+
+const FACTORIES = [
+  { name: "acme-web", waiting: false, repo: "acme/acme-web" },
+  { name: "acme-api", waiting: true, repo: "acme/acme-api" },
+];
+
+// The page, started against the stand-ins. `confirm` answers the warning.
+async function page(opts = {}) {
+  const stage = document.getElementById("stage");
+  stage.replaceChildren();
+  const root = document.createElement("div");
+  stage.append(root);
+  const server = fakeServer(
+    Object.assign(
+      {
+        "GET /api/factories": [200, FACTORIES],
+        "POST /api/acme-web/queue": [200, queue({ priority: [{ issue: 10 }], epics: [1], loose: [9, 10] })],
+        "POST /api/acme-web/say": [200, { ok: true }],
+        "POST /api/acme-web/control": [200, { holder: "Viewer 2" }],
+      },
+      opts.routes || {},
+    ),
+  );
+  const streams = fakeStreams();
+  const asked = [];
+  const chat = Chat.start({
+    root,
+    fetch: server.fetch,
+    EventSource: streams.EventSource,
+    session: memory(),
+    local: memory(),
+    location: { host: "chat.example.org", hash: "" },
+    confirm: (text) => {
+      asked.push(text);
+      return opts.confirm !== undefined ? opts.confirm : true;
+    },
+    every: () => {},
+    frame: (fn) => requestAnimationFrame(fn),
+  });
+  await chat.ready;
+  await settle();
+  const stream = () => streams.open()[0];
+  return { root, server, streams, stream, asked, chat };
+}
+
+function at(p, holder, you) {
+  p.stream().send("presence", { here: 2, holder, you: you || "Viewer 2" });
+}
+
+function drag(source, target, clientY, clientX) {
+  const dt = new DataTransfer();
+  const r = target.getBoundingClientRect();
+  const y = clientY !== undefined ? clientY : r.bottom - 2;
+  const x = clientX !== undefined ? clientX : r.right - 2;
+  source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+  target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+  target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+  source.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+}
+
+function check(cond, what) {
+  if (!cond) throw new Error(what);
+}
+
+const tests = {
+  async titles_are_text_not_html() {
+    const p = await page();
+    const evil = "<img src=x onerror=alert(1)>";
+    const q = queue();
+    q.view.loose[9].title = evil;
+    q.view.epics[1].title = evil;
+    p.stream().send("queue", q);
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Look: " + evil + " and `" + evil + "`", links: [], at: 1 } });
+    p.stream().send("line", {
+      seq: 2,
+      line: { kind: "question", text: evil + "?", links: ["javascript:alert(1)", "https://github.com/acme/acme-web/issues/9"], at: 2 },
+    });
+    await settle();
+    check(!p.root.querySelector("img"), "an <img> was made from a title or a line");
+    const titles = [...p.root.querySelectorAll(".item .title-text")].map((t) => t.textContent);
+    check(titles.filter((t) => t === evil).length === 2, "the titles are not shown as text: " + JSON.stringify(titles));
+    check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
+    const hrefs = [...p.root.querySelectorAll(".stream a")].map((a) => a.getAttribute("href"));
+    check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
+  },
+
+  async long_history_opens_on_its_tail() {
+    const p = await page();
+    const url = p.stream().url;
+    check(url.includes("tail=" + Chat.SHOWN_MAX), "the stream does not ask for a bounded tail: " + url);
+    check(!/[?&]after=/.test(url), "the stream asks for the whole history: " + url);
+    // A server that sends more than asked must still not grow the page.
+    const n = Chat.SHOWN_MAX + 500;
+    const t0 = performance.now();
+    for (let i = 1; i <= n; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+    }
+    const took = performance.now() - t0;
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const log = p.root.querySelector(".stream");
+    check(log.children.length <= Chat.SHOWN_MAX, "lines drawn: " + log.children.length);
+    check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
+    check(took < 2000, n + " lines took " + Math.round(took) + " ms");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
+  },
+
+  async working_line_is_past_not_current() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "working", text: "Reading #943", links: [], at: 1 } });
+    await settle();
+    const live = p.root.querySelector(".working");
+    check(!live || live.hidden, "a stored working line is shown as millwright working now");
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.length === 1 && notes[0] === "Millwright read #943", "notes: " + JSON.stringify(notes));
+    p.stream().send("line", { seq: 2, line: { kind: "working", text: "Working", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "millwright", text: "Done.", links: [], at: 2 } });
+    await settle();
+    const shown = [...p.root.querySelectorAll(".stream > *")].map((n) => n.textContent);
+    check(shown[1] === "Millwright worked" && shown[2].includes("Done."), "lines: " + JSON.stringify(shown));
+  },
+
+  async drop_posts_one_move() {
+    const p = await page();
+    at(p, null);
+    p.stream().send("queue", queue());
+    await settle();
+    const ten = p.root.querySelector('.item[data-kind="issue"][data-n="10"]');
+    const prio = p.root.querySelector('[data-list="prio"]');
+    drag(ten, prio);
+    await settle();
+    const posts = p.server.posts("/api/acme-web/queue");
+    check(posts.length === 1, "posts: " + posts.length);
+    check(posts[0].headers["X-Viewer"], "the move has no X-Viewer");
+    const m = JSON.parse(posts[0].body);
+    check(JSON.stringify(m) === JSON.stringify({ kind: "pin", pin: { issue: 10 }, at: 0 }), "move: " + posts[0].body);
+    // The page shows the server's answer: #10 is in Priority now.
+    check(prio.querySelector('.item[data-n="10"]'), "the answer was not drawn");
+
+    // Reordering in Bugs and chores: #9 dropped above the first item.
+    p.stream().send("queue", queue());
+    await settle();
+    const nine = p.root.querySelector('[data-list="loose"] .item[data-n="9"]');
+    const loose = p.root.querySelector('[data-list="loose"]');
+    const first = loose.querySelector(".item");
+    drag(nine, loose, first.getBoundingClientRect().top + 1);
+    await settle();
+    const again = p.server.posts("/api/acme-web/queue");
+    check(again.length === 2, "posts: " + again.length);
+    check(again[1].body === JSON.stringify({ kind: "loose", issue: 9, at: 0 }), "move: " + again[1].body);
+  },
+
+  async refused_move_is_a_note() {
+    const p = await page({ routes: { "POST /api/acme-web/queue": [409, { error: "#10 is not open, or the factory does not have it." }] } });
+    at(p, null);
+    p.stream().send("queue", queue());
+    await settle();
+    drag(p.root.querySelector('.item[data-n="10"]'), p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("#10 is not open")), "notes: " + JSON.stringify(notes));
+    check(!p.root.querySelector('[data-list="prio"] .item'), "the page guessed the move");
+  },
+
+  async tab_switch_shows_one_console() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "web says hello", links: [], at: 1 } });
+    await settle();
+    check(p.streams.open().length === 1, "streams open: " + p.streams.open().length);
+    check(p.stream().url.startsWith("/api/acme-web/events?"), p.stream().url);
+    const api = [...p.root.querySelectorAll(".tab")].find((t) => t.dataset.factory === "acme-api");
+    check(api.querySelector(".dot"), "the waiting tab has no dot");
+    api.click();
+    await settle();
+    check(p.streams.open().length === 1, "streams open after the switch: " + p.streams.open().length);
+    check(p.stream().url.startsWith("/api/acme-api/events?"), p.stream().url);
+    check(p.streams.all[0].closed, "the first stream was left open");
+    check(!p.root.querySelector(".stream").textContent.includes("web says hello"), "the old console is still shown");
+    check(p.root.querySelectorAll(".stream").length === 1, "more than one console");
+    // The tabs are drawn again on a switch: find it anew.
+    const now = p.root.querySelector('.tab[data-factory="acme-api"]');
+    check(now.getAttribute("aria-selected") === "true", "the tab is not selected");
+    check(p.root.querySelector('.tab[data-factory="acme-web"]').getAttribute("aria-selected") === "false", "two tabs are selected");
+  },
+
+  async reader_cannot_type_or_drag() {
+    const p = await page();
+    p.stream().send("queue", queue());
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    const box = p.root.querySelector(".compose input");
+    const send = p.root.querySelector(".compose button");
+    check(box.disabled && send.disabled, "a reader can type");
+    const items = [...p.root.querySelectorAll(".item")];
+    check(items.length > 0 && items.every((i) => i.getAttribute("draggable") === "false"), "a reader can drag");
+    check(!p.root.querySelector(".take").hidden, "no Take control button");
+    check(p.root.querySelector(".presence").textContent.includes("Viewer 1 has control"), p.root.querySelector(".presence").textContent);
+    drag(p.root.querySelector('.item[data-n="10"]'), p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a reader's drop was posted");
+
+    at(p, "Viewer 2", "Viewer 2");
+    await settle();
+    check(!box.disabled && p.root.querySelector(".take").hidden, "the holder is still a reader");
+  },
+
+  async free_control_is_taken_by_the_first_send() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose input");
+    check(!box.disabled, "the box is greyed while control is free");
+    box.value = "prioritize epic 1";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    const says = p.server.posts("/api/acme-web/say");
+    check(says.length === 1 && JSON.parse(says[0].body).text === "prioritize epic 1", "say: " + JSON.stringify(says));
+    check(p.asked.length === 0, "free control asked for a warning");
+    check(box.value === "", "the box was not cleared");
+  },
+
+  async locked_answer_makes_a_reader() {
+    const p = await page({ routes: { "POST /api/acme-web/say": [423, { error: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose input");
+    box.value = "hello";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    check(box.disabled, "the page is not a reader after a 423");
+    check(box.value === "hello", "the message was lost");
+    check(p.root.querySelector(".presence").textContent.includes("Viewer 3 has control"), p.root.querySelector(".presence").textContent);
+  },
+
+  async take_control_warns_first() {
+    const no = await page({ confirm: false });
+    at(no, "Viewer 1", "Viewer 2");
+    await settle();
+    no.root.querySelector(".take").click();
+    await settle();
+    const warning =
+      "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.";
+    check(no.asked.length === 1 && no.asked[0] === warning, "asked: " + JSON.stringify(no.asked));
+    check(no.server.posts("/api/acme-web/control").length === 0, "cancelling sent the request");
+
+    const yes = await page({ confirm: true });
+    at(yes, "Viewer 1", "Viewer 2");
+    await settle();
+    yes.root.querySelector(".take").click();
+    await settle();
+    check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
+    check(!yes.root.querySelector(".compose input").disabled, "still a reader after taking control");
+  },
+};
+
+(async () => {
+  const report = document.getElementById("report");
+  let failed = 0;
+  for (const [name, fn] of Object.entries(tests)) {
+    try {
+      await fn();
+      report.textContent += "ok    " + name + "\n";
+    } catch (e) {
+      failed += 1;
+      report.textContent += "FAIL  " + name + ": " + e.message + "\n";
+    }
+  }
+  document.getElementById("stage").replaceChildren();
+  report.textContent += failed ? "FAIL\n" : "PASS\n";
+  document.title = failed ? "FAIL" : "PASS";
+})();
+</script>
+</body>
+</html>

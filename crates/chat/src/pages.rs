@@ -1,0 +1,206 @@
+//! The pages and the files they load, built into the binary so the chat
+//! needs nothing beside it at run time, and the landing page, drawn here
+//! from what `industry status --json` printed last.
+//!
+//! Every value the landing page shows goes through `escape`: a factory's
+//! problem is text from a log, and must not become markup.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
+/// The chat page. Its script draws everything else.
+pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
+const LANDING_HTML: &str = include_str!("../assets/landing.html");
+
+/// What the settings say of the factories, for the pages: each factory's
+/// tag, and the repository of each factory with a chat, for its GitHub
+/// links. `industry status --json` has neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub tags: BTreeMap<String, String>,
+    pub repos: BTreeMap<String, String>,
+}
+
+/// A file the pages load, by its path: its type and its bytes.
+pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    const CSS: &str = "text/css; charset=utf-8";
+    const FONT: &str = "font/woff2";
+    Some(match path {
+        "/chat.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/chat.js"),
+        ),
+        "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
+        "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
+        "/fonts/IBMPlexSans-400.woff2" => (
+            FONT,
+            include_bytes!("../assets/fonts/IBMPlexSans-400.woff2"),
+        ),
+        "/fonts/IBMPlexSans-500.woff2" => (
+            FONT,
+            include_bytes!("../assets/fonts/IBMPlexSans-500.woff2"),
+        ),
+        "/fonts/IBMPlexSans-600.woff2" => (
+            FONT,
+            include_bytes!("../assets/fonts/IBMPlexSans-600.woff2"),
+        ),
+        "/fonts/IBMPlexMono-400.woff2" => (
+            FONT,
+            include_bytes!("../assets/fonts/IBMPlexMono-400.woff2"),
+        ),
+        "/fonts/IBMPlex-OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../assets/fonts/IBMPlex-OFL.txt"),
+        ),
+        _ => return None,
+    })
+}
+
+/// `s` as HTML text, safe in an element and in a quoted attribute.
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v[key].as_str()
+}
+
+fn number(v: &Value, key: &str) -> Option<u64> {
+    v[key].as_u64()
+}
+
+/// One factory's allowance and why, as `industry status` words it.
+fn allowance(f: &Value) -> String {
+    let decided = match (number(f, "cycles"), f["plan"].as_bool(), text(f, "why")) {
+        (Some(c), Some(plan), Some(why)) => format!(
+            "{c} {}, plan {}: {}",
+            if c == 1 { "cycle" } else { "cycles" },
+            if plan { "on" } else { "off" },
+            escape(why)
+        ),
+        _ => "<span class=\"quiet\">not decided yet</span>".to_owned(),
+    };
+    match number(f, "held") {
+        Some(held) if held > 0 => format!("{decided} (held {held} s)"),
+        _ => decided,
+    }
+}
+
+fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let name = text(f, "name").unwrap_or("");
+    let e = escape(name);
+    let tag = known.tags.get(name).map_or_else(
+        || "<span class=\"quiet\">unknown</span>".to_owned(),
+        |t| format!("<span class=\"tag\">{}</span>", escape(t)),
+    );
+    let problem = text(f, "problem").map_or_else(String::new, |p| {
+        format!("<span class=\"problem\">{}</span>", escape(p))
+    });
+    let mut links = String::new();
+    if let Some(d) = domain {
+        let d = escape(d);
+        let _ = write!(
+            links,
+            "<a href=\"//{e}.{d}/\" target=\"_blank\" rel=\"noopener\">dashboard ↗</a>"
+        );
+        if chat.iter().any(|c| c == name) {
+            let _ = write!(links, "<a href=\"//chat.{d}/#{e}\">chat</a>");
+        }
+    }
+    format!(
+        "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
+         <td data-label=\"Priority\">{}</td><td data-label=\"Running\">{}</td>\
+         <td data-label=\"Allowance\">{}</td><td data-label=\"Links\">{links}</td></tr>\n",
+        escape(text(f, "priority").unwrap_or("")),
+        number(f, "running").unwrap_or(0),
+        allowance(f),
+    )
+}
+
+fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let factories = p["factories"].as_array().map_or(&[][..], Vec::as_slice);
+    let running: u64 = factories.iter().filter_map(|f| number(f, "running")).sum();
+    let ceiling = number(p, "ceiling").unwrap_or(0);
+    let rows: String = factories
+        .iter()
+        .map(|f| factory_row(f, known, chat, domain))
+        .collect();
+    let rows = if rows.is_empty() {
+        "<tr><td colspan=\"6\" class=\"quiet\">No factory in this pool.</td></tr>\n".to_owned()
+    } else {
+        rows
+    };
+    format!(
+        "<section class=\"panel\">\n<div class=\"panel-head\"><h2>Pool {}</h2>\
+         <span>{running} of {ceiling} cycles running · max wait {} s</span></div>\n\
+         <div class=\"table-wrap\"><table>\n\
+         <thead><tr><th>Factory</th><th>Tag</th><th>Priority</th><th>Running</th>\
+         <th>Allowance</th><th>Links</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div>\n</section>\n",
+        escape(text(p, "name").unwrap_or("")),
+        number(p, "max_wait").unwrap_or(0),
+    )
+}
+
+/// The landing page: the pools and their ceilings, and each factory with
+/// its tag, priority, allowance and why it is held, from `status`, the last
+/// `industry status --json`, read at `now`. With `domain`, each factory
+/// links to its dashboard and, when it is one of `chat`, to its tab there.
+pub fn landing(
+    status: Option<&Value>,
+    known: &Known,
+    chat: &[String],
+    domain: Option<&str>,
+    now: i64,
+) -> String {
+    let mut body = String::new();
+    match status {
+        None => body.push_str(
+            "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\
+             <p class=\"lede pad\">Industry's status has not been read yet. \
+             It is read every 30 seconds.</p></section>\n",
+        ),
+        Some(s) => {
+            if let Some(at) = s["at"].as_i64() {
+                let _ = writeln!(
+                    body,
+                    "<p class=\"lede\">Industry's last turn was {} s ago.</p>",
+                    now.saturating_sub(at).max(0)
+                );
+            }
+            let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
+            if pools.is_empty() {
+                body.push_str("<p class=\"lede\">No pools.</p>\n");
+            }
+            for p in pools {
+                body.push_str(&pool_panel(p, known, chat, domain));
+            }
+        }
+    }
+    // The name, without the port the links keep.
+    let title = domain.map_or_else(
+        || "Industry".to_owned(),
+        |d| escape(d.split(':').next().unwrap_or(d)),
+    );
+    let chat_link = match domain {
+        Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
+        _ => String::new(),
+    };
+    // The body goes in last, so nothing in it is read as a placeholder.
+    LANDING_HTML
+        .replace("{{title}}", &title)
+        .replace("{{chat}}", &chat_link)
+        .replace("{{body}}", &body)
+}

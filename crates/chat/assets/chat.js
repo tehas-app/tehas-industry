@@ -1,0 +1,694 @@
+// The chat page: a tab per factory, its conversation on the left and its
+// queue on the right. Everything shown comes from the server: the lines and
+// the queue over one event stream per open tab, and a drag or a message is
+// sent and then drawn from the server's answer, never from a guess.
+//
+// Text from GitHub or pi is set with textContent only, so a title or a reply
+// that holds markup is shown as that text.
+"use strict";
+
+const Chat = (() => {
+  const WARNING =
+    "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.";
+  const VIEWER = /^[A-Za-z0-9_-]{1,64}$/;
+  const GITHUB = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
+  // Lines kept on screen: a long-running chat must not grow the page for ever.
+  const SHOWN_MAX = 1500;
+
+  function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k === "text") e.textContent = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const kid of kids) if (kid !== null && kid !== undefined) e.append(kid);
+    return e;
+  }
+
+  // A reply's text with `code` spans, as text nodes and <code> elements.
+  function rich(text) {
+    const out = document.createDocumentFragment();
+    String(text)
+      .split("`")
+      .forEach((part, i, all) => {
+        // An unmatched backtick is shown as it is.
+        if (i % 2 === 1 && i < all.length - 1) out.append(el("code", { text: part }));
+        else out.append((i % 2 === 1 ? "`" : "") + part);
+      });
+    return out;
+  }
+
+  function viewerId(session) {
+    try {
+      const v = session.getItem("viewer");
+      if (v && VIEWER.test(v)) return v;
+    } catch (_) {
+      // No storage: this window gets an id that lasts while it is open.
+    }
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const v = "w" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      session.setItem("viewer", v);
+    } catch (_) {
+      // As above.
+    }
+    return v;
+  }
+
+  // Where an issue's state is shown: the words and the pill's colour.
+  function stateOf(state) {
+    if (state === "Running") return { text: "running", kind: "run" };
+    if (state === "CanStart") return { text: "can start", kind: "go" };
+    if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
+    if (state === "Reserved") return { text: "reserved", kind: "quiet" };
+    if (state && Array.isArray(state.Waits)) {
+      const on = state.Waits.map((n) => "#" + n).join(", ");
+      return { text: on ? "waits on " + on : "waits", kind: "wait" };
+    }
+    return { text: "unknown", kind: "quiet" };
+  }
+
+  // An epic's state, from its parts.
+  function epicState(epic) {
+    const parts = epic.parts || [];
+    const running = parts.find((p) => p.state === "Running");
+    if (running) return { text: "running #" + running.issue, kind: "run" };
+    if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
+    if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
+    if (parts.some((p) => p.state && p.state.Waits)) return { text: "waits", kind: "wait" };
+    if (parts.length === 0) return { text: "no open parts", kind: "quiet" };
+    return { text: "reserved", kind: "quiet" };
+  }
+
+  function start(env) {
+    const root = env.root;
+    const host = env.location.host;
+    // chat.<domain>: the other names are under the same domain.
+    const domain = host.split(".").slice(1).join(".");
+    const me = viewerId(env.session);
+
+    let factories = [];
+    let current = null;
+    let stream = null;
+    let lastSeq = 0;
+    let shown = 0;
+    // Whether the log follows new lines: true until the reader scrolls up.
+    let following = true;
+    let scrolling = false;
+    let q = null;
+    let presence = { here: 0, holder: null, you: null };
+    let dragged = null;
+
+    // --- the skeleton -------------------------------------------------------
+
+    const tabs = el("nav", { class: "tabs", role: "tablist", "aria-label": "Factories" });
+    const dashboard = el("a", { class: "out", target: "_blank", rel: "noopener" });
+    const top = el(
+      "header",
+      { class: "topbar" },
+      el("div", { class: "mark" }, el("span", { text: (domain || host).replace(/:[0-9]+$/, "") }), el("small", { text: "industry" })),
+      tabs,
+      el(
+        "div",
+        { class: "links" },
+        domain ? el("a", { href: "//industry." + domain + "/", text: "Landing page" }) : null,
+        dashboard,
+      ),
+    );
+
+    const presenceText = el("span", { class: "presence" });
+    const take = el("button", { class: "take", type: "button", hidden: true, text: "Take control" });
+    const lines = el("div", { class: "stream", role: "log", "aria-live": "polite" });
+    const box = el("input", { type: "text", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
+    const send = el("button", { type: "submit", text: "Send" });
+    const compose = el("form", { class: "compose" }, box, send);
+    const chatPanel = el(
+      "section",
+      { class: "panel chat", "aria-label": "Conversation" },
+      el("div", { class: "panel-head" }, el("h2", { text: "Millwright" }), el("div", { class: "who-here" }, presenceText, take)),
+      lines,
+      compose,
+    );
+
+    const prio = el("div", { class: "prio list", "data-list": "prio" });
+    const nextUp = el("div", { class: "next" });
+    const epics = el("div", { class: "list", "data-list": "epics" });
+    const loose = el("div", { class: "list", "data-list": "loose" });
+    const queueBody = el(
+      "div",
+      { class: "queue" },
+      el("div", {}, el("p", { class: "label", text: "Priority: goes next, ahead of everything" }), prio),
+      nextUp,
+      el(
+        "div",
+        { class: "cols" },
+        el("div", {}, el("p", { class: "label", text: "Epics" }), epics),
+        el("div", {}, el("p", { class: "label", text: "Bugs and chores (in no epic)" }), loose),
+      ),
+    );
+    const queuePanel = el(
+      "section",
+      { class: "panel queue-panel", "aria-label": "Queue" },
+      el(
+        "div",
+        { class: "panel-head" },
+        el("h2", { text: "Queue" }),
+        el("span", { text: "drag to reorder · nothing is created or closed here" }),
+      ),
+      queueBody,
+    );
+    root.replaceChildren(top, el("main", { class: "layout" }, chatPanel, queuePanel));
+
+    // --- talking to the server ----------------------------------------------
+
+    function api(path) {
+      return "/api/" + encodeURIComponent(current) + "/" + path;
+    }
+
+    async function post(path, body) {
+      const r = await env.fetch(api(path), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Viewer": me },
+        body: body === undefined ? "" : JSON.stringify(body),
+      });
+      let answer = null;
+      try {
+        answer = await r.json();
+      } catch (_) {
+        answer = null;
+      }
+      return { status: r.status, answer: answer || {} };
+    }
+
+    function reasonOf(answer, fallback) {
+      return typeof answer.error === "string" && answer.error ? answer.error : fallback;
+    }
+
+    // --- who is at the controls ---------------------------------------------
+
+    function isReader() {
+      return presence.holder !== null && presence.holder !== undefined && presence.holder !== presence.you;
+    }
+
+    function drawPresence() {
+      const reader = isReader();
+      const n = presence.here || 0;
+      const here = n === 1 ? "1 person here" : n + " people here";
+      let who;
+      if (!presence.holder) who = "no one has control";
+      else if (presence.holder === presence.you) who = "you have control";
+      else who = presence.holder + " has control";
+      presenceText.textContent = here + " · " + who;
+      take.hidden = !reader;
+      box.disabled = reader;
+      send.disabled = reader;
+      box.placeholder = reader
+        ? "Reading only: " + presence.holder + " has control"
+        : current
+          ? "Message millwright about " + current
+          : "";
+      chatPanel.classList.toggle("is-reader", reader);
+      queuePanel.classList.toggle("is-reader", reader);
+      for (const item of root.querySelectorAll(".item")) item.setAttribute("draggable", reader ? "false" : "true");
+    }
+
+    function locked(answer) {
+      presence = Object.assign({}, presence, { holder: answer.holder || presence.holder || "someone else" });
+      drawPresence();
+    }
+
+    take.addEventListener("click", async () => {
+      if (!env.confirm(WARNING)) return;
+      const { status, answer } = await post("control");
+      if (status === 200) {
+        presence = Object.assign({}, presence, { holder: presence.you });
+        drawPresence();
+      } else {
+        note(reasonOf(answer, "Control could not be taken."));
+      }
+    });
+
+    // --- the conversation ---------------------------------------------------
+
+    function note(text) {
+      add(el("div", { class: "note local", text }));
+    }
+
+    // Where the log is read only when the reader scrolls, and it is moved
+    // to its end once a frame: reading it after every append would lay the
+    // page out once per line, and a replay of many lines would freeze it.
+    lines.addEventListener("scroll", () => {
+      following = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 40;
+    });
+
+    function toEnd() {
+      scrolling = false;
+      if (following) lines.scrollTop = lines.scrollHeight;
+    }
+
+    function add(node) {
+      lines.append(node);
+      shown += 1;
+      while (shown > SHOWN_MAX && lines.firstChild) {
+        lines.firstChild.remove();
+        shown -= 1;
+      }
+      if (following && !scrolling) {
+        scrolling = true;
+        env.frame(toEnd);
+      }
+    }
+
+    // A working line is stored when the turn ends, so it says what was
+    // done, not what is being done.
+    function workedText(text) {
+      const m = /^Reading (#[0-9]+)$/.exec(text);
+      return m ? "Millwright read " + m[1] : "Millwright worked";
+    }
+
+    function lineNode(line) {
+      const text = String(line.text || "");
+      switch (line.kind) {
+        case "millwright":
+          return el("div", { class: "msg mw" }, el("div", { class: "who", text: "Millwright" }), el("div", { class: "body" }, rich(text)));
+        case "question": {
+          const buttons = (line.links || [])
+            .filter((u) => typeof u === "string" && GITHUB.test(u))
+            .map((u) => {
+              const n = u.split("/").pop();
+              return el("a", { class: "btn", href: u, target: "_blank", rel: "noopener", text: "Open #" + n + " on GitHub ↗" });
+            });
+          return el(
+            "div",
+            { class: "msg mw ask" },
+            el("div", { class: "who", text: "Millwright · needs you" }),
+            el("div", { class: "body" }, rich(text)),
+            buttons.length ? el("div", { class: "btns" }, ...buttons) : null,
+          );
+        }
+        case "admin":
+          return el("div", { class: "msg me" }, el("div", { class: "body", text }));
+        case "factory":
+        case "folded":
+        case "note":
+          return el("div", { class: "note " + line.kind, text });
+        case "working":
+          return el("div", { class: "note worked", text: workedText(text) });
+        default:
+          return null;
+      }
+    }
+
+    function showLine(seq, line) {
+      if (seq <= lastSeq) return;
+      lastSeq = seq;
+      if (line.kind === "question" || line.kind === "admin") {
+        const f = factories.find((x) => x.name === current);
+        if (f) {
+          f.waiting = line.kind === "question";
+          drawTabs();
+        }
+      }
+      const node = lineNode(line);
+      if (node) add(node);
+    }
+
+    compose.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = box.value.trim();
+      if (!text || isReader()) return;
+      send.disabled = true;
+      const { status, answer } = await post("say", { text });
+      send.disabled = isReader();
+      if (status === 200) box.value = "";
+      else if (status === 423) locked(answer);
+      else note(reasonOf(answer, "The message was not sent."));
+    });
+
+    // --- the queue ----------------------------------------------------------
+
+    function issueUrl(n) {
+      const f = factories.find((x) => x.name === current);
+      return f && f.repo ? "https://github.com/" + f.repo + "/issues/" + n : null;
+    }
+
+    function numberNode(n) {
+      const url = issueUrl(n);
+      return url
+        ? el("a", { class: "num", href: url, target: "_blank", rel: "noopener", text: "#" + n })
+        : el("span", { class: "num", text: "#" + n });
+    }
+
+    function pillNode(s, n) {
+      const url = s.kind === "ask" ? issueUrl(n) : null;
+      return url
+        ? el("a", { class: "pill", "data-state": s.kind, href: url, target: "_blank", rel: "noopener", text: s.text + " ↗" })
+        : el("span", { class: "pill", "data-state": s.kind, text: s.text });
+    }
+
+    // An item to drag: an epic or an issue, in a list (`from`).
+    function itemNode(kind, n, title, s, meta, from, extra) {
+      const node = el(
+        "div",
+        { class: "item", "data-kind": kind, "data-n": n, "data-from": from, draggable: isReader() ? "false" : "true" },
+        el("span", { class: "grip", "aria-hidden": "true", text: "⋮⋮" }),
+        numberNode(n),
+        el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
+        pillNode(s, n),
+        extra,
+      );
+      node.addEventListener("dragstart", (e) => {
+        e.stopPropagation();
+        if (isReader()) {
+          e.preventDefault();
+          return;
+        }
+        dragged = { kind, n, from };
+        node.classList.add("dragging");
+        try {
+          e.dataTransfer.setData("text/plain", "#" + n);
+          e.dataTransfer.effectAllowed = "move";
+        } catch (_) {
+          // Some browsers start a drag only with data set; the drag works without.
+        }
+      });
+      node.addEventListener("dragend", () => {
+        node.classList.remove("dragging");
+        dragged = null;
+        for (const l of root.querySelectorAll(".list.over")) l.classList.remove("over");
+      });
+      return node;
+    }
+
+    function findIssue(n) {
+      if (!q || !q.view) return null;
+      if (q.view.loose[n]) return { item: q.view.loose[n], epic: null };
+      for (const e of Object.values(q.view.epics)) {
+        const part = (e.parts || []).find((p) => p.issue === n);
+        if (part) return { item: part, epic: e.epic };
+      }
+      return null;
+    }
+
+    function pinNode(pin) {
+      if (pin.epic !== undefined) {
+        const e = q.view.epics[pin.epic];
+        if (!e) return null;
+        return itemNode("epic", e.epic, e.title, epicState(e), "epic", "prio", null);
+      }
+      const found = findIssue(pin.issue);
+      if (!found) return null;
+      const meta = found.epic ? "part of epic #" + found.epic : null;
+      return itemNode("issue", pin.issue, found.item.title, stateOf(found.item.state), meta, "prio", null);
+    }
+
+    function isPinned(kind, n) {
+      return q.order.priority.some((p) => (kind === "epic" ? p.epic === n : p.issue === n));
+    }
+
+    function epicNode(e) {
+      const parts = e.parts || [];
+      const head = parts.find((p) => p.state === "CanStart");
+      const meta = (parts.length === 1 ? "1 open part" : parts.length + " open parts") + (head ? " · next #" + head.issue : "");
+      const list = parts.length
+        ? el(
+            "div",
+            { class: "parts" },
+            ...parts.map((p) => {
+              const part = itemNode("issue", p.issue, p.title, stateOf(p.state), null, "part", null);
+              part.classList.add("part");
+              return part;
+            }),
+          )
+        : null;
+      return itemNode("epic", e.epic, e.title, epicState(e), meta, "epics", list);
+    }
+
+    function nextText() {
+      if (q.paused) return [el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read."];
+      if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start."];
+      const out = ["Next up when a slot frees: "];
+      q.next.forEach((n, i) => {
+        if (i) out.push(", ");
+        out.push(el("b", { text: "#" + n }));
+        const found = findIssue(n);
+        const pinned = isPinned("issue", n) || (found && found.epic && isPinned("epic", found.epic));
+        if (pinned) out.push(" (from Priority)");
+        else if (found && found.epic) out.push(" (part of epic #" + found.epic + ")");
+      });
+      return out;
+    }
+
+    function drawQueue() {
+      if (!q || !q.view) {
+        prio.replaceChildren();
+        epics.replaceChildren();
+        loose.replaceChildren();
+        nextUp.replaceChildren(q && q.paused ? "The queue is paused: " + q.paused : "Reading the queue from GitHub…");
+        return;
+      }
+      prio.replaceChildren(...q.order.priority.map(pinNode).filter(Boolean));
+      epics.replaceChildren(
+        ...q.order.epics
+          .filter((n) => q.view.epics[n] && !isPinned("epic", n))
+          .map((n) => epicNode(q.view.epics[n])),
+      );
+      loose.replaceChildren(
+        ...q.order.loose
+          .filter((n) => q.view.loose[n] && !isPinned("issue", n))
+          .map((n) => {
+            const i = q.view.loose[n];
+            return itemNode("issue", n, i.title, stateOf(i.state), null, "loose", null);
+          }),
+      );
+      if (!epics.children.length) epics.append(el("p", { class: "empty", text: "No open epics." }));
+      if (!loose.children.length) loose.append(el("p", { class: "empty", text: "No open bugs or chores." }));
+      nextUp.replaceChildren(...nextText());
+      nextUp.classList.toggle("is-paused", Boolean(q.paused));
+    }
+
+    // Whether `list` takes what is dragged.
+    function takes(list, d) {
+      if (!d || isReader()) return false;
+      const name = list.dataset.list;
+      if (name === "prio") return true;
+      if (name === "epics") return d.kind === "epic" && (d.from === "epics" || d.from === "prio");
+      if (name === "loose") {
+        return d.kind === "issue" && (d.from === "loose" || d.from === "prio") && Boolean(q.view.loose[d.n]);
+      }
+      return false;
+    }
+
+    // The item the drop lands before, or null for the end. Priority wraps
+    // in rows, the columns are one item wide.
+    function before(list, x, y) {
+      const rows = list.dataset.list === "prio";
+      for (const item of list.querySelectorAll(":scope > .item:not(.dragging)")) {
+        const r = item.getBoundingClientRect();
+        if (rows) {
+          if (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) return item;
+        } else if (y < r.top + r.height / 2) {
+          return item;
+        }
+      }
+      return null;
+    }
+
+    // The one Move a drop makes, as `queue::Move` takes it in JSON.
+    function moveFor(list, d, target) {
+      const name = list.dataset.list;
+      const at = (ids, same) => {
+        const rest = ids.filter((x) => !same(x));
+        if (!target) return rest.length;
+        const t = Number(target.dataset.n);
+        const tk = target.dataset.kind;
+        const i = rest.findIndex((x) => (typeof x === "number" ? x === t : tk === "epic" ? x.epic === t : x.issue === t));
+        return i < 0 ? rest.length : i;
+      };
+      if (name === "prio") {
+        const pin = d.kind === "epic" ? { epic: d.n } : { issue: d.n };
+        const same = (p) => (d.kind === "epic" ? p.epic === d.n : p.issue === d.n);
+        return { kind: "pin", pin, at: at(q.order.priority, same) };
+      }
+      if (d.from === "prio") return { kind: "unpin", pin: d.kind === "epic" ? { epic: d.n } : { issue: d.n } };
+      if (name === "epics") return { kind: "epic", epic: d.n, at: at(q.order.epics, (x) => x === d.n) };
+      return { kind: "loose", issue: d.n, at: at(q.order.loose, (x) => x === d.n) };
+    }
+
+    for (const list of [prio, epics, loose]) {
+      list.addEventListener("dragover", (e) => {
+        if (!takes(list, dragged)) return;
+        e.preventDefault();
+        list.classList.add("over");
+      });
+      list.addEventListener("dragleave", (e) => {
+        if (!list.contains(e.relatedTarget)) list.classList.remove("over");
+      });
+      list.addEventListener("drop", async (e) => {
+        list.classList.remove("over");
+        const d = dragged;
+        if (!takes(list, d)) return;
+        e.preventDefault();
+        const m = moveFor(list, d, before(list, e.clientX, e.clientY));
+        const { status, answer } = await post("queue", m);
+        if (status === 200 && answer.order) {
+          q = answer;
+          drawQueue();
+        } else if (status === 423) {
+          locked(answer);
+        } else {
+          note(reasonOf(answer, "The queue did not change."));
+        }
+      });
+    }
+
+    // --- tabs ---------------------------------------------------------------
+
+    function drawTabs() {
+      tabs.replaceChildren(
+        ...factories.map((f) => {
+          const on = f.name === current;
+          const tab = el(
+            "button",
+            { class: "tab", type: "button", role: "tab", "data-factory": f.name, "aria-selected": on ? "true" : "false" },
+            f.name,
+            f.waiting ? el("span", { class: "dot", title: "millwright is waiting for you" }) : null,
+          );
+          tab.addEventListener("click", () => open(f.name));
+          return tab;
+        }),
+      );
+    }
+
+    function open(name) {
+      if (stream) stream.close();
+      stream = null;
+      current = name;
+      try {
+        env.local.setItem("tab", name);
+      } catch (_) {
+        // The last tab is a convenience; without storage the first one opens.
+      }
+      lastSeq = 0;
+      shown = 0;
+      following = true;
+      q = null;
+      presence = { here: 0, holder: null, you: null };
+      lines.replaceChildren();
+      drawTabs();
+      drawQueue();
+      drawPresence();
+      if (domain) {
+        dashboard.href = "//" + name + "." + domain + "/";
+        dashboard.textContent = name + " dashboard ↗";
+      }
+      const s = new env.EventSource(api("events") + "?viewer=" + encodeURIComponent(me) + "&tail=" + SHOWN_MAX);
+      stream = s;
+      // Events of a stream closed by a tab switch are dropped.
+      const mine = (fn) => (e) => {
+        if (stream !== s) return;
+        let data;
+        try {
+          data = JSON.parse(e.data);
+        } catch (_) {
+          return;
+        }
+        fn(data);
+      };
+      s.addEventListener(
+        "line",
+        mine((d) => showLine(Number(d.seq), d.line || {})),
+      );
+      s.addEventListener(
+        "queue",
+        mine((d) => {
+          q = d;
+          drawQueue();
+        }),
+      );
+      s.addEventListener(
+        "presence",
+        mine((d) => {
+          presence = { here: d.here, holder: d.holder, you: d.you };
+          drawPresence();
+        }),
+      );
+    }
+
+    async function loadFactories() {
+      const r = await env.fetch("/api/factories", { headers: { "X-Viewer": me } });
+      if (r.status !== 200) throw new Error("the factories could not be read");
+      const list = await r.json();
+      factories = Array.isArray(list) ? list : [];
+    }
+
+    async function refreshDots() {
+      try {
+        const keep = current;
+        await loadFactories();
+        if (keep === current) drawTabs();
+      } catch (_) {
+        // The dots wait for the next read.
+      }
+    }
+
+    const ready = (async () => {
+      try {
+        await loadFactories();
+      } catch (e) {
+        note("The factories could not be read. Reload the page to try again.");
+        return;
+      }
+      if (factories.length === 0) {
+        note("No factory has a chat.");
+        return;
+      }
+      const names = factories.map((f) => f.name);
+      const wanted = decodeURIComponent(String(env.location.hash || "").replace(/^#/, ""));
+      let kept = null;
+      try {
+        kept = env.local.getItem("tab");
+      } catch (_) {
+        kept = null;
+      }
+      open(names.includes(wanted) ? wanted : names.includes(kept) ? kept : names[0]);
+      env.every(refreshDots, 30000);
+    })();
+
+    return { ready };
+  }
+
+  return { start, WARNING, SHOWN_MAX };
+})();
+
+// Storage can be blocked, and then even reading the property throws.
+function chatStorage(get) {
+  try {
+    const s = get();
+    if (s) return s;
+  } catch (_) {
+    // Blocked: a stand-in that keeps nothing, so the page still works.
+  }
+  return { getItem: () => null, setItem: () => {} };
+}
+
+if (typeof document !== "undefined") {
+  const app = document.getElementById("app");
+  if (app && app.hasAttribute("data-start")) {
+    Chat.start({
+      root: app,
+      fetch: window.fetch.bind(window),
+      EventSource: window.EventSource,
+      session: chatStorage(() => window.sessionStorage),
+      local: chatStorage(() => window.localStorage),
+      location: window.location,
+      confirm: window.confirm.bind(window),
+      every: window.setInterval.bind(window),
+      frame: window.requestAnimationFrame.bind(window),
+    });
+  }
+}
