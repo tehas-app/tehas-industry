@@ -2,4 +2,5 @@
 //! factory's queue.
 
 pub mod line;
+pub mod pacer;
 pub mod rpc;
