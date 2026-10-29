@@ -39,9 +39,10 @@ These are build work, not owner steps. The owner steps below assume them.
 
 1. The pull request "industry chat create: the millwright container" merged.
 2. `industry init` writing the chat's Caddy lines: `chat.<domain>` and
-   `industry.<domain>` to the `millwright` container on port 8490, and
-   `handle /mcp` on each `<project>.<domain>` to the factory's port 8082
-   (`crates/industry/src/host/names.rs`). Not written yet.
+   `industry.<domain>` to the `millwright` container on the port of
+   `[chat] listen`, and `handle /mcp` on each `<project>.<domain>` in
+   `[chat]` to the factory's port 8082
+   (`crates/industry/src/host/names.rs`). Written, with `[chat]` set only.
 3. `industry factory create` giving a factory in `[chat]` its MCP server:
    the key in the factory's `TEHAS_MCP_KEYS`, and `tehas-mcp.service`
    switched on (tehas `host/docs/mcp-server.md`, "Switching it on"). Not

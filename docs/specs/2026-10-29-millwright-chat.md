@@ -372,13 +372,16 @@ memory starts empty: no millwright has run there.
 
 On the first installation the names are a tailnet split-DNS zone, answered by
 the bridge's dnsmasq, with Caddy on the host choosing by the second label
-from the right (the operator's machine repository, `factory_names.tf`,
-`cloud-init.yaml.tftpl`). `chat.<domain>` is one more name in that Caddy file,
-sent to the chat container. `chat` becomes a name no factory may take, and
-`industry settings check` refuses a factory called that. The landing page
-is at `industry.<domain>`, served by the same binary, and `industry` is
-reserved the same way. That Caddy change is in the machine repository, a
-pull request there.
+from the right. `industry init` writes that Caddy file, from
+`crates/industry/src/host/names.rs`. With `[chat]` set it adds three things
+there. `chat.<domain>` goes to the chat container, `millwright`, on the port
+of `[chat] listen`. The landing page is at `industry.<domain>`, served by the
+same binary, so that name goes to the container too. Each factory named in
+`[chat]` gets a site of its own: `/mcp` to the factory's port 8082, with the
+64 KB body limit tehas's `host/docs/mcp-server.md` gives ("Switching it on",
+step 4), and everything else to its dashboard, as before. An exact name wins
+over Caddy's wildcards, so `chat` and `industry` are names no factory may
+take, and `industry settings check` refuses a factory called either.
 
 ## First deployment
 
