@@ -39,6 +39,20 @@ done parts under "Shipped in <tag>" and renames the tracker. A drain that answer
 still starting cycles is #795: until it ships, read `factory decisions` after
 the drain for a `start` line before updating.
 
+A deploy that rebuilds the sandbox moves it to the newest pi-rukas of the
+line the host follows. Twice (0.14.30 on 2026-10-28, 0.14.39 on 2026-10-29)
+every cycle on the new image then ended within seconds, before its first
+step: `not-started`, runner exit 30, and a result that says "the runner
+process exited 0 without a result". Treat the first cycle after such a deploy
+as a canary: read `factory status` and `decisions` until it is past
+`explore`. On that crash, ask the owner at once for `tehas limit set --cycles
+0` (every queued start crashes and parks the same way), then for a pin of
+the last version seen working (`PI_RUKAS_FOLLOW=commit:<sha>` in the
+instance settings, `sandbox/build.sh --if-moved`), and requeue the parked
+issues with a one-line resume note once a cycle on the old image is past
+`explore`. Map an image to its pi-rukas commit with `docker image inspect -f
+'{{index .Config.Labels "tehas.rukas"}}'`.
+
 A retry on a handed-off issue whose pull request is still open starts a
 fresh cycle that stops at plan on `existing-pr-detected` (#745, 25 minutes
 and 52M tokens for nothing). The pull request needs the refresh or a review
