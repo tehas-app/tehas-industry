@@ -1,0 +1,397 @@
+# Spec: millwright chat
+
+**Status**: Draft 2026-10-29, for the owner's review. Builds on
+`docs/specs/2026-10-17-industry.md` ("Millwright") and the millwright skills
+in `skills/`.
+
+## Purpose
+
+Millwright has run by hand so far: the owner opens a Claude session, loads
+the `millwright` skill and keeps it watching a factory. That works. This spec
+makes it run on its own, in a container next to the factories, and puts it
+behind a chat page that an industry's administrator opens in a browser. The
+administrator sees what millwright is doing, in the same words a manual
+session reports, and talks to it: answers what it asks, and steers it ("prioritize
+epic 123").
+
+The first deployment is one operator's industry with a single factory.
+The names of that installation are kept in its own settings repository.
+
+Millwright is industry's value on top of tehas and stays private. Everything
+here lives in tehas-industry. tehas gets one proposal: a few more read-only
+tools on its MCP server (below), which say nothing about millwright.
+
+## Decided by the owner, 2026-10-29
+
+- **Always on.** The session never ends. It keeps watching through a
+  factory's upgrade, so the administrator sees the drain, the wait and the
+  return.
+- **One session per factory**, each a conversation with millwright about
+  that factory.
+- **One console on screen at a time.** Factories are tabs; a tab switches
+  the console.
+- **A chat page, not a terminal.** It looks like an ordinary chat. Tool
+  calls, command output and other machinery are hidden.
+- **The beesknees26 look.**
+- **Chat on the left, the factory's queue on the right**: a priority strip,
+  epics and bugs and chores side by side, sorted by dragging or through the
+  chat (below, "The queue"). Sorting only.
+- **Epics go first** on a single lane; with more lanes, one is kept for
+  bugs and chores. A whole epic in the priority strip takes every lane.
+- **At `chat.<domain>`**, reached from a tehas-industry landing page, which does
+  not exist yet.
+- **One administrator, no login,** for development. The tailnet is the only
+  gate.
+- **pi-rukas is the harness**, on industry's own models through the gateway.
+- **Industry's endpoints, not new paths**: the factory's own read-only MCP
+  server to read a factory, industry for the few commands that change one,
+  `industry status` for the landing page. What the MCP server lacks is
+  proposed in tehas as new MCP tools.
+- **Approvals go through GitHub.** What needs a person (a `tehas:ready`
+  outside the grant, a merge, a reserved issue) millwright asks for in the
+  chat with a link to the issue or pull request, and the administrator does
+  it on GitHub. GitHub's login is then the proof of who approved, and the
+  chat needs none.
+- **The container runs the pass, the watch and shape.** Diagnose runs read
+  only. Improve and release stay in the owner's manual sessions.
+- **A system prompt that forbids destructive actions.**
+- **Labels and pull requests are millwright's to change**: labels,
+  comments, descriptions. Not their code (below, "Safety").
+- **Millwright never develops.** It writes no product code, commits no fix
+  and runs no build of its own. Code is the factory's work; when a fix needs
+  code, millwright reshapes the issue and queues it.
+- **Its own GitHub App**, not the factory's. tehas refuses the factory's bot
+  as `TEHAS_MILLWRIGHT_LOGIN` (tehas `host/docs/tools.md`: "never the bot
+  and never one of `TEHAS_ALLOWED_LABELERS`"), so the factory would ignore
+  millwright's labels. Under tehas's millwright grant its own login may order
+  the queue with `tehas:next` and `tehas:blocked`, give `tehas:ready` within
+  the grant and answer some planning questions (tehas
+  `host/docs/operating.md`, "The millwright's grant"). That is all
+  "prioritize epic 123" needs.
+
+## What the administrator sees
+
+### The landing page
+
+The landing page is industry's front page. It shows what `industry status`
+already knows, nothing computed anew: the pools and their ceilings, each
+factory with its tag, priority, allowance and why it is held. Each factory
+links to its dashboard (`<project>.<domain>`) and to its tab in chat.
+
+### The chat page
+
+A row of tabs, one per factory. Below it, the factory's conversation on the
+left and its queue on the right (below, "The queue"). The tab remembers the
+last factory open (browser storage, a convenience only). The layout was
+seen and agreed as a mockup on 2026-10-29,
+`docs/specs/2026-10-29-millwright-chat/mockup.html` (made-up data).
+
+The conversation holds three kinds of line:
+
+| Kind | Looks like | Comes from |
+| --- | --- | --- |
+| Millwright | a message from millwright | the model's reply text |
+| The administrator | a message from the administrator | the box at the bottom |
+| The factory | a small, quiet note in the stream: "2 pull requests read, no conflicts" | an event millwright was handed |
+
+While millwright works, one line says it is working ("Reading #943"). Tool
+calls, their arguments and output, thinking, and the pass's prompt are not
+shown. They stay in the transcript on disk for whoever debugs it.
+
+A factory note shows only when millwright says something about it, or when
+it is one of the kinds the skill's watch already calls worth acting on.
+Events that need nothing, which today get "nothing to act on", are folded
+into one line that counts them ("6 events, nothing to act on").
+
+When millwright asks something of a person ("you need to rotate the MAIN and
+FLEET model keys"), the message is marked as a question and the tab shows a
+dot until the administrator replies. When the answer is an action on
+GitHub, the message carries a button that opens the issue or pull request
+in a new tab, and millwright notices the label or merge from GitHub on its
+next look. Saying "yes" in the chat does not approve anything.
+
+A reload, a second browser, or a reconnect after the service restarts shows
+the conversation as it was. The page follows new lines as they come
+(server-sent events or a WebSocket, the builder's call).
+
+The look is beesknees26: ink and muted green on a near-white ground, white
+panels with soft shadows, IBM Plex, no motion. Its tokens are copied from
+tehas's theme file into tehas-industry, with a note naming the tehas version
+they came from, so the page does not depend on tehas at run time. Usable at
+phone width.
+
+### The queue
+
+GitHub has few tools for ordering work, and tehas reads order only from
+labels. The queue is industry's own order of a factory's work, which the
+administrator drags and millwright changes on request. It only sorts:
+nothing is created, closed, approved or labelled here except `tehas:next`.
+
+Three regions:
+
+| Region | Holds | Sorted |
+| --- | --- | --- |
+| Priority, a strip on top | issues or whole epics dropped there | in the order dropped |
+| Epics | the factory's open epics | by dragging; an epic's parts keep the order its chain gives them |
+| Bugs and chores | open issues in no epic | by dragging |
+
+Each item shows its state: running, can start, waits (and on what), needs
+a person's approval (with its GitHub link). Items that cannot start stay in
+their place. A line above the columns says what goes next when a slot
+frees.
+
+**What starts next.** When a slot frees, in this order:
+
+1. **A single issue in Priority** goes next. Once it starts it leaves the
+   strip.
+2. **An epic in Priority** takes every lane, the bugs lane included: all
+   its parts that can start run side by side. Ordering returns to normal
+   when it has nothing left to start, or when it is dragged out.
+3. **One lane** (the factory's concurrency is 1): the top epic's next
+   part that can start; a bug or chore only when no epic part can.
+4. **More than one lane:** one lane is kept for the top bug or chore that
+   can start; the rest go to epic parts, the top epic's first. When no bug
+   or chore can start, its lane goes to an epic too, so no lane idles
+   *(builder's call)*.
+
+**How the factory follows it.** The dispatcher takes `tehas:urgent`, then
+refreshes, then `tehas:next`, then the lowest number. Millwright's login
+may set `tehas:next` under the grant. So after every change of order or
+state, millwright puts `tehas:next` on exactly the issues the rule above
+picks, as many as there are free lanes, and takes it off every other. The
+rule is a pure function with its own tests: the order, the items' states
+and the lane count in, the issues to mark out. No network, clock or files
+inside it (as AGENTS rule 4 asks of industry's priority decision). An issue
+needs its `tehas:ready` still; the order never starts what a person has not
+approved.
+
+**Chat and queue in step.** A request in the chat ("prioritize epic 123",
+"put #212 first") changes the queue, and the page shows it at once. A drag
+in the page posts a note in that factory's chat ("You moved #456 to
+Priority") and is handed to millwright as an event, so it knows on its
+next turn. Both go through the same change to the stored order.
+
+**Where it is kept.** In `industry-chat`'s state, one order per factory.
+Epics and their parts come from GitHub as `factory chain` reads them. An
+issue that closes leaves the queue; a new open issue appears at the bottom
+of its column. When a drag and a chat change race, the last one wins and
+both are noted in the chat.
+
+## How it runs
+
+### The container
+
+One Incus system container on the industry host, `millwright`, beside the
+factories, made and brought up to date by an industry command (as `factory
+create` does for a factory). It holds:
+
+- `industry-chat`, a new binary from a new crate `crates/chat`: the web
+  server, the pacer and the keeper of the sessions;
+- pi with pi-rukas, at the version industry pins, and the millwright skills
+  from this repository installed as pi skills;
+- `gh`, `jq` 1.7 or later, `sqlite3`, and the skills' scripts;
+- a persistent state directory: transcripts, the skill's memory (`mw-mem`),
+  the tickets index, and a read-only clone of the settings repository.
+
+It survives an industry upgrade as a factory does: the binary and skills are
+replaced, the state directory is kept, and the sessions resume from it.
+
+### One pi session per factory
+
+For each factory named in the settings, `industry-chat` runs one
+`pi --mode rpc` process, with a system prompt (below) and the millwright
+skill loaded for that factory (`MW_FACTORY=<name>`). It is the only
+writer to that process's stdin. Three things send a message to it:
+
+1. **The administrator**, from the chat box, as a `prompt`, or as a `steer`
+   while a turn is running.
+2. **The watch.** `industry-chat` follows the factory's events (the skill's
+   `factory follow`) and hands each event to the session, as the Monitor did
+   in a manual session. Events that arrive during a turn are batched into the
+   next message.
+3. **The pass.** Every `pass_minutes` (default 10) with no turn running,
+   the skill's pass is asked for. Of the slower skills, shape runs when the
+   pass calls for it, as today. Diagnose runs read only: it reads the
+   factory's logs and failures over MCP and CI on GitHub, never checks out
+   or builds anything, and files what it finds. Improve and release are not
+   installed in the container: they stay in the owner's manual sessions.
+
+A turn's events from pi (`message_update`, tool starts and ends, the
+`pi-rukas-jobs` status) are written to the transcript and turned into the
+lines above. A turn that dispatched subagents is not over until
+`pi-rukas-jobs` reads `"0"` and the report has been read.
+
+A pi process that exits is started again with the transcript's recent
+history summarised into its first prompt, and a quiet note in the chat says
+so. Five restarts within an hour stops the session and shows that in its tab
+(fail closed, AGENTS rule 2).
+
+### Reaching a factory
+
+Through the factory's own endpoints, never its files (AGENTS rule 1).
+
+**Reading: the factory's MCP server.** tehas runs a read-only MCP server
+on each factory (`tehasbot mcp serve`, on with `TEHAS_MCP=1`; tehas
+`host/docs/mcp-server.md`), behind bearer keys, logs masked. Its tools
+already give status, issues, endings, a running cycle's console, the
+ten-day report, sessions, logs, failures and one issue's story. The skill's
+tehas adapter gets an MCP way in beside its SSH one, chosen by a setting in
+the local file; the manual sessions keep SSH. The chat container reaches
+each factory's MCP port and nothing else of the factory's machine.
+
+The adapter's verbs that today read the factory's files over SSH have no
+MCP tool yet. A proposal in the tehas repository asks for them as
+read-only MCP tools:
+
+| Verb | Proposed tool | What it answers |
+| --- | --- | --- |
+| `follow` | `factory_events` | events since a cursor, polled; the watch |
+| `decisions` | `factory_decisions` | the dispatcher's last decisions (start, skip, wait) |
+| `park-evidence` | `factory_park` | why an issue's last run stopped: the step, the failing checks |
+| `eras` | (from `factory_sessions`, if it carries the agent version) | outcomes per agent version |
+
+Until a tool exists, its verb is not available in the chat, and
+millwright says so when it would have used it. The first deployment waits
+for `factory_events` at least, since the watch is most of what the page
+shows. `history` and `status` map to tools that exist; `chain` reads only
+GitHub.
+
+**Changing: industry.** Two factory commands change state, both only on
+the administrator's request in the chat: drain and its undoing. The
+container reaches them over SSH to the host, as a dedicated user whose
+`authorized_keys` forces one command, `industry millwright-gate`. The gate
+allows `industry factory drain <project>` and `industry factory undrain
+<project>` for factories in `[chat]`, and nothing else. A drain started
+from the chat is shown in the factory's tab until it is undone.
+
+GitHub is reached directly with the millwright App's token: `gh` with
+`GH_TOKEN` in the process's environment, never on a command line or in a
+log (rule 5). `industry-chat` mints the installation token from the App's
+key and renews it before it expires.
+
+A change between factories (a factory's `priority` in `factory.toml`) stays
+a pull request to the settings repository. Millwright may open it; a person
+merges it (rule 6).
+
+### Models
+
+pi uses industry's gateway with a key of its own, the gateway key that PR #50
+named for millwright. The model is set in industry's settings, with
+industry's defaults (memory: industry owns tokens and models).
+
+## Safety
+
+Three layers, so no single one has to hold:
+
+1. **The system prompt.** Millwright never stops a running cycle (rule 3:
+   drain and wait), never merges, never force-pushes, never closes or
+   deletes an issue, branch or pull request, never edits a factory's files
+   or settings on the host, never reads or prints a secret, and never
+   develops: no product code, no fix commits, no builds of its own. It
+   keeps to `MW_RESERVED` exactly. When unsure, it asks the administrator in
+   the chat and waits.
+2. **What it holds.** The App has no Administration permission and no
+   Contents write on a factory's repository, so it cannot push code even if
+   the prompt fails *(builder's call: bringing a pull request up to date is
+   the factory refresh's work, and the skill never pushes to a run's
+   branch)*. The MCP keys read only. The gate allows only drain and undrain.
+   The container has no factory's credentials and no deploy key that can
+   write.
+3. **What GitHub enforces.** Branch protection on each factory's default
+   branch refuses a direct push and a merge without review.
+
+## Settings
+
+In industry's settings repository:
+
+- `industry.toml` gets a `[chat]` table: the listen address, the factories
+  with a session, `pass_minutes`, the App's id and installation (not
+  secrets). A factory named there must exist under `factories/`. Missing or
+  malformed stops `industry-chat` before it starts any session (rule 2).
+- Each such factory gets `factories/<project>/millwright.env` and
+  `millwright.md`, as `hosts/tehas-tehas/` has today.
+- The App's key, the gateway key and each factory's MCP key are industry
+  secrets on the host, handed to the container's state as files of mode 600.
+- A factory in `[chat]` must set `TEHAS_MCP=1` in its `instance.env`.
+
+### What the grant lets it do
+
+Millwright acts as its own App login under tehas's grant. Its
+`tehas:ready` restarts an issue only when a person approved an earlier
+cycle of it, the body is the one approved, and it has started fewer than
+`TEHAS_MILLWRIGHT_MAX_RETRIES` cycles. It may order the queue with
+`tehas:next` and `tehas:blocked`, change an issue through the grant's
+change marker, and answer some planning questions. Anything else that
+starts work (a new or reshaped issue's first `tehas:ready`, a `tehas:plan`)
+is a person's: millwright prepares it, then asks in the chat with the link.
+The skill's tehas adapter learns this as a grant mode, set by the chat's
+local settings.
+
+### Who owns a factory
+
+The chat session is the only millwright on a factory in `[chat]`. A manual
+session does not run on it at the same time *(builder's call)*. the factory's
+memory starts empty: no millwright has run there.
+
+## The name
+
+On the first installation the names are a tailnet split-DNS zone, answered by
+the bridge's dnsmasq, with Caddy on the host choosing by the second label
+from the right (the operator's machine repository, `factory_names.tf`,
+`cloud-init.yaml.tftpl`). `chat.<domain>` is one more name in that Caddy file,
+sent to the chat container. `chat` becomes a name no factory may take, and
+`industry settings check` refuses a factory called that. The landing page
+is at `industry.<domain>`, served by the same binary, and `industry` is
+reserved the same way. That Caddy change is in the machine repository, a
+pull request there.
+
+## First deployment
+
+0. The tehas proposal for `factory_events` (and the other tools) is
+   accepted and released, and the factory's `tag` moves to that release.
+1. The owner makes a GitHub App for millwright in the operator's
+   organisation and installs it on the factory's repository, on its backlog
+   if `MW_BACKLOG` names one, and on the settings repository. Permissions:
+   Issues and Pull requests read and write, Metadata read; Contents read on
+   the factory's repository, Contents write on the settings repository only (for priority pull requests); no
+   Administration.
+2. The owner stores the App's key on the host as an industry secret, and
+   makes the factory's MCP key (`tehas mcp key`, as the factory's user)
+   and stores it the same way.
+3. A pull request to the settings repository adds `[chat]`,
+   `factories/<project>/millwright.env` and `millwright.md`, and
+   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` and `TEHAS_MCP=1` in the
+   factory's `instance.env`.
+4. After the merge, `industry factory create <project>` gives the factory the
+   login and its MCP server; the chat container is made; the machine
+   repository's pull request adds the two names.
+5. Check: the landing page lists the factory; `chat.<domain>` shows its
+   tab with events arriving; "how is epic N doing" is answered from `chain`.
+
+## Non-goals, for now
+
+- A login, or more than one administrator. Later, through the front's
+  GitHub login, as for the dashboards.
+- Factories industry does not run (attach mode, tehas-tehas).
+- The Kubernetes backend.
+- Any change in tehas beyond the MCP tools proposal.
+- Approving in the chat. GitHub is where a person approves.
+- Improve and release in the container.
+- Retiring the hourly `industry millwright` from PR #50. It stays as it is,
+  not enabled.
+
+## Anti-goals
+
+- Millwright writing code, in any repository, for any reason.
+- Stopping a running cycle to make room.
+- A page that reads like a log: tool calls and raw output on screen.
+- Millwright's prompts, skills or service landing in tehas.
+
+## Left to the builder
+
+- Server-sent events or a WebSocket; the page's framework, if any.
+- The transcript's format and how it is cut into lines for the page.
+- How events are folded and which are shown, starting from the skill's
+  `references/monitoring.md`.
+- How the restart summary is made.
+- The pass interval's default, if 10 minutes proves wrong.
