@@ -8,10 +8,22 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes = "1"
+github-app = { path = "../github-app" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+hyper = { version = "1", features = ["server"] }
+tokio = { version = "1", features = ["net"] }
 
 [lints]
 workspace = true

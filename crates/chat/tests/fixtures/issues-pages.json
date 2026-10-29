@@ -1,0 +1,57 @@
+[
+  {"data": {"repository": {"issues": {
+    "pageInfo": {"hasNextPage": true, "endCursor": "c1"},
+    "nodes": [
+      {"__typename": "Issue", "number": 1, "title": "Checkout rework", "state": "OPEN", "body": "The plan.",
+       "labels": {"nodes": []},
+       "subIssues": {"nodes": [{"number": 2}, {"number": 3}]},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 2, "title": "Cart totals", "state": "OPEN", "body": "",
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 3, "title": "Payment step", "state": "OPEN", "body": "",
+       "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": [
+         {"author": {"login": "acme-millwright"}, "editor": null, "body": "Blocked by #2.\n\n<!-- tehas:blocked by=2 -->"}
+       ]},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 4, "title": "Search", "state": "OPEN", "body": "Parts:\n- #6 index\n- #7 page\n\nSee #20.",
+       "labels": {"nodes": [{"name": "epic"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 5, "title": "Fix the footer", "state": "OPEN", "body": "",
+       "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:next"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}}
+    ]}}}},
+  {"data": {"repository": {"issues": {
+    "pageInfo": {"hasNextPage": false, "endCursor": "c2"},
+    "nodes": [
+      {"__typename": "Issue", "number": 6, "title": "Search index", "state": "OPEN", "body": "",
+       "labels": {"nodes": [{"name": "tehas:running"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 7, "title": "Search page <script>alert(1)</script>", "state": "OPEN", "body": "",
+       "labels": {"nodes": []},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 8, "title": "Rename a setting", "state": "OPEN", "body": "",
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": [{"number": 9}]}},
+      {"__typename": "Issue", "number": 10, "title": "Upgrade a library", "state": "OPEN", "body": "",
+       "labels": {"nodes": []},
+       "subIssues": {"nodes": []},
+       "comments": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}}
+    ]}}}}
+]
