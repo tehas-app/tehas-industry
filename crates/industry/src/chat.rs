@@ -7,8 +7,10 @@
 //! because two of them need what the one before made:
 //!
 //! 1. [`container_steps`]: the container, its user and directories, its
-//!    tools, pi and pi-rukas at the versions pinned here, and the gate's key
-//!    pair, made in the container so the private key never leaves it.
+//!    tools, node, bun, pi and the pi-rukas clone at the versions pinned
+//!    here, then, once the clone's engines are met, [`rukas_steps`]:
+//!    pi-rukas's install and the gate's key pair, made in the container so
+//!    the private key never leaves it.
 //! 2. [`clone_steps`], only while the container has no clone of the
 //!    settings: gh's files with a token of the chat's App, and the clone.
 //!    The pull timer keeps it fresh after that with the token serve renews.
@@ -99,9 +101,65 @@ pub fn node_tarball(arch: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, url, sha)| (*url, *sha))
 }
 
+/// bun for pi-rukas, as tehas pins it for the factories (its
+/// `host/versions.env`): pi-rukas's installer takes bun when it finds it,
+/// and npm otherwise, which the pinned node's npm is too old for.
+pub const BUN_VERSION: &str = "1.4.2";
+const BUN_ZIPS: [(&str, &str, &str); 2] = [
+    (
+        "x86_64",
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip",
+        "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913",
+    ),
+    (
+        "aarch64",
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-aarch64.zip",
+        "54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7",
+    ),
+];
+
+/// bun's zip and its sha256 for an architecture as Rust names it.
+pub fn bun_zip(arch: &str) -> Option<(&'static str, &'static str)> {
+    BUN_ZIPS
+        .iter()
+        .find(|(a, _, _)| *a == arch)
+        .map(|(_, url, sha)| (*url, *sha))
+}
+
+/// Whether the pinned bun meets what pi-rukas's `extension/package.json`
+/// asks of bun in its `engines`. Only `>=x.y.z` is read; anything else is
+/// not guessed at.
+pub fn bun_engine_met(package_json: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(package_json)
+        .map_err(|e| format!("pi-rukas's extension/package.json: {e}"))?;
+    let Some(range) = v.pointer("/engines/bun") else {
+        return Ok(());
+    };
+    let want = range
+        .as_str()
+        .and_then(|r| r.trim().strip_prefix(">="))
+        .and_then(|r| version(r.trim()))
+        .ok_or_else(|| format!("pi-rukas asks for bun {range}, which industry cannot read"))?;
+    let have = version(BUN_VERSION).unwrap_or_default();
+    if have >= want {
+        Ok(())
+    } else {
+        Err(format!(
+            "pi-rukas at {PI_RUKAS_COMMIT} asks for bun {range}, and industry pins bun \
+             {BUN_VERSION}"
+        ))
+    }
+}
+
+fn version(s: &str) -> Option<Vec<u64>> {
+    let parts: Option<Vec<u64>> = s.split('.').map(|p| p.parse().ok()).collect();
+    parts.filter(|p| p.len() == 3)
+}
+
 /// What the chat and the skills run besides node: git and gh, jq and
-/// sqlite3 for the skill's scripts, ssh for the gate, curl for node.
-const PACKAGES: [&str; 7] = [
+/// sqlite3 for the skill's scripts, ssh for the gate, curl and unzip for
+/// node and bun.
+const PACKAGES: [&str; 8] = [
     "git",
     "gh",
     "jq",
@@ -109,9 +167,10 @@ const PACKAGES: [&str; 7] = [
     "openssh-client",
     "ca-certificates",
     "curl",
+    "unzip",
 ];
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl";
+                     && command -v ssh && command -v curl && command -v unzip";
 
 /// With port isolation the chat reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
@@ -140,6 +199,8 @@ pub struct ChatMachine<'a> {
     pub image: &'a str,
     /// node's tarball and its sha256, from [`node_tarball`].
     pub node: (&'a str, &'a str),
+    /// bun's zip and its sha256, from [`bun_zip`].
+    pub bun: (&'a str, &'a str),
     /// The host's programs, `industry-chat` and `industry-mcp` among them.
     pub bin: &'a Path,
     /// The skills on the host, one directory each.
@@ -271,9 +332,16 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
          --exclude={top}/LICENSE && rm -f /tmp/node.tar.gz && {node_at}"
     );
+    let bun_at = format!("test \"$(bun --version)\" = {BUN_VERSION}");
+    let (bun_url, bun_sha) = c.bun;
+    let bun_install = format!(
+        "curl -fsSL --proto =https -o /tmp/bun.zip {bun_url} \
+         && echo '{bun_sha}  /tmp/bun.zip' | sha256sum -c --quiet \
+         && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun \
+         && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
+         && {bun_at}"
+    );
     let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {PI_RUKAS_COMMIT}");
-    let rukas_installed = format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = {PI_RUKAS_COMMIT}");
-    let gate_key = format!("{SECRETS}/{GATE_KEY}");
     let mut apt_install = strings(&[
         "exec",
         CONTAINER,
@@ -370,6 +438,13 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
             ),
             exec(&["sh", "-c", &node_at]),
         ),
+        unless(
+            incus(
+                &format!("install bun {BUN_VERSION}"),
+                exec(&["sh", "-c", &bun_install]),
+            ),
+            exec(&["sh", "-c", &bun_at]),
+        ),
         // --ignore-scripts as pi's own instructions have it: pi needs no
         // lifecycle script, and none of its dependencies runs one here.
         unless(
@@ -428,6 +503,16 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
             ),
             as_user(HOME, &[], &["sh", "-c", &rukas_at]),
         ),
+    ]);
+    steps
+}
+
+/// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
+/// the gate's key pair.
+pub fn rukas_steps() -> Vec<Step> {
+    let rukas_installed = format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = {PI_RUKAS_COMMIT}");
+    let gate_key = format!("{SECRETS}/{GATE_KEY}");
+    vec![
         // Its installer skips the sandbox image where there is no Docker,
         // as here. The mark says which commit was installed, so a moved
         // clone is installed again.
@@ -468,8 +553,7 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
             ),
             exec(&["test", "-s", &gate_key]),
         ),
-    ]);
-    steps
+    ]
 }
 
 /// gh's files with `token`, a token of the chat's App, and the clone of the
@@ -994,6 +1078,12 @@ pub fn create<R: Runner>(
             std::env::consts::ARCH
         ))
     })?;
+    let bun = bun_zip(std::env::consts::ARCH).ok_or_else(|| {
+        Stop::Failed(format!(
+            "no bun is pinned for {}; pi-rukas needs one",
+            std::env::consts::ARCH
+        ))
+    })?;
     let pem = secret_files
         .iter()
         .find(|(n, _)| n == settings::CHAT_APP_KEY)
@@ -1090,6 +1180,7 @@ pub fn create<R: Runner>(
     let c = ChatMachine {
         image,
         node,
+        bun,
         bin: &bin,
         skills,
         settings_url,
@@ -1109,6 +1200,14 @@ pub fn create<R: Runner>(
     let digest = digest(&c).map_err(Stop::Failed)?;
 
     run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
+    let package = asked(
+        r,
+        "incus",
+        &exec(&["cat", &format!("{PI_RUKAS}/extension/package.json")]),
+    )
+    .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
+    bun_engine_met(&package).map_err(Stop::Failed)?;
+    run_steps(r, &rukas_steps(), say).map_err(Stop::Failed)?;
     let cloned = r
         .ask("incus", &exec(&["test", "-d", &format!("{CLONE}/.git")]))
         .is_ok_and(|o| o.ok());

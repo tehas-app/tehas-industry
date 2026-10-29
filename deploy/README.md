@@ -297,9 +297,12 @@ container gets a new industry release or a changed secret:
 - its user `millwright` and the state in `/var/lib/industry-chat`, kept
   across runs: the chat's database, transcripts, gh's token and the clone;
 - the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
-  packages; node from nodejs.org, checked by its sha256, and pi and
-  pi-rukas, all at the versions `crates/industry/src/chat.rs` pins, without
-  pi-rukas's sandbox image;
+  packages; node from nodejs.org and bun from its GitHub releases, each
+  checked by its sha256, and pi and pi-rukas, all at the versions
+  `crates/industry/src/chat.rs` pins, without pi-rukas's sandbox image.
+  pi-rukas installs with bun, as on the factories. `chat create` stops
+  before pi-rukas's installer when the pinned pi-rukas asks for a newer
+  bun;
 - `industry-chat` and `industry-mcp` from `/usr/local/bin`, each pushed
   beside the one in the container and renamed over it, and the skills
   from `/usr/local/share/industry/skills` (or `--skills DIR`), all but

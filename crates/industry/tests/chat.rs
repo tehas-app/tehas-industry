@@ -21,6 +21,10 @@ const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
 const APP_TOKEN: &str = "ghs_minted_for_the_clone";
 const GATE_PUBLIC: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate";
+/// pi-rukas's extension/package.json at the pinned commit, as far as the
+/// engines go.
+const RUKAS_PACKAGE: &str =
+    r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
 
 /// Answers by the start of a command line; anything else exits 0. A
@@ -275,6 +279,11 @@ fn host_answers(f: &Fake) {
         GATE_PUBLIC,
     );
     f.answer(
+        "incus exec millwright -- cat /home/millwright/pi-rukas/extension/package.json",
+        0,
+        RUKAS_PACKAGE,
+    );
+    f.answer(
         "curl",
         0,
         &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"x\"}}"),
@@ -342,6 +351,7 @@ fn steps_in_order() {
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-chat",
         "apt-get install",
         "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-",
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-",
         "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0",
         "git clone --quiet https://github.com/trail-openers/pi-rukas.git",
         "./install.sh",
@@ -1054,6 +1064,68 @@ fn node_is_pinned_by_its_sha256_and_checked() {
         )
     );
     assert!(chat::node_tarball("riscv64").is_none());
+
+    let bun = &ran[position(&ran, "install -m 0755 /tmp/bun/bun /usr/local/bin/bun")];
+    let (zip, sha) = chat::bun_zip(std::env::consts::ARCH).unwrap();
+    assert!(bun.contains(zip) && bun.contains(sha), "{bun}");
+    assert!(bun.contains("sha256sum -c"), "{bun}");
+    assert!(
+        bun.contains("test \"$(bun --version)\" = 1.4.2"),
+        "the install fails when bun is not the pinned one: {bun}"
+    );
+    assert_eq!(
+        chat::bun_zip("x86_64").unwrap(),
+        (
+            "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip",
+            "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913"
+        ),
+        "the bun tehas pins for the factories"
+    );
+    assert!(chat::bun_zip("riscv64").is_none());
+}
+
+#[test]
+fn pinned_bun_meets_pi_rukas() {
+    chat::bun_engine_met(RUKAS_PACKAGE).unwrap();
+    chat::bun_engine_met(r#"{"engines":{"bun":">= 1.4.2"}}"#).unwrap();
+    chat::bun_engine_met(r#"{"engines":{"node":">=20"}}"#).unwrap();
+    chat::bun_engine_met(r#"{"name":"x"}"#).unwrap();
+    let newer = chat::bun_engine_met(r#"{"engines":{"bun":">=1.10.0"}}"#).unwrap_err();
+    assert!(
+        newer.contains("bun >=1.10.0") || newer.contains("1.10.0"),
+        "{newer}"
+    );
+    for unread in [
+        r#"{"engines":{"bun":"^1.2.0"}}"#,
+        r#"{"engines":{"bun":">=1.2"}}"#,
+        r#"{"engines":{"bun":1}}"#,
+        "not json",
+    ] {
+        assert!(chat::bun_engine_met(unread).is_err(), "{unread}");
+    }
+}
+
+#[test]
+fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        "incus exec millwright -- cat /home/millwright/pi-rukas/extension/package.json",
+        0,
+        r#"{"engines":{"bun":">=9.0.0"}}"#,
+    );
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("a bun pi-rukas refuses is not installed against");
+    };
+    assert!(e.contains(">=9.0.0") && e.contains("1.4.2"), "{e}");
+    let ran = f.ran();
+    assert!(
+        !ran.iter().any(|l| l.contains("./install.sh")),
+        "pi-rukas's installer ran: {ran:#?}"
+    );
+    assert!(!ran.iter().any(|l| l.contains("visudo")), "{ran:#?}");
 }
 
 #[test]
