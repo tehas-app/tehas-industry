@@ -208,7 +208,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
-    for s in chat::SKILLS {
+    for s in chat::skill_names() {
         std::fs::create_dir_all(skills.join(s)).unwrap();
         std::fs::write(skills.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
     }
@@ -863,10 +863,35 @@ fn a_missing_program_stops_before_any_step() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("industry-mcp"), "{e}"),
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains("industry-mcp"), "{e}");
+            assert!(
+                e.contains("industry upgrade"),
+                "it says what puts it there: {e}"
+            );
+        }
         other => panic!("{other:?}"),
     }
     assert!(f.ran().is_empty());
+}
+
+#[test]
+fn the_chat_gets_every_skill_but_improve_and_release() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_dir())
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n != "millwright-improve" && n != "millwright-release")
+        .collect();
+    found.sort();
+    let mut listed: Vec<&str> = chat::skill_names().collect();
+    listed.sort_unstable();
+    assert_eq!(listed, found);
+    for s in chat::skill_names() {
+        assert!(dir.join(s).join("SKILL.md").is_file(), "{s}");
+    }
 }
 
 #[test]

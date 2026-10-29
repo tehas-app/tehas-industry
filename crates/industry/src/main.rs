@@ -64,15 +64,15 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
                   /usr/local/share/industry/skills), industry-chat and
-                  industry-mcp from /usr/local/bin, the secrets as files of
-                  mode 600, a clone of the settings, the gate's key as the
+                  industry-mcp from /usr/local/bin, all three as the
+                  release installs them, the secrets as files of mode 600,
+                  a clone of the settings, the gate's key as the
                   industry-gate user's one key with the gate forced, and
                   a sudoers rule that lets that user run the gate as
                   industry. Settings without [chat], a secret it needs
                   missing, or no industry-gate user with a shell and no
-                  other group (run init) exit 78 before anything runs. A release does not ship industry-chat,
-                  industry-mcp or the skills yet: put them there first (see
-                  deploy/README.md). Safe to run again
+                  other group (run init) exit 78 before anything runs, a
+                  missing program or skill exits 1. Safe to run again
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is

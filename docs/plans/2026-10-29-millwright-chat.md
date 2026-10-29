@@ -659,7 +659,7 @@ scripts/verify.sh
 - Produces: `pub fn chat_steps(c: &ChatMachine<'_>) -> Vec<Step>`, idempotent, each step `unless` already done:
   1. `incus launch <image> millwright` with `--device eth0,security.port_isolation=true`, `limits.cpu=2`, `limits.memory=4GiB`, no nesting.
   2. the user `millwright`; the state directory `/var/lib/industry-chat`, owned by it.
-  3. push `industry-chat`, `industry-mcp` (from the host's `/usr/local/bin`) and `skills/` (from the settings checkout's industry release) into the container; install pi and pi-rukas at the versions industry pins, without pi-rukas's sandbox image.
+  3. push `industry-chat`, `industry-mcp` (from the host's `/usr/local/bin`) and the skills (from the host's `/usr/local/share/industry/skills`, which the industry release installs) into the container; install pi and pi-rukas at the versions industry pins, without pi-rukas's sandbox image.
   4. push the secrets as files of mode 600 into `/var/lib/industry-chat/secrets/`, through `Step.input` (stdin), never argv.
   5. make the gate's key pair if missing: the private key into the container; the public key as the only key of the host user `industry-gate` (made by `init` with `/bin/sh`, in no other group; `industry` keeps `nologin`, since it is in `incus-admin`), as `restrict,command="sudo -n -u industry /usr/local/bin/industry millwright-gate --repo <settings> --state <loop state>" <key>`, and `/etc/sudoers.d/industry-gate` allowing exactly that command as `industry`, checked with `visudo -cf` before it is moved into place.
   6. the unit `industry-chat.service` inside, `User=millwright`, `Restart=always`, then `systemctl enable --now`.

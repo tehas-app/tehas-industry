@@ -14,7 +14,7 @@ sudo industry init
 ```
 
 or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`,
-which brings the program over ssh and runs `init` there. `init` asks for the
+which brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, asks for each token the
 settings name, generates each factory's gateway key, starts the units and
 checks them. A second run changes nothing that is right. `init --preseed
@@ -52,7 +52,8 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/share/industry/skills` | The skills `industry chat create` puts in the chat's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
@@ -156,9 +157,12 @@ repository.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
-that refuses the current settings, keeps the programs as `.prev`, writes the
-units, restarts them and checks them, and puts `.prev` back when the check
-fails. It never touches a factory.
+that refuses the current settings, keeps the programs and the chat's skills
+as `.prev`, puts the release's in place, writes the units, restarts them and
+checks them, and puts `.prev` back when the check fails. A program or the
+skills the host did not have before are taken away again. It never touches a
+factory, nor the chat's container: run `sudo industry chat create` after it
+to give the chat the new programs and skills.
 
 ## When something goes wrong
 
@@ -190,8 +194,8 @@ call of the pool. Set the key right with `industry secrets set`.
 servers only when it starts. Run `sudo systemctl restart industry-gateway`.
 
 **`industry upgrade` failed its check.** It has already put the `.prev`
-programs back and restarted them. `journalctl -u industry-gateway -u
-industry-loop` shows why it failed.
+programs and skills back and restarted the units. `journalctl -u
+industry-gateway -u industry-loop` shows why it failed.
 
 **A settings merge has not arrived.** Read `journalctl -u industry-pull`.
 Look at the checkout as its owner, with `sudo -u industry git -C
@@ -246,23 +250,12 @@ has `[chat]` (see `crates/settings`).
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
    ```
-4. Put the chat's programs and skills on the host. A release ships only
-   `industry` and `industry-gateway`, and `industry upgrade` installs only
-   those two, so until a release carries the chat (a follow-up for the
-   release workflow, `scripts/pack-release.sh` and the upgrade), build them
-   from a checkout at the host's release tag and install them by hand:
-
-   ```
-   cargo build --release --locked -p chat -p mcp
-   sudo install -m 0755 target/release/industry-chat target/release/industry-mcp /usr/local/bin/
-   sudo install -d -m 0755 /usr/local/share/industry/skills
-   sudo cp -r skills/millwright skills/millwright-audit skills/millwright-diagnose \
-     skills/millwright-shape skills/millwright-triage /usr/local/share/industry/skills/
-   ```
-
-   Do it again after each upgrade, so the chat runs the host's release.
-   `chat create` stops with 1, before it touches anything, while one of
-   them is missing.
+4. The chat's programs and skills come with the release: `install`,
+   `bootstrap` and `upgrade` put `industry-chat` and `industry-mcp` in
+   `/usr/local/bin` and the skills in `/usr/local/share/industry/skills`.
+   A host installed from a release before the chat gets them with `sudo
+   industry upgrade`. `chat create` stops with 1, before it touches
+   anything, while one of them is missing.
 5. `sudo industry init` again on a host set up before the chat: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in

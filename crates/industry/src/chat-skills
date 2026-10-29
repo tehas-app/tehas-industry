@@ -1,0 +1,9 @@
+# The skills `industry chat create` installs in the chat's container, one a
+# line: every skills/ directory but millwright-improve and millwright-release,
+# which stay in the owner's own sessions. crates/industry/src/chat.rs reads
+# this list, and scripts/pack-release.sh packs these skills in the release.
+millwright
+millwright-audit
+millwright-diagnose
+millwright-shape
+millwright-triage

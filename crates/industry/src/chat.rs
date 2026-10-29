@@ -63,15 +63,14 @@ const PI_RUKAS: &str = "/home/millwright/pi-rukas";
 /// Written in the pi-rukas clone once its installer has run at a commit.
 const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
 
-/// The skills installed in the container. Improve and release stay in the
-/// owner's own sessions.
-pub const SKILLS: [&str; 5] = [
-    "millwright",
-    "millwright-audit",
-    "millwright-diagnose",
-    "millwright-shape",
-    "millwright-triage",
-];
+/// The skills installed in the container, from the list the release packs
+/// too, so the two cannot differ.
+pub fn skill_names() -> impl Iterator<Item = &'static str> {
+    include_str!("chat-skills")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
 /// The programs pushed in from the host.
 pub const PROGRAMS: [&str; 2] = ["industry-chat", "industry-mcp"];
 /// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
@@ -649,7 +648,7 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
         ]);
     }
     let skills = format!("{HOME}/.pi/agent/skills");
-    for s in SKILLS {
+    for s in skill_names() {
         let at = format!("{skills}/{s}");
         // Cleared first, so a file a release removed does not stay.
         steps.extend([
@@ -724,7 +723,7 @@ pub fn digest(c: &ChatMachine<'_>) -> Result<String, String> {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         part(p, &bytes);
     }
-    for s in SKILLS {
+    for s in skill_names() {
         let mut files = Vec::new();
         walk(&c.skills.join(s), &mut files)?;
         files.sort();
@@ -1006,15 +1005,17 @@ pub fn create<R: Runner>(
     for p in PROGRAMS {
         if !bin.join(p).is_file() {
             return Err(Stop::Failed(format!(
-                "{}: missing; the chat's container runs it",
+                "{}: missing; the chat's container runs it. The release ships it: \
+                 sudo industry upgrade, or install again",
                 bin.join(p).display()
             )));
         }
     }
-    for k in SKILLS {
+    for k in skill_names() {
         if !skills.join(k).join("SKILL.md").is_file() {
             return Err(Stop::Failed(format!(
-                "{}: no SKILL.md; the chat's container installs that skill",
+                "{}: no SKILL.md; the chat's container installs that skill. The release \
+                 ships it: sudo industry upgrade, or install again",
                 skills.join(k).display()
             )));
         }

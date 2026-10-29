@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
-# Pack one architecture of a release: the two programs in a tarball, and
-# its sha256 file named as the release has it.
+# Pack one architecture of a release: the four programs and the chat's
+# skills in a tarball, and its sha256 file named as the release has it.
 #
-#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY
+#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY CHAT MCP
 #
 # TAG is vX.Y.Z, DIST the directory the assets go to, ARCH x86_64 or
-# aarch64, INDUSTRY and GATEWAY the built programs. The signature is the
-# release workflow's.
+# aarch64, INDUSTRY, GATEWAY, CHAT and MCP the built programs. The skills
+# are the ones crates/industry/src/chat-skills lists, from skills/, under
+# skills/ in the tarball. The signature is the release workflow's.
 #
 # Exit: 0 packed, 64 a bad argument, 1 a failure.
 set -euo pipefail
 
-[ $# -eq 5 ] || { sed -n '2,10p' "$0" >&2; exit 64; }
-tag=$1 dist=$2 arch=$3 industry=$4 gateway=$5
+[ $# -eq 7 ] || { sed -n '2,11p' "$0" >&2; exit 64; }
+tag=$1 dist=$2 arch=$3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
+root=$(cd "$(dirname "$0")/.." && pwd)
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-install -m 0755 "$industry" "$stage/industry"
-install -m 0755 "$gateway" "$stage/industry-gateway"
+install -m 0755 "$4" "$stage/industry"
+install -m 0755 "$5" "$stage/industry-gateway"
+install -m 0755 "$6" "$stage/industry-chat"
+install -m 0755 "$7" "$stage/industry-mcp"
+mkdir "$stage/skills"
+grep -v '^#' "$root/crates/industry/src/chat-skills" | grep . | while read -r s; do
+  [ -f "$root/skills/$s/SKILL.md" ] || { echo "skills/$s: no SKILL.md" >&2; exit 1; }
+  cp -R "$root/skills/$s" "$stage/skills/"
+done
 mkdir -p "$dist"
 name=industry-$tag-linux-$arch.tar.gz
-tar --owner=0 --group=0 --numeric-owner -czf "$dist/$name" -C "$stage" industry industry-gateway
+# Owned by root and not writable by others whatever the checkout's umask,
+# as they land on the host.
+tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
+  -czf "$dist/$name" -C "$stage" industry industry-gateway industry-chat industry-mcp skills
 (cd "$dist" && sha256sum "$name" >"$name.sha256")
 echo "$dist/$name"

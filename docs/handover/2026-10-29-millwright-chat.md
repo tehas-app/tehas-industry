@@ -15,7 +15,9 @@ factory's name, `<PROJECT>` the same name in capitals with `-` as `_`, and
   `crates/mcp`) and the gate are on main. `industry chat create`, and `init`
   asking for the chat's secrets, are in the open pull request "industry chat
   create: the millwright container". No industry release carries the chat
-  yet.
+  yet. The next one does: its tarball has `industry-chat`, `industry-mcp`
+  and the chat's skills, and `install`, `bootstrap` and `upgrade` put them
+  on the host.
 - **tehas.** The chat reads a factory through its MCP server. The live watch
   needs `factory_events`, which is not released: the epic tehas-app/tehas#1027,
   with #1023 (`factory_events`) first. Until it ships, the chat runs with
@@ -49,9 +51,9 @@ These are build work, not owner steps. The owner steps below assume them.
    factory its MCP server: `TEHAS_MCP=1` and the key in `TEHAS_MCP_KEYS`,
    in the factory's `~/.config/tehas/env`, and `tehas-mcp.service`
    switched on (tehas `host/docs/mcp-server.md`, "Switching it on").
-4. An industry release with all of the above. If its notes say it does not
-   ship `industry-chat`, `industry-mcp` and the skills, put them on the host
-   by hand as `deploy/README.md`, "The chat", step 4, says.
+4. An industry release with all of the above. It ships `industry-chat`,
+   `industry-mcp` and the skills, and `industry upgrade` puts them on the
+   host (`deploy/README.md`, "The chat", step 4).
 
 ## The steps
 
@@ -96,8 +98,8 @@ These are build work, not owner steps. The owner steps below assume them.
 
    Check: `sudo industry doctor` passes. `ls -l
    /usr/local/bin/industry-chat /usr/local/bin/industry-mcp
-   /usr/local/share/industry/skills` lists all three; if not, install them
-   by hand (`deploy/README.md`, "The chat", step 4).
+   /usr/local/share/industry/skills` lists all three; if not, the release
+   is older than the chat: upgrade to one that has it.
 
 2. Re-run CI on the draft PR in the settings repository: "Re-run all jobs"
    on its failed run.
