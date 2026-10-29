@@ -865,10 +865,30 @@ fn a_missing_program_stops_before_any_step() {
     match run(&f, &w) {
         Err(Stop::Failed(e)) => {
             assert!(e.contains("industry-mcp"), "{e}");
+            // A host on a release from before the chat upgrades with that
+            // release's program, which puts only its own two in place.
             assert!(
-                e.contains("industry upgrade"),
+                e.contains("--force --version"),
                 "it says what puts it there: {e}"
             );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn a_missing_skill_stops_before_any_step() {
+    let w = full_world();
+    let skill = chat::skill_names().next().unwrap();
+    std::fs::remove_file(w.root.join("skills").join(skill).join("SKILL.md")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(skill), "{e}");
+            assert!(e.contains("--force --version"), "{e}");
         }
         other => panic!("{other:?}"),
     }

@@ -52,8 +52,10 @@ These are build work, not owner steps. The owner steps below assume them.
    in the factory's `~/.config/tehas/env`, and `tehas-mcp.service`
    switched on (tehas `host/docs/mcp-server.md`, "Switching it on").
 4. An industry release with all of the above. It ships `industry-chat`,
-   `industry-mcp` and the skills, and `industry upgrade` puts them on the
-   host (`deploy/README.md`, "The chat", step 4).
+   `industry-mcp` and the skills. `industry upgrade` runs the program on
+   the host, and one from before the chat puts only `industry` and
+   `industry-gateway` in place, so such a host upgrades twice
+   (`deploy/README.md`, "The chat", step 4).
 
 ## The steps
 
@@ -98,8 +100,18 @@ These are build work, not owner steps. The owner steps below assume them.
 
    Check: `sudo industry doctor` passes. `ls -l
    /usr/local/bin/industry-chat /usr/local/bin/industry-mcp
-   /usr/local/share/industry/skills` lists all three; if not, the release
-   is older than the chat: upgrade to one that has it.
+   /usr/local/share/industry/skills` lists all three. If not, the host was
+   on a release from before the chat, whose upgrade puts only `industry`
+   and `industry-gateway` in place. Run the upgrade again, now with the new
+   program; `--force` because the tag is no longer newer:
+
+   ```
+   sudo industry upgrade --force --version <industry release>
+   ```
+
+   Check: it ends with `upgraded to <industry release>`, and the `ls -l`
+   above lists all three. If they are still missing, the release is older
+   than the chat: upgrade to one that has it.
 
 2. Re-run CI on the draft PR in the settings repository: "Re-run all jobs"
    on its failed run.

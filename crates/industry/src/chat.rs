@@ -1001,12 +1001,17 @@ pub fn create<R: Runner>(
         .unwrap_or_default();
     let models = create::gateway_models(&g.models, &g.url, &chat.pool).map_err(Stop::Settings)?;
 
+    // An upgrade runs the program already on the host, and one from a
+    // release before the chat puts only `industry` and `industry-gateway` in
+    // place: the second run, with the new program, brings the rest.
+    const SHIPPED: &str = "A release with the chat ships it: sudo industry upgrade, \
+        then sudo industry upgrade --force --version <the same tag> when the host was on \
+        a release before the chat, or install again";
     let bin = l.bin();
     for p in PROGRAMS {
         if !bin.join(p).is_file() {
             return Err(Stop::Failed(format!(
-                "{}: missing; the chat's container runs it. The release ships it: \
-                 sudo industry upgrade, or install again",
+                "{}: missing; the chat's container runs it. {SHIPPED}",
                 bin.join(p).display()
             )));
         }
@@ -1014,8 +1019,7 @@ pub fn create<R: Runner>(
     for k in skill_names() {
         if !skills.join(k).join("SKILL.md").is_file() {
             return Err(Stop::Failed(format!(
-                "{}: no SKILL.md; the chat's container installs that skill. The release \
-                 ships it: sudo industry upgrade, or install again",
+                "{}: no SKILL.md; the chat's container installs that skill. {SHIPPED}",
                 skills.join(k).display()
             )));
         }

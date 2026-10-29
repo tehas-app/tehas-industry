@@ -253,9 +253,12 @@ has `[chat]` (see `crates/settings`).
 4. The chat's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-chat` and `industry-mcp` in
    `/usr/local/bin` and the skills in `/usr/local/share/industry/skills`.
-   A host installed from a release before the chat gets them with `sudo
-   industry upgrade`. `chat create` stops with 1, before it touches
-   anything, while one of them is missing.
+   On a host installed from a release before the chat, `sudo industry
+   upgrade` runs that release's program, which puts only `industry` and
+   `industry-gateway` in place. Run it a second time, now with the new
+   program, to bring the rest: `sudo industry upgrade --force --version
+   <the same tag>`. Or run `deploy/install` again. `chat create` stops
+   with 1, before it touches anything, while one of them is missing.
 5. `sudo industry init` again on a host set up before the chat: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in
