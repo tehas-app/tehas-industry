@@ -67,6 +67,11 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             {
                 return Err(why);
             }
+            if let Pin::Issue(n) = *pin
+                && view.epics.contains_key(&n)
+            {
+                return Err(format!("#{n} is an epic: pin it as an epic."));
+            }
             if !view.has_pin(pin) {
                 let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
                 return Err(not_open(n));
@@ -163,32 +168,71 @@ fn name(pin: &Pin) -> String {
     }
 }
 
-/// The note the chat shows for `m`. Places count from 1. A place past the
-/// end of a column is named as the last place the view has.
-pub fn describe(m: &Move, view: &View) -> String {
+/// Why `pin` does not start when its turn comes, or `None` when it does.
+fn held_back(pin: &Pin, view: &View) -> Option<String> {
+    match *pin {
+        Pin::Issue(n) => match view.state(n) {
+            // apply refuses such a pin; say so rather than promise a start.
+            None => Some("the factory does not have it".into()),
+            Some(State::CanStart) => None,
+            Some(State::Running) => Some("it is already running".into()),
+            Some(State::NeedsApproval) => Some("it needs approval".into()),
+            Some(State::Reserved) => Some("it is reserved, so it does not start".into()),
+            Some(State::Waits(on)) if on.is_empty() => Some("it waits on other issues".into()),
+            Some(State::Waits(on)) => {
+                let names: Vec<String> = on.iter().map(|n| format!("#{n}")).collect();
+                let list = match names.split_last() {
+                    Some((last, rest)) if !rest.is_empty() => {
+                        format!("{} and {last}", rest.join(", "))
+                    }
+                    _ => names.join(""),
+                };
+                Some(format!("it waits on {list}"))
+            }
+        },
+        Pin::Epic(e) => {
+            if view.startable_parts(e).next().is_some() {
+                None
+            } else {
+                Some("none of its parts can start yet".into())
+            }
+        }
+    }
+}
+
+/// The 1-based place of `id` in `list`, or `at + 1` when it is not there.
+/// Read from the order after the move, so a place past the end is the last
+/// place.
+fn place_of<T: PartialEq>(list: &[T], id: &T, at: usize) -> usize {
+    list.iter().position(|x| x == id).unwrap_or(at) + 1
+}
+
+/// The note the chat shows for `m`, made on `after`, the order `apply`
+/// gave for it. Places count from 1 and are read from `after`.
+pub fn describe(m: &Move, after: &Order, view: &View) -> String {
     match m {
-        Move::Pin { pin, at: 0 } => {
-            let next = match pin {
-                Pin::Issue(_) => "it goes next",
-                Pin::Epic(_) => "its parts go next",
-            };
-            format!("Moved {} to Priority: {next}", name(pin))
+        Move::Pin { pin, at } => {
+            let n = place_of(&after.priority, pin, *at);
+            match held_back(pin, view) {
+                None if n == 1 => {
+                    let next = match pin {
+                        Pin::Issue(_) => "it goes next",
+                        Pin::Epic(_) => "its parts go next",
+                    };
+                    format!("Moved {} to Priority: {next}", name(pin))
+                }
+                None => format!("Moved {} to place {n} in Priority", name(pin)),
+                Some(why) => format!("Moved {} to place {n} in Priority: {why}", name(pin)),
+            }
         }
-        Move::Pin { pin, at } => format!("Moved {} to place {} in Priority", name(pin), at + 1),
         Move::Unpin { pin } => format!("Took {} out of Priority", name(pin)),
-        Move::Epic { epic, at } => {
-            let last = view.epics.len().max(1);
-            format!(
-                "Moved epic #{epic} to place {} in Epics",
-                (at + 1).min(last)
-            )
-        }
-        Move::Loose { issue, at } => {
-            let last = view.loose.len().max(1);
-            format!(
-                "Moved #{issue} to place {} in Bugs and chores",
-                (at + 1).min(last)
-            )
-        }
+        Move::Epic { epic, at } => format!(
+            "Moved epic #{epic} to place {} in Epics",
+            place_of(&after.epics, epic, *at)
+        ),
+        Move::Loose { issue, at } => format!(
+            "Moved #{issue} to place {} in Bugs and chores",
+            place_of(&after.loose, issue, *at)
+        ),
     }
 }

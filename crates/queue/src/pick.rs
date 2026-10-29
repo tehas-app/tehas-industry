@@ -71,7 +71,7 @@ impl View {
             .map(|p| &p.state)
     }
 
-    fn startable_parts(&self, epic: u64) -> impl Iterator<Item = u64> + '_ {
+    pub(crate) fn startable_parts(&self, epic: u64) -> impl Iterator<Item = u64> + '_ {
         self.epics
             .get(&epic)
             .into_iter()

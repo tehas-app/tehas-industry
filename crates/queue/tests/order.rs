@@ -308,50 +308,121 @@ fn settle_unpins_finished_epic() {
     assert_eq!(settle(&o, &v).priority, vec![]);
 }
 
+/// The note for `m` made on `o`, read from the order `apply` gives.
+fn note(o: &Order, v: &View, m: &Move) -> String {
+    describe(m, &apply(o, v, m).unwrap(), v)
+}
+
 #[test]
 fn describe_names_place_from_one() {
     let v = sample();
+    let o = order(vec![Pin::Epic(4), Pin::Issue(8)], vec![1, 4], vec![7, 8, 9]);
     let m = Move::Pin {
         pin: Pin::Issue(9),
         at: 0,
     };
-    assert_eq!(describe(&m, &v), "Moved #9 to Priority: it goes next");
+    assert_eq!(note(&o, &v, &m), "Moved #9 to Priority: it goes next");
     let m = Move::Pin {
         pin: Pin::Issue(9),
         at: 2,
     };
-    assert_eq!(describe(&m, &v), "Moved #9 to place 3 in Priority");
+    assert_eq!(note(&o, &v, &m), "Moved #9 to place 3 in Priority");
     let m = Move::Pin {
         pin: Pin::Epic(1),
         at: 0,
     };
     assert_eq!(
-        describe(&m, &v),
+        note(&o, &v, &m),
         "Moved epic #1 to Priority: its parts go next"
     );
     assert_eq!(
-        describe(&Move::Unpin { pin: Pin::Issue(9) }, &v),
+        note(&o, &v, &Move::Unpin { pin: Pin::Issue(9) }),
         "Took #9 out of Priority"
     );
     assert_eq!(
-        describe(&Move::Unpin { pin: Pin::Epic(1) }, &v),
+        note(&o, &v, &Move::Unpin { pin: Pin::Epic(1) }),
         "Took epic #1 out of Priority"
     );
     assert_eq!(
-        describe(&Move::Epic { epic: 4, at: 0 }, &v),
+        note(&o, &v, &Move::Epic { epic: 4, at: 0 }),
         "Moved epic #4 to place 1 in Epics"
     );
     assert_eq!(
-        describe(&Move::Loose { issue: 8, at: 1 }, &v),
+        note(&o, &v, &Move::Loose { issue: 8, at: 1 }),
         "Moved #8 to place 2 in Bugs and chores"
     );
-    // Past the end is the last place the view has.
+    // Past the end is the last place, as apply puts it.
     assert_eq!(
-        describe(&Move::Loose { issue: 8, at: 99 }, &v),
+        note(&o, &v, &Move::Loose { issue: 8, at: 99 }),
         "Moved #8 to place 3 in Bugs and chores"
     );
     assert_eq!(
-        describe(&Move::Epic { epic: 1, at: 99 }, &v),
+        note(&o, &v, &Move::Epic { epic: 1, at: 99 }),
         "Moved epic #1 to place 2 in Epics"
     );
+    let m = Move::Pin {
+        pin: Pin::Issue(9),
+        at: 99,
+    };
+    assert_eq!(note(&o, &v, &m), "Moved #9 to place 3 in Priority");
+    // Moving a pin already there to past the end does not count it twice.
+    let m = Move::Pin {
+        pin: Pin::Epic(4),
+        at: 99,
+    };
+    assert_eq!(note(&o, &v, &m), "Moved epic #4 to place 2 in Priority");
+}
+
+#[test]
+fn describe_says_why_a_pin_does_not_go_next() {
+    let v = view(
+        vec![
+            (1, vec![(2, State::Reserved), (3, Waits(vec![2]))]),
+            (4, vec![(5, CanStart)]),
+        ],
+        vec![
+            (7, State::Reserved),
+            (8, Waits(vec![5, 7])),
+            (9, NeedsApproval),
+            (10, Running),
+        ],
+    );
+    let o = order(vec![], vec![1, 4], vec![7, 8, 9, 10]);
+    let pin = |pin: Pin, at: usize| Move::Pin { pin, at };
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(7), 0)),
+        "Moved #7 to place 1 in Priority: it is reserved, so it does not start"
+    );
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(8), 0)),
+        "Moved #8 to place 1 in Priority: it waits on #5 and #7"
+    );
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(9), 0)),
+        "Moved #9 to place 1 in Priority: it needs approval"
+    );
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(10), 0)),
+        "Moved #10 to place 1 in Priority: it is already running"
+    );
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Epic(1), 0)),
+        "Moved epic #1 to place 1 in Priority: none of its parts can start yet"
+    );
+    // Further down the strip the reason is given too.
+    let o = order(vec![Pin::Epic(4)], vec![1, 4], vec![7, 8, 9, 10]);
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(7), 1)),
+        "Moved #7 to place 2 in Priority: it is reserved, so it does not start"
+    );
+}
+
+#[test]
+fn epic_pinned_as_an_issue_is_refused() {
+    let m = Move::Pin {
+        pin: Pin::Issue(1),
+        at: 0,
+    };
+    let err = apply(&sample_order(), &sample(), &m).unwrap_err();
+    assert_eq!(err, "#1 is an epic: pin it as an epic.");
 }
