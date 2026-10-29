@@ -37,6 +37,10 @@ const TICK: Duration = Duration::from_secs(30);
 /// the service was started with is not pi's to read.
 const KEPT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 
+/// How the note on a message not sent again begins. The summary leaves the
+/// note out, as it does the message: it names the message.
+const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your message";
+
 /// How to run one factory's pi.
 #[derive(Debug, Clone)]
 pub struct Spec {
@@ -144,6 +148,7 @@ impl Session {
             pi_tx,
             unsettled: Vec::new(),
             resent: Vec::new(),
+            dropped: Vec::new(),
         };
         tokio::spawn(keeper.run(rx, pi_rx));
         tokio::spawn(ticker(tx.downgrade()));
@@ -200,8 +205,13 @@ struct Keeper {
     unsettled: Vec<String>,
     /// Those already handed to a new pi after a stop. One that is unsettled
     /// at a second stop may be what stops pi, so it is not sent a third
-    /// time, and the chat says so.
+    /// time, and the chat says so. The summary leaves these out: the
+    /// message itself follows it.
     resent: Vec<String>,
+    /// Those not sent again. Their stored lines are left out of every
+    /// summary while they are among the recent lines, so no later pi reads
+    /// them either.
+    dropped: Vec<String>,
 }
 
 impl Keeper {
@@ -364,8 +374,9 @@ impl Keeper {
         let mut wire = m.wire();
         wire.push('\n');
         // A pi that stopped reading also closes its stdout; that brings the
-        // restart, and the message is in the restart's summary only if it
-        // was stored. The pacer cannot keep it: it was already handed over.
+        // restart, and an administrator's message not yet settled is sent
+        // to the next pi. The pacer cannot keep it: it was already handed
+        // over.
         if let Err(e) = stdin.write_all(wire.as_bytes()).await {
             self.record(&serde_json::json!({ "industry-chat": "write to pi failed", "error": e.to_string() }));
         }
@@ -383,11 +394,13 @@ impl Keeper {
             self.turn = Turn::default();
             let mut inputs = vec![Input::Down(now())];
             for m in std::mem::take(&mut self.unsettled) {
-                if self.resent.contains(&m) {
+                if let Some(at) = self.resent.iter().position(|r| *r == m) {
+                    self.resent.remove(at);
                     self.note(&format!(
-                        "Millwright stopped twice while handling your message \"{}\", so it was not sent again.",
+                        "{NOT_SENT_AGAIN} \"{}\", so it was not sent again.",
                         short(&m)
                     ));
+                    self.dropped.push(m);
                 } else {
                     self.resent.push(m.clone());
                     // After the stop, so the pacer keeps them for the next
@@ -437,8 +450,10 @@ impl Keeper {
         self.generation += 1;
     }
 
-    /// The factory's last lines as plain text, for a new pi.
-    fn summary(&self) -> Option<String> {
+    /// The factory's last lines as plain text, for a new pi. The stored
+    /// lines of messages resent or dropped are left out, the newest of each
+    /// text, so a message reaches a new pi once at most.
+    fn summary(&mut self) -> Option<String> {
         let lines = match self.store.recent(&self.spec.factory, RECENT) {
             Ok(l) => l,
             Err(e) => {
@@ -446,14 +461,37 @@ impl Keeper {
                 return None;
             }
         };
-        if lines.is_empty() {
+        // Newest first: a message waiting is the latest line of its text,
+        // and an older one with the same text was answered.
+        let mut resent = self.resent.clone();
+        let mut dropped = std::mem::take(&mut self.dropped);
+        let mut kept = Vec::new();
+        for l in lines.into_iter().rev() {
+            if l.kind == Kind::Admin {
+                if let Some(at) = resent.iter().position(|m| *m == l.text) {
+                    resent.remove(at);
+                    continue;
+                }
+                if let Some(at) = dropped.iter().position(|m| *m == l.text) {
+                    // Still among the recent lines, so still left out.
+                    self.dropped.push(dropped.remove(at));
+                    continue;
+                }
+            }
+            if l.kind == Kind::Note && l.text.starts_with(NOT_SENT_AGAIN) {
+                continue;
+            }
+            kept.push(l);
+        }
+        kept.reverse();
+        if !kept.iter().any(|l| l.kind != Kind::Working) {
             return None;
         }
         let mut s = String::from(
             "Where you left off: the chat's last lines, oldest first. \
              Carry on from them; do not repeat what was already said.\n",
         );
-        for l in lines {
+        for l in kept {
             let who = match l.kind {
                 Kind::Millwright | Kind::Question => "You",
                 Kind::Admin => "Administrator",

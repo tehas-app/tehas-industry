@@ -446,3 +446,30 @@ fn pi_env_refuses_a_missing_or_bad_key() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
+    let r = start();
+    // As the page does: the line is stored, then handed to the session.
+    let say = |m: &str| {
+        r.store.append(FACTORY, &line(Kind::Admin, m)).unwrap();
+        r.session.input(Input::Admin(m.into()));
+    };
+    say("first");
+    r.until("a reply", |l| said(l) == 1).await;
+    say("die");
+    r.until("the note on the message", |l| {
+        notes(l).iter().any(|n| n.text.contains("not sent again"))
+    })
+    .await;
+    r.log_until("starts", |t| t.trim() == "3").await;
+    let second = r.log("records-2");
+    assert_eq!(second.matches("die").count(), 1, "{second}");
+    say("are you back");
+    let third = r
+        .log_until("records-3", |t| t.contains("are you back"))
+        .await;
+    assert!(!third.contains("die"), "{third}");
+    // What was answered before the stops is still where it left off.
+    assert!(third.contains("Administrator: first"), "{third}");
+}
