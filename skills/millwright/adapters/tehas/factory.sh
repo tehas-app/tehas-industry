@@ -24,6 +24,18 @@ if [ "$reach" = mcp ]; then
     echo "millwright: MW_REACH=mcp needs industry-mcp on PATH" >&2
     exit 78
   fi
+  # Checked here as well as in industry-mcp, so follow, which reads every
+  # other failure as the stream ending, stops on a setting before it starts.
+  for v in MW_MCP_URL MW_MCP_KEY_FILE; do
+    if [ -z "${!v:-}" ]; then
+      echo "millwright: MW_REACH=mcp needs $v" >&2
+      exit 78
+    fi
+  done
+  if [ ! -r "$MW_MCP_KEY_FILE" ]; then
+    echo "millwright: MW_MCP_KEY_FILE is not readable: $MW_MCP_KEY_FILE" >&2
+    exit 78
+  fi
 else
   for v in MW_SSH_HOST MW_SSH_USER; do
     if [ -z "${!v:-}" ]; then
@@ -67,6 +79,8 @@ if [ "$reach" = mcp ]; then
         industry-mcp events --mark "$mark"
         rc=$?
         [ "$rc" -eq 69 ] && no_mcp follow factory_events
+        # A bad argument or a setting (an emptied key file) is not an outage.
+        case $rc in 64 | 78) exit "$rc" ;; esac
         [ "$rc" -eq 0 ] || { echo "millwright: the event stream ended" >&2; exit 1; }
         sleep "${MW_FOLLOW_EVERY:-15}"
       done

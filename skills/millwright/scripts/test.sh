@@ -407,15 +407,32 @@ cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
 case "$1" in
-  events) exit 69 ;;
+  events) exit "${MCP_EVENTS_RC:-69}" ;;
   *) echo "mcp $*" ;;
 esac
 SH
 chmod +x "$tmp/bin/industry-mcp"
 export MCP_LOG=$tmp/mcp.log
-# No SSH settings: the MCP way in does not need them.
-m1 MW_REACH=mcp MW_GRANT=millwright
 mf() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" "$@"; }
+# A missing MCP setting is a setting error, from every verb: follow too, which
+# would otherwise read it as the event stream ending.
+echo key >"$tmp/mcp.key"
+: >"$MCP_LOG"
+for v in status follow; do
+  m1 MW_REACH=mcp MW_MCP_KEY_FILE="$tmp/mcp.key"
+  mf $v >/dev/null 2>&1
+  check "mcp reach without MW_MCP_URL: $v exits 78" 78 $?
+  m1 MW_REACH=mcp MW_MCP_URL=http://f
+  mf $v >/dev/null 2>&1
+  check "mcp reach without MW_MCP_KEY_FILE: $v exits 78" 78 $?
+  m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/no.key"
+  mf $v >/dev/null 2>&1
+  check "mcp reach with an unreadable key file: $v exits 78" 78 $?
+done
+# Nothing ran: the settings stopped each verb first.
+check "and industry-mcp was not run" 0 "$(wc -l <"$MCP_LOG")"
+# No SSH settings: the MCP way in does not need them.
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 : >"$MCP_LOG"
 check "mcp reach: status goes through industry-mcp" "mcp call factory_status" "$(mf status 2>&1)"
 check "mcp reach: the sweep goes through industry-mcp" "mcp status-sweep" "$(mf status --sweep 2>&1)"
@@ -434,6 +451,10 @@ done
 mf follow >/dev/null 2>&1
 check "mcp reach: follow exits 69 until tehas has factory_events" 69 $?
 check "follow asked for events with a mark" 1 "$(grep -c '^events --mark .*m1.follow-mcp$' "$MCP_LOG")"
+MCP_EVENTS_RC=78 mf follow >/dev/null 2>&1
+check "mcp reach: a setting error mid-watch is 78, not the stream ending" 78 $?
+MCP_EVENTS_RC=3 mf follow >/dev/null 2>&1
+check "mcp reach: any other failure ends the stream" 1 $?
 printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-chat"
 chmod +x "$tmp/bin/industry-chat"
 check "queue hands its arguments to industry-chat, with the factory" "chat queue m1 move 12 1" \
