@@ -401,6 +401,31 @@ async fn refused_prompt_is_noted_and_frees_the_pacer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn refused_steer_is_noted() {
+    let r = start();
+    r.session.input(Input::Admin("strand".into()));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    // The run is still going, so this goes as a steer, and pi refuses it.
+    r.session.input(Input::Admin("/refuse".into()));
+    let lines = r
+        .until("a refusal note", |l| {
+            notes(l)
+                .iter()
+                .any(|n| n.text.contains("could not take the last message"))
+        })
+        .await;
+    assert_eq!(said(&lines), 1, "{lines:?}");
+    // The pacer is free: this is a prompt, not a steer.
+    r.session.input(Input::Admin("and now".into()));
+    r.until("a reply", |l| said(l) == 2).await;
+    assert!(
+        r.log("records-1")
+            .lines()
+            .any(|l| l.contains("and now") && l.contains("\"prompt\""))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_program_gives_up_and_says_so() {
     let r = start_with(PathBuf::from("/nonexistent/pi"), &[]);
     let lines = r

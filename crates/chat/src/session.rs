@@ -41,6 +41,9 @@ const KEPT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
 /// How the note on a message not sent again begins. The summary leaves the
 /// note out, as it does the message: it names the message.
 const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your message";
+/// The note for a message pi answered with a failure.
+const REFUSED: &str =
+    "Millwright could not take the last message. If it was yours, please send it again.";
 
 /// How to run one factory's pi.
 #[derive(Debug, Clone)]
@@ -456,14 +459,28 @@ impl Keeper {
         };
         self.raw(&raw);
         if refused(&raw) {
-            self.note("Millwright could not take the last message. If it was yours, please send it again.");
+            self.note(REFUSED);
             self.feed(Input::TurnEnd).await;
             return;
         }
         if answers_steer(&raw) {
             // pi answers steers in the order they came.
-            if let Some(s) = self.steers.iter_mut().find(|(_, answered)| !answered) {
-                s.1 = true;
+            let at = self.steers.iter().position(|(_, answered)| !answered);
+            if steer_refused(&raw) {
+                // pi did not queue it, so no run will read it, and it is
+                // not sent again: the administrator is asked to.
+                if let Some(at) = at {
+                    let (m, _) = self.steers.remove(at);
+                    if let Some(u) = self.unsettled.iter().position(|u| *u == m) {
+                        self.unsettled.remove(u);
+                    }
+                    if !self.unsettled.contains(&m) {
+                        self.resent.retain(|r| *r != m);
+                    }
+                }
+                self.note(REFUSED);
+            } else if let Some(at) = at {
+                self.steers[at].1 = true;
             }
             if !self.queue.is_empty() {
                 self.feed(Input::Stranded).await;
@@ -640,6 +657,14 @@ fn refused(raw: &str) -> bool {
         return false;
     };
     v["type"] == "response" && v["command"] == "prompt" && v["success"] == false
+}
+
+/// pi answered a steer with a failure: it did not queue it.
+fn steer_refused(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    v["type"] == "response" && v["command"] == "steer" && v["success"] == false
 }
 
 /// pi's answer to a steer, whether it queued it or not.
