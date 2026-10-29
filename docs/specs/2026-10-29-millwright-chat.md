@@ -121,6 +121,27 @@ A reload, a second browser, or a reconnect after the service restarts shows
 the conversation as it was. The page follows new lines as they come
 (server-sent events or a WebSocket, the builder's call).
 
+### Shared, with one person at the controls
+
+The chat is not a personal one. Everyone who opens a factory's tab sees the
+same conversation and the same queue, live, and the top of the chat says
+how many are there ("2 people here"). Decided by the owner, 2026-10-29.
+
+Only one of them is at the controls of a factory at a time: they can type to
+millwright and drag the queue. Everyone else reads; the box and the drag
+handles are greyed, with a button **Take control**. Pressing it first warns:
+"Someone else is using this chat. If you take control, you'll both be
+acting on the same factory, which can be confusing." On confirming, control
+moves, the one who had it becomes a reader, and the chat says so to everyone
+("Viewer 2 took control").
+
+Without a login a person is a browser window, named in turn "Viewer 1",
+"Viewer 2" and so on; with the login later, their GitHub name. Control is
+per factory *(builder's call)*. It is free when no one has it, or when the
+window that had it has been gone for a minute *(builder's call)*; then the
+first to type or drag takes it without the warning. The server holds who has
+control and refuses a message or a move from anyone else.
+
 The look is beesknees26: ink and muted green on a near-white ground, white
 panels with soft shadows, IBM Plex, no motion. Its tokens are copied from
 tehas's theme file into tehas-industry, with a note naming the tehas version
