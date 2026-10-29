@@ -1,0 +1,52 @@
+{
+  "at": 1793280000,
+  "pools": [
+    {
+      "name": "main",
+      "ceiling": 4,
+      "max_wait": 86400,
+      "factories": [
+        {
+          "name": "acme-web",
+          "priority": "high",
+          "running": 1,
+          "cycles": 2,
+          "plan": true,
+          "why": "given",
+          "held": 0,
+          "problem": null,
+          "limit_at": 1793279990
+        },
+        {
+          "name": "acme-api",
+          "priority": "low",
+          "running": 0,
+          "cycles": 0,
+          "plan": false,
+          "why": "held for priority",
+          "held": 600,
+          "problem": "status: <script>alert(1)</script>",
+          "limit_at": 1793279990
+        }
+      ]
+    },
+    {
+      "name": "spare",
+      "ceiling": 1,
+      "max_wait": 3600,
+      "factories": [
+        {
+          "name": "acme-docs",
+          "priority": "normal",
+          "running": 0,
+          "cycles": null,
+          "plan": null,
+          "why": null,
+          "held": 0,
+          "problem": null,
+          "limit_at": null
+        }
+      ]
+    }
+  ]
+}

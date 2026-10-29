@@ -30,6 +30,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::line::{Kind, Line};
 use crate::pacer::Input;
+use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
 use crate::session::Session;
 use crate::store::Store;
@@ -100,6 +101,7 @@ pub struct App {
     changes: broadcast::Sender<Change>,
     tabs: BTreeMap<String, Tab>,
     status: Mutex<Option<Value>>,
+    known: Mutex<Known>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-chat
@@ -117,20 +119,43 @@ enum Site {
     Industry,
 }
 
-fn site(host: &str) -> Option<Site> {
-    let name = host.rsplit_once(':').map_or(host, |(h, port)| {
+/// `host` without its port.
+fn host_name(host: &str) -> &str {
+    host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.bytes().all(|b| b.is_ascii_digit()) {
             h
         } else {
             host
         }
-    });
-    let first = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    })
+}
+
+fn site(host: &str) -> Option<Site> {
+    let first = host_name(host)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     match first.as_str() {
         settings::CHAT_NAME => Some(Site::Chat),
         settings::INDUSTRY_NAME => Some(Site::Industry),
         _ => None,
     }
+}
+
+/// The domain the pages are served under, from the `Host` the request
+/// came with: `chat.example.org` is under `example.org`. The port is kept,
+/// so the links work wherever the pages are reached. None when the rest is
+/// not a plain host name, so no link is made from a header that is odd.
+fn domain_of(host: &str) -> Option<String> {
+    let (_, rest) = host.split_once('.')?;
+    let name = host_name(rest);
+    let port = &rest[name.len()..];
+    let plain = !name.is_empty()
+        && name
+            .split('.')
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    plain.then(|| format!("{}{port}", name.to_ascii_lowercase()))
 }
 
 /// A viewer id as the page makes it. Checked so it can go into a log line
@@ -179,6 +204,24 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    r
+}
+
+/// A page: no script, style or connection but the site's own, and no frame.
+fn page(body: String) -> Response<Out> {
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
+    r.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
+             font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+             form-action 'none'; frame-ancestors 'none'",
+        ),
+    );
     r
 }
 
@@ -267,6 +310,7 @@ impl App {
             changes,
             tabs,
             status: Mutex::new(None),
+            known: Mutex::new(Known::default()),
         })
     }
 
@@ -342,6 +386,12 @@ impl App {
         *lock(&self.status) = Some(status);
     }
 
+    /// What the settings say of the factories: their tags and the chat's
+    /// repositories, which the pages show and link to.
+    pub fn set_known(&self, known: Known) {
+        *lock(&self.known) = known;
+    }
+
     /// What `industry status --json` printed last, if it has been read.
     pub fn status(&self) -> Option<Value> {
         lock(&self.status).clone()
@@ -389,9 +439,16 @@ impl App {
         if method == Method::GET && path == "/health" {
             return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
         }
+        // Both sites load the same theme and fonts.
+        if method == Method::GET
+            && let Some((kind, bytes)) = pages::asset(&path)
+        {
+            return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+        }
         if site == Site::Industry {
+            let domain = domain_of(host);
             return Ok(match (&method, path.as_str()) {
-                (&Method::GET, "/") => self.landing(),
+                (&Method::GET, "/") => self.landing(domain.as_deref()),
                 _ => not_found(),
             });
         }
@@ -421,22 +478,21 @@ impl App {
         })
     }
 
-    fn landing(&self) -> Response<Out> {
-        // The landing page proper is drawn from `status()` (Task 13);
-        // until then it says the service is up.
-        full(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            "<!doctype html><meta charset=\"utf-8\"><title>Industry</title><p>Industry.</p>\n",
-        )
+    fn landing(&self, domain: Option<&str>) -> Response<Out> {
+        let status = self.status();
+        let known = lock(&self.known).clone();
+        let chat: Vec<String> = self.tabs.keys().cloned().collect();
+        page(pages::landing(
+            status.as_ref(),
+            &known,
+            &chat,
+            domain,
+            now(),
+        ))
     }
 
     fn chat_page(&self) -> Response<Out> {
-        full(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            "<!doctype html><meta charset=\"utf-8\"><title>Millwright chat</title><p>Millwright chat.</p>\n",
-        )
+        page(pages::CHAT_HTML.to_owned())
     }
 
     fn factories(&self) -> Response<Out> {
@@ -446,7 +502,8 @@ impl App {
                 Ok(w) => w,
                 Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
-            out.push(json!({"name": f, "waiting": waiting}));
+            let repo = lock(&self.known).repos.get(f).cloned();
+            out.push(json!({"name": f, "waiting": waiting, "repo": repo}));
         }
         json_answer(StatusCode::OK, &Value::Array(out))
     }
@@ -845,6 +902,23 @@ mod tests {
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn domain_is_the_host_after_its_first_label() {
+        assert_eq!(
+            domain_of("industry.example.org").as_deref(),
+            Some("example.org")
+        );
+        assert_eq!(
+            domain_of("chat.Example.org:8490").as_deref(),
+            Some("example.org:8490")
+        );
+        assert_eq!(domain_of("chat"), None);
+        assert_eq!(domain_of("chat."), None);
+        assert_eq!(domain_of("chat.a..b"), None);
+        assert_eq!(domain_of("chat.ex\"ample.org"), None);
+        assert_eq!(domain_of("chat.example.org:80x"), None);
+    }
 
     #[test]
     fn no_viewer_from_afar_is_refused() {

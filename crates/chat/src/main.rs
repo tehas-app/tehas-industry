@@ -15,6 +15,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chat::config::{self, FactoryConfig};
 use chat::github::Gh;
+use chat::pages::Known;
 use chat::session::{self, Reach, Session, Spec};
 use chat::store::Store;
 use chat::watch::{self, Gate, Watched};
@@ -220,6 +221,7 @@ async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     chat: settings::Chat,
+    known: Known,
     factories: Vec<(FactoryConfig, Spec, String)>,
     gh: Gh,
     gate: Gate,
@@ -254,6 +256,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     });
     let listen = config::loopback(chat.listen).to_string();
 
+    let mut known = Known {
+        tags: settings
+            .factories
+            .iter()
+            .map(|(n, f)| (n.clone(), f.tag.clone()))
+            .collect(),
+        repos: BTreeMap::new(),
+    };
     let mut factories = Vec::new();
     for name in &chat.factories {
         let Some(f) = settings.factories.get(name) else {
@@ -275,6 +285,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 continue;
             }
         };
+        known.repos.insert(name.clone(), c.repo.clone());
         let mcp_key_name = settings::mcp_key_env(name);
         let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
             continue;
@@ -325,6 +336,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     Ok(Ready {
         gh,
         chat,
+        known,
         factories,
         gate,
     })
@@ -393,6 +405,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
     }
     let app = App::new(Arc::clone(&store), notify, tabs);
+    app.set_known(r.known);
     for (w, session) in watched {
         tokio::spawn(watch::watch(
             Arc::clone(&app),

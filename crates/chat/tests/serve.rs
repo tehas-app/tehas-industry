@@ -281,7 +281,7 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": "acme-web", "waiting": false}])
+        json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web"}])
     );
 
     // The queue is read from GitHub, and the rule marks #9.

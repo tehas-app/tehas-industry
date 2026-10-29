@@ -596,7 +596,7 @@ async fn factories_lists_tabs_and_who_waits() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": false}])
+        json!([{"name": FACTORY, "waiting": false, "repo": null}])
     );
     s.store
         .append(
@@ -612,7 +612,7 @@ async fn factories_lists_tabs_and_who_waits() {
     let (_, body) = s.ask("GET", "/api/factories", None, None).await;
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": true}])
+        json!([{"name": FACTORY, "waiting": true, "repo": null}])
     );
 }
 

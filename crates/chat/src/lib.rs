@@ -5,6 +5,7 @@ pub mod config;
 pub mod github;
 pub mod line;
 pub mod pacer;
+pub mod pages;
 pub mod presence;
 pub mod rpc;
 pub mod session;
