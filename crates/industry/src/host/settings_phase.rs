@@ -196,7 +196,11 @@ fn network<R: Runner>(
 ) -> Result<(), String> {
     let want = format!("{}/{}", b.0, b.1);
     // Every name under the suffix is the bridge's address, where Caddy is.
-    let dnsmasq = names.map(|n| format!("address=/{n}/{}", b.0));
+    // `address=` answers A only. `local=` makes dnsmasq answer every other
+    // type for the zone itself: forwarded, an AAAA query comes back through
+    // the tailnet's split DNS and hangs for 20 s, the MCP client's whole
+    // budget.
+    let dnsmasq = names.map(|n| format!("address=/{n}/{}\nlocal=/{n}/", b.0));
     if ok(r, "incus", &s(&["network", "show", BRIDGE])) {
         let have = must(
             r,
