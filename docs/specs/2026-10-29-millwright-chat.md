@@ -59,7 +59,9 @@ tools on its MCP server (below), which say nothing about millwright.
   in a few plain sentences, not in the terms of the factory's automation
   (step names, park kinds, markers, scripts). The chat's system prompt sets
   this voice; the skill's own notes and reports keep their terms for the
-  memory and the transcript. Decided 2026-10-29.
+  memory and the transcript. Its manner is that of a friendly customer
+  service assistant: warm, polite and calm, never funny or comedic.
+  Decided 2026-10-29.
 - **Labels and pull requests are millwright's to change**: labels,
   comments, descriptions. Not their code (below, "Safety").
 - **Millwright never develops.** It writes no product code, commits no fix
