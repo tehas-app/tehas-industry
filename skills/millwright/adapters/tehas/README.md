@@ -47,6 +47,56 @@ stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
 which counts those too.
 
+### Over MCP
+
+With `MW_REACH=mcp` in the local file the adapter reads the factory's
+read-only MCP server (tehas `host/docs/mcp-server.md`, on with `TEHAS_MCP=1`)
+through `industry-mcp`, and needs no SSH settings:
+
+```
+MW_REACH=mcp
+MW_MCP_URL=https://<factory host>/mcp   # the factory's MCP URL
+MW_MCP_KEY_FILE=~/.config/millwright/<factory>.mcp-key   # mode 600
+MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
+```
+
+| Verb | Over MCP |
+| --- | --- |
+| `status` | `factory_status`, as JSON |
+| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped` |
+| `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
+| `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
+| `decisions` | exits 69 until tehas has `factory_decisions` |
+| `park-evidence` | exits 69 until tehas has `factory_park` |
+| `eras` | exits 69 until `factory_sessions` carries the agent image |
+| `chain` | unchanged: it reads only GitHub |
+
+The server does not say how many slots are free. The sweep's `free` is 0
+while the factory is paused, stale or without a usable limit, or while a
+cycle is building and an issue is in line (the line may be waiting for that
+slot), and 1 otherwise: a slot may be free, and one is all that is known.
+With nothing building, a slot is free whatever is in line. The sweep's
+`queued` over MCP is tehas's `inLine`, which counts the issues the dispatcher
+holds too (an open blocker, an open planning session), so it is not the SSH
+path's startable count: check what is in line before taking `queued` as
+work that can start. `stopped` is
+the time the issue was last updated, not the time the stop label went on.
+When a verb exits 69, say in the report what was not read and why.
+
+### Grant mode
+
+With `MW_GRANT=millwright` the millwright is its own login under tehas's
+millwright grant (tehas `host/docs/operating.md`, "The millwright's grant").
+Its `tehas:ready` starts a cycle only on an issue a person approved before,
+title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
+times since that approval; otherwise the label comes off and the issue says
+why. Before the label, comment once, the comment starting with
+`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` for a
+change to the issue), within ten minutes of the label and not edited after:
+that comment reaches the cycle. `tehas:millwright-escalated` says a person
+decides. The order of the queue is `scripts/queue`'s, never a hand-set
+`tehas:next`.
+
 ## Words
 
 | SKILL.md says | tehas says |

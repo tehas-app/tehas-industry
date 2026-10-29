@@ -68,6 +68,15 @@ A factory's settings come from two places. Run every script with
    how to reach the host (the SSH host, user and key path) and anything else
    that belongs to this machine. It is read after `millwright.env`, so a
    value here wins. Without `MW_SETTINGS_DIR` everything is in this file.
+   Two more settings belong here, both optional:
+   - `MW_REACH`, `ssh` or `mcp`: how the adapter reaches the factory, over
+     SSH as its user, or through its read-only MCP server. `ssh` when
+     unset. Over MCP a verb the server has no tool for exits 69 and says
+     which tool it waits for; the adapter's README lists them.
+   - `MW_GRANT`, `owner` or `millwright`: whose rights the millwright acts
+     with (see "Grant mode"). `owner` when unset.
+
+   Any other value of either stops every script with 78.
 
    No secrets in either: a key is named by its path, never pasted.
 3. For filing findings: `MW_BACKLOG`, the private repository new issues go
@@ -100,6 +109,7 @@ around it.
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
+| `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
@@ -218,6 +228,23 @@ tests the pull request against the newest default branch, not the one you
 merged (#759).
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
+
+### Grant mode
+
+With `MW_GRANT=millwright` the millwright acts as its own login under the
+factory's millwright grant, not as an account the owner approves with.
+Queue only what the grant allows: a retry of an issue a person approved,
+its body unchanged since, fewer times than the factory's
+`TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
+`scripts/queue`: `industry-chat` puts `tehas:next` on what it picks and
+takes it off every other issue, so never set or remove `tehas:next` by
+hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
+issue must wait for another; the queue reads it and does not start the
+issue before its blockers close. Change an issue only through the grant's
+change marker (the adapter's README). Anything else that
+starts work (a new or reshaped issue's first approval, a planning session)
+is a person's: prepare it, then ask the person in the chat with the
+issue's link.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's

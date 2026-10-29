@@ -17,6 +17,12 @@
 #   MW_TRAITS="lang=rust shape=cli ..."
 #                              the project's traits; the words are in
 #                              traits/README.md
+#   MW_REACH=ssh|mcp       how the adapter reaches the factory: over SSH as
+#                          its user, or its read-only MCP server (ssh unset)
+#   MW_GRANT=owner|millwright
+#                          what the millwright may start: what an owner's
+#                          account may, or only what tehas's millwright
+#                          grant lets its own login do (owner unset)
 #
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.
@@ -106,6 +112,14 @@ mw_load() {
     echo "millwright: MW_RESERVED is not numbers and ranges a-b: ${MW_RESERVED:-}" >&2
     return 78
   fi
+  case "${MW_REACH:-ssh}" in
+    ssh | mcp) ;;
+    *) echo "millwright: MW_REACH is ssh or mcp, not ${MW_REACH}" >&2; return 78 ;;
+  esac
+  case "${MW_GRANT:-owner}" in
+    owner | millwright) ;;
+    *) echo "millwright: MW_GRANT is owner or millwright, not ${MW_GRANT}" >&2; return 78 ;;
+  esac
   MW_ADAPTER_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/adapters/$MW_ADAPTER/factory.sh"
   if [ ! -x "$MW_ADAPTER_SH" ]; then
     echo "millwright: no adapter at $MW_ADAPTER_SH" >&2

@@ -1,0 +1,280 @@
+//! The adapter's verbs over MCP: `status-sweep`, `history` and `events`,
+//! run as the command against the fake server.
+
+mod fake;
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use fake::{KEY, Script};
+use serde_json::{Value, json};
+
+fn key_file(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("industry-mcp-verbs-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("key");
+    std::fs::write(&path, format!("{KEY}\n")).unwrap();
+    path
+}
+
+fn run(fake: &fake::Fake, name: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(args)
+        .env("MW_MCP_URL", &fake.url)
+        .env("MW_MCP_KEY_FILE", key_file(name))
+        .output()
+        .unwrap()
+}
+
+fn stdout(out: &Output) -> String {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn status(extra: Value) -> Value {
+    let mut s = json!({
+        "api": 1, "status": "warn", "output": "One cycle failed.", "stale": false,
+        "paused": false, "limit": {"state": "ok"},
+        "queue": {"inLine": 0, "building": 1, "review": 0, "stopped": 1},
+        "cycles": [{"issue": 9, "running": true, "status": "running", "step": "develop"}],
+        "demand": {"waiting": 1},
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        s[k] = v.clone();
+    }
+    s
+}
+
+fn stopped() -> Value {
+    json!({"api": 1, "stopped": [
+        {"number": 12, "title": "t", "url": "u", "updatedAt": "2026-10-29T08:00:00Z"},
+    ]})
+}
+
+fn sweep_script(status: Value) -> Script {
+    Script::default()
+        .tool("factory_status", status)
+        .tool("factory_issues", stopped())
+}
+
+#[test]
+fn status_sweep_prints_shared_words() {
+    let fake = fake::start(sweep_script(status(json!({
+        "queue": {"inLine": 2, "building": 0, "stopped": 1},
+        "cycles": [],
+    }))));
+    let out = stdout(&run(&fake, "sweep", &["status-sweep"]));
+    assert_eq!(
+        out,
+        "health warn One cycle failed.\nfree 1\nwaiting 1\nqueued 2\nstopped 12 2026-10-29T08:00:00Z\n"
+    );
+    let asked: Vec<Value> = fake
+        .seen()
+        .iter()
+        .filter(|s| s.body["params"]["name"] == "factory_issues")
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect();
+    assert_eq!(asked, [json!({"stage": "stopped"})]);
+}
+
+#[test]
+fn status_sweep_has_no_free_slot_while_issues_wait_behind_a_build() {
+    // The server does not say how many slots a factory has. With a cycle
+    // building and issues in line, the line may be waiting for that slot.
+    let fake = fake::start(sweep_script(status(
+        json!({"queue": {"inLine": 2, "building": 1, "stopped": 0}}),
+    )));
+    let out = stdout(&run(&fake, "inline", &["status-sweep"]));
+    assert!(out.contains("\nfree 0\n"), "{out}");
+    assert!(out.contains("\nqueued 2\n"), "{out}");
+}
+
+#[test]
+fn status_sweep_has_a_free_slot_when_nothing_builds() {
+    // inLine counts held issues too (an open blocker, an open planning
+    // session). With nothing building, a slot is free whatever is in line.
+    let fake = fake::start(sweep_script(status(json!({
+        "queue": {"inLine": 1, "building": 0, "stopped": 0},
+        "cycles": [],
+    }))));
+    let out = stdout(&run(&fake, "held", &["status-sweep"]));
+    assert!(out.contains("\nfree 1\n"), "{out}");
+    assert!(out.contains("\nqueued 1\n"), "{out}");
+}
+
+#[test]
+fn status_sweep_counts_a_running_cycle_as_building() {
+    // A running cycle holds a slot even if the queue figure misses it.
+    let fake = fake::start(sweep_script(status(
+        json!({"queue": {"inLine": 1, "building": 0, "stopped": 0}}),
+    )));
+    let out = stdout(&run(&fake, "running", &["status-sweep"]));
+    assert!(out.contains("\nfree 0\n"), "{out}");
+}
+
+#[test]
+fn status_sweep_has_no_free_slot_when_nothing_can_start() {
+    for (name, extra) in [
+        ("paused", json!({"paused": true})),
+        ("expired", json!({"limit": {"state": "expired"}})),
+        ("unreadable", json!({"limit": {"state": "unreadable"}})),
+    ] {
+        let fake = fake::start(sweep_script(status(extra)));
+        let out = stdout(&run(&fake, name, &["status-sweep"]));
+        assert!(out.contains("\nfree 0\n"), "{name}: {out}");
+    }
+}
+
+#[test]
+fn status_sweep_says_stale() {
+    let fake = fake::start(sweep_script(status(
+        json!({"stale": true, "demand": null, "queue": null}),
+    )));
+    let out = stdout(&run(&fake, "stale", &["status-sweep"]));
+    assert_eq!(
+        out,
+        "health stale\nfree 0\nwaiting 0\nqueued 0\nstopped 12 2026-10-29T08:00:00Z\n"
+    );
+}
+
+#[test]
+fn status_sweep_without_a_status_fails() {
+    let fake = fake::start(sweep_script(json!({"api": 1})));
+    let out = run(&fake, "nostatus", &["status-sweep"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn history_keeps_ssh_keys() {
+    let fake = fake::start(Script::default().tool(
+        "factory_sessions",
+        json!({"api": 1, "sessions": [
+            {"id": "work-14-2", "kind": "work", "issue": 14, "how": "label",
+             "started": "2026-10-29T09:00:00Z"},
+            {"id": "work-12-1", "kind": "work", "issue": 12, "attempt": 1, "how": "millwright",
+             "started": "2026-10-28T10:00:00Z", "ended": "2026-10-28T11:00:00Z", "seconds": 3600,
+             "outcome": "parked", "failedStep": "review", "failureKind": "review",
+             "failureCause": "findings open", "parkReason": "merge",
+             "prUrl": "https://github.com/acme/acme-web/pull/9"},
+            {"id": "plan-7-0", "kind": "plan", "issue": 7,
+             "started": "2026-10-28T08:00:00Z", "ended": "2026-10-28T08:05:00Z",
+             "outcome": "finished"},
+        ]}),
+    ));
+    let out = stdout(&run(&fake, "history", &["history"]));
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // Ended runs only, oldest first, as `tehas history --json` gives them.
+    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines[0]["kind"], "plan");
+    let run = &lines[1];
+    for (key, want) in [
+        ("kind", json!("work")),
+        ("issue", json!(12)),
+        ("how", json!("millwright")),
+        ("started", json!("2026-10-28T10:00:00Z")),
+        ("ended", json!("2026-10-28T11:00:00Z")),
+        ("outcome", json!("parked")),
+        ("step", json!("review")),
+        ("failureKind", json!("review")),
+        ("failureCause", json!("findings open")),
+        ("parkReason", json!("merge")),
+        ("pr", json!("https://github.com/acme/acme-web/pull/9")),
+    ] {
+        assert_eq!(run[key], want, "{key}: {run}");
+    }
+    assert!(
+        run.get("prUrl").is_none() && run.get("failedStep").is_none(),
+        "{run}"
+    );
+}
+
+#[test]
+fn history_of_an_issue_filters_the_sessions() {
+    let fake = fake::start(Script::default().tool(
+        "factory_sessions",
+        json!({"api": 1, "sessions": [
+            {"id": "work-12-2", "kind": "work", "issue": 12, "started": "2026-10-29T10:00:00Z",
+             "ended": "2026-10-29T11:00:00Z", "outcome": "parked"},
+            {"id": "work-12-1", "kind": "work", "issue": 12, "started": "2026-10-28T10:00:00Z",
+             "ended": "2026-10-28T11:00:00Z", "outcome": "pr",
+             "prUrl": "https://github.com/acme/acme-web/pull/9"},
+        ]}),
+    ));
+    let out = stdout(&run(&fake, "issue", &["history", "--issue", "12"]));
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    // Oldest first, as `tehas history --json --issue` gives them.
+    assert_eq!(lines[0]["pr"], "https://github.com/acme/acme-web/pull/9");
+    assert_eq!(lines[1]["outcome"], "parked");
+    let asked: Vec<Value> = fake
+        .seen()
+        .iter()
+        .filter(|s| s.body["method"] == "tools/call")
+        .map(|s| s.body["params"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [json!({"name": "factory_sessions", "arguments": {"issue": 12, "limit": 200}})]
+    );
+}
+
+#[test]
+fn history_of_an_issue_that_never_ran_is_empty() {
+    // `factory_issue` would be a tool error here, which the adapter would
+    // read as a factory that did not answer. The SSH path prints nothing.
+    let fake =
+        fake::start(Script::default().tool("factory_sessions", json!({"api": 1, "sessions": []})));
+    let out = run(&fake, "neverran", &["history", "--issue", "41"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn history_refuses_a_bad_issue() {
+    let fake = fake::start(Script::default());
+    for bad in ["0", "x", "-3"] {
+        let out = run(&fake, "badissue", &["history", "--issue", bad]);
+        assert_eq!(out.status.code(), Some(64), "{bad}: {out:?}");
+    }
+}
+
+#[test]
+fn events_exit_69_until_the_factory_has_them() {
+    let fake = fake::start(Script::default().tool("factory_status", json!({"status": "pass"})));
+    let out = run(&fake, "noevents", &["events", "--after", "c-1"]);
+    assert_eq!(out.status.code(), Some(69), "{out:?}");
+}
+
+#[test]
+fn events_print_lines_and_keep_the_cursor() {
+    let fake = fake::start(Script::default().tool(
+        "factory_events",
+        json!({"api": 1, "events": [
+            {"cursor": "c-2", "kind": "start", "issue": 12},
+            {"cursor": "c-3", "kind": "park", "issue": 12},
+        ], "next": "c-3"}),
+    ));
+    let mark = key_file("events").with_file_name("mark");
+    std::fs::write(&mark, "c-1\n").unwrap();
+    let out = stdout(&run(
+        &fake,
+        "events",
+        &["events", "--mark", mark.to_str().unwrap()],
+    ));
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "c-3");
+    let asked: Vec<Value> = fake
+        .seen()
+        .iter()
+        .filter(|s| s.body["method"] == "tools/call")
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect();
+    assert_eq!(asked, [json!({"after": "c-1"})]);
+}
