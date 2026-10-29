@@ -46,6 +46,10 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
 which counts those too.
+Its `free` is the status's `room`, the room the last poll saw before its own
+starts: after a poll that started cycles it still counts the places they
+took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
+Read the dispatcher's `holding:` line when the two disagree.
 
 ### Over MCP
 
@@ -202,3 +206,11 @@ with `git format-patch main..<branch>` over ssh and apply it to the new
 branch (#869). Run `scripts/verify.sh --changed` with a scratch `HOME` and
 `env -i`, and keep the bash at or under its ceiling, which the default branch
 may have lowered since the cycle ran.
+Three cycles were taken over this way on 2026-10-29 (#1020, #1031 as #1059,
+#1041), each in minutes where a fresh cycle would have taken hours. Work a
+developer left uncommitted is in the kept workspace's own worktree,
+`.worktrees/issue-<n>-*`, whose git link names the container's path: read it
+with `git --git-dir=<workspace>/.git --work-tree=. diff <base>` and a
+scratch `GIT_INDEX_FILE` (read-tree the base into it first). A bare
+`tehas pause` pauses the factory; it is not a read of the pause flag (`tehas
+status` shows it). One was run by mistake on 2026-10-29 and resumed at once.
