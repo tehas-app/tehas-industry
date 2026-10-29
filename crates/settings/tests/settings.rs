@@ -1378,3 +1378,53 @@ fn mcp_key_env_forms_name() {
     );
     assert_eq!(settings::CHAT_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
 }
+
+/// chat_repo with `[millwright]` too, on the same pool. Millwright works
+/// acme-api: its login is a user's, the chat's an app's, and a factory names
+/// one TEHAS_MILLWRIGHT_LOGIN.
+fn chat_and_millwright_repo() -> Repo {
+    let repo = chat_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]")
+        ),
+    );
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next"}]}}}"#,
+    );
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/instance.env",
+        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
+    );
+    repo
+}
+
+#[test]
+fn chat_and_millwright_load_on_one_pool() {
+    let s = chat_and_millwright_repo().load().unwrap();
+    assert_eq!(s.chat.unwrap().pool, "main");
+    assert_eq!(s.millwright.unwrap().pool, "main");
+}
+
+#[test]
+fn chat_and_millwright_refuse_two_pools() {
+    // Both call the gateway with INDUSTRY_GATEWAY_KEY_MILLWRIGHT, and one key
+    // is one caller on one pool: the chat's pool would be ignored.
+    let repo = chat_and_millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let chat_pool = text.find("pool = \"main\"\n").unwrap();
+    let mut text = text;
+    text.replace_range(chat_pool..chat_pool + 13, "pool = \"slow\"");
+    repo.write("industry.toml", &text);
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].contains("chat pool \"slow\" is not millwright's pool \"main\""),
+        "{problems:#?}"
+    );
+}

@@ -758,6 +758,16 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let chat = file
         .chat
         .and_then(|c| chat(c, gateway.as_ref(), &factories, &mut problems));
+    // One gateway key is one caller on one pool, so a chat pool unlike
+    // millwright's would load and then be ignored.
+    if let (Some(c), Some(m)) = (&chat, &millwright)
+        && c.pool != m.pool
+    {
+        problems.push(format!(
+            "industry.toml: chat pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            c.pool, m.pool
+        ));
+    }
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
