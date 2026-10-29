@@ -265,8 +265,8 @@ fn elevate_chat_loads_millwrights_layer_when_there() {
     let l = Layout::system();
     let line = elevate_chat(&l, &l.settings(), true).join(" ");
     assert!(
-        line.starts_with("--pipe --wait --collect --quiet --uid=industry"),
-        "{line}"
+        line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
+        "the gate's sudoers rule and key are root's: {line}"
     );
     assert!(line.contains("-p LoadCredentialEncrypted=industry.env"));
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
