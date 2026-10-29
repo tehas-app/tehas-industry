@@ -51,6 +51,12 @@ writes the spec. No heading is parsed, so write for that model:
   keeps (for example "`lib/limit.sh` keeps only `tehas_limit_read`, which calls
   the console"), and say that `scripts/bash-lines.max` is lowered in the same
   change. Check the count on the pull request before you mark it ready.
+  Naming the code was not enough either: a third run (#956) kept 183 of the
+  110 lines asked. Make the gate hold the target: the issue's first
+  deliverable sets `scripts/bash-lines.max` to the target number (the count
+  now minus the lines to cut), so `check-bash-lines.sh` fails until the cut is
+  real. Run the check on main first, so the target is not already met or
+  below what main holds.
 - A change to what `libexec/dispatch` writes or reads (a label, a marker, a
   setting) changes the Rust dispatcher too: name `console/dispatch/src/` and
   its fixtures in `console/dispatch/tests/fixtures/`, or the run is fenced
