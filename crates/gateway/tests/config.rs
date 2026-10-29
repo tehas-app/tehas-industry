@@ -283,6 +283,41 @@ fn millwright_is_a_caller_with_a_key_of_its_own() {
 }
 
 #[test]
+fn chat_alone_is_a_gateway_caller() {
+    // The chat calls the gateway with millwright's key, so a chat without
+    // [millwright] still needs that key to be a caller, on the chat's pool.
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.chat = Some(settings::Chat {
+        listen: "127.0.0.1:8490".parse().unwrap(),
+        factories: vec!["acme-web".into()],
+        pass_minutes: 15,
+        app_id: 1,
+        installation: 2,
+        login: "acme-chat[bot]".into(),
+        model: "m".into(),
+        pool: "main".into(),
+    });
+    let key = "k".repeat(40);
+    let env = |var: &str| match var {
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT" => Some(key.clone()),
+        v => industry_env(v),
+    };
+    let c = Config::from_settings(&s, env).unwrap();
+    let caller = c.caller(&key).unwrap();
+    assert_eq!(
+        (caller.name.as_str(), caller.pool.as_str()),
+        ("millwright", "main")
+    );
+    let e = Config::from_settings(&s, industry_env).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT is not set"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn no_records_anywhere_is_refused() {
     let dir = scratch();
     let mut s = industry(&dir);

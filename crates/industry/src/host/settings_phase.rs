@@ -317,6 +317,9 @@ fn secrets<R: Runner, P: Prompt>(
         .collect();
     if s.millwright.is_some() {
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
+    }
+    // The chat calls the gateway with millwright's key.
+    if s.millwright.is_some() || s.chat.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
     }
     let mut missing = Vec::new();
