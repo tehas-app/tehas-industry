@@ -118,24 +118,40 @@ holds, a person's or a drain, is left alone. It runs only `tehas update --to
 install again, because `tehas setup` under running cycles is not proven safe,
 so a change to the instance or the tokens needs `industry factory create`.
 Use it only for a release that updates without a drain, and only for a factory
-installed from a release. A failed upgrade leaves the factory not drained.
+installed from a release. A failed upgrade adds no drain.
 
 ### Moving a standalone factory in
 
-`industry factory adopt <project> --from <user@host> [--rehearse]` moves a
-tehas factory that runs on its own host into the machine `create` made for
-it. Run `create` first, at the same tag the source runs. `adopt` stops the
-machine's `tehas-*` units, then runs one pipe: `tehas state pack -` on the
-source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the machine
-as the factory's user. The remote command first sources `~/tehas/env.sh`, as a
-non-interactive ssh must. `BatchMode` refuses an unknown host, so the source must
-be in root's `known_hosts` on the host. The source must be stopped, and the
-machine's tehas must list `state-move` in `tehas api --json`; the checks of tag, schema and
-active units are `pack`'s and `unpack`'s. `--rehearse` passes `--rehearse` to
-both `pack` and `unpack`, which refuses a rehearsal archive without it. The
-units stay stopped: run `industry factory create <project>` again to start
-them. A `--from` that is not `user@host` exits 78 before anything
-runs.
+`sudo industry factory adopt <project> --repo /var/lib/industry/settings
+--from <user@host> [--rehearse]` moves a tehas factory that runs on its own
+host into the machine `create` made for it. It runs as root with an explicit
+`--repo`, needs no secrets, and is not one of the commands `industry` wraps.
+Root's ssh key must be in the source's `authorized_keys`, and the source in
+root's `known_hosts`, because `BatchMode` refuses an unknown host.
+
+The machine should have no work. Create it on a repository nobody is
+labelling, and run `industry factory drain <project>` straight after `create`.
+Run `create` at the same tag the source runs. `adopt` stops the machine's
+`tehas-*.timer` and `tehas-*.path` units, `tehas-energy.service` and
+`tehas-mcp.service`. It does not stop a cycle, so a running cycle stays active
+and `unpack` refuses with its name. Then it runs one pipe: `tehas state pack -`
+on the source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the
+machine as the factory's user. The remote command first sources
+`~/tehas/env.sh`, as a non-interactive ssh must. The source must be stopped,
+and the machine's tehas must list `state-move` in `tehas api --json`. The
+checks of tag, schema and active units are `pack`'s and `unpack`'s. A `--from`
+that is not `user@host` exits 78 before anything runs.
+
+The timers and paths stay stopped. `sudo industry factory create <project>`
+again starts every enabled timer and path and the energy service. The limit
+travels in `state/`: a source drained before it stopped brings its drain, so
+the factory arrives held until `industry factory undrain <project>`, and a
+drain set on the machine is lost at the swap. Both are safe.
+
+`--rehearse` passes `--rehearse` to both `pack` and `unpack`, which refuses a
+rehearsal archive without it. A rehearsal leaves the machine with an
+inconsistent copy. Do not start it on that copy: run `industry factory destroy
+<project> --delete-disk` and `create` again.
 
 The release is downloaded with the factory's own `GH_TOKEN` (the merged
 tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside

@@ -2,7 +2,8 @@
 //! machine `create` made for it. The source's state is packed by `tehas
 //! state pack` over ssh and unpacked by `tehas state unpack` as the factory's
 //! user. Every check on either side is theirs; industry reaches the factory
-//! only by running commands (AGENTS.md rule 1). The units stay stopped.
+//! only by running commands (AGENTS.md rule 1). The timers and paths stay
+//! stopped until `create` starts them.
 
 use crate::create::{Ids, Machine, Runner, Step, as_user, ids, run_steps};
 
@@ -30,16 +31,26 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// Stop the factory's units, then pipe the source's state into the machine.
-/// Nothing starts or enables a unit.
+/// The units tehas's own procedure stops before a restore. No glob matches
+/// a `.service`, so a running cycle (`tehas-cycle@N.service`) stays up and
+/// `unpack` refuses with its name.
+pub const STOPPED: [&str; 4] = [
+    "tehas-*.timer",
+    "tehas-*.path",
+    "tehas-energy.service",
+    "tehas-mcp.service",
+];
+
+/// Stop the factory's timers and paths, then pipe the source's state into
+/// the machine. Nothing starts or enables a unit.
 pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec<Step> {
     let home = m.home();
     let stop = as_user(
         m,
         ids,
         &home,
-        "stop the factory's units",
-        &["systemctl", "--user", "stop", "tehas-*"],
+        "stop the factory's timers and paths",
+        &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
     );
     // unpack refuses a rehearsal archive unless it gets the flag too.
     let mut unpack_args = vec!["tehas", "state", "unpack"];

@@ -190,7 +190,7 @@ pub struct Upgrade<'a> {
 /// update does not stop a cycle, and the install would run `tehas setup`
 /// under running cycles. Instance or token changes then need a `factory
 /// create`, and a release that needs a drain must not use this flag. It
-/// takes a release source only. A failure leaves the factory not drained.
+/// takes a release source only. A failure adds no drain.
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
@@ -284,7 +284,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(f.tag.as_str()) {
         return Err(format!(
-            "after the install tehas reports {}, not {}{stays}",
+            "tehas reports {}, not {}{stays}",
             now.as_deref().unwrap_or("no tag"),
             f.tag
         ));

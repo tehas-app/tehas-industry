@@ -50,13 +50,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tag check, any limit left as it is. Instance or token
                   changes then need factory create
   factory adopt   move a standalone tehas factory into the machine create
-                  made: stop the machine's units, then pipe tehas state pack
-                  on the source (--from, reached over ssh as that user, in
+                  made: stop the machine's timers and paths (a running
+                  cycle is not stopped), then pipe tehas state pack on the
+                  source (--from, reached over ssh as that user, in
                   BatchMode) into tehas state unpack here. The source must be
                   stopped and run the same tag; the machine's tehas must list
-                  state-move. --rehearse passes --rehearse to pack and unpack. Units stay
-                  stopped: run factory create next. A malformed --from exits
-                  78 before anything runs
+                  state-move. Timers and paths stay stopped: run factory
+                  create next. --rehearse passes --rehearse to pack and
+                  unpack and leaves an inconsistent copy: destroy and create
+                  the machine again, never start it on that copy. A malformed
+                  --from exits 78 before anything runs
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
@@ -482,10 +485,15 @@ async fn factory(
                 memory_gib: size.memory_gib,
             };
             industry::adopt::adopt(&runner, &m, from, rehearse, &mut say).map(|()| {
-                say(&format!(
-                    "adopted; the units are stopped. Next: industry factory create {name} --repo {} --secrets DIR",
-                    repo.display()
-                ));
+                if rehearse {
+                    say(&format!(
+                        "rehearsed; the machine now holds an inconsistent copy and must not be started on it. Rebuild it: sudo industry factory destroy {name} --delete-disk, then sudo industry factory create {name}"
+                    ));
+                } else {
+                    say(&format!(
+                        "adopted; the timers and paths are stopped. Next: sudo industry factory create {name}"
+                    ));
+                }
             })
         }
         Op::Create => {

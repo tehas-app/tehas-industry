@@ -139,7 +139,10 @@ fn steps_stop_the_units_then_pipe() {
     let stop = line(&steps[0]);
     assert!(stop.starts_with("incus exec acme-web"), "{stop}");
     assert!(
-        stop.ends_with("runuser -u tehas -- systemctl --user stop tehas-*"),
+        stop.ends_with(
+            "runuser -u tehas -- systemctl --user stop tehas-*.timer tehas-*.path \
+             tehas-energy.service tehas-mcp.service"
+        ),
         "{stop}"
     );
     assert_eq!(steps[1].program, "bash");
@@ -220,4 +223,44 @@ fn no_step_starts_a_unit() {
 fn the_source_is_quoted_in_the_script() {
     let steps = adopt_steps(&machine(), IDS, "o'brien@host", false);
     assert!(steps[1].args[1].contains(r"'o'\''brien@host'"));
+}
+
+#[test]
+fn the_stop_step_names_no_glob_that_matches_a_cycle() {
+    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
+    let stop = line(&steps[0]);
+    assert!(
+        !stop
+            .split_whitespace()
+            .any(|w| w == "tehas-*" || w == "'tehas-*'")
+    );
+    for unit in industry::adopt::STOPPED {
+        assert!(!unit.contains('*') || unit.ends_with(".timer") || unit.ends_with(".path"));
+        assert!(stop.contains(unit), "{unit} in {stop}");
+    }
+    assert!(!stop.contains("tehas-cycle"));
+}
+
+#[test]
+fn the_host_form_parses_and_reaches_adopt() {
+    let root = std::env::temp_dir().join(format!("industry-adopt-form-{}", process::id()));
+    let repo = root.join("repo");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &repo,
+    );
+    // Root's form: explicit --repo, no --secrets. A bad source exits 78 from
+    // adopt's own check, which a parse failure (usage) would not.
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["factory", "adopt", "acme-web", "--repo"])
+        .arg(&repo)
+        .args(["--from", "no-at-sign"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(err.contains("no-at-sign"), "{err}");
+    let _ = std::fs::remove_dir_all(&root);
 }

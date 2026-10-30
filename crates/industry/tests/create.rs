@@ -464,10 +464,10 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
     assert_eq!(
         tail,
         [
-            "bootstrap.sh root",
             "bootstrap.sh user",
             "bootstrap.sh check",
             "install.sh",
+            "start the enabled timers and paths",
             "install.sh --check"
         ],
         "tehas's order"
@@ -497,6 +497,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "point tehas at the instance",
             "push the tokens",
             "tehas setup",
+            "start the enabled timers and paths",
             "install.sh --check",
         ],
         "no checkout, no bootstrap: the installer did that"
@@ -1380,6 +1381,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "push the app's key",
             "tehas setup",
             "remove the app key setup was given",
+            "start the enabled timers and paths",
             "install.sh --check",
         ]
     );
@@ -1959,5 +1961,37 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
             "{}",
             s.what
         );
+    }
+}
+
+#[test]
+fn create_starts_the_enabled_timers_and_paths_before_the_check() {
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    for (from, mcp) in [
+        (checkout(), false),
+        (From::Release { setup: &setup }, false),
+        (From::Release { setup: &setup }, true),
+    ] {
+        let mut src = sources(&files, from);
+        src.mcp = mcp;
+        let steps = install_steps(&machine(), ids, &src);
+        let start = steps
+            .iter()
+            .position(|s| s.what == "start the enabled timers and paths")
+            .expect("a start step");
+        let check = steps
+            .iter()
+            .position(|s| s.what == "install.sh --check")
+            .unwrap();
+        assert!(start < check);
+        let l = args(&steps[start]);
+        assert!(l.contains("--state=enabled") && l.contains("xargs -r systemctl --user start"));
+        assert!(l.contains("'tehas-*.timer' 'tehas-*.path' tehas-energy.service"));
+        assert!(!l.contains("mcp"), "the MCP unit is not started here: {l}");
     }
 }
