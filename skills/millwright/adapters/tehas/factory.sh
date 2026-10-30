@@ -14,7 +14,9 @@
 # the seconds between follow's polls (15 unset). The verbs the server has no
 # tool for exit 69. chain and overlap read only GitHub, either way; overlap
 # runs industry-millwright, which reads it as gh is logged in. takeover runs
-# it too, with the ssh settings above.
+# it too, with the ssh settings above. disk and clean run on the machine, so
+# over MCP they go through industry's gate, MW_GATE, the SSH host `industry
+# chat create` writes; without it they exit 69 too.
 #
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
@@ -61,12 +63,23 @@ on_host() { "${SSH[@]}" "source ~/tehas/env.sh; $1"; }
 num() { case "${1:-}" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: ${1:-}" >&2; exit 64 ;; esac; }
 # A verb the MCP server has no tool for: say which tool tehas lacks.
 no_mcp() { echo "millwright: $1 is not available over MCP until tehas has $2" >&2; exit 69; }
+# The probe's reading as the sweep's lines. A file system both paths share is
+# one line.
+disk_lines() {
+  awk -v floor="$MW_DISK_FLOOR_BYTES" '$1 == "fs" && !seen[$5]++ { printf "disk %s %s %s %s\n", $5, $3, $4, floor }'
+}
+# The probe's whole text goes over ssh, so nothing need be installed there.
+probe() { "${SSH[@]}" "bash -s -- \"\$HOME\" $1" <"$(dirname "$0")/disk-probe.sh"; }
 
 if [ "$reach" = mcp ]; then
   case "$1" in
     status)
       if [ "${2:-}" = --sweep ]; then
-        exec industry-mcp status-sweep
+        industry-mcp status-sweep || exit
+        [ -n "${MW_GATE:-}" ] || exit 0
+        line=$(ssh "$MW_GATE" "factory disk $MW_FACTORY" | disk_lines)
+        printf '%s\n' "${line:-disk unknown}"
+        exit 0
       fi
       exec industry-mcp call factory_status
       ;;
@@ -104,6 +117,20 @@ if [ "$reach" = mcp ]; then
     park-evidence) no_mcp park-evidence factory_park ;;
     takeover) no_mcp takeover tehas-app/tehas#1131 ;;
     eras) no_mcp eras "factory_sessions with the agent image" ;;
+    disk | clean)
+      if [ -z "${MW_GATE:-}" ]; then
+        echo "millwright: $1 needs industry's gate over MCP: set MW_GATE, or until tehas has a tool for it" >&2
+        exit 69
+      fi
+      case "$1 ${2:-}" in
+        'disk ' | 'disk --full' | 'clean ' | 'clean --dry-run') ;;
+        *) echo "millwright: $1: unknown argument: ${2:-}" >&2; exit 64 ;;
+      esac
+      # The gate matches the request whole, so no trailing space. The cleaner
+      # logs one line per removal: its closing lines are what a pass reads.
+      ssh "$MW_GATE" "factory $1 $MW_FACTORY${2:+ $2}" | tail -n 60
+      exit "${PIPESTATUS[0]}"
+      ;;
   esac
 fi
 
@@ -155,6 +182,8 @@ case "$1" in
         | ([.timelineItems.nodes[] | select(.label.name == "needs-human-attention") | .createdAt]
           | last) // $i.updatedAt
         | "stopped \($i.number) \(.)"' || exit 1
+    line=$(probe brief | disk_lines)
+    printf '%s\n' "${line:-disk unknown}"
     ;;
   decisions)
     # GAP: the dispatcher's reasons are only in its log.
@@ -175,6 +204,10 @@ case "$1" in
     # logs; the API gives the cap, not the assertion.
     num "${2:-}"
     n=$2
+    # A build that ran out of room fails like a bad change: read this first.
+    echo "== disk now (bytes: mount, free, total, floor)"
+    line=$(probe brief | disk_lines)
+    printf '%s\n' "${line:-disk unknown}"
     echo "== last runs"
     on_host "tehas/bin/tehas history --json --issue $n" |
       jq -r '.cycles[-3:][] | "\(.ended) \(.outcome) step=\(.step) cap=\(.cap // "-") kind=\(.failureKind // "-") provider=\(.provider)"'
@@ -317,6 +350,20 @@ case "$1" in
       }
     echo "millwright: the event stream ended" >&2
     exit 1
+    ;;
+  disk)
+    # GAP: the factory reports no disk reading of its own.
+    case "${2:-}" in
+      '') probe brief || exit 1 ;;
+      --full) probe full || exit 1 ;;
+      *) echo "millwright: disk: unknown argument: $2" >&2; exit 64 ;;
+    esac
+    ;;
+  clean)
+    # GAP: tehasbot's, not yet in the factory API. The cleaner takes only what
+    # the host can make again, and holds each issue's lock while it does.
+    case "${2:-}" in '' | --dry-run) ;; *) echo "millwright: clean: unknown argument: $2" >&2; exit 64 ;; esac
+    on_host "tehas/bin/tehasbot clean ${2:-} 2>&1 | tail -n 60; exit \${PIPESTATUS[0]}"
     ;;
   eras)
     # Run outcomes grouped by the agent image in use when each run started.

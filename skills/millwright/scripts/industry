@@ -8,7 +8,8 @@
 #                 <factory> <reason>... | <detail>
 #               reasons: park (a stop newer than the last sweep), idle (a
 #               free slot and fewer queued than free slots plus one), health
-#               (a warn, fail or stale health line, or no answer), or ok.
+#               (a warn, fail or stale health line, or no answer), disk (a
+#               file system under the floor, MW_DISK_FLOOR), or ok.
 #               The industry is the argument, else MW_INDUSTRY of the
 #               factory MW_FACTORY or MW_FACTORY_FILE names.
 #
@@ -22,7 +23,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=mw-env.sh
 . "$here/mw-env.sh"
-usage() { sed -n '6,13p' "$0" >&2; exit 64; }
+usage() { sed -n '6,14p' "$0" >&2; exit 64; }
 dir=${MW_CONFIG_DIR:-$HOME/.config/millwright}
 factory_cmd=${MW_FACTORY_CMD:-$here/factory}
 
@@ -85,7 +86,14 @@ for f in "$dir"/*.env; do
     reasons+=" idle"
   fi
   case "$health" in pass*) ;; *) reasons+=" health" detail+="; $health" ;; esac
+  low=$(awk '$1 == "disk" && NF == 5 && $3 + 0 < $5 + 0 { printf "; disk %s %.1f GiB free, floor %.0f", $2, $3 / 1073741824, $5 / 1073741824 }' <<<"$out")
+  [ -z "$low" ] || reasons+=" disk" detail+=$low
+  grep -q '^disk unknown' <<<"$out" && detail+="; disk unknown"
   echo "$fac${reasons:- ok} | free ${free:-?}, queued ${queued:-?}$detail"
+  # Every sweep's reading, so a pass can see the trend with `observed disk`.
+  reading=$(awk '$1 == "disk" && NF == 5 { printf "%s%s=%s", s, $2, $3; s = " " }' <<<"$out")
+  [ -z "$reading" ] || as_factory "$f" "$here/mw-mem" observe disk "$reading" ||
+    echo "millwright: could not record the disk of $fac" >&2
   as_factory "$f" "$here/mw-mem" observe sweep "$start" ||
     echo "millwright: could not record the sweep of $fac" >&2
 done

@@ -11,6 +11,18 @@ pub enum Gated {
     Status,
     Drain(String),
     Undrain(String),
+    /// What the factory's disk holds: free and total, and with `full` where
+    /// the space went.
+    Disk {
+        name: String,
+        full: bool,
+    },
+    /// The factory's own cleaner, which holds a cycle's lock and takes only
+    /// what the host can make again.
+    Clean {
+        name: String,
+        dry_run: bool,
+    },
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
@@ -18,9 +30,11 @@ pub enum Gated {
 /// failed.
 pub const REFUSED: u8 = 77;
 
-/// The request in `command`: exactly `status --json`, `factory drain <p>` or
-/// `factory undrain <p>`, words split on single spaces, with `<p>` one of
-/// the chat's factories. Anything else is refused, with what was refused.
+/// The request in `command`: exactly `status --json`, `factory drain <p>`,
+/// `factory undrain <p>`, `factory disk <p> [--full]` or
+/// `factory clean <p> [--dry-run]`, words split on single spaces, with `<p>`
+/// one of the chat's factories. Anything else is refused, with what was
+/// refused.
 pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
     let words: Vec<&str> = command.split(' ').collect();
     let factory = |name: &str| {
@@ -37,8 +51,18 @@ pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
         ["status", "--json"] => Ok(Gated::Status),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
+        ["factory", "disk", p] => factory(p).map(|name| Gated::Disk { name, full: false }),
+        ["factory", "disk", p, "--full"] => factory(p).map(|name| Gated::Disk { name, full: true }),
+        ["factory", "clean", p] => factory(p).map(|name| Gated::Clean {
+            name,
+            dry_run: false,
+        }),
+        ["factory", "clean", p, "--dry-run"] => factory(p).map(|name| Gated::Clean {
+            name,
+            dry_run: true,
+        }),
         _ => Err(format!(
-            "refused {}: only status --json, factory drain <project> and factory undrain <project>",
+            "refused {}: only status --json, and factory drain, undrain, disk [--full] or clean [--dry-run] of a project",
             shown(command)
         )),
     }

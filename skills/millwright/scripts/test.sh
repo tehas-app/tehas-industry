@@ -352,7 +352,49 @@ MW_FACTORY='' ind status >/dev/null 2>&1
 check "industry status with no factory or industry exits 78" 78 $?
 ind >/dev/null 2>&1
 check "industry without a verb exits 64" 64 $?
+# The disk: under the floor is a reason, and every reading is recorded.
+printf 'health pass\nfree 0\nqueued 1\ndisk / 1073741824 107374182400 32212254720\n' >"$STUB/f1.sweep"
+printf 'health pass\nfree 0\nqueued 1\ndisk /srv 53687091200 107374182400 32212254720\ndisk unknown\n' >"$STUB/f2.sweep"
+out=$(ind status)
+check "a file system under the floor: disk" "f1 disk | free 0, queued 1; disk / 1.0 GiB free, floor 30" "$(grep '^f1' <<<"$out")"
+check "above the floor, and a reading missing: named, no reason" "f2 ok | free 0, queued 1; disk unknown" "$(grep '^f2' <<<"$out")"
+check "the sweep records the disk" "/=1073741824" \
+  "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f1' order by at desc limit 1")"
+check "an unreadable disk records nothing but what was read" "/srv=53687091200" \
+  "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f2' order by at desc limit 1")"
+
 unset MW_FACTORY_CMD
+
+# The probe itself, on a scratch home: df and du are real, docker is absent.
+mkdir -p "$tmp/phome/tehas/work/p-1/target" "$tmp/nodocker"
+head -c 200000 /dev/zero >"$tmp/phome/tehas/work/p-1/target/big"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nodocker/docker"
+chmod +x "$tmp/nodocker/docker"
+probe=$(cd "$here/../adapters/tehas" && pwd)/disk-probe.sh
+brief=$(PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/phome" brief)
+check "the brief read is one file system, in bytes" 1 "$(grep -c '^fs .*/tehas [0-9]* [0-9]* /' <<<"$brief")"
+check "and says nothing of places" 0 "$(grep -c '^place' <<<"$brief")"
+full=$(PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/phome" full)
+check "the full read names the build output" 1 "$(grep -c '^place [0-9]* .*/work/p-1/target$' <<<"$full")"
+check "a docker that does not answer is cut, not a failure" "cut docker system df|cut docker ps" \
+  "$(grep '^cut' <<<"$full" | tr '\n' '|' | sed 's/|$//')"
+PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/no-such-home" brief >/dev/null 2>&1
+check "no file system read exits 1" 1 $?
+
+# The floor is a size; anything else stops, before a factory is touched.
+for good in 30g 800m; do
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=%s\n' "$good" >"$tmp/other/fl.env"
+  (MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load)
+  check "MW_DISK_FLOOR=$good loads" 0 $?
+done
+check "20g is its bytes" 21474836480 "$(
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=20g\n' >"$tmp/other/fl.env"
+  MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load; echo "$MW_DISK_FLOOR_BYTES")"
+for bad in lots 30 30t g 3g0 -1g; do
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=%s\n' "$bad" >"$tmp/other/fl.env"
+  (MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load) 2>/dev/null
+  check "MW_DISK_FLOOR=$bad exits 78" 78 $?
+done
 
 # The tehas adapter's sweep form, against stub ssh and gh.
 printf 'MW_INDUSTRY=i1\nMW_FACTORY=t1\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_SSH_HOST=h\nMW_SSH_USER=u\n' >"$tmp/other/t1.env"
@@ -377,10 +419,10 @@ echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","timelineItems":{"
   {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
 sw() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" status --sweep; }
 check "the tehas sweep: health, the tightest room, demand, stops" \
-  "health warn a; b|free 2|waiting 1|queued 1|stopped 5 T1|stopped 6 U6" "$(sw | tr '\n' '|' | sed 's/|$//')"
+  "health warn a; b|free 2|waiting 1|queued 1|stopped 5 T1|stopped 6 U6|disk unknown" "$(sw | tr '\n' '|' | sed 's/|$//')"
 echo '{"api":1,"stale":true,"state":"pass","reasons":[],"demand":null,"room":null}' >"$SSH_OUT"
 : >"$GH_OPEN"
-check "a stale factory with no room: health stale, free 0" "health stale|free 0|waiting 0|queued 0" \
+check "a stale factory with no room: health stale, free 0" "health stale|free 0|waiting 0|queued 0|disk unknown" \
   "$(sw | grep -v stopped | tr '\n' '|' | sed 's/|$//')"
 : >"$SSH_OUT"
 sw >/dev/null 2>&1
@@ -454,6 +496,42 @@ mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
 check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+# The disk goes through the gate: the probe is on the machine, and the read-only
+# server has no tool for it.
+for v in disk "clean --dry-run"; do
+  # shellcheck disable=SC2086  # the verb and its argument
+  mf $v >/dev/null 2>&1
+  check "mcp reach without a gate: $v exits 69" 69 $?
+done
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$GATE_LOG"
+case "$*" in
+  *'factory disk'*) printf 'fs /home/u/tehas 1000 9000 /\nfs /var/lib/docker 1000 9000 /\nfs /srv 2000 9000 /srv\n' ;;
+  *'factory clean'*) printf 'freed 5 bytes\n'; exit "${GATE_RC:-0}" ;;
+esac
+SH
+export GATE_LOG=$tmp/gate.log
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_GATE=gate
+: >"$GATE_LOG"
+check "mcp reach: disk asks the gate, whole" "fs /srv 2000 9000 /srv" "$(mf disk --full | tail -1)"
+check "the gate's request has no trailing space" "gate factory disk m1 --full" "$(cat "$GATE_LOG")"
+: >"$GATE_LOG"
+check "mcp reach: clean asks the gate" "freed 5 bytes" "$(mf clean)"
+check "the bare request has no trailing space" "gate factory clean m1" "$(cat "$GATE_LOG")"
+GATE_RC=3 mf clean >/dev/null
+check "the cleaner's exit comes back" 3 $?
+mf clean --force >/dev/null 2>&1
+check "mcp reach: an argument the gate would refuse exits 64" 64 $?
+check "the sweep adds the disk, one line a file system, at the default floor" \
+  "mcp status-sweep|disk / 1000 9000 32212254720|disk /srv 2000 9000 32212254720" \
+  "$(mf status --sweep | tr '\n' '|' | sed 's/|$//')"
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+exit 255
+SH
+check "a gate that does not answer is an unknown disk" "disk unknown" "$(mf status --sweep | tail -1)"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 for v in decisions "park-evidence 12" eras; do
   # shellcheck disable=SC2086  # the verb and its argument
   err=$(mf $v 2>&1 >/dev/null)

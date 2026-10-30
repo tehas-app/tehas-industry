@@ -376,9 +376,11 @@ command line and nothing else. `industry` itself keeps `nologin`: it is in
 `incus-admin`, which is root on the host, and sshd runs a forced command
 through the user's login shell. The gate
 allows `industry status --json`, which changes nothing and feeds the landing
-page, and `industry factory drain <project>` and `industry factory undrain
-<project>` for factories in `[chat]`, and nothing else. A drain started
-from the chat is shown in the factory's tab until it is undone.
+page, `industry factory drain <project>` and `industry factory undrain
+<project>`, and `factory disk <project> [--full]` and `factory clean
+<project> [--dry-run]`, which read the factory's disk and run its own
+cleaner as its user, for factories in `[chat]`, and nothing else. A drain
+started from the chat is shown in the factory's tab until it is undone.
 
 GitHub is reached directly with the millwright App's token: `gh` with
 `GH_TOKEN` in the process's environment, never on a command line or in a
@@ -411,7 +413,8 @@ Three layers, so no single one has to hold:
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
    branch)*. The MCP keys read only. The gate allows only `status --json`,
-   drain and undrain. The container has no factory's credentials and no
+   drain, undrain, a read of the factory's disk and a run of its own
+   cleaner. The container has no factory's credentials and no
    deploy key that can write.
 3. **What GitHub enforces.** Branch protection on each factory's default
    branch refuses a direct push and a merge without review.

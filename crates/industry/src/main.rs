@@ -72,10 +72,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
   millwright-gate the forced command of the chat's SSH key: runs
-                  SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  factory drain <project> or factory undrain <project> for a
-                  factory of [chat], with --state for status. Anything else
-                  exits 77, and settings without [chat] exit 78
+                  SSH_ORIGINAL_COMMAND when it is exactly status --json, or
+                  factory drain, undrain, disk [--full] or clean [--dry-run]
+                  <project> for a factory of [chat], with --state for status.
+                  Anything else exits 77, and settings without [chat] exit 78
   chat create     make the chat's container, millwright, or bring it up to
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -598,7 +598,8 @@ fn chat_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
 
 /// The chat's request, run when the gate allows it. Each request leaves one
 /// line on stderr: the request and its outcome, never the environment. What
-/// a drain says while it waits goes to stdout, for the chat to read.
+/// a drain says while it waits, a read of the disk and what the cleaner
+/// removed go to stdout, for the chat to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::gate::{Gated, REFUSED, parse, shown};
     let record = |line: &str| eprintln!("industry millwright-gate: {line}");
@@ -656,11 +657,41 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
         Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
+        Gated::Disk { name, full } => {
+            return pass_through(backend.disk(name, *full).await, &asked, record);
+        }
+        Gated::Clean { name, dry_run } => {
+            return pass_through(backend.clean(name, *dry_run).await, &asked, record);
+        }
     };
     match done {
         Ok(()) => {
             record(&format!("{asked}: {said}"));
             ExitCode::SUCCESS
+        }
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// What a command on the machine printed, for the chat, and its exit status,
+/// which the cleaner's 3 (another run holds its lock) makes worth keeping.
+fn pass_through(
+    out: std::io::Result<industry::backend::Output>,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    match out {
+        Ok(out) => {
+            print!("{}", String::from_utf8_lossy(&out.stdout));
+            if out.status == Some(0) {
+                record(&format!("{asked}: done"));
+                return ExitCode::SUCCESS;
+            }
+            record(&format!("{asked}: failed: {}", out.failure()));
+            ExitCode::from(out.status.map_or(1, |s| s.clamp(1, 255) as u8))
         }
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
