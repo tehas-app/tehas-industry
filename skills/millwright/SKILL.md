@@ -105,7 +105,7 @@ around it.
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
-| `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch |
+| `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch, and work left uncommitted in its kept worktree |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
