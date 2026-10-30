@@ -15,6 +15,8 @@ The rest of the tehas half is in files of their own, read when the work needs th
 - `triage.md`: where each verdict of the backlog's triage goes.
 - `audits.md`: what to audit when the line has nothing to do, and where the lens texts are.
 
+Where a tehas host's disk goes is in `../../../millwright-disk/cruft/adapter-tehas.md`.
+
 ## Settings
 
 Beside the common ones (`SKILL.md`, Setup). In the factory's
@@ -74,6 +76,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `park-evidence` | exits 69 until tehas has `factory_park` |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
+| `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -86,6 +89,11 @@ path's startable count: check what is in line before taking `queued` as
 work that can start. `stopped` is
 the time the issue was last updated, not the time the stop label went on.
 When a verb exits 69, say in the report what was not read and why.
+
+`disk` sends `disk-probe.sh`, and `clean` runs `tehasbot clean`, as the
+factory's user. Neither is in the factory API yet: both are marked GAP in
+`factory.sh`, for tehas to take over with a verb of its own. The gate has no
+way to run anything else on the machine.
 
 ### Grant mode
 

@@ -964,7 +964,7 @@ fn puts(
             text: format!(
                 "# Written by industry chat create. Read after millwright.env, so a\n\
                  # value here wins.\n\
-                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\n"
+                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\nMW_GATE=gate\n"
             ),
         });
     }

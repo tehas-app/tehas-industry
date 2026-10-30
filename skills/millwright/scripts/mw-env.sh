@@ -120,6 +120,20 @@ mw_load() {
     owner | millwright) ;;
     *) echo "millwright: MW_GRANT is owner or millwright, not ${MW_GRANT}" >&2; return 78 ;;
   esac
+  # The free space under which a pass frees the disk (millwright-disk). 30g
+  # is tehas's own default for cleaning hard.
+  case "${MW_DISK_FLOOR:-30g}" in
+    *[!0-9gm] | [!0-9]* | *[gm]?* | *[0-9])
+      echo "millwright: MW_DISK_FLOOR is a size like 30g or 800m, not ${MW_DISK_FLOOR}" >&2
+      return 78
+      ;;
+  esac
+  local floor=${MW_DISK_FLOOR:-30g}
+  case "$floor" in
+    *g) MW_DISK_FLOOR_BYTES=$((10#${floor%g} * 1073741824)) ;;
+    *m) MW_DISK_FLOOR_BYTES=$((10#${floor%m} * 1048576)) ;;
+  esac
+  export MW_DISK_FLOOR_BYTES
   MW_ADAPTER_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/adapters/$MW_ADAPTER/factory.sh"
   if [ ! -x "$MW_ADAPTER_SH" ]; then
     echo "millwright: no adapter at $MW_ADAPTER_SH" >&2

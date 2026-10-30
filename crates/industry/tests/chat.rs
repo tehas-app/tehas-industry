@@ -779,6 +779,7 @@ fn each_factory_gets_the_skills_local_settings() {
             "MW_SETTINGS_DIR=/var/lib/industry-chat/settings/factories/acme-web",
             "MW_REACH=mcp",
             "MW_GRANT=millwright",
+            "MW_GATE=gate",
         ]
     );
 }

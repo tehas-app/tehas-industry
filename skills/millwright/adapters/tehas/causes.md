@@ -7,6 +7,11 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
 `factory park-evidence <n>` shows the cap, the park comment, the gate's
 `FAILED:` lines and the branch's diff. In order:
 
+0. The disk. Under the floor, or `No space left on device` in the run's log, or
+   several unrelated issues parking on one host within hours: the stop is the
+   environment, whatever the handoff says. Work through `millwright-disk`, then
+   requeue with a one-line note. A complete, committed change may need only
+   that (three unrelated issues on one host in a day, one after two slots).
 1. The default branch's CI on the cycle's base. Red: the park is true; hold
    unstarted work until it is green, then requeue with a one-line note.
 2. The `FAILED:` lines. A failing test the issue does not touch is a flake or

@@ -18,7 +18,7 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
-This file is the pass, the part that runs every few minutes. Six siblings
+This file is the pass, the part that runs every few minutes. Seven siblings
 hold the slower work:
 
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
@@ -33,6 +33,8 @@ hold the slower work:
   each pass runs its steps first.
 - `../millwright-triage/SKILL.md`: the backlog of findings, daily: what
   becomes of each, planned for the owner in one table, then carried out.
+- `../millwright-disk/SKILL.md`: a factory's disk: what it holds, freeing it
+  with the factory's own cleaner, and where each kind of project leaves cruft.
 - `../millwright-audit/SKILL.md`: the fallback workload: when nothing can be
   queued or shaped, audit a component through one lens and file what it
   finds.
@@ -57,7 +59,9 @@ A factory's settings come from two places. Run every script with
      separated (`"51 417 250-257"`), empty for none;
    - `MW_TRAITS`, the project's traits, from the words in
      `traits/README.md` (`"lang=rust shape=cli tests=cargo gate=short ui=no"`);
-   - `MW_BACKLOG` and `MW_COMPONENTS`, for filing findings (item 3).
+   - `MW_BACKLOG` and `MW_COMPONENTS`, for filing findings (item 3);
+   - `MW_DISK_FLOOR`, optional: a size like `30g` or `800m`, the free space
+     under which a pass frees the disk (`millwright-disk`). `30g` when unset.
 
    Beside it, `millwright.md` holds notes about this factory only, in prose:
    who decides what, what is held and why, quirks of its product. Every pass
@@ -107,6 +111,8 @@ around it.
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch, and work left uncommitted in its kept worktree |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
+| `scripts/factory disk [--full]` | Free and total per file system; with `--full`, where the space went (`millwright-disk`) |
+| `scripts/factory clean [--dry-run]` | One run of the factory's own cleaner, or what it would take |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
@@ -131,7 +137,7 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health`. Run the pass below for each of those, one factory
+`health`, `disk` (a file system under the floor). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`; leave the `ok` ones until the next
 sweep.
 
@@ -140,10 +146,13 @@ For each factory:
 0. **Know the factory.** Read `millwright.md` in the folder the local
    file's `MW_SETTINGS_DIR` names, when there is one, and the
    `traits/<key>-<value>.md` files that exist for its `MW_TRAITS`.
-1. **Read.** `factory status` and `factory decisions`. Note free slots,
-   queued work that can start, running runs, stopped runs, and any health
-   warning. If the factory is down or stale, find out why before anything
-   else (see "When the factory is down").
+1. **Read.** `factory status`, `factory decisions` and `factory disk`. Note
+   free slots, queued work that can start, running runs, stopped runs, any
+   health warning, and free space against the floor. If the factory is down
+   or stale, find out why before anything else (see "When the factory is
+   down"). Under the floor, or when the sign is there (a `disk` reason,
+   unrelated stops on one host), run `../millwright-disk/SKILL.md` before
+   anything is unstuck: a stop on a full disk is not about its issue.
 2. **Read what waits on the owner.** `mw-mem ask open`. An answer that came
    since (in chat, a comment, a merge) is recorded and acted on now. Issues
    an open ask holds are not requeued.
@@ -159,8 +168,8 @@ For each factory:
 
 ### Unstick a stopped run
 
-1. `factory park-evidence <issue>`. Read the cap, the failing checks and the
-   branch. A cap is the factory's guess; the failing check is the fact. Read every
+1. `factory park-evidence <issue>`. Read the disk it shows first, then the
+   cap, the failing checks and the branch. A cap is the factory's guess; the failing check is the fact. Read every
    failing line yourself: a summary or a narrow grep misses the second one. If
    it says a person took the issue out of the queue since the run ended
    (another session's hand build, a hold), leave it and add it to the

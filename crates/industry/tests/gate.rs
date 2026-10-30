@@ -1,11 +1,13 @@
 //! `industry millwright-gate`: the forced command the chat reaches the host
-//! through. It allows status, drain and undrain of the chat's factories and
-//! refuses everything else, before anything touches a machine.
+//! through. It allows status, drain, undrain, and the disk's read and clean of
+//! the chat's factories, and refuses everything else, before anything touches
+//! a machine.
 
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use industry::backend::Incus;
 use industry::gate::{Gated, parse};
 
 fn chat() -> settings::Chat {
@@ -36,9 +38,51 @@ fn gate_allows_three_commands() {
 }
 
 #[test]
+fn gate_allows_the_disk_read_and_the_cleaner() {
+    let c = chat();
+    let name = "acme-web".to_owned();
+    assert_eq!(
+        parse("factory disk acme-web", &c),
+        Ok(Gated::Disk {
+            name: name.clone(),
+            full: false
+        })
+    );
+    assert_eq!(
+        parse("factory disk acme-web --full", &c),
+        Ok(Gated::Disk {
+            name: name.clone(),
+            full: true
+        })
+    );
+    assert_eq!(
+        parse("factory clean acme-web", &c),
+        Ok(Gated::Clean {
+            name: name.clone(),
+            dry_run: false
+        })
+    );
+    assert_eq!(
+        parse("factory clean acme-web --dry-run", &c),
+        Ok(Gated::Clean {
+            name,
+            dry_run: true
+        })
+    );
+}
+
+#[test]
 fn gate_refuses_other_factory() {
-    let e = parse("factory drain other", &chat()).unwrap_err();
-    assert!(e.contains("other"), "{e}");
+    for command in [
+        "factory drain other",
+        "factory disk other",
+        "factory disk other --full",
+        "factory clean other",
+        "factory clean other --dry-run",
+    ] {
+        let e = parse(command, &chat()).unwrap_err();
+        assert!(e.contains("other"), "{e}");
+    }
 }
 
 #[test]
@@ -49,6 +93,12 @@ fn gate_refuses_other_commands() {
         "factory destroy acme-web --delete-disk",
         "factory drain acme-web --repo /tmp",
         "factory drain",
+        "factory disk",
+        "factory clean",
+        "factory disk acme-web --dry-run",
+        "factory clean acme-web --full",
+        "factory clean acme-web --dry-run --force",
+        "factory clean acme-web /home",
         "status",
         "status --json; rm -rf /",
         "status  --json",
@@ -61,6 +111,42 @@ fn gate_refuses_other_commands() {
     ] {
         assert!(parse(command, &chat()).is_err(), "{command:?} was allowed");
     }
+}
+
+#[test]
+fn the_disk_and_the_cleaner_run_as_the_factorys_user() {
+    let i = Incus {
+        user: "tehas".to_owned(),
+    };
+    let prefix = [
+        "exec",
+        "acme-web",
+        "--cwd",
+        "/home/tehas",
+        "--",
+        "runuser",
+        "-u",
+        "tehas",
+        "--",
+    ];
+    let clean = i.clean_args("acme-web", true);
+    assert_eq!(clean[..9], prefix);
+    assert_eq!(
+        clean[9..],
+        [
+            "env",
+            "HOME=/home/tehas",
+            "/home/tehas/tehas/bin/tehasbot",
+            "clean",
+            "--dry-run"
+        ]
+    );
+    assert_eq!(i.clean_args("acme-web", false).last().unwrap(), "clean");
+    let disk = i.disk_args("acme-web", false);
+    assert_eq!(disk[..9], prefix);
+    assert_eq!(disk[9..11], ["bash", "-c"]);
+    assert_eq!(disk[12..], ["disk-probe", "/home/tehas", "brief"]);
+    assert_eq!(i.disk_args("acme-web", true).last().unwrap(), "full");
 }
 
 // --- The command ---------------------------------------------------------------
