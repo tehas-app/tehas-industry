@@ -111,6 +111,20 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+### Moving a standalone factory in
+
+`industry factory adopt <project> --from <user@host> [--rehearse]` moves a
+tehas factory that runs on its own host into the machine `create` made for
+it. Run `create` first, at the same tag the source runs. `adopt` stops the
+machine's `tehas-*` units, then runs one pipe: `tehas state pack -` on the
+source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the machine
+as the factory's user. The source must be stopped, and the machine's tehas
+must list `state-move` in `tehas api --json`; the checks of tag, schema and
+active units are `pack`'s and `unpack`'s. `--rehearse` passes `--rehearse` to
+`pack`. The units stay stopped: run `industry factory create <project>` again
+to start them. A `--from` that is not `user@host` exits 78 before anything
+runs.
+
 The release is downloaded with the factory's own `GH_TOKEN` (the merged
 tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside
 the factory downloads with the same token. So each factory's bot needs read

@@ -933,6 +933,30 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     assert!(calls.last().unwrap().ends_with("./install.sh --check"));
 }
 
+#[test]
+fn create_again_keeps_adopted_state() {
+    let d = Dirs::new();
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    for settings in [d.settings(), d.release()] {
+        create(
+            &fake,
+            &settings,
+            &d.repo,
+            &d.secrets,
+            "acme-web",
+            &mut |_: &str| {},
+        )
+        .unwrap();
+    }
+    for call in fake.calls() {
+        for kept in ["tehas/state", "tehas/repos"] {
+            assert!(!call.contains(kept), "{kept} is adopted state: {call}");
+        }
+    }
+}
+
 // --- Through the model gateway ----------------------------------------------
 
 const GATEWAY_KEY: &str = "gk-0123456789abcdef0123456789abcdef";

@@ -17,6 +17,7 @@ use settings::{Backend, Settings};
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--json]
        industry factory create|upgrade <project> --repo DIR --secrets DIR
+       industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
@@ -44,6 +45,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   place), install again, check the tag, undrain. A factory
                   drained before stays drained, and one that fails stays
                   drained
+  factory adopt   move a standalone tehas factory into the machine create
+                  made: stop the machine's units, then pipe tehas state pack
+                  on the source (--from, reached over ssh as that user, in
+                  BatchMode) into tehas state unpack here. The source must be
+                  stopped and run the same tag; the machine's tehas must list
+                  state-move. --rehearse passes --rehearse to pack. Units stay
+                  stopped: run factory create next. A malformed --from exits
+                  78 before anything runs
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
@@ -98,6 +107,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Create,
+    Adopt,
     Upgrade,
     Drain,
     Undrain,
@@ -157,6 +167,8 @@ enum Args {
         repo: PathBuf,
         secrets: Option<PathBuf>,
         delete_disk: bool,
+        from: Option<String>,
+        rehearse: bool,
     },
 }
 
@@ -232,6 +244,7 @@ fn args() -> Option<Args> {
             }
             let op = match sub.as_str() {
                 "create" => Op::Create,
+                "adopt" => Op::Adopt,
                 "upgrade" => Op::Upgrade,
                 "drain" => Op::Drain,
                 "undrain" => Op::Undrain,
@@ -247,6 +260,7 @@ fn args() -> Option<Args> {
     let op = factory.as_ref().map(|(op, _)| *op);
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
+    let (mut from, mut rehearse) = (None, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -255,6 +269,8 @@ fn args() -> Option<Args> {
             "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade)) => {
                 secrets = Some(PathBuf::from(it.next()?))
             }
+            "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
+            "--rehearse" if op == Some(Op::Adopt) => rehearse = true,
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -270,12 +286,17 @@ fn args() -> Option<Args> {
             if matches!(op, Op::Create | Op::Upgrade) && secrets.is_none() {
                 return None;
             }
+            if op == Op::Adopt && from.is_none() {
+                return None;
+            }
             Args::Factory {
                 op,
                 name,
                 repo: repo?,
                 secrets,
                 delete_disk,
+                from,
+                rehearse,
             }
         }
     })
@@ -379,7 +400,12 @@ async fn main() -> ExitCode {
             repo,
             secrets,
             delete_disk,
-        } => factory(op, &name, &repo, secrets.as_deref(), delete_disk).await,
+            from,
+            rehearse,
+        } => {
+            let adopt = from.as_deref().map(|f| (f, rehearse));
+            factory(op, &name, &repo, secrets.as_deref(), delete_disk, adopt).await
+        }
     }
 }
 
@@ -400,6 +426,7 @@ async fn factory(
     repo: &Path,
     secrets: Option<&Path>,
     delete_disk: bool,
+    adopt: Option<(&str, bool)>,
 ) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -412,11 +439,51 @@ async fn factory(
         ));
         return ExitCode::from(78);
     }
-    let Backend::Incus { user, .. } = &s.backend;
+    if let Some((from, _)) = adopt
+        && !industry::adopt::valid_source(from)
+    {
+        log(&format!("--from {from:?} is not user@host"));
+        return ExitCode::from(78);
+    }
+    let Backend::Incus { user, image, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
     let done = match op {
+        Op::Adopt => {
+            let (from, rehearse) = adopt.unwrap_or_default();
+            let (cpus, memory_gib) = s
+                .factories
+                .get(name)
+                .and_then(|f| s.sizes.get(&f.size))
+                .map_or((0, 0), |z| (z.cpus, z.memory_gib));
+            let m = industry::create::Machine {
+                name,
+                user,
+                image,
+                cpus,
+                memory_gib,
+            };
+            match industry::lifecycle::machine(&runner, name) {
+                Ok(lifecycle::Machine::Running) => {}
+                Ok(_) => {
+                    log(&format!(
+                        "{name}: stopped: no running machine: run industry factory create {name} first"
+                    ));
+                    return ExitCode::from(1);
+                }
+                Err(e) => {
+                    log(&format!("{name}: stopped: {e}"));
+                    return ExitCode::from(1);
+                }
+            }
+            industry::adopt::adopt(&runner, &m, from, rehearse, &mut say).map(|()| {
+                say(&format!(
+                    "adopted; the units are stopped. Next: industry factory create {name} --repo {} --secrets DIR",
+                    repo.display()
+                ));
+            })
+        }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)

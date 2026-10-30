@@ -1,6 +1,7 @@
 //! The `industry` command's parts: the backends, a factory's machine, one
 //! turn of the loop, and what the loop keeps on disk.
 
+pub mod adopt;
 pub mod backend;
 pub mod chat;
 pub mod create;
