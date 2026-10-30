@@ -111,6 +111,12 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+The upgrade drains first and undrains after. `--no-drain` skips both: no
+`tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
+holds, a person's or a drain, is left alone. `tehas update` does not stop a
+running cycle, so use it when a release updates without a drain. A failed
+upgrade then leaves the factory as it was, not drained.
+
 ### Moving a standalone factory in
 
 `industry factory adopt <project> --from <user@host> [--rehearse]` moves a

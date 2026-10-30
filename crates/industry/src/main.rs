@@ -16,7 +16,8 @@ use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--json]
-       industry factory create|upgrade <project> --repo DIR --secrets DIR
+       industry factory create <project> --repo DIR --secrets DIR
+       industry factory upgrade <project> --repo DIR --secrets DIR [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
@@ -44,7 +45,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tehas update --to that tag (or a checkout at it put in
                   place), install again, check the tag, undrain. A factory
                   drained before stays drained, and one that fails stays
-                  drained
+                  drained. --no-drain skips the drain and the undrain: tehas
+                  updates without stopping a cycle, and any limit is left as
+                  it is
   factory adopt   move a standalone tehas factory into the machine create
                   made: stop the machine's units, then pipe tehas state pack
                   on the source (--from, reached over ssh as that user, in
@@ -169,6 +172,7 @@ enum Args {
         delete_disk: bool,
         from: Option<String>,
         rehearse: bool,
+        no_drain: bool,
     },
 }
 
@@ -260,7 +264,7 @@ fn args() -> Option<Args> {
     let op = factory.as_ref().map(|(op, _)| *op);
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
-    let (mut from, mut rehearse) = (None, false);
+    let (mut from, mut rehearse, mut no_drain) = (None, false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -271,6 +275,7 @@ fn args() -> Option<Args> {
             }
             "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
             "--rehearse" if op == Some(Op::Adopt) => rehearse = true,
+            "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -297,6 +302,7 @@ fn args() -> Option<Args> {
                 delete_disk,
                 from,
                 rehearse,
+                no_drain,
             }
         }
     })
@@ -402,9 +408,19 @@ async fn main() -> ExitCode {
             delete_disk,
             from,
             rehearse,
+            no_drain,
         } => {
             let adopt = from.as_deref().map(|f| (f, rehearse));
-            factory(op, &name, &repo, secrets.as_deref(), delete_disk, adopt).await
+            factory(
+                op,
+                &name,
+                &repo,
+                secrets.as_deref(),
+                delete_disk,
+                adopt,
+                no_drain,
+            )
+            .await
         }
     }
 }
@@ -427,6 +443,7 @@ async fn factory(
     secrets: Option<&Path>,
     delete_disk: bool,
     adopt: Option<(&str, bool)>,
+    no_drain: bool,
 ) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -477,7 +494,13 @@ async fn factory(
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            lifecycle::upgrade(&runner, &backend, &s, repo, secrets, name, &mut say).await
+            let target = lifecycle::Upgrade {
+                repo,
+                secrets,
+                name,
+                no_drain,
+            };
+            lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
         Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
         Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,

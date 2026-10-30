@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use industry::backend::{Backend, Output};
 use industry::create::Runner;
 use industry::lifecycle::{
-    DRAIN_WAIT, Machine, destroy, drain, machine, start, stop, undrain, upgrade,
+    DRAIN_WAIT, Machine, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
 };
 use serde_json::{Value, json};
 
@@ -509,14 +509,21 @@ fn upgradable(from: &str, to: &str) -> Fake {
 }
 
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), String>, Vec<String>) {
+    run_upgrade_with(f, d, false).await
+}
+
+async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
     let r = upgrade(
         f,
         f,
         &d.settings,
-        &d.repo,
-        &d.secrets,
-        "a",
+        Upgrade {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "a",
+            no_drain,
+        },
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await;
@@ -705,4 +712,55 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     );
     assert!(!f.ran("tehas@a limit clear"));
     assert!(!f.calls().iter().any(|c| c.contains("tehas setup")));
+}
+
+#[tokio::test]
+async fn no_drain_upgrade_sends_no_drain() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "tehas update --to v0.9.0",
+            "tehas setup",
+            "tehas@a api --json",
+        ],
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("tehas@a drain") || c.contains("tehas@a limit")),
+        "no drain, undrain or limit call: {calls:#?}"
+    );
+    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+}
+
+#[tokio::test]
+async fn no_drain_upgrade_leaves_a_persons_limit() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer("tehas@a limit --json", &[a_persons_limit()]);
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+    assert!(!f.ran("tehas@a limit clear") && !f.ran("tehas@a drain"));
+}
+
+#[tokio::test]
+async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &format!(
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+        ),
+        &[out(1, "", "")],
+    );
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    let e = r.unwrap_err();
+    assert!(e.contains("tehas update --to v0.9.0"), "{e}");
+    assert!(!e.contains("drained"), "{e}");
 }
