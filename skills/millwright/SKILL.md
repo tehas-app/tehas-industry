@@ -143,7 +143,10 @@ For each factory:
 1. **Read.** `factory status` and `factory decisions`. Note free slots,
    queued work that can start, running runs, stopped runs, and any health
    warning. If the factory is down or stale, find out why before anything
-   else (see "When the factory is down").
+   else (see "When the factory is down"). Read the host's load and the run
+   containers' `/tmp` too (the adapter says how). When load exceeds the
+   CPUs, say so in the report, and do not read a gate or CI failure on a
+   runner that shares the factory's hypervisor as the change's fault.
 2. **Read what waits on the owner.** `mw-mem ask open`. An answer that came
    since (in chat, a comment, a merge) is recorded and acted on now. Issues
    an open ask holds are not requeued.
@@ -226,6 +229,14 @@ resolve it, merge the default branch into it rather than rebase, as a run
 may still push to it; and merge again right before you push, because CI
 tests the pull request against the newest default branch, not the one you
 merged (#759).
+
+A draft pull request whose review did not finish may be marked ready by the
+millwright only where the factory's notes allow it, and then by cap. One
+lane missing (`review-incomplete`), CI green after rerunning failures in
+files the change does not touch, a clean merge and the run ended: mark it
+ready. Two lanes missing, a security lane missing, lanes that failed on
+`ENOSPC`, or an adversarial review cut short: the owner's. The adapter says
+what its factory calls lanes and caps.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 

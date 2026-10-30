@@ -150,10 +150,8 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
   other merges stays conflicting (#759). A review lane that ends at its
   30-min bound with no verdict (`review-incomplete`) leaves it a draft too.
   Flag it to the owner: mark it ready, or rebase it. Where the factory's
-  notes let the millwright mark such a draft ready itself, it does so only
-  when CI is green (rerun a failure in files the change does not touch
-  first), it merges clean, the cycle has ended, and the only gap is a lane
-  with no verdict; never when the review was cut short otherwise.
+  notes let the millwright mark such a draft ready itself, the caps in
+  SKILL.md ("Feed the line") decide which drafts it may take.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question"). A handoff
   applies it with `needs-human-attention`, so until #817 ships no handed-off
@@ -178,6 +176,21 @@ Name each setting you print, as above. A loop over `TEHAS_*` or
 The settings file is `~/.config/tehas/instance/instance.env` on the host.
 Never write to it. If it is wrong, write the restore command for the owner.
 
+## Load
+
+Read the load with `nproc` and `cat /proc/loadavg` on the host, and each
+running cycle's `/tmp` with `docker exec <container> df -h /tmp`
+(`docker ps` names them). On 2026-10-29 each container could use 47 of the
+host's 48 CPUs and had a 4.4 GB tmpfs `/tmp`; most stops after that
+evening's resize were time limits and flakes from this, not from
+the issues. A CI runner on the factory's own hypervisor times out under
+load; the factory's notes name it. Rerun its failed jobs before reading the
+failure.
+
+With `MW_REACH=mcp` there is no shell on the host and no MCP tool for the
+load yet. Say "load not read" in the report, and treat a gate or CI timeout
+as possibly load until a rerun passes or fails again.
+
 ## Refusals seen
 
 Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
@@ -195,11 +208,14 @@ put its commits and yours on a new branch and open a pull request from it that
 closes the issue (#857 for #852). The old one closes when the new one merges
 its commits.
 
-Offer that new branch before a refresh when a handed-off pull request
+Use that new branch instead of a refresh when a handed-off pull request
 conflicts with the default branch: the refresh rebuilds the cycle's
 workstreams on the new base, and their commits did not cherry-pick there, so
 it parked `consolidated-verify-conflict` both times (#744, #838), while
-merging the default branch into the commits took minutes. A cycle that stops
+merging the default branch into the commits took minutes (#1085). A clean
+merge can still conflict in meaning: #1085 merged clean and failed a usage
+test, because both sides grew a header that a fixed line range prints. Run
+the tests of the files both sides changed. A cycle that stops
 on the gate's clock with its change done keeps its commit only in the kept
 workspace (`~/tehas/work/<repo>-<n>`, branch `feature/issue-<n>-*`): take it
 with `git format-patch main..<branch>` over ssh and apply it to the new
