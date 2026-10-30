@@ -43,12 +43,19 @@ impl View {
         }
     }
 
-    /// Why `issue` is not moved, when it is running. Its run goes on
-    /// wherever it sits, so a move would only say something untrue, and
-    /// the page offers no way to stop it.
+    /// Why `issue` is not moved, when it is running or being planned. The
+    /// work goes on wherever it sits, so a move would only say something
+    /// untrue, and the page offers no way to stop it.
     fn running(&self, issue: u64) -> Option<String> {
-        (self.state(issue) == Some(&State::Running))
-            .then(|| format!("#{issue} is running: it stays where it is until it finishes."))
+        match self.state(issue) {
+            Some(State::Running) => Some(format!(
+                "#{issue} is running: it stays where it is until it finishes."
+            )),
+            Some(State::Planning) => Some(format!(
+                "#{issue} is being planned: it stays where it is until the turn ends."
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -156,11 +163,13 @@ pub fn reconcile(order: &Order, view: &View) -> Order {
 }
 
 /// Priority with what it no longer holds back taken off: an issue once it
-/// runs or is gone, an epic once none of its parts is still to start
+/// runs, is being planned or is gone, an epic once none of its parts is still to start
 /// (CanStart, Waits or NeedsApproval).
 pub fn settle(order: &Order, view: &View) -> Order {
     let keep = |p: &Pin| match *p {
-        Pin::Issue(n) => view.state(n).is_some_and(|s| *s != State::Running),
+        Pin::Issue(n) => view
+            .state(n)
+            .is_some_and(|s| !matches!(s, State::Running | State::Planning)),
         Pin::Epic(e) => view.epics.get(&e).is_some_and(|epic| {
             epic.parts.iter().any(|part| {
                 matches!(
@@ -191,6 +200,7 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             // apply refuses these pins; say so rather than promise a start.
             None => Some("the factory does not have it".into()),
             Some(State::Running) => Some("it is already running".into()),
+            Some(State::Planning) => Some("a planning turn is running on it".into()),
             Some(State::CanStart) => None,
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Reserved) => Some("it is reserved, so it does not start".into()),

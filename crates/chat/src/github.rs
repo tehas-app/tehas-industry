@@ -30,6 +30,7 @@ use crate::line::{Kind, Line};
 pub const NEXT: &str = "tehas:next";
 const READY: &str = "tehas:ready";
 const RUNNING: &str = "tehas:running";
+const PLANNING: &str = "tehas:planning";
 const BLOCKED: &str = "tehas:blocked";
 const EPIC: &str = "epic";
 const MARKER: &str = "tehas:blocked by=";
@@ -44,7 +45,7 @@ const FLOWS: [&str; 7] = [
     RUNNING,
     "tehas:awaiting-merge",
     "tehas:question",
-    "tehas:planning",
+    PLANNING,
     "tehas:refreshing",
     "tehas:plan",
     "tehas:refine",
@@ -225,6 +226,9 @@ pub fn state(
     }
     if labels.contains(RUNNING) {
         return State::Running;
+    }
+    if labels.contains(PLANNING) {
+        return State::Planning;
     }
     // As the dispatcher reads it: the label holds, and only a marker it
     // counts says on what. Without one, tehas holds the issue all the same.
@@ -637,7 +641,7 @@ fn names(ns: &[u64]) -> String {
 /// loses it on the next sync, and a reserved one never had a turn.
 fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
     match view.state(n) {
-        Some(State::Running | State::Reserved) => None,
+        Some(State::Running | State::Planning | State::Reserved) => None,
         Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
         Some(State::CanStart) => Some(format!("the queue puts {} first", names(want))),
         None if view.epics.contains_key(&n) => {
