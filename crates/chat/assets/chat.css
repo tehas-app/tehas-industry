@@ -65,7 +65,26 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* The conversation */
 .stream { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 85%; padding: 9px 13px; border-radius: calc(var(--radius) * 2); overflow-wrap: anywhere; }
+/* A short log sits at the bottom, next to the box, as a long one does. */
+.stream > :first-child { margin-top: auto; }
 .msg .body { white-space: pre-wrap; }
+/* A reply's Markdown */
+.msg .body.md { white-space: normal; }
+.md :where(ul, ol, pre, blockquote, hr) { margin: 0; }
+.md > * + * { margin-top: 8px; }
+.md h3, .md h4 { font-size: 1em; font-weight: 600; letter-spacing: -0.01em; }
+.md h3 { font-size: 1.08em; }
+.md ul, .md ol { padding-left: 22px; }
+.md li + li, .md li > ul, .md li > ol { margin-top: 2px; }
+.md blockquote { padding-left: 11px; border-left: 3px solid var(--line); color: var(--text-quiet); }
+.md hr { border: 0; border-top: var(--edge) solid var(--rule); }
+.md pre { padding: 8px 10px; overflow-x: auto; background: var(--surface); border: var(--edge) solid var(--rule); border-radius: var(--radius); }
+.md pre code { background: none; border: 0; padding: 0; white-space: pre; }
+.md a { color: var(--text-cool); text-underline-offset: 2px; }
+.md .table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: max(var(--type-small), 13px); }
+.md th, .md td { text-align: left; vertical-align: top; padding: 4px 9px; border: var(--edge) solid var(--rule); }
+.md th { font-weight: 600; background: var(--surface-head); }
 .mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }
 .me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }
 .who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }

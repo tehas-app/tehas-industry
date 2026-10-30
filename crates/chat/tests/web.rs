@@ -10,7 +10,7 @@ use bytes::Bytes;
 use chat::line::{Kind, Line};
 use chat::pacer::Input;
 use chat::store::Store;
-use chat::web::{App, Sink};
+use chat::web::{App, Sink, TAIL_MAX};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
@@ -558,6 +558,39 @@ async fn stream_tail_sends_only_the_last_lines() {
     let first = a.next_named("line").await;
     assert_eq!(first["seq"], seqs[3]);
     assert_eq!(a.next_named("line").await["seq"], seqs[4]);
+}
+
+#[tokio::test]
+async fn stream_tail_is_at_most_tail_max() {
+    let s = server().await;
+    let line = |i: i64| Line {
+        kind: Kind::Note,
+        text: format!("line {i}"),
+        links: Vec::new(),
+        at: i,
+    };
+    let first = s.store.append(FACTORY, &line(0)).unwrap();
+    for i in 1..=i64::from(TAIL_MAX) {
+        s.store.append(FACTORY, &line(i)).unwrap();
+    }
+    let resp = s
+        .send(
+            "GET",
+            &format!(
+                "/api/{FACTORY}/events?viewer=wa&tail={}",
+                u64::from(TAIL_MAX) * 2
+            ),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut a = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    assert_eq!(a.next_named("line").await["seq"], first + 1);
 }
 
 #[tokio::test]

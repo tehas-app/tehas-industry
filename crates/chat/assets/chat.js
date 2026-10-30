@@ -13,7 +13,8 @@ const Chat = (() => {
   const VIEWER = /^[A-Za-z0-9_-]{1,64}$/;
   const GITHUB = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
   // Lines kept on screen: a long-running chat must not grow the page for ever.
-  const SHOWN_MAX = 1500;
+  // The server sends a new page no more than this (TAIL_MAX in web.rs).
+  const SHOWN_MAX = 10000;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -28,16 +29,177 @@ const Chat = (() => {
     return e;
   }
 
-  // A reply's text with `code` spans, as text nodes and <code> elements.
-  function rich(text) {
+  // Markdown in a reply, built as elements and text nodes, never as HTML, so
+  // markup in a reply is shown as text. Links go to http and https only.
+  const INLINE = new RegExp(
+    [
+      "`([^`]+)`",
+      "\\*\\*(.+?)\\*\\*",
+      "(?<![A-Za-z0-9])__(.+?)__(?![A-Za-z0-9])",
+      "~~(.+?)~~",
+      "\\[([^\\]]+)\\]\\((https?://[^\\s)]+)\\)",
+      "(https?://[^\\s<>]*[^\\s<>.,;:!?)\\]'\"])",
+      "\\*([^*\\s](?:[^*]*[^*\\s])?)\\*",
+      "(?<![A-Za-z0-9])_([^_\\s](?:[^_]*[^_\\s])?)_(?![A-Za-z0-9])",
+    ].join("|"),
+    "g",
+  );
+
+  function link(href, kids) {
+    return el("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...kids);
+  }
+
+  function inline(text) {
+    const out = [];
+    let at = 0;
+    for (const m of String(text).matchAll(INLINE)) {
+      if (m.index > at) out.push(text.slice(at, m.index));
+      at = m.index + m[0].length;
+      if (m[1] !== undefined) out.push(el("code", { text: m[1] }));
+      else if (m[2] !== undefined || m[3] !== undefined) out.push(el("strong", {}, ...inline(m[2] ?? m[3])));
+      else if (m[4] !== undefined) out.push(el("del", {}, ...inline(m[4])));
+      else if (m[5] !== undefined) out.push(link(m[6], inline(m[5])));
+      else if (m[7] !== undefined) out.push(link(m[7], [m[7]]));
+      else out.push(el("em", {}, ...inline(m[8] ?? m[9])));
+    }
+    if (at < text.length) out.push(text.slice(at));
+    return out;
+  }
+
+  // Lines of a paragraph keep their breaks, as a GitHub comment does.
+  function withBreaks(lines) {
+    const out = [];
+    lines.forEach((l, i) => {
+      if (i) out.push(el("br"));
+      out.push(...inline(l));
+    });
+    return out;
+  }
+
+  const FENCE = /^ {0,3}(```|~~~)/;
+  const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+  const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
+  const QUOTE = /^ {0,3}> ?/;
+  const ITEM = /^(\s*)([-*+]|[0-9]{1,9}[.)])\s+(.*)$/;
+  const ROW = /^\s*\|.*\|\s*$/;
+  const DIVIDER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+  function cells(row) {
+    return row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  }
+
+  function startsBlock(line) {
+    return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line);
+  }
+
+  // A list from `lines[i]` on, its items nested by indent. Returns the
+  // element and the index of the first line after it.
+  function list(lines, i) {
+    const first = ITEM.exec(lines[i]);
+    const indent = first[1].length;
+    const ordered = /[0-9]/.test(first[2]);
+    const node = el(ordered ? "ol" : "ul", { start: ordered && parseInt(first[2], 10) !== 1 ? parseInt(first[2], 10) : null });
+    let item = null;
+    let text = [];
+    const close = () => {
+      if (item && text.length) item.append(...withBreaks(text));
+      text = [];
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        const next = lines[i + 1];
+        if (next !== undefined && ITEM.test(next) && ITEM.exec(next)[1].length >= indent) {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const m = ITEM.exec(line);
+      if (m && m[1].length > indent && item) {
+        close();
+        const [sub, after] = list(lines, i);
+        item.append(sub);
+        i = after;
+        continue;
+      }
+      if (m && m[1].length === indent && /[0-9]/.test(m[2]) === ordered) {
+        close();
+        item = el("li");
+        node.append(item);
+        text = [m[3]];
+        i += 1;
+        continue;
+      }
+      // Any other line goes on with the item, as in Markdown.
+      if (m || startsBlock(line)) break;
+      text.push(line.trim());
+      i += 1;
+    }
+    close();
+    return [node, i];
+  }
+
+  function markdown(text) {
     const out = document.createDocumentFragment();
-    String(text)
-      .split("`")
-      .forEach((part, i, all) => {
-        // An unmatched backtick is shown as it is.
-        if (i % 2 === 1 && i < all.length - 1) out.append(el("code", { text: part }));
-        else out.append((i % 2 === 1 ? "`" : "") + part);
-      });
+    const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+      const fence = FENCE.exec(line);
+      if (fence) {
+        const body = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+        i += 1;
+        out.append(el("pre", {}, el("code", { text: body.join("\n") })));
+        continue;
+      }
+      const h = HEADING.exec(line);
+      if (h) {
+        out.append(el(h[1].length <= 2 ? "h3" : "h4", {}, ...inline(h[2])));
+        i += 1;
+        continue;
+      }
+      if (RULE.test(line)) {
+        out.append(el("hr"));
+        i += 1;
+        continue;
+      }
+      if (QUOTE.test(line)) {
+        const body = [];
+        while (i < lines.length && QUOTE.test(lines[i])) body.push(lines[i++].replace(QUOTE, ""));
+        out.append(el("blockquote", {}, markdown(body.join("\n"))));
+        continue;
+      }
+      if (ITEM.test(line)) {
+        const [node, after] = list(lines, i);
+        out.append(node);
+        i = after;
+        continue;
+      }
+      if (ROW.test(line) && i + 1 < lines.length && DIVIDER.test(lines[i + 1])) {
+        const head = cells(line);
+        const rows = [];
+        i += 2;
+        while (i < lines.length && ROW.test(lines[i])) rows.push(cells(lines[i++]));
+        const table = el(
+          "table",
+          {},
+          el("thead", {}, el("tr", {}, ...head.map((c) => el("th", {}, ...inline(c))))),
+          el("tbody", {}, ...rows.map((r) => el("tr", {}, ...head.map((_, j) => el("td", {}, ...inline(r[j] || "")))))),
+        );
+        out.append(el("div", { class: "table" }, table));
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && (para.length === 0 || !startsBlock(lines[i]))) para.push(lines[i++]);
+      out.append(el("p", {}, ...withBreaks(para)));
+    }
     return out;
   }
 
@@ -99,6 +261,7 @@ const Chat = (() => {
     // Whether the log follows new lines: true until the reader scrolls up.
     let following = true;
     let scrolling = false;
+    let lastTop = 0;
     let q = null;
     let presence = { here: 0, holder: null, you: null };
     let dragged = null;
@@ -243,14 +406,28 @@ const Chat = (() => {
     // Where the log is read only when the reader scrolls, and it is moved
     // to its end once a frame: reading it after every append would lay the
     // page out once per line, and a replay of many lines would freeze it.
+    //
+    // Only the reader scrolling up stops the follow. A scroll event comes a
+    // frame after the move that caused it, and by then more lines may have
+    // come, or old ones been cut from the top: neither is the reader.
     lines.addEventListener("scroll", () => {
-      following = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 40;
+      const top = lines.scrollTop;
+      if (lines.scrollHeight - top - lines.clientHeight < 40) following = true;
+      else if (top < lastTop && !scrolling) following = false;
+      lastTop = top;
     });
 
     function toEnd() {
       scrolling = false;
       if (following) lines.scrollTop = lines.scrollHeight;
+      lastTop = lines.scrollTop;
     }
+
+    // A narrower window, the phone's keyboard or a font that loads late
+    // moves the end without a line coming: keep the end in view.
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => following && toEnd()).observe(lines);
+    const fonts = root.ownerDocument && root.ownerDocument.fonts;
+    if (fonts && fonts.ready) fonts.ready.then(() => following && toEnd());
 
     function add(node) {
       lines.append(node);
@@ -276,7 +453,7 @@ const Chat = (() => {
       const text = String(line.text || "");
       switch (line.kind) {
         case "millwright":
-          return el("div", { class: "msg mw" }, el("div", { class: "who", text: "Millwright" }), el("div", { class: "body" }, rich(text)));
+          return el("div", { class: "msg mw" }, el("div", { class: "who", text: "Millwright" }), el("div", { class: "body md" }, markdown(text)));
         case "question": {
           const buttons = (line.links || [])
             .filter((u) => typeof u === "string" && GITHUB.test(u))
@@ -288,7 +465,7 @@ const Chat = (() => {
             "div",
             { class: "msg mw ask" },
             el("div", { class: "who", text: "Millwright · needs you" }),
-            el("div", { class: "body" }, rich(text)),
+            el("div", { class: "body md" }, markdown(text)),
             buttons.length ? el("div", { class: "btns" }, ...buttons) : null,
           );
         }
@@ -621,6 +798,7 @@ const Chat = (() => {
       lastSeq = 0;
       shown = 0;
       following = true;
+      lastTop = 0;
       q = null;
       presence = { here: 0, holder: null, you: null };
       lines.replaceChildren();
