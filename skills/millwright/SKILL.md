@@ -108,6 +108,7 @@ around it.
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch, and work left uncommitted in its kept worktree |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
+| `scripts/factory overlap <issue>` | Each running cycle and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
@@ -209,6 +210,16 @@ Queue only what one run can finish in one pull request:
   `MW_RESERVED` holds owner-only work, epics and issues held for another
   session; keep to it exactly. An issue in review is always reserved,
   listed or not: the adapter says how to tell.
+
+Run `factory overlap <issue>` before every ready, the requeue of a
+stopped issue too. An issue's paths are the backticked paths in its body,
+so a body that names the files it changes is checked; one that names none
+is checked against nothing, and you compare by hand. On exit 1, queue it
+behind the change ahead: `tehas:blocked` with
+`<!-- tehas:blocked by=<n> -->` in a comment, where `<n>` is the running
+issue or the pull request a line names (a pull request number works), and
+then the ready. Never ready it bare. On exit 2 nothing was read: hold the
+ready until it reads.
 
 A run that stops because the issue is two runs' work is split, and every
 note, split or new issue is written as `../millwright-shape/SKILL.md` says.

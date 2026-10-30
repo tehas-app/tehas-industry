@@ -13,5 +13,6 @@ pub mod facts;
 pub mod github;
 pub mod marker;
 pub mod model;
+pub mod overlap;
 pub mod run;
 pub mod tickets;
