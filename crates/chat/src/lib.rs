@@ -4,6 +4,7 @@
 pub mod config;
 pub mod github;
 pub mod line;
+pub mod news;
 pub mod pacer;
 pub mod pages;
 pub mod presence;

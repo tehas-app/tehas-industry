@@ -1,5 +1,6 @@
 //! When to send what to pi: the administrator's messages, the factory's
-//! events, the queue's notes, the pass and the slower jobs.
+//! events, the queue's notes, the pass, the hourly report and the slower
+//! jobs.
 //!
 //! Pure: the clock comes in `Tick` and `Down`, in seconds. The session
 //! feeds every input in and carries out the actions it gets back.
@@ -23,6 +24,13 @@ with its plan. Phase 2 waits for the owner.";
 /// What goes before a `done` event, which pi gets as a turn of its own.
 pub const DONE_PROMPT: &str = "A run ended. Act on it now as the millwright skill's \
 references/monitoring.md says: a pull request closes its case, a stop is unstuck as the pass does.";
+
+/// What asks pi for the report. `system.md` says how to write it.
+pub const REPORT_PROMPT: &str = "Write the hourly report.";
+
+/// Passes and events stay quiet unless something is urgent, so what they
+/// did reaches the chat this often.
+const REPORT_SECONDS: i64 = 3600;
 
 /// What starts a turn for a steer pi queued as its run settled. pi puts
 /// the queued steer after this prompt.
@@ -116,6 +124,9 @@ pub struct Pacer {
     jobs: u32,
     /// The time of the last pass; none yet means the first idle tick runs one.
     last_pass: Option<i64>,
+    /// The time of the last report, or of the first tick: the first report
+    /// has an hour to tell of.
+    last_report: Option<i64>,
     /// The administrator's messages kept while pi was down.
     admin: Vec<String>,
     /// `done` events, each a turn of its own.
@@ -141,6 +152,7 @@ impl Pacer {
             running: false,
             jobs: 0,
             last_pass: None,
+            last_report: None,
             admin: Vec::new(),
             done: VecDeque::new(),
             waiting: Vec::new(),
@@ -156,11 +168,12 @@ impl Pacer {
         let mut actions = Vec::new();
         match input {
             Input::Tick(now) => {
-                // The slower jobs count from the first tick: what fell due
-                // before the chat ran is not owed.
+                // The slower jobs and the report count from the first tick:
+                // what fell due before the chat ran is not owed.
                 for s in &mut self.slow {
                     s.last.get_or_insert(now);
                 }
+                self.last_report.get_or_insert(now);
                 if self.idle()
                     && let Some(m) = self.job(now)
                 {
@@ -231,6 +244,15 @@ impl Pacer {
 
     /// The job due at `now`, if one is, marked as started.
     fn job(&mut self, now: i64) -> Option<&'static str> {
+        // The report first: passes that run long are always due and would
+        // keep it waiting.
+        if self
+            .last_report
+            .is_some_and(|last| now - last >= REPORT_SECONDS)
+        {
+            self.last_report = Some(now);
+            return Some(REPORT_PROMPT);
+        }
         let pass = self
             .last_pass
             .is_none_or(|last| now - last >= self.pass_seconds);

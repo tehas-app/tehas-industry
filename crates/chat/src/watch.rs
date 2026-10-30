@@ -11,6 +11,7 @@ use mcp::McpError;
 use serde_json::{Value, json};
 
 use crate::github::{self, Gh};
+use crate::news::News;
 use crate::pacer::Input;
 use crate::store::Store;
 use crate::web::{App, Sink};
@@ -45,11 +46,13 @@ pub const NO_WATCH: &str =
     "The live watch is not available until the factory's tehas has factory_events";
 
 /// Reads `f`'s events from the stored cursor every `WATCH_EVERY` and hands
-/// each to its session, a `done` as `Input::Done` so it is acted on as a
-/// turn of its own. With no cursor kept yet, the first read only takes
-/// the cursor: what happened before the chat ran is not news to it.
+/// those that are news to its session, a `done` as `Input::Done` so it is
+/// acted on as a turn of its own. With no cursor kept yet, the first read
+/// only takes the cursor: what happened before the chat ran is not news to
+/// it.
 pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<dyn Sink>) {
     let mut said = false;
+    let mut news = News::default();
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -80,8 +83,11 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
             }
         };
         let events = answer["events"].as_array().cloned().unwrap_or_default();
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        // Even a read that hands nothing over, so its lines are known.
+        let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
-            for e in &events {
+            for e in fresh {
                 sink.input(if e["kind"] == "done" {
                     Input::Done(e.to_string())
                 } else {

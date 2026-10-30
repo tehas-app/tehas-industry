@@ -111,6 +111,25 @@ fn events() -> fake_mcp::Script {
 }
 
 #[tokio::test]
+async fn a_repeated_routine_line_reaches_the_session_once() {
+    let held = json!({"kind": "skip", "text": "skip #5: parked"});
+    let done = json!({"kind": "done", "text": "done #7"});
+    let s = setup(fake_mcp::Script::default().tool(
+        "factory_events",
+        json!({"events": [held, held, done], "next": "c2"}),
+    ));
+    s.store.set_cursor(FACTORY, "c1").unwrap();
+    let task = s.start();
+    until("the cursor to move", || {
+        s.store.cursor(FACTORY).unwrap().as_deref() == Some("c2")
+    })
+    .await;
+    task.abort();
+    let got = s.session.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+#[tokio::test]
 async fn events_after_the_cursor_reach_the_session() {
     let s = setup(events());
     s.store.set_cursor(FACTORY, "c1").unwrap();
