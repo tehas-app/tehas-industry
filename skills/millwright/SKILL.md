@@ -180,8 +180,8 @@ For each factory:
      queue it. Where it goes depends on the change:
      - Guidance only, the same work run differently (no tests in explore,
        run only the named tests, commit early), may go in a comment, but
-       only where the adapter says a comment reaches the run. Elsewhere it
-       is a resume note in the body.
+       only where the adapter says a comment reaches the run and the
+       factory will start it. Elsewhere it is a resume note in the body.
      - A change of scope, of a fact or of a deliverable goes in the body,
        corrected in place. The planner and the run's intent check read the
        body as the spec and park on a note that contradicts it.
@@ -250,8 +250,10 @@ takes it off every other issue, so never set or remove `tehas:next` by
 hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
 issue must wait for another; the queue reads it and does not start the
 issue before its blockers close. Guidance for a requeue goes only in the
-grant's change marker (the adapter's README). A change to the body ends the
-person's approval, so the requeue is the person's. That, and anything else
+grant's change marker, and only where the adapter's README says the factory
+will start on it; a factory may hold a requeue after a park on any body it
+already ran. A change to the body ends the person's approval, so the
+requeue is the person's. That, and anything else
 that starts work (a new or reshaped issue's first approval, a planning
 session), is prepared by the millwright, then asked of the person in the
 chat with the issue's link.
