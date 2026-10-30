@@ -259,9 +259,10 @@ has `[chat]` (see `crates/settings`).
    refuses them there. Optional, on tehas v0.18.0 or later:
    `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
    an issue a person wrote. The chat reads it from its clone of the settings
-   when `industry-chat` starts and tells the session as `MW_FEED`, so a
-   change takes a restart of `industry-chat`, beside the `factory create`
-   that puts it on the factory.
+   when `industry-chat` starts and tells the session as `MW_FEED`. So a
+   change takes a restart once the container's clone has pulled it, up to
+   five minutes after the merge: `incus exec millwright -- systemctl restart
+   industry-chat`, after the `factory create` that puts it on the factory.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
    millwright's gateway key, which the chat shares. Or set the App's key

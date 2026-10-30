@@ -296,9 +296,10 @@ an issue a person wrote. Take those clear enough to run as they are, in the
 order `scripts/queue` prints, and ready them untouched, after the same checks
 as any other ready ("Feed the line"). Never edit the title or body of one
 first: a text the millwright changed is not the author's, and the factory
-refuses it. One that needs shaping is shaped and handed to the owner with its
-link. The adapter's README says which issues the feed never takes and how
-many of its cycles run at once. A fed cycle rests on no person's approval, so
+will not start it. One that needs shaping is shaped and handed to the owner
+with its link. The adapter's README says which issues the feed never takes,
+how many of its cycles run at once, and what to do with a ready that does not
+start. A fed cycle rests on no person's approval, so
 once it ends the grant cannot start it again: the next cycle is the person's.
 With `MW_FEED=0` every first approval is the person's.
 

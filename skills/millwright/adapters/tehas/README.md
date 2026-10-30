@@ -99,7 +99,9 @@ millwright grant (tehas `host/docs/operating.md`, "The millwright's grant").
 Its `tehas:ready` starts a cycle only on an issue a person approved before,
 title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
 times since that approval; otherwise the label comes off and the issue says
-why. Before the label, comment once, the comment starting with
+why. Only a title or text an outsider changed after the label goes unsaid: the
+factory skips the issue as it does a feed's, below. Before the label, comment
+once, the comment starting with
 `<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
 guidance, below), within ten minutes of the label and not edited after:
 that comment reaches the cycle, as `retry-context.md`, where the instance
@@ -120,9 +122,24 @@ also starts the first cycle of an issue no person approved a cycle of, when:
   `needs-human-attention` and `tehas:millwright-escalated`;
 - no allowed labeller took `tehas:ready` off it before.
 
-Otherwise the label comes off and the issue says why: do not apply it again,
-hand the issue to the owner. Take the issues `scripts/queue` shows as
-`NeedsApproval`, in its order. `factory overlap` still runs before each
+When the first, third or fourth fails, the label comes off and the issue says
+why: do not apply it again, hand the issue to the owner.
+
+When the second fails, nothing says so. The label stays, the issue gets no
+comment, and the factory skips it on every poll. Its log line (`skip #<n>: its
+text was changed by ...`) is out of reach over MCP, where `decisions` exits
+69, and the queue still counts the issue as ready, so it can take `tehas:next`
+and hold a place. So before a feed's ready, read the issue's last edit
+(`lastEditedAt` and `editor` in GraphQL) and its `renamed` events (`gh api
+"repos/$MW_REPO/issues/<n>/events" --paginate`). If an account outside the
+list did either after the issue was written, do not ready it: hand it to the
+owner with its link. A ready of yours can still sit: the same silence falls on
+a change made after the label, and an edit can go unnoticed. If an issue with
+your `tehas:ready` does not start with a slot free, the fed cycles under their
+cap and no other limit of the dispatcher's in the way, take the label off and
+hand the issue to the owner with its link.
+
+Take the issues `scripts/queue` shows as `NeedsApproval`, in its order. `factory overlap` still runs before each
 ready. Exit 1 is answered as ever, and the blocked marker is a comment, so it
 leaves the body alone. On exit 3 compare by hand: a feed's body takes no
 added paths. A feed's ready needs no marker comment. The other checks of any
