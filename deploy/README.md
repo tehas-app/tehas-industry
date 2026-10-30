@@ -113,9 +113,12 @@ touched.
 
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
-holds, a person's or a drain, is left alone. `tehas update` does not stop a
-running cycle, so use it when a release updates without a drain. A failed
-upgrade then leaves the factory as it was, not drained.
+holds, a person's or a drain, is left alone. It runs only `tehas update --to
+<tag>` and checks the tag the factory then reports. It does not run the
+install again, because `tehas setup` under running cycles is not proven safe,
+so a change to the instance or the tokens needs `industry factory create`.
+Use it only for a release that updates without a drain, and only for a factory
+installed from a release. A failed upgrade leaves the factory not drained.
 
 ### Moving a standalone factory in
 
@@ -124,12 +127,14 @@ tehas factory that runs on its own host into the machine `create` made for
 it. Run `create` first, at the same tag the source runs. `adopt` stops the
 machine's `tehas-*` units, then runs one pipe: `tehas state pack -` on the
 source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the machine
-as the factory's user. `BatchMode` refuses an unknown host, so the source must
-be in root's `known_hosts` on the host. The source must be stopped, and the machine's tehas
-must list `state-move` in `tehas api --json`; the checks of tag, schema and
+as the factory's user. The remote command first sources `~/tehas/env.sh`, as a
+non-interactive ssh must. `BatchMode` refuses an unknown host, so the source must
+be in root's `known_hosts` on the host. The source must be stopped, and the
+machine's tehas must list `state-move` in `tehas api --json`; the checks of tag, schema and
 active units are `pack`'s and `unpack`'s. `--rehearse` passes `--rehearse` to
-both `pack` and `unpack`, which refuses a rehearsal archive without it. The units stay stopped: run `industry factory create <project>` again
-to start them. A `--from` that is not `user@host` exits 78 before anything
+both `pack` and `unpack`, which refuses a rehearsal archive without it. The
+units stay stopped: run `industry factory create <project>` again to start
+them. A `--from` that is not `user@host` exits 78 before anything
 runs.
 
 The release is downloaded with the factory's own `GH_TOKEN` (the merged

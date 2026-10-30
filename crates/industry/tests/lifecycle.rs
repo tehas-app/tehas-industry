@@ -721,14 +721,7 @@ async fn no_drain_upgrade_sends_no_drain() {
     let (r, said) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    in_order(
-        &calls,
-        &[
-            "tehas update --to v0.9.0",
-            "tehas setup",
-            "tehas@a api --json",
-        ],
-    );
+    in_order(&calls, &["tehas update --to v0.9.0", "tehas@a api --json"]);
     assert!(
         !calls
             .iter()
@@ -763,4 +756,29 @@ async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
     let e = r.unwrap_err();
     assert!(e.contains("tehas update --to v0.9.0"), "{e}");
     assert!(!e.contains("drained"), "{e}");
+}
+
+#[tokio::test]
+async fn no_drain_upgrade_runs_only_tehas_update() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+    let calls = f.calls();
+    assert!(calls.iter().any(|c| c.contains("tehas update --to v0.9.0")));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("setup") || c.contains("install.sh")),
+        "{calls:#?}"
+    );
+}
+
+#[tokio::test]
+async fn no_drain_upgrade_refuses_a_checkout_source() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    assert!(r.unwrap_err().contains("from a release"));
+    assert!(f.calls().iter().all(|c| !c.contains("git clone")));
 }

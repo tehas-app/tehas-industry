@@ -45,9 +45,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tehas update --to that tag (or a checkout at it put in
                   place), install again, check the tag, undrain. A factory
                   drained before stays drained, and one that fails stays
-                  drained. --no-drain skips the drain and the undrain: tehas
-                  updates without stopping a cycle, and any limit is left as
-                  it is
+                  drained. --no-drain, for a release only, skips the drain,
+                  the undrain and the install: just tehas update --to and the
+                  tag check, any limit left as it is. Instance or token
+                  changes then need factory create
   factory adopt   move a standalone tehas factory into the machine create
                   made: stop the machine's units, then pipe tehas state pack
                   on the source (--from, reached over ssh as that user, in

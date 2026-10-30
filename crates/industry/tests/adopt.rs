@@ -147,7 +147,7 @@ fn steps_stop_the_units_then_pipe() {
     let script = &steps[1].args[1];
     let (pack, unpack) = script.split_once(" | ").expect("one pipe");
     assert!(
-        pack.contains("ssh -o BatchMode=yes -- 'boss@192.0.2.7' '~/tehas/bin/tehas state pack -'"),
+        pack.contains("ssh -o BatchMode=yes -- 'boss@192.0.2.7' '. ~/tehas/env.sh && ~/tehas/bin/tehas state pack -'"),
         "{pack}"
     );
     assert!(unpack.starts_with("incus 'exec' 'acme-web'"), "{unpack}");

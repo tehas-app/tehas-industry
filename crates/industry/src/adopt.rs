@@ -48,7 +48,7 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
     }
     unpack_args.push("-");
     let unpack = as_user(m, ids, &home, "", &unpack_args);
-    let mut pack = String::from("~/tehas/bin/tehas state pack");
+    let mut pack = String::from(". ~/tehas/env.sh && ~/tehas/bin/tehas state pack");
     if rehearse {
         pack.push_str(" --rehearse");
     }

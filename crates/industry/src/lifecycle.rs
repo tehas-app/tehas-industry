@@ -186,8 +186,11 @@ pub struct Upgrade<'a> {
 /// says where it stopped.
 ///
 /// With `no_drain` no drain, undrain or limit call is made and any limit is
-/// left as it is: tehas's update does not stop a cycle, so a person may
-/// skip the wait. A failure then leaves the factory as it was.
+/// left as it is. Only `tehas update --to` runs, then the tag check: tehas's
+/// update does not stop a cycle, and the install would run `tehas setup`
+/// under running cycles. Instance or token changes then need a `factory
+/// create`, and a release that needs a drain must not use this flag. It
+/// takes a release source only. A failure leaves the factory not drained.
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
@@ -214,6 +217,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if from.as_deref() == Some(f.tag.as_str()) {
         say(&format!("already at {}", f.tag));
         return Ok(());
+    }
+    if no_drain && !matches!(source, settings::Source::Release { .. }) {
+        return Err("--no-drain needs a factory installed from a release".to_owned());
     }
     let stays = if no_drain {
         ""
@@ -271,7 +277,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
         );
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
-    install(runner, settings, repo, secrets, name, true, say).map_err(|e| format!("{e}{stays}"))?;
+    if !no_drain {
+        install(runner, settings, repo, secrets, name, true, say)
+            .map_err(|e| format!("{e}{stays}"))?;
+    }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(f.tag.as_str()) {
         return Err(format!(
