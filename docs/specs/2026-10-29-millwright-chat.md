@@ -103,14 +103,43 @@ The conversation holds three kinds of line:
 
 When a turn that used tools ends, one quiet line says what millwright
 looked at ("Millwright read #943"). It is kept with the turn, so it says what
-was done, not what is being done: there is no live "working" signal yet. Tool
-calls, their arguments and output, thinking, and the pass's prompt are not
-shown. They stay in the transcript on disk for whoever debugs it.
+was done, not what is being done. Tool calls, their arguments and output,
+thinking, and the pass's prompt are not shown. They stay in the transcript on
+disk for whoever debugs it.
+
+While a person's message has no answer yet, "Millwright is thinking" shows
+under the conversation. The page works it out from the lines alone: a
+message from a person starts it, and a reply, a question, a turn's working
+line, or a note that millwright could not take the message or stopped ends
+it. A restart does not end it, since the message goes to the next pi. It
+says nothing about passes millwright runs on its own.
+
+Every message shows when it was said, as a link to it, with a button that
+copies that link. A link is the chat page's address with `#<factory>/<seq>`:
+it opens that factory's tab with the line marked and in view, and the lines
+conversation is read from a few lines before it, however old it is. `#<factory>`
+alone opens the tab at its end, as before.
 
 A factory note shows only when millwright says something about it, or when
 it is one of the kinds the skill's watch already calls worth acting on.
 Events that need nothing, which today get "nothing to act on", are folded
 into one line that counts them ("6 events, nothing to act on").
+
+The dispatcher writes the same `skip` and `holding` lines on every poll, and
+an event handed to millwright starts a turn. So a routine line (`skip`, `wait`,
+`drop`, `tidy`, `refresh` or `warn`) reaches millwright once, and again when
+its text changes or it comes back after 30 minutes away. `start`, `done`,
+`error`, a line that says `failed` and any kind the chat does not know always
+reach it. A turn with nothing to say, an event or a pass, replies with one
+agreed word, and the chat shows no reply for it.
+
+Millwright works all the time and speaks when it is worth a person's
+attention. A pass or an event gets a reply only when it is urgent or
+noteworthy: the factory is down, work waits on a person, a slot idles that
+only a person can fill, or work could be lost. The rest goes into an hourly
+report, which the pacer asks for an hour after the chat starts and each hour
+after that. A report with nothing to tell is not shown. A person's message
+always gets an answer at once.
 
 When millwright asks something of a person ("you need to rotate the MAIN and
 FLEET model keys"), the message is marked as a question and the tab shows a
