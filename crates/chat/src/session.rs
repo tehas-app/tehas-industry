@@ -21,7 +21,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::line::{Kind, Line};
-use crate::pacer::{Action, Input, Pacer};
+use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::store::Store;
 
@@ -134,7 +134,7 @@ impl Session {
     pub fn start(
         spec: Spec,
         store: Arc<Store>,
-        pass_minutes: u32,
+        schedule: Schedule,
         notify: broadcast::Sender<(String, i64)>,
     ) -> Session {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -143,7 +143,7 @@ impl Session {
             spec,
             store,
             notify,
-            pacer: Pacer::new(pass_minutes),
+            pacer: Pacer::new(schedule),
             child: None,
             stdin: None,
             generation: 0,

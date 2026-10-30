@@ -55,7 +55,8 @@
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
 //! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
 //! MCP server is industry's to switch on: `TEHAS_MCP` and `TEHAS_MCP_KEYS`
-//! are refused there.
+//! are refused there. A factory's `MW_PASS_MINUTES` in `millwright.env`
+//! wins over `pass_minutes` for that factory.
 //!
 //! ```toml
 //! [chat]

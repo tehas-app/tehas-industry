@@ -15,6 +15,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chat::config::{self, FactoryConfig};
 use chat::github::Gh;
+use chat::pacer::Schedule;
 use chat::pages::Known;
 use chat::session::{self, Reach, Session, Spec};
 use chat::store::Store;
@@ -222,7 +223,7 @@ async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
 struct Ready {
     chat: settings::Chat,
     known: Known,
-    factories: Vec<(FactoryConfig, Spec, String)>,
+    factories: Vec<(FactoryConfig, Spec, Schedule, String)>,
     gh: Gh,
     gate: Gate,
 }
@@ -278,6 +279,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let instance = read("instance.env", &mut problems);
         let millwright = read("millwright.env", &mut problems);
         let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
+        let schedule = config::schedule(name, &millwright, chat.pass_minutes).unwrap_or_else(|p| {
+            problems.extend(p);
+            Schedule::default()
+        });
         let c = match config::factory_config(name, &instance, &millwright, lanes, &chat.login) {
             Ok(c) => c,
             Err(p) => {
@@ -312,7 +317,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             env,
             state: s.state.clone(),
         };
-        factories.push((c, spec, mcp_key));
+        factories.push((c, spec, schedule, mcp_key));
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -377,11 +382,11 @@ async fn serve(s: Serve) -> ExitCode {
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
-    for (c, spec, mcp_key) in r.factories {
+    for (c, spec, schedule, mcp_key) in r.factories {
         let session: Arc<dyn Sink> = Arc::new(Session::start(
             spec,
             Arc::clone(&store),
-            r.chat.pass_minutes,
+            schedule,
             notify.clone(),
         ));
         let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {

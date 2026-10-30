@@ -1,4 +1,6 @@
-use chat::pacer::{Action, Input, Pacer};
+use chat::pacer::{
+    Action, DONE_PROMPT, ERAS_PROMPT, IMPROVE_PROMPT, Input, Pacer, Schedule, TRIAGE_PROMPT,
+};
 use chat::rpc::ToPi;
 
 const PASS: &str = "Run one millwright pass.";
@@ -14,7 +16,7 @@ fn steer(m: &str) -> Action {
 
 /// A pacer whose pi is up, idle, and has just run its first pass at `t`.
 fn idle_at(t: i64) -> Pacer {
-    let mut p = Pacer::new(10);
+    let mut p = Pacer::new(Schedule::default());
     assert!(p.on(Input::Up).is_empty());
     assert_eq!(p.on(Input::Tick(t)), vec![prompt(PASS)]);
     assert!(p.on(Input::TurnEnd).is_empty());
@@ -23,7 +25,7 @@ fn idle_at(t: i64) -> Pacer {
 
 #[test]
 fn nothing_is_sent_before_pi_is_up() {
-    let mut p = Pacer::new(10);
+    let mut p = Pacer::new(Schedule::default());
     assert!(p.on(Input::Tick(0)).is_empty());
     assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
     assert!(p.on(Input::Admin("hello".into())).is_empty());
@@ -217,7 +219,7 @@ fn resumed_sends_the_summary_before_what_waited() {
 
 #[test]
 fn resumed_alone_is_one_prompt() {
-    let mut p = Pacer::new(10);
+    let mut p = Pacer::new(Schedule::default());
     assert_eq!(
         p.on(Input::Resumed("Where you left off: x".into())),
         vec![prompt("Where you left off: x")]
@@ -253,4 +255,150 @@ fn a_stranded_steer_is_nothing_while_down() {
     let mut p = idle_at(0);
     p.on(Input::Down(10));
     assert!(p.on(Input::Stranded).is_empty());
+}
+
+fn done(m: &str) -> Action {
+    prompt(&format!("{DONE_PROMPT}\n{m}"))
+}
+
+#[test]
+fn a_done_between_passes_is_a_turn_of_its_own() {
+    let mut p = idle_at(0);
+    let ended = r#"{"kind":"done","issue":7}"#;
+    assert_eq!(p.on(Input::Done(ended.into())), vec![done(ended)]);
+    assert!(p.on(Input::TurnEnd).is_empty());
+    // The pass keeps its own time: the done did not count as one.
+    assert!(p.on(Input::Tick(9 * 60)).is_empty());
+    assert_eq!(p.on(Input::Tick(10 * 60)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn dones_during_a_turn_go_one_by_one_before_other_events() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("first".into()));
+    assert!(p.on(Input::Event("run 8 started".into())).is_empty());
+    assert!(p.on(Input::Done("done #7".into())).is_empty());
+    assert!(p.on(Input::Done("done #9".into())).is_empty());
+    assert!(p.on(Input::Event("refresh read 3".into())).is_empty());
+    assert_eq!(p.on(Input::TurnEnd), vec![done("done #7")]);
+    assert_eq!(p.on(Input::TurnEnd), vec![done("done #9")]);
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![prompt("run 8 started\nrefresh read 3")]
+    );
+}
+
+#[test]
+fn a_done_waits_for_the_person() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(60));
+    p.on(Input::Done("done #7".into()));
+    p.on(Input::Admin("hello".into()));
+    assert_eq!(p.on(Input::Up), vec![prompt("hello")]);
+    assert_eq!(p.on(Input::TurnEnd), vec![done("done #7")]);
+}
+
+#[test]
+fn a_quiet_pass_is_one_turn() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(10 * 60)), vec![prompt(PASS)]);
+    // Nothing waited and nothing came, so its end sends nothing.
+    assert!(p.on(Input::TurnEnd).is_empty());
+    for m in 11..20 {
+        assert!(p.on(Input::Tick(m * 60)).is_empty(), "minute {m}");
+    }
+    assert_eq!(p.on(Input::Tick(20 * 60)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn an_improve_review_due_during_a_pass_waits_for_it() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(3 * HOUR - 60)), vec![prompt(PASS)]);
+    assert!(p.on(Input::Tick(3 * HOUR)).is_empty());
+    assert!(p.on(Input::Event("run 8 started".into())).is_empty());
+    // What waited goes first, and the review on the next tick.
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt("run 8 started")]);
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert_eq!(
+        p.on(Input::Tick(3 * HOUR + 30)),
+        vec![prompt(IMPROVE_PROMPT)]
+    );
+    // The pass falls due during the review and waits for it in turn.
+    assert!(p.on(Input::Tick(3 * HOUR + 10 * 60)).is_empty());
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert_eq!(p.on(Input::Tick(3 * HOUR + 11 * 60)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn the_slower_jobs_fall_on_the_clock_and_take_turns_with_the_pass() {
+    let mut p = Pacer::new(Schedule::default());
+    p.on(Input::Up);
+    let midnight = 20_000 * 24 * HOUR;
+    // The first tick runs a pass, and nothing of the slower jobs: what fell
+    // due before the chat ran is not owed.
+    assert_eq!(p.on(Input::Tick(midnight - 60)), vec![prompt(PASS)]);
+    // The pass runs past midnight and past its own interval.
+    assert!(p.on(Input::Tick(midnight + 15 * 60)).is_empty());
+    p.on(Input::TurnEnd);
+    // Improve, eras and triage all fell due at midnight, and the pass is
+    // due too. A slower job and the pass take turns.
+    let mut sent = Vec::new();
+    for i in 0..5 {
+        sent.extend(p.on(Input::Tick(midnight + 16 * 60 + i * 30)));
+        p.on(Input::TurnEnd);
+    }
+    assert_eq!(
+        sent,
+        vec![
+            prompt(IMPROVE_PROMPT),
+            prompt(PASS),
+            prompt(ERAS_PROMPT),
+            prompt(TRIAGE_PROMPT),
+        ]
+    );
+    // Each ran once for its period.
+    assert!(p.on(Input::Tick(midnight + 26 * 60)).is_empty());
+    assert_eq!(
+        p.on(Input::Tick(midnight + 26 * 60 + 30)),
+        vec![prompt(PASS)]
+    );
+}
+
+#[test]
+fn intervals_come_from_the_schedule() {
+    let mut p = Pacer::new(Schedule {
+        pass_minutes: 30,
+        improve_hours: 1,
+        eras_hours: 2,
+        triage_hours: 48,
+    });
+    p.on(Input::Up);
+    assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Tick(29 * 60)).is_empty());
+    assert_eq!(p.on(Input::Tick(30 * 60)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(IMPROVE_PROMPT)]);
+    p.on(Input::TurnEnd);
+    // The last job was a slower one, so the pass goes first now.
+    assert_eq!(p.on(Input::Tick(2 * HOUR)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(
+        p.on(Input::Tick(2 * HOUR + 30)),
+        vec![prompt(IMPROVE_PROMPT)]
+    );
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(2 * HOUR + 60)), vec![prompt(ERAS_PROMPT)]);
+    p.on(Input::TurnEnd);
+    // Triage every 48 hours: not at 24.
+    assert_eq!(p.on(Input::Tick(24 * HOUR)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(
+        p.on(Input::Tick(24 * HOUR + 30)),
+        vec![prompt(IMPROVE_PROMPT)]
+    );
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(24 * HOUR + 60)), vec![prompt(ERAS_PROMPT)]);
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Tick(24 * HOUR + 90)).is_empty());
 }

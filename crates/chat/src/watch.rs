@@ -45,7 +45,8 @@ pub const NO_WATCH: &str =
     "The live watch is not available until the factory's tehas has factory_events";
 
 /// Reads `f`'s events from the stored cursor every `WATCH_EVERY` and hands
-/// each to its session. With no cursor kept yet, the first read only takes
+/// each to its session, a `done` as `Input::Done` so it is acted on as a
+/// turn of its own. With no cursor kept yet, the first read only takes
 /// the cursor: what happened before the chat ran is not news to it.
 pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<dyn Sink>) {
     let mut said = false;
@@ -81,7 +82,11 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
         let events = answer["events"].as_array().cloned().unwrap_or_default();
         if cursor.is_some() {
             for e in &events {
-                sink.input(Input::Event(e.to_string()));
+                sink.input(if e["kind"] == "done" {
+                    Input::Done(e.to_string())
+                } else {
+                    Input::Event(e.to_string())
+                });
             }
         }
         let next = answer["next"]

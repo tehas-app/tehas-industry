@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::process;
 
-use chat::config::{factory_config, loopback, providers, reserved, secret};
+use chat::config::{factory_config, loopback, providers, reserved, schedule, secret};
+use chat::pacer::Schedule;
 
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
@@ -73,6 +74,57 @@ fn factory_config_fails_closed() {
     assert!(all.contains("MW_RESERVED"), "{all}");
     assert!(all.contains("MCP"), "{all}");
     assert!(all.contains("concurrency"), "{all}");
+}
+
+#[test]
+fn schedule_defaults_and_pass_from_chat() {
+    assert_eq!(
+        schedule("acme-web", "MW_REPO=acme/acme-web\n", 15).unwrap(),
+        Schedule {
+            pass_minutes: 15,
+            ..Schedule::default()
+        }
+    );
+    assert_eq!(
+        schedule("acme-web", "MW_PASS_MINUTES=\nMW_TRIAGE_HOURS=\"\"\n", 10).unwrap(),
+        Schedule::default()
+    );
+}
+
+#[test]
+fn schedule_from_millwright_env() {
+    let env = "MW_PASS_MINUTES=5\nMW_IMPROVE_HOURS=4\nMW_ERAS_HOURS=\"12\"\nMW_TRIAGE_HOURS=168\n";
+    assert_eq!(
+        schedule("acme-web", env, 10).unwrap(),
+        Schedule {
+            pass_minutes: 5,
+            improve_hours: 4,
+            eras_hours: 12,
+            triage_hours: 168,
+        }
+    );
+}
+
+#[test]
+fn schedule_fails_closed() {
+    for (var, bad) in [
+        ("MW_PASS_MINUTES", "0"),
+        ("MW_PASS_MINUTES", "121"),
+        ("MW_IMPROVE_HOURS", "3h"),
+        ("MW_ERAS_HOURS", "06"),
+        ("MW_TRIAGE_HOURS", "169"),
+        ("MW_TRIAGE_HOURS", "-1"),
+        ("MW_IMPROVE_HOURS", "1.5"),
+    ] {
+        let problems = schedule("acme-web", &format!("{var}={bad}\n"), 10).unwrap_err();
+        assert_eq!(problems.len(), 1, "{var}={bad}: {problems:?}");
+        assert!(
+            problems[0].starts_with(&format!("factories/acme-web/millwright.env: {var}")),
+            "{problems:?}"
+        );
+    }
+    let problems = schedule("acme-web", "MW_ERAS_HOURS=x\nMW_TRIAGE_HOURS=0\n", 10).unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
 #[test]
