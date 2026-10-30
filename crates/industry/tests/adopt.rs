@@ -173,6 +173,7 @@ fn the_pipe_fails_when_pack_fails() {
         process::Command::new("/bin/bash")
             .args(["-c", script])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .stdin(process::Stdio::null())
             .status()
             .unwrap()
             .code()
