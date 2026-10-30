@@ -113,24 +113,41 @@ async function page(opts = {}) {
   );
   const streams = fakeStreams();
   const asked = [];
+  const copied = [];
+  const hash = { fns: [] };
+  const location = { host: "chat.example.org", href: "https://chat.example.org/" + (opts.hash || ""), hash: opts.hash || "" };
   const chat = Chat.start({
     root,
     fetch: server.fetch,
     EventSource: streams.EventSource,
     session: memory(),
     local: memory(),
-    location: { host: "chat.example.org", hash: "" },
+    location,
     confirm: (text) => {
       asked.push(text);
       return opts.confirm !== undefined ? opts.confirm : true;
     },
     every: () => {},
+    later: () => {},
+    clipboard: {
+      writeText: async (t) => {
+        if (opts.noClipboard) throw new Error("denied");
+        copied.push(t);
+      },
+    },
+    onHash: (fn) => hash.fns.push(fn),
     frame: (fn) => requestAnimationFrame(fn),
   });
   await chat.ready;
   await settle();
   const stream = () => streams.open()[0];
-  return { root, server, streams, stream, asked, chat };
+  // The address bar's hash changes, as a followed link changes it.
+  const go = (h) => {
+    location.hash = h;
+    location.href = "https://chat.example.org/" + h;
+    for (const fn of hash.fns) fn();
+  };
+  return { root, server, streams, stream, asked, chat, copied, go };
 }
 
 function at(p, holder, you) {
@@ -170,7 +187,7 @@ const tests = {
     const titles = [...p.root.querySelectorAll(".item .title-text")].map((t) => t.textContent);
     check(titles.filter((t) => t === evil).length === 2, "the titles are not shown as text: " + JSON.stringify(titles));
     check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
-    const hrefs = [...p.root.querySelectorAll(".stream a")].map((a) => a.getAttribute("href"));
+    const hrefs = [...p.root.querySelectorAll(".stream .body a, .stream .btns a")].map((a) => a.getAttribute("href"));
     check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
   },
 
@@ -294,6 +311,94 @@ const tests = {
     await settle();
     const shown = [...p.root.querySelectorAll(".stream > *")].map((n) => n.textContent);
     check(shown[1] === "Millwright worked" && shown[2].includes("Done."), "lines: " + JSON.stringify(shown));
+  },
+
+  async thinking_shows_until_millwright_answers() {
+    const p = await page();
+    const thinking = p.root.querySelector(".thinking");
+    check(thinking.hidden, "thinking before anything was said");
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "what next?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking after a message");
+    // Events and a change of control are not an answer, nor is a restart:
+    // the message goes to the next pi.
+    p.stream().send("line", { seq: 2, line: { kind: "folded", text: "2 events, nothing to act on", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "note", text: "Viewer 3 took control", links: [], at: 3 } });
+    p.stream().send("line", { seq: 4, line: { kind: "note", text: "Millwright stopped unexpectedly and was restarted.", links: [], at: 4 } });
+    await settle();
+    check(!thinking.hidden, "thinking ended without an answer");
+    p.stream().send("line", { seq: 5, line: { kind: "working", text: "Working", links: [], at: 5 } });
+    p.stream().send("line", { seq: 6, line: { kind: "millwright", text: "#9 next.", links: [], at: 5 } });
+    await settle();
+    check(thinking.hidden, "still thinking after the answer");
+    // A message millwright will not answer ends it too.
+    p.stream().send("line", { seq: 7, line: { kind: "admin", text: "and then?", links: [], at: 6 } });
+    p.stream().send("line", {
+      seq: 8,
+      line: { kind: "note", text: "Millwright could not take the last message. If it was yours, please send it again.", links: [], at: 7 },
+    });
+    await settle();
+    check(thinking.hidden, "still thinking after a refused message");
+    // A tab opened on an unanswered message shows it from the start.
+    const api = p.root.querySelector('.tab[data-factory="acme-api"]');
+    api.click();
+    await settle();
+    check(thinking.hidden, "thinking carried over to another tab");
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "status?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking on a tab opened on an unanswered message");
+  },
+
+  async a_link_opens_at_its_line() {
+    const p = await page({ hash: "#acme-web/150" });
+    const url = p.stream().url;
+    check(url.startsWith("/api/acme-web/events?") && url.includes("after=129") && !url.includes("tail="), "stream: " + url);
+    for (let i = 130; i <= 400; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "admin" : "millwright", text: "line " + i, links: [], at: i } });
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))));
+    const log = p.root.querySelector(".stream");
+    const line = log.querySelector("#l150");
+    check(line && line.classList.contains("is-target"), "the line is not marked");
+    check(log.querySelectorAll(".is-target").length === 1, "more than one line is marked");
+    const box = log.getBoundingClientRect();
+    const r = line.getBoundingClientRect();
+    check(r.top >= box.top && r.bottom <= box.bottom, "the line is not in view");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight > 40, "the log went to its end");
+
+    // A link to another line of the same tab moves to it without a new stream.
+    p.go("#acme-web/300");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    check(p.streams.all.length === 1, "a new stream for a line already shown");
+    check(log.querySelector("#l300").classList.contains("is-target") && !line.classList.contains("is-target"), "the mark did not move");
+    // One to another tab opens it there.
+    p.go("#acme-api/7");
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-api/events?") && p.stream().url.includes("after=0"), p.stream().url);
+  },
+
+  async a_message_copies_its_link() {
+    const p = await page();
+    p.stream().send("line", { seq: 41, line: { kind: "millwright", text: "Merged #9.", links: [], at: 1700000000 } });
+    p.stream().send("line", { seq: 42, line: { kind: "admin", text: "thanks", links: [], at: 1700000060 } });
+    p.stream().send("line", { seq: 43, line: { kind: "folded", text: "1 event, nothing to act on", links: [], at: 1700000061 } });
+    await settle();
+    const stamps = [...p.root.querySelectorAll(".stream .stamp")];
+    check(stamps.length === 2, "stamps: " + stamps.length);
+    check(stamps[0].querySelector("a.at").getAttribute("href") === "#acme-web/41", stamps[0].innerHTML);
+    check(stamps[0].querySelector("a.at").textContent.length > 0, "no time");
+    stamps[1].querySelector(".copy").click();
+    await settle();
+    check(JSON.stringify(p.copied) === JSON.stringify(["https://chat.example.org/#acme-web/42"]), "copied: " + JSON.stringify(p.copied));
+    check(stamps[1].querySelector(".copy").textContent === "Copied", "no word that it was copied");
+
+    const no = await page({ noClipboard: true });
+    no.stream().send("line", { seq: 5, line: { kind: "millwright", text: "Hi.", links: [], at: 1 } });
+    await settle();
+    no.root.querySelector(".stream .copy").click();
+    await settle();
+    const notes = [...no.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("https://chat.example.org/#acme-web/5")), "the link is not given: " + JSON.stringify(notes));
   },
 
   async drop_posts_one_move() {

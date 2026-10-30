@@ -15,6 +15,11 @@ const Chat = (() => {
   // Lines kept on screen: a long-running chat must not grow the page for ever.
   // The server sends a new page no more than this (TAIL_MAX in web.rs).
   const SHOWN_MAX = 10000;
+  // Lines shown before a linked line, so it is read in its place.
+  const CONTEXT = 20;
+  // A note that says millwright will not answer what it was given
+  // (session.rs). A restart is not one: the message goes to the next pi.
+  const NO_ANSWER = /^Millwright (could not|stopped(?! unexpectedly and was restarted))/;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -254,6 +259,32 @@ const Chat = (() => {
     return { text: "reserved", kind: "quiet" };
   }
 
+  // The tab and the line a link names: `#<factory>` or `#<factory>/<seq>`.
+  function target(hash) {
+    let text = String(hash || "").replace(/^#/, "");
+    try {
+      text = decodeURIComponent(text);
+    } catch (_) {
+      return { name: "", seq: null };
+    }
+    const m = /^(.*?)(?:\/([0-9]{1,15}))?$/.exec(text);
+    return { name: m[1], seq: m[2] ? Number(m[2]) : null };
+  }
+
+  function hashOf(name, seq) {
+    return "#" + encodeURIComponent(name) + "/" + seq;
+  }
+
+  // When a line was said: the time today, the day too before today.
+  function stampText(at, now) {
+    const d = new Date(at * 1000);
+    if (isNaN(d.getTime())) return "";
+    const today = d.toDateString() === now.toDateString();
+    return today
+      ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
   function start(env) {
     const root = env.root;
     const host = env.location.host;
@@ -273,6 +304,8 @@ const Chat = (() => {
     let q = null;
     let presence = { here: 0, holder: null, you: null };
     let dragged = null;
+    // The line a link asked for, until it is shown.
+    let wanted = null;
 
     // --- the skeleton -------------------------------------------------------
 
@@ -294,6 +327,13 @@ const Chat = (() => {
     const presenceText = el("span", { class: "presence" });
     const take = el("button", { class: "take", type: "button", hidden: true, text: "Take control" });
     const lines = el("div", { class: "stream", role: "log", "aria-live": "polite" });
+    // Millwright has a person's message and has not answered it yet.
+    const thinking = el(
+      "div",
+      { class: "thinking", role: "status", hidden: true },
+      el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+      el("span", { text: "Millwright is thinking" }),
+    );
     const box = el("input", { type: "text", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
     const send = el("button", { type: "submit", text: "Send" });
     const compose = el("form", { class: "compose" }, box, send);
@@ -302,6 +342,7 @@ const Chat = (() => {
       { class: "panel chat", "aria-label": "Conversation" },
       el("div", { class: "panel-head" }, el("h2", { text: "Millwright" }), el("div", { class: "who-here" }, presenceText, take)),
       lines,
+      thinking,
       compose,
     );
 
@@ -457,11 +498,62 @@ const Chat = (() => {
       return m ? "Millwright read " + m[1] : "Millwright worked";
     }
 
-    function lineNode(line) {
+    // --- links to a line -----------------------------------------------------
+
+    function pageUrl() {
+      return String(env.location.href || "").split("#")[0];
+    }
+
+    async function copyLink(button, url) {
+      try {
+        await env.clipboard.writeText(url);
+      } catch (_) {
+        note("The link could not be copied: " + url);
+        return;
+      }
+      button.textContent = "Copied";
+      button.classList.add("done");
+      env.later(() => {
+        button.textContent = "Copy link";
+        button.classList.remove("done");
+      }, 1500);
+    }
+
+    // When a message was said, as a link to it, and a button that copies
+    // the link to share it.
+    function stampNode(seq, at) {
+      const href = hashOf(current, seq);
+      const copy = el("button", { class: "copy", type: "button", text: "Copy link", "aria-label": "Copy a link to this message" });
+      copy.addEventListener("click", () => copyLink(copy, pageUrl() + href));
+      return el("div", { class: "stamp" }, el("a", { class: "at", href, text: stampText(at, new Date()) || "link" }), copy);
+    }
+
+    // Brings line `seq` into view and marks it, when it is shown.
+    function reveal(seq) {
+      const node = lines.querySelector("#l" + seq);
+      if (!node) return false;
+      for (const old of lines.querySelectorAll(".is-target")) old.classList.remove("is-target");
+      node.classList.add("is-target");
+      following = false;
+      env.frame(() => {
+        node.scrollIntoView({ block: "center" });
+        lastTop = lines.scrollTop;
+      });
+      return true;
+    }
+
+    function lineNode(seq, line) {
       const text = String(line.text || "");
+      const stamp = () => stampNode(seq, Number(line.at));
       switch (line.kind) {
         case "millwright":
-          return el("div", { class: "msg mw" }, el("div", { class: "who", text: "Millwright" }), el("div", { class: "body md" }, markdown(text)));
+          return el(
+            "div",
+            { class: "msg mw" },
+            el("div", { class: "who", text: "Millwright" }),
+            el("div", { class: "body md" }, markdown(text)),
+            stamp(),
+          );
         case "question": {
           const buttons = (line.links || [])
             .filter((u) => typeof u === "string" && GITHUB.test(u))
@@ -475,10 +567,11 @@ const Chat = (() => {
             el("div", { class: "who", text: "Millwright · needs you" }),
             el("div", { class: "body md" }, markdown(text)),
             buttons.length ? el("div", { class: "btns" }, ...buttons) : null,
+            stamp(),
           );
         }
         case "admin":
-          return el("div", { class: "msg me" }, el("div", { class: "body", text }));
+          return el("div", { class: "msg me" }, el("div", { class: "body", text }), stamp());
         case "factory":
         case "folded":
         case "note":
@@ -500,8 +593,17 @@ const Chat = (() => {
           drawTabs();
         }
       }
-      const node = lineNode(line);
-      if (node) add(node);
+      if (line.kind === "admin") thinking.hidden = false;
+      else if (["millwright", "question", "working"].includes(line.kind)) thinking.hidden = true;
+      else if (line.kind === "note" && NO_ANSWER.test(String(line.text || ""))) thinking.hidden = true;
+      const node = lineNode(seq, line);
+      if (!node) return;
+      node.id = "l" + seq;
+      add(node);
+      if (seq === wanted) {
+        wanted = null;
+        reveal(seq);
+      }
     }
 
     compose.addEventListener("submit", async (e) => {
@@ -794,7 +896,8 @@ const Chat = (() => {
       );
     }
 
-    function open(name) {
+    // Opens tab `name`, at line `seq` when one is given.
+    function open(name, seq) {
       if (stream) stream.close();
       stream = null;
       current = name;
@@ -807,6 +910,8 @@ const Chat = (() => {
       shown = 0;
       following = true;
       lastTop = 0;
+      wanted = seq || null;
+      thinking.hidden = true;
       q = null;
       presence = { here: 0, holder: null, you: null };
       lines.replaceChildren();
@@ -817,7 +922,9 @@ const Chat = (() => {
         dashboard.href = "//" + name + "." + domain + "/";
         dashboard.textContent = name + " dashboard ↗";
       }
-      const s = new env.EventSource(api("events") + "?viewer=" + encodeURIComponent(me) + "&tail=" + SHOWN_MAX);
+      // A linked line is read from a little before it, however old it is.
+      const from = wanted ? "&after=" + Math.max(0, wanted - CONTEXT - 1) : "&tail=" + SHOWN_MAX;
+      const s = new env.EventSource(api("events") + "?viewer=" + encodeURIComponent(me) + from);
       stream = s;
       // Events of a stream closed by a tab switch are dropped.
       const mine = (fn) => (e) => {
@@ -879,15 +986,23 @@ const Chat = (() => {
         return;
       }
       const names = factories.map((f) => f.name);
-      const wanted = decodeURIComponent(String(env.location.hash || "").replace(/^#/, ""));
+      const linked = target(env.location.hash);
       let kept = null;
       try {
         kept = env.local.getItem("tab");
       } catch (_) {
         kept = null;
       }
-      open(names.includes(wanted) ? wanted : names.includes(kept) ? kept : names[0]);
+      if (names.includes(linked.name)) open(linked.name, linked.seq);
+      else open(names.includes(kept) ? kept : names[0]);
       env.every(refreshDots, 30000);
+      // A link to a line of this page, followed or pasted in the address bar.
+      env.onHash(() => {
+        const t = target(env.location.hash);
+        if (!names.includes(t.name)) return;
+        if (t.name === current && t.seq !== null && reveal(t.seq)) return;
+        if (t.name !== current || t.seq !== null) open(t.name, t.seq);
+      });
     })();
 
     return { ready };
@@ -907,6 +1022,26 @@ function chatStorage(get) {
   return { getItem: () => null, setItem: () => {} };
 }
 
+// The clipboard API is there only on https; elsewhere a selected field is
+// copied the old way.
+function chatClipboard() {
+  if (navigator.clipboard) return navigator.clipboard;
+  return {
+    writeText: async (text) => {
+      const field = document.createElement("textarea");
+      field.value = text;
+      field.setAttribute("readonly", "");
+      field.style.position = "fixed";
+      field.style.opacity = "0";
+      document.body.append(field);
+      field.select();
+      const done = document.execCommand("copy");
+      field.remove();
+      if (!done) throw new Error("not copied");
+    },
+  };
+}
+
 if (typeof document !== "undefined") {
   const app = document.getElementById("app");
   if (app && app.hasAttribute("data-start")) {
@@ -919,6 +1054,9 @@ if (typeof document !== "undefined") {
       location: window.location,
       confirm: window.confirm.bind(window),
       every: window.setInterval.bind(window),
+      later: window.setTimeout.bind(window),
+      clipboard: chatClipboard(),
+      onHash: (fn) => window.addEventListener("hashchange", fn),
       frame: window.requestAnimationFrame.bind(window),
     });
   }

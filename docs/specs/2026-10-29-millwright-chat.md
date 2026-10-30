@@ -103,9 +103,22 @@ The conversation holds three kinds of line:
 
 When a turn that used tools ends, one quiet line says what millwright
 looked at ("Millwright read #943"). It is kept with the turn, so it says what
-was done, not what is being done: there is no live "working" signal yet. Tool
-calls, their arguments and output, thinking, and the pass's prompt are not
-shown. They stay in the transcript on disk for whoever debugs it.
+was done, not what is being done. Tool calls, their arguments and output,
+thinking, and the pass's prompt are not shown. They stay in the transcript on
+disk for whoever debugs it.
+
+While a person's message has no answer yet, "Millwright is thinking" shows
+under the conversation. The page works it out from the lines alone: a
+message from a person starts it, and a reply, a question, a turn's working
+line, or a note that millwright could not take the message or stopped ends
+it. A restart does not end it, since the message goes to the next pi. It
+says nothing about passes millwright runs on its own.
+
+Every message shows when it was said, as a link to it, with a button that
+copies that link. A link is the chat page's address with `#<factory>/<seq>`:
+it opens that factory's tab with the line marked and in view, and the lines
+conversation is read from a few lines before it, however old it is. `#<factory>`
+alone opens the tab at its end, as before.
 
 A factory note shows only when millwright says something about it, or when
 it is one of the kinds the skill's watch already calls worth acting on.
