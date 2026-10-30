@@ -95,11 +95,28 @@ Its `tehas:ready` starts a cycle only on an issue a person approved before,
 title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
 times since that approval; otherwise the label comes off and the issue says
 why. Before the label, comment once, the comment starting with
-`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` for a
-change to the issue), within ten minutes of the label and not edited after:
-that comment reaches the cycle. `tehas:millwright-escalated` says a person
+`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
+guidance, below), within ten minutes of the label and not edited after:
+that comment reaches the cycle, as `retry-context.md`, where the instance
+gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
+elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a hand-set
 `tehas:next`.
+
+A requeue after a stop takes one of two paths:
+
+- **Guidance only**, the same work run differently: write it as the
+  `action=change` comment, which keeps the person's approval, then apply
+  `tehas:ready`. The comment's first line is the marker alone, and the
+  guidance follows on the next lines.
+- **A change to the body** (scope, a fact, a deliverable, a rewrite or a
+  split): it ends the approval, so the grant cannot start it. Make the
+  change, then hand the issue to the owner in the chat with its link.
+
+The dispatcher holds a `tehas:ready` on the body the parked cycle ran on,
+the millwright's too (tehas `host/docs/operating.md`). When the poll logs
+`hold #<n>: its last cycle parked on ...`, the comment alone was not enough:
+hand the issue to the owner the same way.
 
 ## Words
 
@@ -115,7 +132,8 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
 
 ## Facts that drive everything
 
-- **A cycle sees only the issue title and body.** Comments never reach it.
+- **A cycle sees only the issue title and body.** Comments never reach it,
+  save the millwright grant's marked comment (see "Grant mode").
 - **The label approves the body as it is at labelling time.** Edit the body,
   then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
