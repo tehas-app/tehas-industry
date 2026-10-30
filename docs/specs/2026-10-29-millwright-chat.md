@@ -125,6 +125,14 @@ it is one of the kinds the skill's watch already calls worth acting on.
 Events that need nothing, which today get "nothing to act on", are folded
 into one line that counts them ("6 events, nothing to act on").
 
+The dispatcher writes the same `skip` and `holding` lines on every poll, and
+an event handed to millwright starts a turn. So a routine line (`skip`, `wait`,
+`drop`, `tidy`, `refresh` or `warn`) reaches millwright once, and again when
+its text changes or it comes back after 30 minutes away. `start`, `done`,
+`error`, a line that says `failed` and any kind the chat does not know always
+reach it. A turn with nothing to say, an event or a pass, replies with one
+agreed word, and the chat shows no reply for it.
+
 When millwright asks something of a person ("you need to rotate the MAIN and
 FLEET model keys"), the message is marked as a question and the tab shows a
 dot until the administrator replies. When the answer is an action on

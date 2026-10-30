@@ -1,5 +1,5 @@
 use chat::line::{Kind, Line, fold};
-use chat::rpc::{FromPi, ToPi, Turn, parse};
+use chat::rpc::{FromPi, QUIET, ToPi, Turn, parse};
 
 const FIXTURE: &str = include_str!("fixtures/pi-turn.jsonl");
 
@@ -97,6 +97,37 @@ fn tool_start_without_issue_is_working() {
         "{\"command\":\"scripts/factory status --flag -n 20\"}".into(),
     )]);
     assert_eq!(turn.lines(1)[0].text, "Working");
+}
+
+#[test]
+fn the_system_prompt_names_the_quiet_word() {
+    assert!(include_str!("../src/system.md").contains(QUIET));
+}
+
+#[test]
+fn a_quiet_turn_says_nothing() {
+    for reply in [QUIET.to_string(), format!("`{QUIET}`.\n")] {
+        let turn = turn_of(vec![FromPi::Text(reply)]);
+        assert!(turn.lines(7).is_empty(), "{:?}", turn.lines(7));
+    }
+}
+
+#[test]
+fn a_quiet_turn_after_tools_shows_no_earlier_narration() {
+    let turn = turn_of(vec![
+        FromPi::Text("Let me check the factory.".into()),
+        FromPi::ToolStart("{}".into()),
+        FromPi::Text(QUIET.into()),
+    ]);
+    let lines = turn.lines(7);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].kind, Kind::Working);
+}
+
+#[test]
+fn a_reply_that_only_mentions_the_word_is_shown() {
+    let turn = turn_of(vec![FromPi::Text(format!("You asked about {QUIET}."))]);
+    assert_eq!(turn.lines(7).len(), 1);
 }
 
 #[test]
