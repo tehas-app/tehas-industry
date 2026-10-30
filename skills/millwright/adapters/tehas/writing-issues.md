@@ -24,8 +24,12 @@ writes the spec. No heading is parsed, so write for that model:
   the race or the slow test and time out.
   Say it for develop too, and for a flake beside the change: on 2026-10-30 a
   developer ran 64 busy loops and a test file ten times at 16 jobs to
-  reproduce an unrelated flake, and loaded the whole host (#1056). Name the one
-  test file to run, once, after the change.
+  reproduce an unrelated flake, and loaded the whole host (#1056). Name the
+  test files to run after the change, and end every ticket with: "In
+  explore run no tests. In develop run only the named test files, once
+  each, and commit as soon as they pass." Without it developers chased
+  failures outside the change to their time bound four times on 2026-10-29
+  and 30.
 - Before a ticket says code is dead and can go, delete it in a scratch tree
   and run the tests that name it. Fixtures often still feed the old shape: a
   removal ticket parked on intent when 21 of 54 cases relied on the branch it
@@ -94,7 +98,11 @@ Files: <paths to touch; tests to add or change>.
 
 Scope: one pull request. Out of scope: <what to leave for #M>.
 
-Done when: <observable checks, including scripts/verify.sh passing>.
+Done when: <observable checks; the named test files pass>. The factory's
+gate runs on its own after develop.
+
+In explore run no tests. In develop run only the named test files, once
+each, and commit as soon as they pass.
 ```
 
 Before a note says "continue from the branch" or points at files in the
@@ -106,3 +114,6 @@ have not read in the code: a stub's artefact is not the program's behaviour.
 
 `gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
 `gh issue edit N -R $MW_REPO --body-file body.md`, then the label.
+With `MW_GRANT=millwright`, a body edit ends the approval: do not apply the
+label, hand the issue to the owner in the chat with its link (README, "Grant
+mode").

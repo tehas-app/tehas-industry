@@ -20,7 +20,7 @@ set -eu
 REPO=tehas-app/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
-PROGRAMS="industry industry-gateway industry-chat industry-mcp"
+PROGRAMS="industry industry-gateway industry-chat industry-mcp industry-millwright"
 # Where industry chat create takes the chat's skills from.
 SKILLS=/usr/local/share/industry/skills
 

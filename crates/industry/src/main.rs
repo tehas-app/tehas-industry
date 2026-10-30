@@ -63,9 +63,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   chat create     make the chat's container, millwright, or bring it up to
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
-                  /usr/local/share/industry/skills), industry-chat and
-                  industry-mcp from /usr/local/bin, all three as the
-                  release installs them, the secrets as files of mode 600,
+                  /usr/local/share/industry/skills), industry-chat,
+                  industry-mcp and industry-millwright from
+                  /usr/local/bin, all as the release installs them, the
+                  secrets as files of mode 600,
                   a clone of the settings, the gate's key as the
                   industry-gate user's one key with the gate forced, and
                   a sudoers rule that lets that user run the gate as

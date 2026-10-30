@@ -52,7 +52,7 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry chat create` puts in the chat's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
@@ -266,14 +266,17 @@ has `[chat]` (see `crates/settings`).
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
    ```
 4. The chat's programs and skills come with the release: `install`,
-   `bootstrap` and `upgrade` put `industry-chat` and `industry-mcp` in
-   `/usr/local/bin` and the skills in `/usr/local/share/industry/skills`.
-   On a host installed from a release before the chat, `sudo industry
-   upgrade` runs that release's program, which puts only `industry` and
-   `industry-gateway` in place. Run it a second time, now with the new
-   program, to bring the rest: `sudo industry upgrade --force --version
-   <the same tag>`. Or run `deploy/install` again. `chat create` stops
-   with 1, before it touches anything, while one of them is missing.
+   `bootstrap` and `upgrade` put `industry-chat`, `industry-mcp` and
+   `industry-millwright` in `/usr/local/bin` and the skills in
+   `/usr/local/share/industry/skills`. On a host installed from an older
+   release, `sudo industry upgrade` runs that release's program, which puts
+   only the programs it knew in place: `industry` and `industry-gateway`
+   before the chat, and not `industry-millwright` before the release that
+   ships it. Run it a
+   second time, now with the new program, to bring the rest: `sudo
+   industry upgrade --force --version <the same tag>`. Or run
+   `deploy/install` again. `chat create` stops with 1, before it touches
+   anything, while one of them is missing.
 5. `sudo industry init` again on a host set up before the chat: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in
@@ -303,11 +306,11 @@ container gets a new industry release or a changed secret:
   pi-rukas installs with bun, as on the factories. `chat create` stops
   before pi-rukas's installer when the pinned pi-rukas asks for a newer
   bun;
-- `industry-chat` and `industry-mcp` from `/usr/local/bin`, each pushed
-  beside the one in the container and renamed over it, and the skills
-  from `/usr/local/share/industry/skills` (or `--skills DIR`), all but
-  release, which stays in the owner's own sessions; improve's review runs
-  on the chat's schedule;
+- `industry-chat`, `industry-mcp` and `industry-millwright` from
+  `/usr/local/bin`, each pushed beside the one in the container and
+  renamed over it, and the skills from `/usr/local/share/industry/skills`
+  (or `--skills DIR`), all but release, which stays in the owner's own
+  sessions; improve's review runs on the chat's schedule;
 - the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
   each given on standard input, never on a command line;
 - a read-only clone of the settings, pulled every five minutes by

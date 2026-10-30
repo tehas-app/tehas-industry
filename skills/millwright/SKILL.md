@@ -113,6 +113,7 @@ around it.
 | `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch, and work left uncommitted in its kept worktree |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
+| `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read, 3 when the issue names no paths |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
@@ -148,7 +149,10 @@ For each factory:
 1. **Read.** `factory status` and `factory decisions`. Note free slots,
    queued work that can start, running runs, stopped runs, and any health
    warning. If the factory is down or stale, find out why before anything
-   else (see "When the factory is down").
+   else (see "When the factory is down"). Read the host's load and the run
+   containers' `/tmp` too (the adapter says how). When load exceeds the
+   CPUs, say so in the report, and do not read a gate or CI failure on a
+   runner that shares the factory's hypervisor as the change's fault.
 2. **Read what waits on the owner.** `mw-mem ask open`. An answer that came
    since (in chat, a comment, a merge) is recorded and acted on now. Issues
    an open ask holds are not requeued.
@@ -181,9 +185,17 @@ For each factory:
    green where the factory says red, use `millwright-diagnose`.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
    the issue in the report for a person. Otherwise decide one of:
-   - **Change the issue** so the next run does something different: name the
-     missing file, correct a wrong fact in place, narrow the scope, say what
-     not to do. Then queue it.
+   - **Change the issue** so the next run does something different, then
+     queue it. Where it goes depends on the change:
+     - Guidance only, the same work run differently (no tests in explore,
+       run only the named tests, commit early), may go in a comment, but
+       only where the adapter says a comment reaches the run and the
+       factory will start it. Elsewhere it is a resume note in the body.
+     - A change of scope, of a fact or of a deliverable goes in the body,
+       corrected in place. The planner and the run's intent check read the
+       body as the spec and park on a note that contradicts it.
+     - After two rounds the body becomes one short spec, and two runs' work
+       is split (`millwright-shape` says how to write each).
    - **Wait** for something else to land (a fix to the default branch, a
      blocker): block the issue on it the way the adapter says.
    - **Retry** unchanged only when the cause was outside the work and is gone
@@ -199,8 +211,9 @@ For each factory:
    pattern gets `mw-mem lesson add`
    (see `references/learning.md` for scope).
 
-Never queue an issue a second time with the same body after the same stop.
-Two identical stops waste two slots.
+Never queue an issue again after the same stop with nothing new for the run
+to read: the same body, and no new guidance where a comment reaches it. Two
+identical stops waste two slots.
 
 ### Feed the line
 
@@ -214,6 +227,18 @@ Queue only what one run can finish in one pull request:
   `MW_RESERVED` holds owner-only work, epics and issues held for another
   session; keep to it exactly. An issue in review is always reserved,
   listed or not: the adapter says how to tell.
+
+Run `factory overlap <issue>` before every ready, the requeue of a
+stopped issue too. It compares against running cycles, issues already
+ready and open pull requests. An issue's paths are the backticked paths
+in its body, so a body that names the files it changes is checked. On
+exit 3 it names none and nothing was compared: compare by hand, or add
+the paths to the body and run it again. On exit 1, queue it behind every
+change ahead: `tehas:blocked` with `<!-- tehas:blocked by=<n>,<m> -->` in
+a comment, listing each number the output names (`running #n`, `ready #n`
+and `pull #n` alike; a pull request number works), and then the ready.
+Never ready it bare. On exit 2 nothing was read: hold the ready until it
+reads.
 
 A run that stops because the issue is two runs' work is split, and every
 note, split or new issue is written as `../millwright-shape/SKILL.md` says.
@@ -232,6 +257,14 @@ may still push to it; and merge again right before you push, because CI
 tests the pull request against the newest default branch, not the one you
 merged (#759).
 
+A draft pull request whose review did not finish may be marked ready by the
+millwright only where the factory's notes allow it, and then by cap. One
+lane missing (`review-incomplete`), CI green after rerunning failures in
+files the change does not touch, a clean merge and the run ended: mark it
+ready. Two lanes missing, a security lane missing, lanes that failed on
+`ENOSPC`, or an adversarial review cut short: the owner's. The adapter says
+what its factory calls lanes and caps.
+
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 
 ### Grant mode
@@ -245,11 +278,14 @@ its body unchanged since, fewer times than the factory's
 takes it off every other issue, so never set or remove `tehas:next` by
 hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
 issue must wait for another; the queue reads it and does not start the
-issue before its blockers close. Change an issue only through the grant's
-change marker (the adapter's README). Anything else that
-starts work (a new or reshaped issue's first approval, a planning session)
-is a person's: prepare it, then ask the person in the chat with the
-issue's link.
+issue before its blockers close. Guidance for a requeue goes only in the
+grant's change marker, and only where the adapter's README says the factory
+will start on it; a factory may hold a requeue after a park on any body it
+already ran. A change to the body ends the person's approval, so the
+requeue is the person's. That, and anything else
+that starts work (a new or reshaped issue's first approval, a planning
+session), is prepared by the millwright, then asked of the person in the
+chat with the issue's link.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's
@@ -290,7 +326,8 @@ Then confirm the factory polls again.
 ## Hard rules
 
 - A run sees only what the factory gives it, usually the issue title and
-  body. Guidance in a comment does not reach it.
+  body. Guidance in a comment does not reach it, unless the adapter names a
+  comment that does.
 - An approval covers the issue as it was when approved. Change the issue
   first, approve after.
 - Never edit an issue while a run owns it. Never relabel an issue in review.
