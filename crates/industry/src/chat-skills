@@ -1,7 +1,7 @@
 # The skills `industry chat create` installs in the chat's container, one a
 # line: every skills/ directory but millwright-release, which stays in the
-# owner's own sessions. The chat runs millwright-improve's eras and review
-# on their own clocks. crates/industry/src/chat.rs reads this list, and
+# owner's own sessions. The chat runs millwright-improve's review on its
+# own clock. crates/industry/src/chat.rs reads this list, and
 # scripts/pack-release.sh packs these skills in the release.
 millwright
 millwright-audit

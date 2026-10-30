@@ -9,8 +9,6 @@ use std::path::Path;
 
 use settings::env_value;
 
-use crate::pacer::Schedule;
-
 /// What the chat needs of one factory beside `[chat]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryConfig {
@@ -114,47 +112,6 @@ pub fn factory_config(
         markers,
         mcp_url,
     })
-}
-
-/// The longest interval of a slower job, in hours.
-pub const HOURS_MAX: u32 = 168;
-
-/// One factory's `Schedule` from its `millwright.env`. `MW_PASS_MINUTES`
-/// falls back to `pass_minutes` from `[chat]`; the others to the
-/// `Schedule` defaults. Unset or empty takes the fallback; anything else
-/// must be a whole number in range, or it is refused.
-pub fn schedule(
-    name: &str,
-    millwright_env: &str,
-    pass_minutes: u32,
-) -> Result<Schedule, Vec<String>> {
-    let mut problems = Vec::new();
-    let mut read = |var: &str, fallback: u32, max: u32| {
-        let Some(v) = env_value(millwright_env, var).filter(|v| !v.is_empty()) else {
-            return fallback;
-        };
-        match number(&v).filter(|n| (1..=u64::from(max)).contains(n)) {
-            Some(n) => u32::try_from(n).unwrap_or(fallback),
-            None => {
-                problems.push(format!(
-                    "factories/{name}/millwright.env: {var} {v:?} is not a whole number from 1 to {max}"
-                ));
-                fallback
-            }
-        }
-    };
-    let d = Schedule::default();
-    let s = Schedule {
-        pass_minutes: read("MW_PASS_MINUTES", pass_minutes, settings::PASS_MINUTES_MAX),
-        improve_hours: read("MW_IMPROVE_HOURS", d.improve_hours, HOURS_MAX),
-        eras_hours: read("MW_ERAS_HOURS", d.eras_hours, HOURS_MAX),
-        triage_hours: read("MW_TRIAGE_HOURS", d.triage_hours, HOURS_MAX),
-    };
-    if problems.is_empty() {
-        Ok(s)
-    } else {
-        Err(problems)
-    }
 }
 
 /// The providers a `models.json` names.

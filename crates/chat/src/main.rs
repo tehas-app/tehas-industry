@@ -15,7 +15,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use chat::config::{self, FactoryConfig};
 use chat::github::Gh;
-use chat::pacer::Schedule;
 use chat::pages::Known;
 use chat::session::{self, Reach, Session, Spec};
 use chat::store::Store;
@@ -223,7 +222,7 @@ async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
 struct Ready {
     chat: settings::Chat,
     known: Known,
-    factories: Vec<(FactoryConfig, Spec, Schedule, String)>,
+    factories: Vec<(FactoryConfig, Spec, settings::Schedule, String)>,
     gh: Gh,
     gate: Gate,
 }
@@ -279,10 +278,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let instance = read("instance.env", &mut problems);
         let millwright = read("millwright.env", &mut problems);
         let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
-        let schedule = config::schedule(name, &millwright, chat.pass_minutes).unwrap_or_else(|p| {
-            problems.extend(p);
-            Schedule::default()
-        });
+        let schedule =
+            settings::schedule(name, &millwright, chat.pass_minutes).unwrap_or_else(|p| {
+                problems.extend(p);
+                settings::Schedule::default()
+            });
         let c = match config::factory_config(name, &instance, &millwright, lanes, &chat.login) {
             Ok(c) => c,
             Err(p) => {

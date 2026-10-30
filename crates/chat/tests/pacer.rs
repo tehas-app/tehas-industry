@@ -1,6 +1,4 @@
-use chat::pacer::{
-    Action, DONE_PROMPT, ERAS_PROMPT, IMPROVE_PROMPT, Input, Pacer, Schedule, TRIAGE_PROMPT,
-};
+use chat::pacer::{Action, DONE_PROMPT, IMPROVE_PROMPT, Input, Pacer, Schedule, TRIAGE_PROMPT};
 use chat::rpc::ToPi;
 
 const PASS: &str = "Run one millwright pass.";
@@ -340,8 +338,8 @@ fn the_slower_jobs_fall_on_the_clock_and_take_turns_with_the_pass() {
     // The pass runs past midnight and past its own interval.
     assert!(p.on(Input::Tick(midnight + 15 * 60)).is_empty());
     p.on(Input::TurnEnd);
-    // Improve, eras and triage all fell due at midnight, and the pass is
-    // due too. A slower job and the pass take turns.
+    // Improve and triage both fell due at midnight, and the pass is due
+    // too. A slower job and the pass take turns.
     let mut sent = Vec::new();
     for i in 0..5 {
         sent.extend(p.on(Input::Tick(midnight + 16 * 60 + i * 30)));
@@ -349,12 +347,7 @@ fn the_slower_jobs_fall_on_the_clock_and_take_turns_with_the_pass() {
     }
     assert_eq!(
         sent,
-        vec![
-            prompt(IMPROVE_PROMPT),
-            prompt(PASS),
-            prompt(ERAS_PROMPT),
-            prompt(TRIAGE_PROMPT),
-        ]
+        vec![prompt(IMPROVE_PROMPT), prompt(PASS), prompt(TRIAGE_PROMPT),]
     );
     // Each ran once for its period.
     assert!(p.on(Input::Tick(midnight + 26 * 60)).is_empty());
@@ -369,7 +362,6 @@ fn intervals_come_from_the_schedule() {
     let mut p = Pacer::new(Schedule {
         pass_minutes: 30,
         improve_hours: 1,
-        eras_hours: 2,
         triage_hours: 48,
     });
     p.on(Input::Up);
@@ -388,8 +380,6 @@ fn intervals_come_from_the_schedule() {
         vec![prompt(IMPROVE_PROMPT)]
     );
     p.on(Input::TurnEnd);
-    assert_eq!(p.on(Input::Tick(2 * HOUR + 60)), vec![prompt(ERAS_PROMPT)]);
-    p.on(Input::TurnEnd);
     // Triage every 48 hours: not at 24.
     assert_eq!(p.on(Input::Tick(24 * HOUR)), vec![prompt(PASS)]);
     p.on(Input::TurnEnd);
@@ -398,7 +388,5 @@ fn intervals_come_from_the_schedule() {
         vec![prompt(IMPROVE_PROMPT)]
     );
     p.on(Input::TurnEnd);
-    assert_eq!(p.on(Input::Tick(24 * HOUR + 60)), vec![prompt(ERAS_PROMPT)]);
-    p.on(Input::TurnEnd);
-    assert!(p.on(Input::Tick(24 * HOUR + 90)).is_empty());
+    assert!(p.on(Input::Tick(24 * HOUR + 60)).is_empty());
 }

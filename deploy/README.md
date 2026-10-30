@@ -306,7 +306,8 @@ container gets a new industry release or a changed secret:
 - `industry-chat` and `industry-mcp` from `/usr/local/bin`, each pushed
   beside the one in the container and renamed over it, and the skills
   from `/usr/local/share/industry/skills` (or `--skills DIR`), all but
-  improve and release, which stay in the owner's own sessions;
+  release, which stays in the owner's own sessions; improve's review runs
+  on the chat's schedule;
 - the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
   each given on standard input, never on a command line;
 - a read-only clone of the settings, pulled every five minutes by

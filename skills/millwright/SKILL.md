@@ -58,11 +58,11 @@ A factory's settings come from two places. Run every script with
    - `MW_TRAITS`, the project's traits, from the words in
      `traits/README.md` (`"lang=rust shape=cli tests=cargo gate=short ui=no"`);
    - `MW_BACKLOG` and `MW_COMPONENTS`, for filing findings (item 3);
-   - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS`, `MW_ERAS_HOURS` and
-     `MW_TRIAGE_HOURS`, optional: how often `industry-chat` asks for the
-     pass, the improve review, eras and triage (10 minutes, 3, 6 and 24
-     hours when unset). The scripts do not read them; `industry-chat`
-     refuses one that is not a whole number in range.
+   - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`,
+     optional: how often `industry-chat` asks for the pass, the improve
+     review and triage (10 minutes, 3 and 24 hours when unset). The
+     scripts do not read them; `industry settings check` and
+     `industry-chat` refuse one that is not a whole number in range.
 
    Beside it, `millwright.md` holds notes about this factory only, in prose:
    who decides what, what is held and why, quirks of its product. Every pass

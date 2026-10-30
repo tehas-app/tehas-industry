@@ -11,15 +11,9 @@ use std::collections::VecDeque;
 pub const PASS_PROMPT: &str = "Run one millwright pass.";
 
 /// What the improve review asks pi for. The chat never pushes, so the
-/// review's pull request is left to the owner's own session, which reads
-/// the `skill-gap` observations.
+/// skill's own section for the chat says where the review's result goes.
 pub const IMPROVE_PROMPT: &str = "Run the review of the millwright-improve skill \
-(\"Review the skill\"). You never push here, so open no pull request: record each \
-change worth making with `mw-mem observe skill-gap` for the owner's own review.";
-
-/// What eras ask pi for.
-pub const ERAS_PROMPT: &str =
-    "Run the eras of the millwright-improve skill (\"Eras, every six hours\").";
+as its section \"In the chat\" says.";
 
 /// What the backlog's triage asks pi for. Phase 2 carries out only what the
 /// owner approves.
@@ -42,25 +36,10 @@ const STOP_WINDOW: i64 = 3600;
 
 /// How often each job falls due. The pass counts from its last start. The
 /// slower jobs fall on the clock, at each multiple of their interval since
-/// the epoch, so a restart of the chat does not put them off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Schedule {
-    pub pass_minutes: u32,
-    pub improve_hours: u32,
-    pub eras_hours: u32,
-    pub triage_hours: u32,
-}
-
-impl Default for Schedule {
-    fn default() -> Schedule {
-        Schedule {
-            pass_minutes: settings::PASS_MINUTES_DEFAULT,
-            improve_hours: 3,
-            eras_hours: 6,
-            triage_hours: 24,
-        }
-    }
-}
+/// the epoch, so a restart of the chat does not put them off. Eras are not
+/// among them: over MCP `factory eras` exits 69 until tehas's
+/// `factory_sessions` carries the agent image.
+pub use settings::Schedule;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -126,8 +105,8 @@ impl Slow {
 #[derive(Debug)]
 pub struct Pacer {
     pass_seconds: i64,
-    /// Improve, eras and triage, in the order they go when several are due.
-    slow: [Slow; 3],
+    /// Improve and triage, in the order they go when both are due.
+    slow: [Slow; 2],
     /// The last job was the pass. When the pass and a slower job are both
     /// due they take turns, so a long pass cannot keep the others waiting.
     passed: bool,
@@ -153,7 +132,6 @@ impl Pacer {
             pass_seconds: i64::from(schedule.pass_minutes) * 60,
             slow: [
                 Slow::new(IMPROVE_PROMPT, schedule.improve_hours),
-                Slow::new(ERAS_PROMPT, schedule.eras_hours),
                 Slow::new(TRIAGE_PROMPT, schedule.triage_hours),
             ],
             passed: false,

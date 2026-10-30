@@ -55,8 +55,10 @@
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
 //! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
 //! MCP server is industry's to switch on: `TEHAS_MCP` and `TEHAS_MCP_KEYS`
-//! are refused there. A factory's `MW_PASS_MINUTES` in `millwright.env`
-//! wins over `pass_minutes` for that factory.
+//! are refused there. A factory's `millwright.env` may set its schedule:
+//! `MW_PASS_MINUTES` (1 to 120, wins over `pass_minutes` for that factory),
+//! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168). Any other value
+//! is refused.
 //!
 //! ```toml
 //! [chat]
@@ -143,6 +145,74 @@ pub struct Chat {
 pub const PASS_MINUTES_DEFAULT: u32 = 10;
 /// The longest pass interval: past two hours a stopped run waits too long.
 pub const PASS_MINUTES_MAX: u32 = 120;
+/// The longest interval of a slower job in the chat, in hours.
+pub const HOURS_MAX: u32 = 168;
+
+/// How often the chat asks a factory's millwright for each job. The pass
+/// counts from its last start; the slower jobs fall on the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub pass_minutes: u32,
+    pub improve_hours: u32,
+    pub triage_hours: u32,
+}
+
+impl Default for Schedule {
+    fn default() -> Schedule {
+        Schedule {
+            pass_minutes: PASS_MINUTES_DEFAULT,
+            improve_hours: 3,
+            triage_hours: 24,
+        }
+    }
+}
+
+/// One factory's `Schedule` from its `millwright.env`. `MW_PASS_MINUTES`
+/// falls back to `pass_minutes` from `[chat]`; the others to the
+/// `Schedule` defaults. Unset or empty takes the fallback; anything else
+/// must be a whole number in range, or it is refused. Both `industry
+/// settings check` and `industry-chat` read it here, so a typo fails the
+/// check before it can stop the chat.
+pub fn schedule(
+    name: &str,
+    millwright_env: &str,
+    pass_minutes: u32,
+) -> Result<Schedule, Vec<String>> {
+    let mut problems = Vec::new();
+    let mut read = |var: &str, fallback: u32, max: u32| {
+        let Some(v) = env_value(millwright_env, var).filter(|v| !v.is_empty()) else {
+            return fallback;
+        };
+        let whole = (1..=3).contains(&v.len())
+            && !v.starts_with('0')
+            && v.bytes().all(|b| b.is_ascii_digit());
+        match v
+            .parse::<u32>()
+            .ok()
+            .filter(|n| whole && (1..=max).contains(n))
+        {
+            Some(n) => n,
+            None => {
+                problems.push(format!(
+                    "factories/{name}/millwright.env: {var} {v:?} is not a whole number from 1 to {max}"
+                ));
+                fallback
+            }
+        }
+    };
+    let d = Schedule::default();
+    let s = Schedule {
+        pass_minutes: read("MW_PASS_MINUTES", pass_minutes, PASS_MINUTES_MAX),
+        improve_hours: read("MW_IMPROVE_HOURS", d.improve_hours, HOURS_MAX),
+        triage_hours: read("MW_TRIAGE_HOURS", d.triage_hours, HOURS_MAX),
+    };
+    if problems.is_empty() {
+        Ok(s)
+    } else {
+        Err(problems)
+    }
+}
+
 /// The variable in industry's secrets that holds the chat App's private key.
 pub const CHAT_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
 
@@ -1366,10 +1436,16 @@ fn chat(
             continue;
         };
         let at = format!("factories/{name}");
-        if !f.dir.join("millwright.env").is_file() {
-            problems.push(format!(
+        match std::fs::read_to_string(f.dir.join("millwright.env")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => problems.push(format!(
                 "{at}/millwright.env: missing; the chat's session reads the factory's settings from it"
-            ));
+            )),
+            Err(e) => problems.push(format!("{at}/millwright.env: {e}")),
+            Ok(text) => {
+                if let Err(p) = schedule(name, &text, pass_minutes) {
+                    problems.extend(p);
+                }
+            }
         }
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),
