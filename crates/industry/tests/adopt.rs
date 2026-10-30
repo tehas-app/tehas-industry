@@ -191,9 +191,11 @@ fn rehearse_passes_the_flag() {
     assert_eq!(rehearsal[0], plain[0]);
     let (a, b) = (&plain[1].args[1], &rehearsal[1].args[1]);
     assert!(b.contains("state pack --rehearse -'"), "{b}");
+    assert!(b.contains("'unpack' '--rehearse' '-'"), "{b}");
     assert!(!a.contains("--rehearse"), "{a}");
     assert_eq!(
-        a.replace("state pack -", "state pack --rehearse -"),
+        a.replace("state pack -", "state pack --rehearse -")
+            .replace("'unpack' '-'", "'unpack' '--rehearse' '-'"),
         *b,
         "nothing else changes"
     );

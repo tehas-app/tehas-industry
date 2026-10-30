@@ -128,7 +128,7 @@ as the factory's user. `BatchMode` refuses an unknown host, so the source must
 be in root's `known_hosts` on the host. The source must be stopped, and the machine's tehas
 must list `state-move` in `tehas api --json`; the checks of tag, schema and
 active units are `pack`'s and `unpack`'s. `--rehearse` passes `--rehearse` to
-`pack`. The units stay stopped: run `industry factory create <project>` again
+both `pack` and `unpack`, which refuses a rehearsal archive without it. The units stay stopped: run `industry factory create <project>` again
 to start them. A `--from` that is not `user@host` exits 78 before anything
 runs.
 

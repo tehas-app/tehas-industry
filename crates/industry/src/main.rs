@@ -53,7 +53,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   on the source (--from, reached over ssh as that user, in
                   BatchMode) into tehas state unpack here. The source must be
                   stopped and run the same tag; the machine's tehas must list
-                  state-move. --rehearse passes --rehearse to pack. Units stay
+                  state-move. --rehearse passes --rehearse to pack and unpack. Units stay
                   stopped: run factory create next. A malformed --from exits
                   78 before anything runs
   factory drain   start nothing more and wait until no cycle runs. The drain

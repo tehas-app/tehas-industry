@@ -41,7 +41,13 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
         "stop the factory's units",
         &["systemctl", "--user", "stop", "tehas-*"],
     );
-    let unpack = as_user(m, ids, &home, "", &["tehas", "state", "unpack", "-"]);
+    // unpack refuses a rehearsal archive unless it gets the flag too.
+    let mut unpack_args = vec!["tehas", "state", "unpack"];
+    if rehearse {
+        unpack_args.push("--rehearse");
+    }
+    unpack_args.push("-");
+    let unpack = as_user(m, ids, &home, "", &unpack_args);
     let mut pack = String::from("~/tehas/bin/tehas state pack");
     if rehearse {
         pack.push_str(" --rehearse");
