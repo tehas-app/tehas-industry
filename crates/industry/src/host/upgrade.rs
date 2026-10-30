@@ -17,7 +17,7 @@ use crate::create::{Runner, Step, run_steps};
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
 /// The chat's programs, which a host from an earlier release may not have.
 /// The skills beside them come from the same release.
-const CHAT_PROGRAMS: [&str; 2] = crate::chat::PROGRAMS;
+const CHAT_PROGRAMS: [&str; 3] = crate::chat::PROGRAMS;
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.

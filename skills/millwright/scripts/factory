@@ -19,6 +19,14 @@
 #   chain <epic>         the epic's parts in order: done, review, running,
 #                        parked, waits (and on what), can start, not queued;
 #                        then the head, the parts that run or can start
+#   overlap <issue>      each running cycle, ready issue and open pull
+#                        request whose paths meet the paths the issue
+#                        names, one a line:
+#                          running #<n> <shared paths>
+#                          ready #<n> <shared paths>
+#                          pull #<n> <shared paths>
+#                        exit 0 none, 1 an overlap, 2 GitHub not read,
+#                        3 the issue names no paths
 #   disk [--full]        the disk: free and total per file system, and with
 #                        --full where the space went
 #   clean [--dry-run]    one run of the factory's own cleaner, or what it
@@ -30,7 +38,7 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras | chain | disk | clean) ;;
-  *) sed -n '2,27p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain | overlap | disk | clean) ;;
+  *) sed -n '2,35p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"

@@ -74,7 +74,7 @@ pub fn skill_names() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 /// The programs pushed in from the host.
-pub const PROGRAMS: [&str; 2] = ["industry-chat", "industry-mcp"];
+pub const PROGRAMS: [&str; 3] = ["industry-chat", "industry-mcp", "industry-millwright"];
 /// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
 /// at least 22.19.0) and checked by its sha256, as tehas pins it. The
 /// distro's node is whatever version the image has.
@@ -1096,12 +1096,12 @@ pub fn create<R: Runner>(
         .unwrap_or_default();
     let models = create::gateway_models(&g.models, &g.url, &chat.pool).map_err(Stop::Settings)?;
 
-    // An upgrade runs the program already on the host, and one from a
-    // release before the chat puts only `industry` and `industry-gateway` in
-    // place: the second run, with the new program, brings the rest.
+    // An upgrade runs the program already on the host, and one from an
+    // older release puts only the programs that release knew in place: the
+    // second run, with the new program, brings the rest.
     const SHIPPED: &str = "A release with the chat ships it: sudo industry upgrade, \
         then sudo industry upgrade --force --version <the same tag> when the host was on \
-        a release before the chat, or install again";
+        a release without it, or install again";
     let bin = l.bin();
     for p in PROGRAMS {
         if !bin.join(p).is_file() {

@@ -1337,6 +1337,73 @@ fn chat_factory_needs_millwright_env() {
 }
 
 #[test]
+fn a_chat_factory_with_a_bad_schedule_is_refused() {
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_ADAPTER=tehas\nMW_TRIAGE_HOURS=1d\n",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/millwright.env: MW_TRIAGE_HOURS \"1d\"",
+    );
+}
+
+#[test]
+fn schedule_defaults_and_pass_from_chat() {
+    use settings::{Schedule, schedule};
+    assert_eq!(
+        schedule("acme-web", "MW_REPO=acme/acme-web\n", 15).unwrap(),
+        Schedule {
+            pass_minutes: 15,
+            ..Schedule::default()
+        }
+    );
+    assert_eq!(
+        schedule("acme-web", "MW_PASS_MINUTES=\nMW_TRIAGE_HOURS=\"\"\n", 10).unwrap(),
+        Schedule::default()
+    );
+}
+
+#[test]
+fn schedule_from_millwright_env() {
+    use settings::{Schedule, schedule};
+    let env = "MW_PASS_MINUTES=5\nMW_IMPROVE_HOURS=\"4\"\nMW_TRIAGE_HOURS=168\n";
+    assert_eq!(
+        schedule("acme-web", env, 10).unwrap(),
+        Schedule {
+            pass_minutes: 5,
+            improve_hours: 4,
+            triage_hours: 168,
+        }
+    );
+}
+
+#[test]
+fn schedule_fails_closed() {
+    use settings::schedule;
+    for (var, bad) in [
+        ("MW_PASS_MINUTES", "0"),
+        ("MW_PASS_MINUTES", "121"),
+        ("MW_IMPROVE_HOURS", "3h"),
+        ("MW_IMPROVE_HOURS", "06"),
+        ("MW_TRIAGE_HOURS", "169"),
+        ("MW_TRIAGE_HOURS", "-1"),
+        ("MW_IMPROVE_HOURS", "1.5"),
+        ("MW_TRIAGE_HOURS", "99999999999"),
+    ] {
+        let problems = schedule("acme-web", &format!("{var}={bad}\n"), 10).unwrap_err();
+        assert_eq!(problems.len(), 1, "{var}={bad}: {problems:?}");
+        assert!(
+            problems[0].starts_with(&format!("factories/acme-web/millwright.env: {var}")),
+            "{problems:?}"
+        );
+    }
+    let problems = schedule("acme-web", "MW_IMPROVE_HOURS=x\nMW_TRIAGE_HOURS=0\n", 10).unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
 fn millwright_files_are_files_a_factory_may_have() {
     let repo = Repo::new();
     repo.factory("acme-web");

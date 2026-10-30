@@ -149,6 +149,34 @@ async fn events_after_the_cursor_reach_the_session() {
 }
 
 #[tokio::test]
+async fn a_done_reaches_the_session_as_done() {
+    let s = setup(fake_mcp::Script::default().tool(
+        "factory_events",
+        json!({"events": [
+            {"cursor": "c2", "kind": "start", "issue": 8},
+            {"cursor": "c3", "kind": "done", "issue": 7},
+        ], "next": "c3"}),
+    ));
+    s.store.set_cursor(FACTORY, "c1").unwrap();
+    let task = s.start();
+    until("the cursor to move", || {
+        s.store.cursor(FACTORY).unwrap().as_deref() == Some("c3")
+    })
+    .await;
+    task.abort();
+    let got = s.session.0.lock().unwrap().clone();
+    assert!(
+        matches!(&got[..], [Input::Event(_), Input::Done(_)]),
+        "{got:?}"
+    );
+    let Input::Done(e) = &got[1] else {
+        unreachable!()
+    };
+    let e: serde_json::Value = serde_json::from_str(e).unwrap();
+    assert_eq!(e["issue"], 7);
+}
+
+#[tokio::test]
 async fn first_read_only_takes_the_cursor() {
     let s = setup(events());
     let task = s.start();

@@ -241,7 +241,7 @@ fn neither_an_app_nor_a_token_stops_the_upgrade() {
     std::fs::remove_dir_all(r).unwrap();
 }
 
-const CHAT: [&str; 2] = ["industry-chat", "industry-mcp"];
+const CHAT: [&str; 3] = ["industry-chat", "industry-mcp", "industry-millwright"];
 
 /// A host where an earlier release put the chat's programs and skills.
 fn with_the_chat(l: &Layout) {
@@ -271,6 +271,7 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
         "industry-gateway",
         "industry-chat",
         "industry-mcp",
+        "industry-millwright",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
@@ -383,6 +384,7 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
         "industry-gateway",
         "industry-chat",
         "industry-mcp",
+        "industry-millwright",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),

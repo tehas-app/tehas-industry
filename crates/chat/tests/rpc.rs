@@ -1,4 +1,5 @@
 use chat::line::{Kind, Line, fold};
+use chat::pacer::REPORT_PROMPT;
 use chat::rpc::{FromPi, QUIET, ToPi, Turn, parse};
 
 const FIXTURE: &str = include_str!("fixtures/pi-turn.jsonl");
@@ -102,6 +103,11 @@ fn tool_start_without_issue_is_working() {
 #[test]
 fn the_system_prompt_names_the_quiet_word() {
     assert!(include_str!("../src/system.md").contains(QUIET));
+}
+
+#[test]
+fn the_system_prompt_says_how_to_write_the_report() {
+    assert!(include_str!("../src/system.md").contains(REPORT_PROMPT));
 }
 
 #[test]

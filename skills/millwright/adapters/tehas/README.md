@@ -53,6 +53,10 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+`factory overlap` runs `industry-millwright`, which an industry release
+installs; in a session of your own, `cargo install --path crates/millwright`
+from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
+
 ### Over MCP
 
 With `MW_REACH=mcp` in the local file the adapter reads the factory's
@@ -77,6 +81,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
+| `overlap` | unchanged: `industry-millwright` reads only GitHub |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -103,11 +108,31 @@ Its `tehas:ready` starts a cycle only on an issue a person approved before,
 title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
 times since that approval; otherwise the label comes off and the issue says
 why. Before the label, comment once, the comment starting with
-`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` for a
-change to the issue), within ten minutes of the label and not edited after:
-that comment reaches the cycle. `tehas:millwright-escalated` says a person
+`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
+guidance, below), within ten minutes of the label and not edited after:
+that comment reaches the cycle, as `retry-context.md`, where the instance
+gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
+elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a hand-set
 `tehas:next`.
+
+After a park the dispatcher holds a new `tehas:ready` while the issue
+still has the body that cycle ran on, the millwright's too (`hold #<n>: its
+last cycle parked on ...`, tehas `host/docs/operating.md`). Only a park by a
+provider outage is exempt, and it has its own retry rule. So a requeue after
+a stop takes one of two paths:
+
+- **After a park**, any park but a provider outage: do not comment or label.
+  Hand the issue to the owner in the chat with its link, with the guidance
+  or the body change you propose, so they can edit the body or tick the
+  park's `Retry from a clean start`, which is never held.
+- **After any other stop**, guidance only, the same work run differently:
+  write it as the `action=change` comment, which keeps the person's
+  approval, then apply `tehas:ready`. The comment's first line is the
+  marker alone, and the guidance follows on the next lines. A change to the
+  body (scope, a fact, a deliverable, a rewrite or a split) ends the
+  approval, so the grant cannot start it: make the change, then hand the
+  issue to the owner the same way.
 
 ## Words
 
@@ -123,7 +148,8 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
 
 ## Facts that drive everything
 
-- **A cycle sees only the issue title and body.** Comments never reach it.
+- **A cycle sees only the issue title and body.** Comments never reach it,
+  save the millwright grant's marked comment (see "Grant mode").
 - **The label approves the body as it is at labelling time.** Edit the body,
   then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
@@ -140,9 +166,11 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
   blocker numbers are issues; the issue starts when they close.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
-  since"), even when the cause is gone. Add a one-line resume note that
-  names what changed (the fix that merged), then remove and add
-  `tehas:ready`.
+  since"), even when the cause is gone. For a millwright whose label counts
+  as an allowed labeller's, add a one-line resume note that names what
+  changed (the fix that merged), then remove and add `tehas:ready`. Under
+  `MW_GRANT=millwright` the edit ends the approval: make it, then hand the
+  issue to the owner in the chat with its link (see "Grant mode").
 - The blocked marker's numbers may be pull requests: the dispatcher reads
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll
@@ -158,10 +186,8 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
   other merges stays conflicting (#759). A review lane that ends at its
   30-min bound with no verdict (`review-incomplete`) leaves it a draft too.
   Flag it to the owner: mark it ready, or rebase it. Where the factory's
-  notes let the millwright mark such a draft ready itself, it does so only
-  when CI is green (rerun a failure in files the change does not touch
-  first), it merges clean, the cycle has ended, and the only gap is a lane
-  with no verdict; never when the review was cut short otherwise.
+  notes let the millwright mark such a draft ready itself, the caps in
+  SKILL.md ("Feed the line") decide which drafts it may take.
 - `tehas:question` hides an issue from refine and plan, and drops the refresh
   of its PR ("drop the refresh of #n: it carries tehas:question"). A handoff
   applies it with `needs-human-attention`, so until #817 ships no handed-off
@@ -186,6 +212,21 @@ Name each setting you print, as above. A loop over `TEHAS_*` or
 The settings file is `~/.config/tehas/instance/instance.env` on the host.
 Never write to it. If it is wrong, write the restore command for the owner.
 
+## Load
+
+Read the load with `nproc` and `cat /proc/loadavg` on the host, and each
+running cycle's `/tmp` with `docker exec <container> df -h /tmp`
+(`docker ps` names them). On 2026-10-29 each container could use 47 of the
+host's 48 CPUs and had a 4.4 GB tmpfs `/tmp`; most stops after that
+evening's resize were time limits and flakes from this, not from
+the issues. A CI runner on the factory's own hypervisor times out under
+load; the factory's notes name it. Rerun its failed jobs before reading the
+failure.
+
+With `MW_REACH=mcp` there is no shell on the host and no MCP tool for the
+load yet. Say "load not read" in the report, and treat a gate or CI timeout
+as possibly load until a rerun passes or fails again.
+
 ## Refusals seen
 
 Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
@@ -203,11 +244,14 @@ put its commits and yours on a new branch and open a pull request from it that
 closes the issue (#857 for #852). The old one closes when the new one merges
 its commits.
 
-Offer that new branch before a refresh when a handed-off pull request
+Use that new branch instead of a refresh when a handed-off pull request
 conflicts with the default branch: the refresh rebuilds the cycle's
 workstreams on the new base, and their commits did not cherry-pick there, so
 it parked `consolidated-verify-conflict` both times (#744, #838), while
-merging the default branch into the commits took minutes. A cycle that stops
+merging the default branch into the commits took minutes (#1085). A clean
+merge can still conflict in meaning: #1085 merged clean and failed a usage
+test, because both sides grew a header that a fixed line range prints. Run
+the tests of the files both sides changed. A cycle that stops
 on the gate's clock with its change done keeps its commit only in the kept
 workspace (`~/tehas/work/<repo>-<n>`, branch `feature/issue-<n>-*`): take it
 with `git format-patch main..<branch>` over ssh and apply it to the new

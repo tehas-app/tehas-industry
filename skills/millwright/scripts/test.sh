@@ -580,6 +580,43 @@ echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes"
 check "sub-issues come before the body's list" "#12" "$(ch 10 | grep -o '^#1[0-9]*' | grep -v '#10' | tr '\n' ' ' | sed 's/ $//')"
 ch x >/dev/null 2>&1
 check "chain of a non-number exits 64" 64 $?
+# The tehas adapter's overlap, against a stub industry-millwright that
+# records its arguments and exits with $MWB_RC; its logic has Rust tests.
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$MWB_LOG"
+[ "${MWB_RC:-0}" -eq 1 ] && echo "running #10 lib/config.sh"
+exit "${MWB_RC:-0}"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+export MWB_LOG=$tmp/mwb.log
+ov() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" overlap "$@"; }
+: >"$MWB_LOG"
+ov 12 >/dev/null 2>&1
+check "overlap with none exits 0" 0 $?
+check "overlap hands the repository and the issue to industry-millwright" "overlap --repo o/r 12" "$(cat "$MWB_LOG")"
+out=$(MWB_RC=1 ov 12)
+check "an overlap exits 1" 1 $?
+check "and prints what it meets" "running #10 lib/config.sh" "$out"
+MWB_RC=2 ov 12 >/dev/null 2>&1
+check "an unreadable line exits 2" 2 $?
+MWB_RC=3 ov 12 >/dev/null 2>&1
+check "an issue that names no paths exits 3" 3 $?
+: >"$MWB_LOG"
+ov x >/dev/null 2>&1
+check "overlap of a non-number exits 64" 64 $?
+ov >/dev/null 2>&1
+check "overlap of no issue exits 64" 64 $?
+check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
+m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/industry-mcp"
+chmod +x "$tmp/bin/industry-mcp"
+mf overlap 12 >/dev/null 2>&1
+check "mcp reach: overlap reads GitHub the same way" "0 overlap --repo o/r 12" "$? $(cat "$MWB_LOG")"
+rm "$tmp/bin/industry-millwright" "$tmp/bin/industry-mcp"
+err=$(PATH="$tmp/bin:/usr/bin:/bin" ov 12 2>&1 >/dev/null)
+check "overlap without industry-millwright exits 78" 78 $?
+check "and says so" 1 "$(grep -c 'needs industry-millwright on PATH' <<<"$err")"
 # release, against a gh that keeps the tracker's body in a file and answers
 # each part's state from $REL/<n>.json.
 export REL=$tmp/rel; mkdir -p "$REL"
