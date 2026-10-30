@@ -176,9 +176,17 @@ For each factory:
    green where the factory says red, use `millwright-diagnose`.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
    the issue in the report for a person. Otherwise decide one of:
-   - **Change the issue** so the next run does something different: name the
-     missing file, correct a wrong fact in place, narrow the scope, say what
-     not to do. Then queue it.
+   - **Change the issue** so the next run does something different, then
+     queue it. Where it goes depends on the change:
+     - Guidance only, the same work run differently (no tests in explore,
+       run only the named tests, commit early), may go in a comment, but
+       only where the adapter says a comment reaches the run and the
+       factory will start it. Elsewhere it is a resume note in the body.
+     - A change of scope, of a fact or of a deliverable goes in the body,
+       corrected in place. The planner and the run's intent check read the
+       body as the spec and park on a note that contradicts it.
+     - After two rounds the body becomes one short spec, and two runs' work
+       is split (`millwright-shape` says how to write each).
    - **Wait** for something else to land (a fix to the default branch, a
      blocker): block the issue on it the way the adapter says.
    - **Retry** unchanged only when the cause was outside the work and is gone
@@ -194,8 +202,9 @@ For each factory:
    pattern gets `mw-mem lesson add`
    (see `references/learning.md` for scope).
 
-Never queue an issue a second time with the same body after the same stop.
-Two identical stops waste two slots.
+Never queue an issue again after the same stop with nothing new for the run
+to read: the same body, and no new guidance where a comment reaches it. Two
+identical stops waste two slots.
 
 ### Feed the line
 
@@ -240,11 +249,14 @@ its body unchanged since, fewer times than the factory's
 takes it off every other issue, so never set or remove `tehas:next` by
 hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
 issue must wait for another; the queue reads it and does not start the
-issue before its blockers close. Change an issue only through the grant's
-change marker (the adapter's README). Anything else that
-starts work (a new or reshaped issue's first approval, a planning session)
-is a person's: prepare it, then ask the person in the chat with the
-issue's link.
+issue before its blockers close. Guidance for a requeue goes only in the
+grant's change marker, and only where the adapter's README says the factory
+will start on it; a factory may hold a requeue after a park on any body it
+already ran. A change to the body ends the person's approval, so the
+requeue is the person's. That, and anything else
+that starts work (a new or reshaped issue's first approval, a planning
+session), is prepared by the millwright, then asked of the person in the
+chat with the issue's link.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's
@@ -285,7 +297,8 @@ Then confirm the factory polls again.
 ## Hard rules
 
 - A run sees only what the factory gives it, usually the issue title and
-  body. Guidance in a comment does not reach it.
+  body. Guidance in a comment does not reach it, unless the adapter names a
+  comment that does.
 - An approval covers the issue as it was when approved. Change the issue
   first, approve after.
 - Never edit an issue while a run owns it. Never relabel an issue in review.

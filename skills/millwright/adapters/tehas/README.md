@@ -95,11 +95,31 @@ Its `tehas:ready` starts a cycle only on an issue a person approved before,
 title and body unchanged since, fewer than `TEHAS_MILLWRIGHT_MAX_RETRIES`
 times since that approval; otherwise the label comes off and the issue says
 why. Before the label, comment once, the comment starting with
-`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` for a
-change to the issue), within ten minutes of the label and not edited after:
-that comment reaches the cycle. `tehas:millwright-escalated` says a person
+`<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
+guidance, below), within ten minutes of the label and not edited after:
+that comment reaches the cycle, as `retry-context.md`, where the instance
+gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
+elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a hand-set
 `tehas:next`.
+
+After a park the dispatcher holds a new `tehas:ready` while the issue
+still has the body that cycle ran on, the millwright's too (`hold #<n>: its
+last cycle parked on ...`, tehas `host/docs/operating.md`). Only a park by a
+provider outage is exempt, and it has its own retry rule. So a requeue after
+a stop takes one of two paths:
+
+- **After a park**, any park but a provider outage: do not comment or label.
+  Hand the issue to the owner in the chat with its link, with the guidance
+  or the body change you propose, so they can edit the body or tick the
+  park's `Retry from a clean start`, which is never held.
+- **After any other stop**, guidance only, the same work run differently:
+  write it as the `action=change` comment, which keeps the person's
+  approval, then apply `tehas:ready`. The comment's first line is the
+  marker alone, and the guidance follows on the next lines. A change to the
+  body (scope, a fact, a deliverable, a rewrite or a split) ends the
+  approval, so the grant cannot start it: make the change, then hand the
+  issue to the owner the same way.
 
 ## Words
 
@@ -115,7 +135,8 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
 
 ## Facts that drive everything
 
-- **A cycle sees only the issue title and body.** Comments never reach it.
+- **A cycle sees only the issue title and body.** Comments never reach it,
+  save the millwright grant's marked comment (see "Grant mode").
 - **The label approves the body as it is at labelling time.** Edit the body,
   then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
@@ -132,9 +153,11 @@ decides. The order of the queue is `scripts/queue`'s, never a hand-set
   blocker numbers are issues; the issue starts when they close.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
-  since"), even when the cause is gone. Add a one-line resume note that
-  names what changed (the fix that merged), then remove and add
-  `tehas:ready`.
+  since"), even when the cause is gone. For a millwright whose label counts
+  as an allowed labeller's, add a one-line resume note that names what
+  changed (the fix that merged), then remove and add `tehas:ready`. Under
+  `MW_GRANT=millwright` the edit ends the approval: make it, then hand the
+  issue to the owner in the chat with its link (see "Grant mode").
 - The blocked marker's numbers may be pull requests: the dispatcher reads
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll

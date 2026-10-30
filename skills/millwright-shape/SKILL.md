@@ -45,8 +45,11 @@ fact it lacked>. <what to do differently>. Start from the default branch.
   alternative mandatory.
 - After two rounds of notes, replace the body with one short spec; the edit
   history keeps the old text. Contradicting notes run explore out of time.
-- Then the adapter's requeue: take off the stop labels, apply the approval
-  again. A requeue needs a changed body.
+- Then the adapter's requeue. A note in the body is for a change of scope,
+  a fact or a deliverable; guidance alone goes where the adapter says a
+  comment reaches the run and the factory will start it. Under a grant
+  where a body change ends the approval, hand the issue to the person
+  instead of applying the approval.
 
 ## A scope note, for a release part
 
