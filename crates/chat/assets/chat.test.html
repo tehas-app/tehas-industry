@@ -113,24 +113,41 @@ async function page(opts = {}) {
   );
   const streams = fakeStreams();
   const asked = [];
+  const copied = [];
+  const hash = { fns: [] };
+  const location = { host: "chat.example.org", href: "https://chat.example.org/" + (opts.hash || ""), hash: opts.hash || "" };
   const chat = Chat.start({
     root,
     fetch: server.fetch,
     EventSource: streams.EventSource,
     session: memory(),
     local: memory(),
-    location: { host: "chat.example.org", hash: "" },
+    location,
     confirm: (text) => {
       asked.push(text);
       return opts.confirm !== undefined ? opts.confirm : true;
     },
     every: () => {},
+    later: () => {},
+    clipboard: {
+      writeText: async (t) => {
+        if (opts.noClipboard) throw new Error("denied");
+        copied.push(t);
+      },
+    },
+    onHash: (fn) => hash.fns.push(fn),
     frame: (fn) => requestAnimationFrame(fn),
   });
   await chat.ready;
   await settle();
   const stream = () => streams.open()[0];
-  return { root, server, streams, stream, asked, chat };
+  // The address bar's hash changes, as a followed link changes it.
+  const go = (h) => {
+    location.hash = h;
+    location.href = "https://chat.example.org/" + h;
+    for (const fn of hash.fns) fn();
+  };
+  return { root, server, streams, stream, asked, chat, copied, go };
 }
 
 function at(p, holder, you) {
@@ -170,7 +187,7 @@ const tests = {
     const titles = [...p.root.querySelectorAll(".item .title-text")].map((t) => t.textContent);
     check(titles.filter((t) => t === evil).length === 2, "the titles are not shown as text: " + JSON.stringify(titles));
     check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
-    const hrefs = [...p.root.querySelectorAll(".stream a")].map((a) => a.getAttribute("href"));
+    const hrefs = [...p.root.querySelectorAll(".stream .body a, .stream .btns a")].map((a) => a.getAttribute("href"));
     check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
   },
 
@@ -216,7 +233,7 @@ const tests = {
     ].join("\n");
     p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 } });
     p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 } });
-    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine** stays as typed", links: [], at: 3 } });
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine**\nnext line\n\n<img src=x onerror=boom>\n\n- [x](javascript:alert(1))", links: [], at: 3 } });
     await settle();
     const [mw, ask, admin] = p.root.querySelectorAll(".stream .msg .body");
     check(mw.querySelector("h3").textContent === "Plan", "no heading: " + mw.innerHTML);
@@ -234,7 +251,9 @@ const tests = {
     check(mw.querySelector("pre code").textContent === "**not bold**", "the code block was rendered");
     check(mw.querySelector("blockquote").textContent === "[x](javascript:alert(1))", "the quote: " + mw.innerHTML);
     check(ask.querySelector("strong").textContent === "#9", "a question is not Markdown");
-    check(!admin.querySelector("strong") && admin.textContent === "**mine** stays as typed", "the admin's line was rendered");
+    check(admin.querySelector("strong").textContent === "mine", "a person's message is not Markdown");
+    check(admin.querySelector("p br"), "a line break was lost: " + admin.innerHTML);
+    check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
   },
 
   async a_short_log_sits_at_the_bottom() {
@@ -296,6 +315,94 @@ const tests = {
     check(shown[1] === "Millwright worked" && shown[2].includes("Done."), "lines: " + JSON.stringify(shown));
   },
 
+  async thinking_shows_until_millwright_answers() {
+    const p = await page();
+    const thinking = p.root.querySelector(".thinking");
+    check(thinking.hidden, "thinking before anything was said");
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "what next?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking after a message");
+    // Events and a change of control are not an answer, nor is a restart:
+    // the message goes to the next pi.
+    p.stream().send("line", { seq: 2, line: { kind: "folded", text: "2 events, nothing to act on", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "note", text: "Viewer 3 took control", links: [], at: 3 } });
+    p.stream().send("line", { seq: 4, line: { kind: "note", text: "Millwright stopped unexpectedly and was restarted.", links: [], at: 4 } });
+    await settle();
+    check(!thinking.hidden, "thinking ended without an answer");
+    p.stream().send("line", { seq: 5, line: { kind: "working", text: "Working", links: [], at: 5 } });
+    p.stream().send("line", { seq: 6, line: { kind: "millwright", text: "#9 next.", links: [], at: 5 } });
+    await settle();
+    check(thinking.hidden, "still thinking after the answer");
+    // A message millwright will not answer ends it too.
+    p.stream().send("line", { seq: 7, line: { kind: "admin", text: "and then?", links: [], at: 6 } });
+    p.stream().send("line", {
+      seq: 8,
+      line: { kind: "note", text: "Millwright could not take the last message. If it was yours, please send it again.", links: [], at: 7 },
+    });
+    await settle();
+    check(thinking.hidden, "still thinking after a refused message");
+    // A tab opened on an unanswered message shows it from the start.
+    const api = p.root.querySelector('.tab[data-factory="acme-api"]');
+    api.click();
+    await settle();
+    check(thinking.hidden, "thinking carried over to another tab");
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "status?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking on a tab opened on an unanswered message");
+  },
+
+  async a_link_opens_at_its_line() {
+    const p = await page({ hash: "#acme-web/150" });
+    const url = p.stream().url;
+    check(url.startsWith("/api/acme-web/events?") && url.includes("after=129") && !url.includes("tail="), "stream: " + url);
+    for (let i = 130; i <= 400; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "admin" : "millwright", text: "line " + i, links: [], at: i } });
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))));
+    const log = p.root.querySelector(".stream");
+    const line = log.querySelector("#l150");
+    check(line && line.classList.contains("is-target"), "the line is not marked");
+    check(log.querySelectorAll(".is-target").length === 1, "more than one line is marked");
+    const box = log.getBoundingClientRect();
+    const r = line.getBoundingClientRect();
+    check(r.top >= box.top && r.bottom <= box.bottom, "the line is not in view");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight > 40, "the log went to its end");
+
+    // A link to another line of the same tab moves to it without a new stream.
+    p.go("#acme-web/300");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    check(p.streams.all.length === 1, "a new stream for a line already shown");
+    check(log.querySelector("#l300").classList.contains("is-target") && !line.classList.contains("is-target"), "the mark did not move");
+    // One to another tab opens it there.
+    p.go("#acme-api/7");
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-api/events?") && p.stream().url.includes("after=0"), p.stream().url);
+  },
+
+  async a_message_copies_its_link() {
+    const p = await page();
+    p.stream().send("line", { seq: 41, line: { kind: "millwright", text: "Merged #9.", links: [], at: 1700000000 } });
+    p.stream().send("line", { seq: 42, line: { kind: "admin", text: "thanks", links: [], at: 1700000060 } });
+    p.stream().send("line", { seq: 43, line: { kind: "folded", text: "1 event, nothing to act on", links: [], at: 1700000061 } });
+    await settle();
+    const stamps = [...p.root.querySelectorAll(".stream .stamp")];
+    check(stamps.length === 2, "stamps: " + stamps.length);
+    check(stamps[0].querySelector("a.at").getAttribute("href") === "#acme-web/41", stamps[0].innerHTML);
+    check(stamps[0].querySelector("a.at").textContent.length > 0, "no time");
+    stamps[1].querySelector(".copy").click();
+    await settle();
+    check(JSON.stringify(p.copied) === JSON.stringify(["https://chat.example.org/#acme-web/42"]), "copied: " + JSON.stringify(p.copied));
+    check(stamps[1].querySelector(".copy").textContent === "Copied", "no word that it was copied");
+
+    const no = await page({ noClipboard: true });
+    no.stream().send("line", { seq: 5, line: { kind: "millwright", text: "Hi.", links: [], at: 1 } });
+    await settle();
+    no.root.querySelector(".stream .copy").click();
+    await settle();
+    const notes = [...no.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("https://chat.example.org/#acme-web/5")), "the link is not given: " + JSON.stringify(notes));
+  },
+
   async drop_posts_one_move() {
     const p = await page();
     at(p, null);
@@ -339,14 +446,13 @@ const tests = {
     const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
     check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
     check(now.textContent.includes("part of epic #1 Maps"), "the part does not name its epic: " + now.textContent);
-    check(!now.querySelector("button, [draggable], .grip, input"), "something in Working on now can be handled");
+    check(!now.querySelector("button, .grip, input"), "something in Working on now can be handled");
     check(!now.querySelector(".item"), "a running row is a queue item");
     // A running bug leaves its column; a running part stays in its epic,
     // fixed in place.
     check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
     const part = p.root.querySelector('.item.part[data-n="2"]');
-    check(part && part.getAttribute("draggable") === "false", "the running part can be dragged");
-    check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
+        check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
 
     // Dropping it anyway posts nothing, and taking control back does not
     // free it.
@@ -356,7 +462,9 @@ const tests = {
     at(p, "Viewer 1");
     at(p, "Viewer 2");
     await settle();
-    check(part.getAttribute("draggable") === "false", "the running part was made draggable again");
+    drag(part, p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "taking control back freed a running issue");
   },
 
   async planning_is_work_going_on() {
@@ -375,7 +483,7 @@ const tests = {
     check(JSON.stringify(pills) === '["planning","planning"]', "pills: " + JSON.stringify(pills));
     check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
     const part = p.root.querySelector('.item.part[data-n="2"]');
-    check(part && part.getAttribute("draggable") === "false", "the planning part can be dragged");
+    check(part, "the planning part is gone from its epic");
     const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
     check(epic.textContent === "planning #2", "the epic's pill: " + epic.textContent);
   },
@@ -425,7 +533,7 @@ const tests = {
     p.stream().send("queue", queue());
     at(p, "Viewer 1", "Viewer 2");
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     const send = p.root.querySelector(".compose button");
     check(box.disabled && send.disabled, "a reader can type");
     const items = [...p.root.querySelectorAll(".item")];
@@ -445,7 +553,7 @@ const tests = {
     const p = await page();
     at(p, null);
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     check(!box.disabled, "the box is greyed while control is free");
     box.value = "prioritize epic 1";
     p.root.querySelector(".compose").requestSubmit();
@@ -456,11 +564,81 @@ const tests = {
     check(box.value === "", "the box was not cleared");
   },
 
+  async enter_sends_and_ctrl_enter_makes_a_line() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    const press = (init) => {
+      const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      box.dispatchEvent(e);
+      return e;
+    };
+    const says = () => p.server.posts("/api/acme-web/say");
+    const before = box.offsetHeight;
+
+    box.value = "one two";
+    box.setSelectionRange(3, 4);
+    const ctrl = press({ ctrlKey: true });
+    check(ctrl.defaultPrevented, "ctrl+enter was left to the browser");
+    check(box.value === "one\ntwo", "the line went wrong: " + JSON.stringify(box.value));
+    check(box.selectionStart === 4 && box.selectionEnd === 4, "the caret is not after the new line");
+
+    box.value = "one\ntwo\nthree\nfour";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    check(box.offsetHeight > before, "the box did not grow");
+
+    check(!press({ shiftKey: true }).defaultPrevented, "shift+enter did not make a line");
+    press({ isComposing: true });
+    await settle();
+    check(says().length === 0, "a line or a composition was sent");
+
+    press();
+    press();
+    await settle();
+    check(says().length === 1, "enter sent " + says().length + " times");
+    check(JSON.parse(says()[0].body).text === "one\ntwo\nthree\nfour", "say: " + says()[0].body);
+    check(box.value === "", "the box was not cleared");
+    check(box.offsetHeight === before, "the box did not shrink back");
+  },
+
+  async a_drop_on_the_chat_asks_for_a_summary() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Running";
+    p.stream().send("queue", q);
+    await settle();
+    const chat = p.root.querySelector(".panel.chat");
+    const said = () => p.server.posts("/api/acme-web/say").map((c) => JSON.parse(c.body).text);
+    const ask = (n) => "Summarize #" + n + " in at most 3 short paragraphs";
+
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    drag(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.now .work[data-n="2"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.item.part[data-n="2"]'), p.root.querySelector(".compose textarea"));
+    await settle();
+    check(JSON.stringify(said()) === JSON.stringify([ask(9), ask(1), ask(2), ask(2)]), "said: " + JSON.stringify(said()));
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a drop on the chat moved the queue");
+    check(p.root.querySelector(".compose textarea").value === "", "the drop landed in the box");
+    check(!chat.classList.contains("over"), "the chat stayed lit");
+
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    check(p.root.querySelector(".now .work").getAttribute("draggable") === "false", "a reader can drag what runs");
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    check(said().length === 4, "a reader's drop was sent");
+  },
+
   async locked_answer_makes_a_reader() {
     const p = await page({ routes: { "POST /api/acme-web/say": [423, { error: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
     at(p, null);
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     box.value = "hello";
     p.root.querySelector(".compose").requestSubmit();
     await settle();
@@ -486,7 +664,7 @@ const tests = {
     yes.root.querySelector(".take").click();
     await settle();
     check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
-    check(!yes.root.querySelector(".compose input").disabled, "still a reader after taking control");
+    check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
   },
 };
 

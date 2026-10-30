@@ -94,6 +94,10 @@ pub fn parse(line: &str) -> FromPi {
     }
 }
 
+/// The whole reply of a turn that has nothing to say (`system.md`). A model
+/// told to say nothing still wrote "no action", so silence has its own word.
+pub const QUIET: &str = "NOTHING_NEW";
+
 /// One turn's records, collected.
 #[derive(Debug, Default)]
 pub struct Turn {
@@ -145,6 +149,7 @@ impl Turn {
             .rev()
             .map(|s| s.trim())
             .find(|s| !s.is_empty())
+            .filter(|s| s.trim_matches(|c: char| c == '`' || c == '.') != QUIET)
         {
             let asks = reply.ends_with('?') || reply.to_lowercase().contains("needs you");
             let (kind, links) = if asks {
