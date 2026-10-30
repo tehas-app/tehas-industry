@@ -208,7 +208,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(&env, text).unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
-    for p in ["industry-chat", "industry-mcp"] {
+    for p in ["industry-chat", "industry-mcp", "industry-millwright"] {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");

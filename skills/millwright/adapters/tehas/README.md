@@ -51,6 +51,10 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+`factory overlap` runs `industry-millwright`, which an industry release
+installs; in a session of your own, `cargo install --path crates/millwright`
+from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
+
 ### Over MCP
 
 With `MW_REACH=mcp` in the local file the adapter reads the factory's
@@ -74,6 +78,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `park-evidence` | exits 69 until tehas has `factory_park` |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
+| `overlap` | unchanged: `industry-millwright` reads only GitHub |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a

@@ -256,6 +256,9 @@ create` does for a factory). It holds:
   server, the pacer and the keeper of the sessions;
 - pi with pi-rukas, at the version industry pins, and the millwright skills
   from this repository installed as pi skills;
+- `industry-mcp`, the adapter's client of each factory's MCP server, and
+  `industry-millwright`, the skill's verbs that hold logic (`factory
+  overlap`), pushed in with `industry-chat`;
 - `gh`, `jq` 1.7 or later, `sqlite3`, and the skills' scripts;
 - a persistent state directory: transcripts, the skill's memory (`mw-mem`),
   the tickets index, and a read-only clone of the settings repository.
@@ -321,8 +324,8 @@ read-only MCP tools:
 Until a tool exists, its verb is not available in the chat, and
 millwright says so when it would have used it. The first deployment waits
 for `factory_events` at least, since the watch is most of what the page
-shows. `history` and `status` map to tools that exist; `chain` reads only
-GitHub.
+shows. `history` and `status` map to tools that exist; `chain` and `overlap`
+read only GitHub.
 
 **Changing: industry.** Two factory commands change state, both only on
 the administrator's request in the chat: drain and its undoing. The

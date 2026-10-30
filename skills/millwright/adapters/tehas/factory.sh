@@ -12,12 +12,15 @@
 # With mcp it reads the factory's read-only MCP server through industry-mcp,
 # which needs MW_MCP_URL and MW_MCP_KEY_FILE. MW_FOLLOW_EVERY, optional, is
 # the seconds between follow's polls (15 unset). The verbs the server has no
-# tool for exit 69. chain reads only GitHub, either way.
+# tool for exit 69. chain and overlap read only GitHub, either way; overlap
+# runs industry-millwright, which reads it as gh is logged in.
 #
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
-# factory's MCP server has no tool for yet, 78 a setting missing.
+# factory's MCP server has no tool for yet, 78 a setting missing. overlap
+# has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
+# no paths, 78 no industry-millwright.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then
@@ -261,6 +264,14 @@ case "$1" in
     head=$(grep -E '^#[0-9]+ (running|can start)' "${TMPDIR:-/tmp}/mw-chain.$$" | cut -d' ' -f1 | tr '\n' ' ')
     rm -f "${TMPDIR:-/tmp}/mw-chain.$$"
     echo "head: ${head:-none: every open part waits, is parked or is not queued}"
+    ;;
+  overlap)
+    num "${2:-}"
+    if ! command -v industry-millwright >/dev/null; then
+      echo "millwright: overlap needs industry-millwright on PATH (an industry release has it)" >&2
+      exit 78
+    fi
+    exec industry-millwright overlap --repo "$MW_REPO" "$2"
     ;;
   follow)
     # GAP: no event stream in the API; this tails the dispatcher and refresh
