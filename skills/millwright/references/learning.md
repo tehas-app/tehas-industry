@@ -67,7 +67,8 @@ When `mw-mem export` lists lessons seen twice or more:
 1. Put each in the right file: a factory kind's behaviour in
    `adapters/<name>/`, a trait lesson in `traits/<key>-<value>.md`
    (`traits/README.md`), anything true of every factory in `SKILL.md` or
-   `references/`. A lesson true of one factory only goes in that factory's
+   `references/`. A lesson whose topic starts `cruft-` goes in
+   `../millwright-disk/cruft/` instead, as `cruft/README.md` says. A lesson true of one factory only goes in that factory's
    `millwright.md` in the industry's settings repository, not here.
 2. Write it as a rule with its why and one or two evidence numbers.
 3. Open a pull request in tehas-industry. A person merges it.

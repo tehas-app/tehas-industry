@@ -9,6 +9,8 @@
 #                          free <n>            slots that could start a run
 #                          queued <n>          approved work that could start
 #                          stopped <issue> <ISO time of the stop>
+#                          disk <mount> <free> <total> <floor>  in bytes
+#                          disk unknown        the disk could not be read
 #   decisions [n]        its scheduler's last n decisions (start, skip, wait)
 #   history [issue]      runs that ended, one JSON object a line
 #   park-evidence <n>    why issue n's last run stopped: the failing checks
@@ -47,6 +49,10 @@
 #                        or the cycle left a pull request;
 #                        64 a bad argument; 69 over MCP;
 #                        78 a setting, or a checkout of another repository
+#   disk [--full]        the disk: free and total per file system, and with
+#                        --full where the space went
+#   clean [--dry-run]    one run of the factory's own cleaner, or what it
+#                        would take
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 # the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
 set -uo pipefail
@@ -54,7 +60,7 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover) ;;
-  *) sed -n '2,51p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | disk | clean) ;;
+  *) sed -n '2,57p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"

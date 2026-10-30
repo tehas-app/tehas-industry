@@ -68,6 +68,18 @@ pub trait Backend {
 /// network call and takes no lock, so this is generous.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The read of the disk walks the factory's home with `du`, bounded in the
+/// probe at less than this.
+pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The cleaner removes build output and prunes Docker, so it can run for a
+/// while on a full host.
+pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
+
+/// The probe `factory disk` runs, the same text the skill's adapter sends
+/// over SSH.
+const DISK_PROBE: &str = include_str!("../../../skills/millwright/adapters/tehas/disk-probe.sh");
+
 /// The most of standard error kept for the log.
 const STDERR_MAX: usize = 200;
 
@@ -81,39 +93,99 @@ impl Incus {
     /// The arguments after `incus`. No shell is involved: each argument
     /// reaches tehas as it is.
     pub fn args(&self, factory: &str, args: &[String]) -> Vec<String> {
-        let home = format!("/home/{}", self.user);
-        let mut out: Vec<String> = [
-            "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        let home = self.home();
+        let mut out = self.as_user(factory);
         // The factory user's own command; /usr/local/bin/tehas is only the
         // login wrapper for other accounts.
         out.push(format!("{home}/tehas/bin/tehas"));
         out.extend(args.iter().cloned());
         out
     }
+
+    /// The arguments after `incus` for the read of the factory's disk. The
+    /// probe is a fixed text; nothing the chat wrote reaches the shell.
+    pub fn disk_args(&self, factory: &str, full: bool) -> Vec<String> {
+        let mut out = self.as_user(factory);
+        out.extend(
+            [
+                "bash",
+                "-c",
+                DISK_PROBE,
+                "disk-probe",
+                &self.home(),
+                if full { "full" } else { "brief" },
+            ]
+            .map(str::to_owned),
+        );
+        out
+    }
+
+    /// The arguments after `incus` for one run of the factory's cleaner.
+    /// `runuser` keeps root's `HOME`, and the cleaner reads its settings from
+    /// under the factory user's.
+    pub fn clean_args(&self, factory: &str, dry_run: bool) -> Vec<String> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        out.extend(
+            [
+                "env".to_owned(),
+                format!("HOME={home}"),
+                format!("{home}/tehas/bin/tehasbot"),
+                "clean".to_owned(),
+            ]
+            .into_iter()
+            .chain(dry_run.then(|| "--dry-run".to_owned())),
+        );
+        out
+    }
+
+    /// Read the factory's disk.
+    pub async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {
+        incus(&self.disk_args(factory, full), DISK_TIMEOUT).await
+    }
+
+    /// Run the factory's cleaner.
+    pub async fn clean(&self, factory: &str, dry_run: bool) -> io::Result<Output> {
+        incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
+    }
+
+    fn home(&self) -> String {
+        format!("/home/{}", self.user)
+    }
+
+    fn as_user(&self, factory: &str) -> Vec<String> {
+        let home = self.home();
+        [
+            "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
 }
 
 impl Backend for Incus {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
-        let child = Command::new("incus")
-            .args(self.args(factory, args))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("incus: {e}")))?;
-        let out = tokio::time::timeout(RUN_TIMEOUT, child.wait_with_output())
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+        incus(&self.args(factory, args), RUN_TIMEOUT).await
     }
+}
+
+async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
+    let child = Command::new("incus")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("incus: {e}")))?;
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
+    Ok(Output {
+        status: out.status.code(),
+        stdout: out.stdout,
+        stderr: first_line(&out.stderr),
+    })
 }
 
 /// The first line of `bytes`, cut to `STDERR_MAX` characters.

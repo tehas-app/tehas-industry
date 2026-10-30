@@ -26,7 +26,8 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    --by-trait` (outcomes per trait across the industry) and `mw-mem widen`
    (factory lessons that held in a second factory).
 2. **Look for:**
-   - lessons seen twice or more that are not in the skill yet;
+   - lessons seen twice or more that are not in the skill yet, those whose
+     topic starts `cruft-` for `../millwright-disk/cruft/`;
    - a trait whose outcomes are worse than the industry's: read its cases,
      and its lessons in `recall`, for what the passes keep missing;
    - a lesson `widen` lists: add it again at the widest scope that is true

@@ -115,7 +115,7 @@ Try in this order.
 | 4. Repo moved tehas-org to tehas-app | Dispatcher failed closed every poll; `gh issue list` on the old name returned `[]` silently | Owner changed host settings; `tehas labels` recreated missing labels (`tehas:refreshing`) | After a move, use the new name and recreate labels |
 | 5. Refresh could never start | Failed marks; `gh pr edit` needs `read:org`, the token had only `repo`; failed starts counted toward `TEHAS_REFRESH_MAX` (#41, #248) | #471 (REST labels endpoint, failed starts not counted) | A failed start must not burn a retry |
 | 6. Deploy stopped running cycles (2026-10-20 ~19:40) | #453 #315 #434 #413 stopped | Requeued | Deploys interrupt cycles |
-| 7. Disk full (2026-10-20 ~21:30): build cache 41G, images 77G | Disk alerts | Space freed; later #534 (disk-free hold) and #574 (cleaner) | Hold starts below a free-space floor |
+| 7. Disk full (2026-10-20 ~21:30): build cache 41G, images 77G | Disk alerts | Space freed; later #534 (disk-free hold) and #574 (cleaner) | Hold starts below a free-space floor; `millwright-disk` watches it |
 | 8. Review wall clock too short | Most cycles ended lens-review/lens-fix timeouts with drafts | PR #479: 3 h | Size issues to one behaviour change |
 | 9. Model main endpoint down (2026-10-20 16:27-19:30) | Cycles on backup endpoint | Came back by itself | Keep a backup endpoint |
 | 10. Red main (2026-10-22): 8f02d80 dropped `## Unreleased` (fixed 5d9bc7b); #538 merged with failing `review_test.sh` (reverted by #557); #579 shellcheck (fixed by #587) | Baseline-red parks; main CI | Hold unstarted work by removing `tehas:ready`; requeue parked ones with a one-line note after green | A red main parks every cycle; hold the line |
