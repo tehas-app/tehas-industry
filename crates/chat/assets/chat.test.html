@@ -444,14 +444,13 @@ const tests = {
     const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
     check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
     check(now.textContent.includes("part of epic #1 Maps"), "the part does not name its epic: " + now.textContent);
-    check(!now.querySelector("button, [draggable], .grip, input"), "something in Working on now can be handled");
+    check(!now.querySelector("button, .grip, input"), "something in Working on now can be handled");
     check(!now.querySelector(".item"), "a running row is a queue item");
     // A running bug leaves its column; a running part stays in its epic,
     // fixed in place.
     check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
     const part = p.root.querySelector('.item.part[data-n="2"]');
-    check(part && part.getAttribute("draggable") === "false", "the running part can be dragged");
-    check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
+        check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
 
     // Dropping it anyway posts nothing, and taking control back does not
     // free it.
@@ -461,7 +460,9 @@ const tests = {
     at(p, "Viewer 1");
     at(p, "Viewer 2");
     await settle();
-    check(part.getAttribute("draggable") === "false", "the running part was made draggable again");
+    drag(part, p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "taking control back freed a running issue");
   },
 
   async planning_is_work_going_on() {
@@ -480,7 +481,7 @@ const tests = {
     check(JSON.stringify(pills) === '["planning","planning"]', "pills: " + JSON.stringify(pills));
     check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
     const part = p.root.querySelector('.item.part[data-n="2"]');
-    check(part && part.getAttribute("draggable") === "false", "the planning part can be dragged");
+    check(part, "the planning part is gone from its epic");
     const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
     check(epic.textContent === "planning #2", "the epic's pill: " + epic.textContent);
   },
@@ -597,6 +598,38 @@ const tests = {
     check(JSON.parse(says()[0].body).text === "one\ntwo\nthree\nfour", "say: " + says()[0].body);
     check(box.value === "", "the box was not cleared");
     check(box.offsetHeight === before, "the box did not shrink back");
+  },
+
+  async a_drop_on_the_chat_asks_for_a_summary() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Running";
+    p.stream().send("queue", q);
+    await settle();
+    const chat = p.root.querySelector(".panel.chat");
+    const said = () => p.server.posts("/api/acme-web/say").map((c) => JSON.parse(c.body).text);
+    const ask = (n) => "Summarize #" + n + " in at most 3 short paragraphs";
+
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    drag(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.now .work[data-n="2"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.item.part[data-n="2"]'), p.root.querySelector(".compose textarea"));
+    await settle();
+    check(JSON.stringify(said()) === JSON.stringify([ask(9), ask(1), ask(2), ask(2)]), "said: " + JSON.stringify(said()));
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a drop on the chat moved the queue");
+    check(p.root.querySelector(".compose textarea").value === "", "the drop landed in the box");
+    check(!chat.classList.contains("over"), "the chat stayed lit");
+
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    check(p.root.querySelector(".now .work").getAttribute("draggable") === "false", "a reader can drag what runs");
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    check(said().length === 4, "a reader's drop was sent");
   },
 
   async locked_answer_makes_a_reader() {

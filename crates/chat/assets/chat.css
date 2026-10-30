@@ -137,6 +137,7 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .list { display: flex; flex-direction: column; gap: 6px; min-height: 60px; border-radius: calc(var(--radius) * 1.5); }
 .list.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: 3px; }
+.panel.chat.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: -3px; }
 .empty { font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 8px 2px; }
 .item { display: flex; gap: 8px; align-items: flex-start; background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; cursor: grab; min-width: 0; }
 .item:hover { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
@@ -159,6 +160,9 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .item.fixed .grip { visibility: hidden; }
 /* What runs now: shown, not handled, so nothing looks like it can be grabbed. */
 .now { display: flex; flex-direction: column; gap: 6px; }
+.work[draggable="true"] { cursor: grab; }
+.work[draggable="true"]:active { cursor: grabbing; }
+.work.dragging { opacity: 0.4; }
 .work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }
 
 /* The landing page */
