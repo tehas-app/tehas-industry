@@ -118,7 +118,8 @@ tehas factory that runs on its own host into the machine `create` made for
 it. Run `create` first, at the same tag the source runs. `adopt` stops the
 machine's `tehas-*` units, then runs one pipe: `tehas state pack -` on the
 source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the machine
-as the factory's user. The source must be stopped, and the machine's tehas
+as the factory's user. `BatchMode` refuses an unknown host, so the source must
+be in root's `known_hosts` on the host. The source must be stopped, and the machine's tehas
 must list `state-move` in `tehas api --json`; the checks of tag, schema and
 active units are `pack`'s and `unpack`'s. `--rehearse` passes `--rehearse` to
 `pack`. The units stay stopped: run `industry factory create <project>` again

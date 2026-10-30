@@ -74,7 +74,8 @@ pub fn adopt<R: Runner>(
     rehearse: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let ids = ids(runner, m)?;
+    let ids = ids(runner, m)
+        .map_err(|e| format!("no running machine (run industry factory create first): {e}"))?;
     let probe = as_user(m, ids, &m.home(), "", &["tehas", "api", "--json"]);
     let out = runner
         .ask(probe.program, &probe.args)

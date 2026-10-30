@@ -159,8 +159,28 @@ fn steps_stop_the_units_then_pipe() {
 
 #[test]
 fn the_pipe_fails_when_pack_fails() {
-    let steps = adopt_steps(&machine(), IDS, "boss@192.0.2.7", false);
-    assert!(steps[1].args[1].starts_with("set -o pipefail; "));
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("industry-adopt-pipe-{}", process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = &adopt_steps(&machine(), IDS, "boss@192.0.2.7", false)[1].args[1];
+    let run = |ssh: i32, incus: i32| {
+        for (name, code) in [("ssh", ssh), ("incus", incus)] {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        process::Command::new("/bin/bash")
+            .args(["-c", script])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(run(1, 0), Some(1), "pack fails");
+    assert_eq!(run(0, 1), Some(1), "unpack fails");
+    assert_eq!(run(0, 0), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -452,31 +452,17 @@ async fn factory(
     let done = match op {
         Op::Adopt => {
             let (from, rehearse) = adopt.unwrap_or_default();
-            let (cpus, memory_gib) = s
-                .factories
-                .get(name)
-                .and_then(|f| s.sizes.get(&f.size))
-                .map_or((0, 0), |z| (z.cpus, z.memory_gib));
+            let Some(size) = s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) else {
+                log(&format!("{name}: no size in the settings"));
+                return ExitCode::from(78);
+            };
             let m = industry::create::Machine {
                 name,
                 user,
                 image,
-                cpus,
-                memory_gib,
+                cpus: size.cpus,
+                memory_gib: size.memory_gib,
             };
-            match industry::lifecycle::machine(&runner, name) {
-                Ok(lifecycle::Machine::Running) => {}
-                Ok(_) => {
-                    log(&format!(
-                        "{name}: stopped: no running machine: run industry factory create {name} first"
-                    ));
-                    return ExitCode::from(1);
-                }
-                Err(e) => {
-                    log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(1);
-                }
-            }
             industry::adopt::adopt(&runner, &m, from, rehearse, &mut say).map(|()| {
                 say(&format!(
                     "adopted; the units are stopped. Next: industry factory create {name} --repo {} --secrets DIR",
