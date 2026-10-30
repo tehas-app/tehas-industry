@@ -571,7 +571,7 @@ const Chat = (() => {
           );
         }
         case "admin":
-          return el("div", { class: "msg me" }, el("div", { class: "body", text }), stamp());
+          return el("div", { class: "msg me" }, el("div", { class: "body md" }, markdown(text)), stamp());
         case "factory":
         case "folded":
         case "note":

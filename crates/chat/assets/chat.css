@@ -68,7 +68,7 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* A short log sits at the bottom, next to the box, as a long one does. */
 .stream > :first-child { margin-top: auto; }
 .msg .body { white-space: pre-wrap; }
-/* A reply's Markdown */
+/* A message's Markdown */
 .msg .body.md { white-space: normal; }
 .md :where(ul, ol, pre, blockquote, hr) { margin: 0; }
 .md > * + * { margin-top: 8px; }
@@ -98,6 +98,10 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* A message's time, a link to it, and a button to copy that link. Shown on
    hover where there is one, always on a touch screen. */
 .stamp { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: max(var(--type-small), 11px); color: var(--text-faint); }
+/* The bubble is a colour of its own, so Markdown takes its colours from it. */
+.me .md a, .me .md blockquote, .me .md hr { color: inherit; }
+.me .md blockquote, .me .md hr, .me .md th, .me .md td { border-color: currentColor; }
+.me .md pre, .me .md th, .me .md :not(pre) > code { color: inherit; background: color-mix(in srgb, var(--text-on-good) 14%, transparent); border-color: color-mix(in srgb, var(--text-on-good) 30%, transparent); }
 .me .stamp { flex-direction: row-reverse; justify-content: flex-start; color: inherit; opacity: 0.8; }
 .stamp .at { color: inherit; text-decoration: none; }
 .stamp .at:hover { text-decoration: underline; text-underline-offset: 2px; }

@@ -233,7 +233,7 @@ const tests = {
     ].join("\n");
     p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 } });
     p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 } });
-    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine** stays as typed", links: [], at: 3 } });
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine**\nnext line\n\n<img src=x onerror=boom>\n\n- [x](javascript:alert(1))", links: [], at: 3 } });
     await settle();
     const [mw, ask, admin] = p.root.querySelectorAll(".stream .msg .body");
     check(mw.querySelector("h3").textContent === "Plan", "no heading: " + mw.innerHTML);
@@ -251,7 +251,9 @@ const tests = {
     check(mw.querySelector("pre code").textContent === "**not bold**", "the code block was rendered");
     check(mw.querySelector("blockquote").textContent === "[x](javascript:alert(1))", "the quote: " + mw.innerHTML);
     check(ask.querySelector("strong").textContent === "#9", "a question is not Markdown");
-    check(!admin.querySelector("strong") && admin.textContent === "**mine** stays as typed", "the admin's line was rendered");
+    check(admin.querySelector("strong").textContent === "mine", "a person's message is not Markdown");
+    check(admin.querySelector("p br"), "a line break was lost: " + admin.innerHTML);
+    check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
   },
 
   async a_short_log_sits_at_the_bottom() {
