@@ -193,6 +193,11 @@ case "$1" in
     on_host "w=~/tehas/work/*-$n; r=\$(ls -t ~/tehas/logs/work-$n-*.jsonl 2>/dev/null | head -1); echo \"run \${r:-none}\"; [ -n \"\$r\" ] || exit 0; out=\$(grep -rhoE 'FAILED: [^\\\\\"]{0,200}|FAIL  [^\\\\\"]{0,120}' \$w/.pi/work-state \"\$r\" \"\$r.err\" 2>/dev/null | sed -E 's/\\\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo \"\${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}\""
     echo "== the run's branch against main"
     on_host "cd ~/tehas/work/*-$n 2>/dev/null && b=\$(git branch --list 'feature/issue-$n-*' | sed 's/^[*+ ]*//' | head -1) && [ -n \"\$b\" ] && echo \"\$b\" && git diff --stat main...\"\$b\" | tail -8 && git status --short | head -5"
+    # Work a developer left uncommitted sits in the workspace's own worktree,
+    # whose git link names the container's path: read it against main with a
+    # scratch index, so nothing in the workspace changes.
+    echo "== uncommitted work in the kept worktree"
+    on_host "w=\$(ls -d ~/tehas/work/*-$n 2>/dev/null | head -1); t=\$(ls -d \$w/.worktrees/issue-$n-* 2>/dev/null | head -1); [ -n \"\$t\" ] || { echo none; exit 0; }; i=\$(mktemp); cd \"\$t\" && GIT_INDEX_FILE=\$i git --git-dir=\$w/.git --work-tree=. read-tree main && GIT_INDEX_FILE=\$i git --git-dir=\$w/.git --work-tree=. diff --stat main -- . ':!console/target*' ':!target' | tail -8; rm -f \$i"
     ;;
   chain)
     # An epic's parts in order, each with where it is and what it waits for.
