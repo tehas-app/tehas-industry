@@ -459,6 +459,13 @@ is a person's: millwright prepares it, then asks in the chat with the link.
 The skill's tehas adapter learns this as a grant mode, set by the chat's
 local settings.
 
+With `TEHAS_MILLWRIGHT_FEED=1` in a factory's `instance.env` (tehas v0.18.0
+on), the chat passes `MW_FEED=1` from the settings repository's copy, and
+`0` when that file sets anything else or cannot be read. Then millwright
+also gives the first `tehas:ready` to an issue a person wrote, clear enough
+to run as it is, untouched, at most `TEHAS_MILLWRIGHT_MAX_FEEDS` such cycles
+at once. The cycle after it is a person's.
+
 ### Who owns a factory
 
 The chat session is the only millwright on a factory in `[chat]`. A manual

@@ -23,6 +23,10 @@
 #                          what the millwright may start: what an owner's
 #                          account may, or only what tehas's millwright
 #                          grant lets its own login do (owner unset)
+#   MW_FEED=0|1            whether tehas's feed is on, so that the grant lets
+#                          the millwright give an issue a person wrote its
+#                          first ready (0 unset). The chat sets it from the
+#                          factory's instance.env; no file needs to.
 #
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.
@@ -119,6 +123,10 @@ mw_load() {
   case "${MW_GRANT:-owner}" in
     owner | millwright) ;;
     *) echo "millwright: MW_GRANT is owner or millwright, not ${MW_GRANT}" >&2; return 78 ;;
+  esac
+  case "${MW_FEED:-0}" in
+    0 | 1) ;;
+    *) echo "millwright: MW_FEED is 0 or 1, not ${MW_FEED}" >&2; return 78 ;;
   esac
   MW_ADAPTER_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/adapters/$MW_ADAPTER/factory.sh"
   if [ ! -x "$MW_ADAPTER_SH" ]; then

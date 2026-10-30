@@ -298,6 +298,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
+            instance_env: f.dir.join("instance.env"),
             gh_config_dir: s.state.join("gh"),
             gateway_key_file: s.secrets.join(&gateway_key),
             providers: providers.clone(),

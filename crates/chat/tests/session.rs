@@ -445,6 +445,7 @@ fn pi_env_has_the_reach_and_the_key_from_its_file() {
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.0.join("acme-web.mcp-key"),
+        instance_env: d.0.join("instance.env"),
         gh_config_dir: d.0.join("gh"),
         gateway_key_file: key_file,
         providers: vec!["example".into(), "other-one".into()],
@@ -470,11 +471,54 @@ fn pi_env_has_the_reach_and_the_key_from_its_file() {
 }
 
 #[test]
+fn pi_env_has_the_feed_from_instance_env() {
+    let d = dir();
+    let key_file = d.0.join("gateway.key");
+    std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
+    let instance_env = d.0.join("instance.env");
+    let reach = Reach {
+        mcp_url: "https://acme-web.example.com/mcp".into(),
+        mcp_key_file: d.0.join("acme-web.mcp-key"),
+        instance_env: instance_env.clone(),
+        gh_config_dir: d.0.join("gh"),
+        gateway_key_file: key_file,
+        providers: vec!["example".into()],
+    };
+    let feed = || {
+        let env = pi_env(FACTORY, &reach).unwrap();
+        env.into_iter()
+            .find(|(n, _)| n == "MW_FEED")
+            .map(|(_, v)| v)
+            .expect("no MW_FEED")
+    };
+
+    // Unreadable: no file, then a directory where the file should be.
+    assert_eq!(feed(), "0");
+    std::fs::create_dir(&instance_env).unwrap();
+    assert_eq!(feed(), "0");
+    std::fs::remove_dir(&instance_env).unwrap();
+
+    for (text, want) in [
+        ("TEHAS_REPO=acme/acme-web\nTEHAS_MILLWRIGHT_FEED=1\n", "1"),
+        ("TEHAS_MILLWRIGHT_FEED=\"1\"\n", "1"),
+        ("TEHAS_MILLWRIGHT_FEED=0\n", "0"),
+        ("TEHAS_MILLWRIGHT_FEED=\n", "0"),
+        ("TEHAS_MILLWRIGHT_FEED=yes\n", "0"),
+        ("# TEHAS_MILLWRIGHT_FEED=1\n", "0"),
+        ("TEHAS_REPO=acme/acme-web\n", "0"),
+    ] {
+        std::fs::write(&instance_env, text).unwrap();
+        assert_eq!(feed(), want, "{text}");
+    }
+}
+
+#[test]
 fn pi_env_refuses_a_missing_or_bad_key() {
     let d = dir();
     let mut reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.0.join("acme-web.mcp-key"),
+        instance_env: d.0.join("instance.env"),
         gh_config_dir: d.0.join("gh"),
         gateway_key_file: d.0.join("missing.key"),
         providers: vec!["example".into()],

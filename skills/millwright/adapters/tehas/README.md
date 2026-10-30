@@ -108,12 +108,43 @@ elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a hand-set
 `tehas:next`.
 
+`MW_FEED=1` says the factory's `instance.env` sets `TEHAS_MILLWRIGHT_FEED=1`
+(tehas v0.18.0 on, Rust dispatcher only). Then the millwright's `tehas:ready`
+also starts the first cycle of an issue no person approved a cycle of, when:
+
+- an account in `TEHAS_ALLOWED_LABELERS` wrote it, so never a ticket of the
+  millwright's or the bot's;
+- nobody outside that list changed its title or text since. The millwright
+  is outside the list, so a reshaped issue goes to the owner with its link;
+- it carries none of `tehas:improvement`, `cross-project`,
+  `needs-human-attention` and `tehas:millwright-escalated`;
+- no allowed labeller took `tehas:ready` off it before.
+
+Otherwise the label comes off and the issue says why: do not apply it again,
+hand the issue to the owner. Take the issues `scripts/queue` shows as
+`NeedsApproval`, in its order. `factory overlap` still runs before each
+ready. Exit 1 is answered as ever, and the blocked marker is a comment, so it
+leaves the body alone. On exit 3 compare by hand: a feed's body takes no
+added paths. A feed's ready needs no marker comment. The other checks of any
+start still apply: epics, the size limit, the slots.
+
+At most `TEHAS_MILLWRIGHT_MAX_FEEDS` fed cycles run at once (2 unless
+`instance.env` says otherwise; with `MW_SETTINGS_DIR` the file is there). Past
+that the label stays and the issue waits, and so it does when tehas cannot
+count them. A waiting issue is not startable work: leave its label, do not
+count it, and ready no more of them until a fed cycle ends.
+
 After a park the dispatcher holds a new `tehas:ready` while the issue
 still has the body that cycle ran on, the millwright's too (`hold #<n>: its
 last cycle parked on ...`, tehas `host/docs/operating.md`). Only a park by a
 provider outage is exempt, and it has its own retry rule. So a requeue after
-a stop takes one of two paths:
+a stop takes one of three paths:
 
+- **After a fed cycle**, however it ended: do not comment or label. It rests
+  on no person's approval, so the grant cannot retry it. Hand the issue to
+  the owner in the chat with its link, with the guidance or the body change
+  you propose. A cycle was fed when no allowed labeller's `tehas:ready` is in
+  the issue's timeline.
 - **After a park**, any park but a provider outage: do not comment or label.
   Hand the issue to the owner in the chat with its link, with the guidance
   or the body change you propose, so they can edit the body or tick the
