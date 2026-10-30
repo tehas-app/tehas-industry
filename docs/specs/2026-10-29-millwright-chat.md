@@ -53,7 +53,10 @@ tools on its MCP server (below), which say nothing about millwright.
   it on GitHub. GitHub's login is then the proof of who approved, and the
   chat needs none.
 - **The container runs the pass, the watch and shape.** Diagnose runs read
-  only. Improve and release stay in the owner's manual sessions.
+  only. Release stays in the owner's manual sessions. Since #181 the
+  container also runs improve's review and triage's phase 1 on their own
+  intervals ("The schedule"). Eras stay in the owner's ssh sessions until
+  tehas's `factory_sessions` carries the agent image.
 - **A system prompt that forbids destructive actions.**
 - **Short and plain in the chat.** Millwright talks to the administrator
   in a few plain sentences, not in the terms of the factory's automation
@@ -271,20 +274,57 @@ replaced, the state directory is kept, and the sessions resume from it.
 For each factory named in the settings, `industry-chat` runs one
 `pi --mode rpc` process, with a system prompt (below) and the millwright
 skill loaded for that factory (`MW_FACTORY=<name>`). It is the only
-writer to that process's stdin. Three things send a message to it:
+writer to that process's stdin. Four things send a message to it:
 
 1. **The administrator**, from the chat box, as a `prompt`, or as a `steer`
    while a turn is running.
 2. **The watch.** `industry-chat` follows the factory's events (the skill's
    `factory follow`) and hands each event to the session, as the Monitor did
-   in a manual session. Events that arrive during a turn are batched into the
-   next message.
-3. **The pass.** Every `pass_minutes` (default 10) with no turn running,
-   the skill's pass is asked for. Of the slower skills, shape runs when the
-   pass calls for it, as today. Diagnose runs read only: it reads the
-   factory's logs and failures over MCP and CI on GitHub, never checks out
-   or builds anything, and files what it finds. Improve and release are not
-   installed in the container: they stay in the owner's manual sessions.
+   in a manual session. A `done` event, a run or planning turn that ended,
+   is a turn of its own, sent as soon as no turn is running, so a stop is
+   unstuck on arrival and not at the next pass. Other events that arrive
+   during a turn are batched into the next message.
+3. **The pass**, on its interval (below). Of the slower skills, shape runs
+   when the pass calls for it, as today. Diagnose runs read only: it reads
+   the factory's logs and failures over MCP and CI on GitHub, never checks
+   out or builds anything, and files what it finds.
+4. **The slower jobs**, each on its interval: the review of
+   `millwright-improve`, and phase 1 of `millwright-triage`. The chat
+   never pushes and its memory stays in the container, so the review
+   opens no pull request. As the skill's section "In the chat" says, it
+   puts each change worth making on one backlog item, "Skill review:
+   <factory>", filed with `file-issue` or added to while it is open, where
+   the owner's own review reads it. It marks no lesson `adopted`, and adds
+   nothing the open item already says. Triage ends with its plan; phase 2
+   waits for the owner. Eras are not scheduled: over MCP `factory eras`
+   exits 69 until tehas's `factory_sessions` carries the agent image, so
+   they stay in the owner's ssh sessions. Release is not installed in the
+   container: it stays in the owner's manual sessions.
+
+### The schedule
+
+As the manual session on tehas-tehas ran it (2026-10-29/30):
+
+| Job | Default | `millwright.env` | Falls due |
+| --- | --- | --- | --- |
+| The pass | 10 minutes | `MW_PASS_MINUTES`, 1 to 120 | that long after the last pass started |
+| The improve review | 3 hours | `MW_IMPROVE_HOURS`, 1 to 168 | at each multiple of the interval, UTC |
+| Triage, phase 1 | 24 hours | `MW_TRIAGE_HOURS`, 1 to 168 | the same; daily is at 00:00 UTC |
+
+`MW_PASS_MINUTES` falls back to `[chat]`'s `pass_minutes`, which falls back
+to 10. The slower jobs fall on the clock rather than after their last run,
+so a restart of the chat does not put them off. They start counting when
+the chat starts: what fell due before is not owed.
+
+No two of these run at once. A job starts only when no turn is running,
+no subagent report is owed, and nothing waits: the administrator's
+messages go first, then each `done` on its own, then the other events. A
+job that falls due during another turn waits for it to end and starts on
+the next tick of the clock (every 30 seconds). When the pass and a slower
+job are both due they take turns, so a long pass does not keep the slower
+jobs waiting, and several slower jobs due together go in the order of the
+table, and a pass that falls due goes between them. A quiet pass is one turn: it says nothing
+in the chat, and nothing follows it until the next job or event.
 
 A turn's events from pi (`message_update`, tool starts and ends, the
 `pi-rukas-jobs` status) are written to the transcript and turned into the
@@ -385,7 +425,11 @@ In industry's settings repository:
   secrets). A factory named there must exist under `factories/`. Missing or
   malformed stops `industry-chat` before it starts any session (rule 2).
 - Each such factory gets `factories/<project>/millwright.env` and
-  `millwright.md`, as `hosts/tehas-tehas/` has today.
+  `millwright.md`, as `hosts/tehas-tehas/` has today. Its
+  `millwright.env` may set the schedule (above): `MW_PASS_MINUTES`,
+  `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`. `industry settings check`
+  refuses a value that is not a whole number in range, and so does
+  `industry-chat` before it starts any session (exit 78).
 - The App's key, the gateway key and each factory's MCP key are industry
   secrets on the host, handed to the container's state as files of mode 600.
 - Industry switches on the MCP server of each factory in `[chat]`.
@@ -468,7 +512,10 @@ take, and `industry settings check` refuses a factory called either.
 - The Kubernetes backend.
 - Any change in tehas beyond the MCP tools proposal.
 - Approving in the chat. GitHub is where a person approves.
-- Improve and release in the container.
+- Release in the container, and improve's pull request: the chat never
+  pushes.
+- Eras in the container, until tehas's `factory_sessions` carries the
+  agent image.
 - Retiring the hourly `industry millwright` from PR #50. It stays as it is,
   not enabled.
 

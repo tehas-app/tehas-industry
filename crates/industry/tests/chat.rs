@@ -915,14 +915,14 @@ fn a_missing_skill_stops_before_any_step() {
 }
 
 #[test]
-fn the_chat_gets_every_skill_but_improve_and_release() {
+fn the_chat_gets_every_skill_but_release() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
     let mut found: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap())
         .filter(|e| e.file_type().unwrap().is_dir())
         .map(|e| e.file_name().into_string().unwrap())
-        .filter(|n| n != "millwright-improve" && n != "millwright-release")
+        .filter(|n| n != "millwright-release")
         .collect();
     found.sort();
     let mut listed: Vec<&str> = chat::skill_names().collect();

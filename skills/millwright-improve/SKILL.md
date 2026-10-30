@@ -52,6 +52,26 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
 6. Mark the folded lessons `adopted`. Report the pull request and a few lines
    on why, or one line if nothing was worth changing.
 
+## In the chat
+
+`industry-chat` asks for the review on its own clock (`MW_IMPROVE_HOURS`).
+The chat never pushes, and its memory stays in its container, so there:
+
+- Run steps 1, 2 and 4 as above.
+- In place of step 3, put each change worth making in the backlog, where
+  the owner's own review reads it. `file-issue search "Skill review:
+  <factory>"` first. With an open item of that title, comment on it in the
+  backlog with only what it does not say yet; with none, file one with
+  `file-issue new <the skill's component> low "Skill review: <factory>"
+  <body-file>`. A line per change: what to change, where in the skill, and
+  the cases or lessons that show it. Nothing new: no comment.
+- Skip step 5, and mark no lesson `adopted`: nothing was folded. Report the
+  item and what was added to it, or one line if nothing was.
+
+Eras are not run in the chat: over MCP `factory eras` exits 69 until
+tehas's `factory_sessions` carries the agent image, so they stay in a
+session that reaches the factory over ssh.
+
 ## How the memory learns
 
 `../millwright/references/learning.md`: what makes the data good, how to pick

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chat::line::{Kind, Line};
-use chat::pacer::Input;
+use chat::pacer::{Input, Schedule};
 use chat::session::{Reach, Session, Spec, pi_args, pi_env};
 use chat::store::Store;
 use tokio::sync::broadcast;
@@ -126,7 +126,7 @@ fn start_with(program: PathBuf, seed: &[Line]) -> Running {
         state,
     };
     let (notify, _) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), 10, notify);
+    let session = Session::start(spec, store.clone(), Schedule::default(), notify);
     Running {
         dir,
         store,
@@ -189,7 +189,7 @@ async fn new_lines_are_announced() {
         state,
     };
     let (notify, mut heard) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), 10, notify);
+    let session = Session::start(spec, store.clone(), Schedule::default(), notify);
     session.input(Input::Admin("hello".into()));
     let (factory, seq) = tokio::time::timeout(Duration::from_secs(10), heard.recv())
         .await
@@ -548,7 +548,10 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
         };
-        sessions.push((log, Session::start(spec, store.clone(), 10, notify.clone())));
+        sessions.push((
+            log,
+            Session::start(spec, store.clone(), Schedule::default(), notify.clone()),
+        ));
     }
     for (log, _) in &sessions {
         let path = log.join("system-1");
