@@ -114,6 +114,7 @@ around it.
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read, 3 when the issue names no paths |
+| `scripts/factory takeover <issue>` | From a checkout of the repository, moves a stopped run's work to a new branch in a new worktree, runs the checks, and prints the verdict and the pull request's text; pushes nothing; SSH reach only (see "Unstick a stopped run") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
@@ -185,6 +186,30 @@ For each factory:
    green where the factory says red, use `millwright-diagnose`.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
    the issue in the report for a person. Otherwise decide one of:
+   - **The change is done and the failure is outside it: take it over.**
+     Outside means one of:
+     - the failing files are not in the branch's diffstat, and the same
+       tests pass locally on the default branch and on the change;
+     - the cap is `review-incomplete`, with lanes timed out or `ENOSPC`;
+     - the cap is `child-timeout:develop`, with a commit on the branch;
+     - CI is red only on one runner.
+
+     A failing test in the change's own files is not outside: change the
+     issue instead. Never push to the run's own branch.
+
+     This path is for SSH reach, the owner's session. Over MCP
+     `factory takeover` exits 69, and in the chat the path is tehas#1131.
+     From a checkout of `MW_REPO`, run `factory takeover <issue>`, with
+     `--ci-red-on <runner>` when CI is red on a runner (it reads no CI
+     itself). It leaves the work on a new branch in a new worktree, runs
+     the checks, and prints the verdict and the pull request's text. It
+     pushes nothing. On exit 0, read the output and the diff, fill in what
+     the text leaves to you (the adapter's README), push the new branch and
+     open the pull request. On exit 5 the checks passed but no rule above
+     held: read `outside:` and decide. On exit 1 a check failed or did not
+     run: fix it on the new branch, each fix its own commit, or change the
+     issue. On exit 2 nothing was kept: settle the conflict by hand or
+     requeue. Remove the worktree when the pull request is open.
    - **Change the issue** so the next run does something different, then
      queue it. Where it goes depends on the change:
      - Guidance only, the same work run differently (no tests in explore,

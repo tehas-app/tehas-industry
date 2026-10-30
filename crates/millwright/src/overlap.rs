@@ -112,7 +112,7 @@ fn closing(text: &str, run: usize) -> Option<usize> {
     }
 }
 
-fn path(span: &str) -> Option<String> {
+pub(crate) fn path(span: &str) -> Option<String> {
     let mut p = span.strip_prefix("./").unwrap_or(span);
     if let Some((head, line)) = p.rsplit_once(':')
         && !line.is_empty()

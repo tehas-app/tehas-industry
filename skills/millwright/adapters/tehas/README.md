@@ -79,6 +79,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `overlap` | unchanged: `industry-millwright` reads only GitHub |
+| `takeover` | exits 69: the export is tehas-app/tehas#1131 |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -189,6 +190,68 @@ a stop takes one of two paths:
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
+
+## Taking over a finished cycle
+
+`factory takeover <issue>` is the step of `SKILL.md`'s "Unstick a stopped
+run" for a change that is done with its failure outside it. It needs SSH
+reach and `industry-millwright` on PATH, and runs from a checkout of
+`MW_REPO`, which it does not disturb. It marks a GAP: it reads the kept
+workspace, which tehas-app/tehas#1131 would replace.
+
+It looks in `~/tehas/work/<repo>-<n>`, then in the `.before-retry` copy. It
+takes the commits of `feature/issue-<n>-*` over the default branch and, when
+there is no commit, the inner worktree's uncommitted diff, new files too,
+read with a scratch index and object store so the workspace does not change.
+Uncommitted work gets a commit of its own, and the output says plainly that
+it was never committed or checked. Anything else it found is listed as left
+out. The work goes on `takeover/issue-<n>`, off the freshly fetched default
+branch, in `<repo>-takeover-<n>` beside the checkout, with no upstream so a
+bare push goes nowhere. It runs the failing test files on the change and,
+when they pass and the change does not touch them, on the default branch,
+then `scripts/verify.sh --changed`, each with an empty `HOME` and none of
+the session's environment.
+
+`review-incomplete` has no marker for a lane that ran out of time or disk:
+it reads `ENOSPC`, `timed out` and `inactivity` in the run's `.err` log and
+status files, and `ENOSPC` in its log. The first such line is in the
+verdict. Read it before you trust it.
+
+The pull request's text, which the output fills in from the commits, the
+cap, the failing lines and the checks. Replace the lines it cannot know:
+
+```
+Fixes #<n>.
+
+The cycle of #<n> built <the commits' subjects> and stopped on <cap>.
+<the failing lines>
+
+Outside the change: <why>. Taken from the kept workspace onto <default> <sha>.
+
+Changed on top: <one line each, or unchanged>.
+Left out: <what, and why, or nothing>.
+
+Checks, with a clean HOME:
+- <test file>: passed
+- scripts/verify.sh --changed: passed
+```
+
+If you amend or add commits, run the checks again and correct the last
+section. Then `mw-mem case add <n> <cap> "<cause>" "taken over" "<evidence>"`.
+
+Gotchas, each seen on 2026-10-29/30:
+
+- **A stray first line in the patch.** What `ssh` or `env.sh` prints before
+  the first `From <sha>` line makes `git am` fail with "Patch format detection
+  failed". The verb cuts to that line. By hand, do the same.
+- **`git am` without `-3` after the default branch moved.** The patch's
+  context no longer matches and it fails, though a merge would be clean. The
+  verb uses `-3`. A real conflict stops it, exit 2, with nothing kept: settle
+  it by hand, keeping both sides' meaning (#1029).
+- **A semantic conflict merges cleanly.** Both sides can grow something a
+  fixed line range reads, and the merge passes and a test fails (#1085). A
+  clean `git am` proves nothing: run the tests of the files both sides
+  changed, not only the ones the failing lines name.
 
 ## Settings as loaded
 
