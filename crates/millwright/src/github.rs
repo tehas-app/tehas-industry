@@ -47,16 +47,24 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
 
 /// The most open issues or pull requests [`Gh::line`] reads, one page.
 /// Past it the line is not read whole, so it is not read at all.
-const LINE_MAX: u64 = 100;
+pub const LINE_MAX: u64 = 100;
 
-const LINE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $n) { body }
-    issues(states: OPEN, labels: [\"tehas:running\"], first: 100) {
-      totalCount nodes { number body } }
-    pullRequests(states: OPEN, first: 100) { totalCount nodes { number
-      files(first: 100) { totalCount nodes { path } }
-      closingIssuesReferences(first: 50) { nodes { number } } } } } }";
+/// The query [`Gh::line`] sends, its page size [`LINE_MAX`] so the check on
+/// `totalCount` and the nodes read cannot drift apart.
+pub fn line_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $n: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    issue(number: $n) {{ body }}
+    running: issues(states: OPEN, labels: [\"tehas:running\"], first: {LINE_MAX}) {{
+      totalCount nodes {{ number body }} }}
+    ready: issues(states: OPEN, labels: [\"tehas:ready\"], first: {LINE_MAX}) {{
+      totalCount nodes {{ number body }} }}
+    pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{ number
+      files(first: 100) {{ totalCount nodes {{ path }} }}
+      closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}"
+    )
+}
 
 impl Gh {
     pub fn new(token: String) -> Gh {
@@ -123,7 +131,7 @@ impl Gh {
     }
 
     /// What [`crate::overlap::overlap`] reads: the issue's body, the running
-    /// cycles and the open pull requests with their changed files. An issue
+    /// and readied issues and the open pull requests with their changed files. An issue
     /// that is not there is an error, as is a line too long to read whole.
     pub fn line(&self, repo: &str, number: u64) -> Result<Line, String> {
         let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
@@ -137,7 +145,7 @@ impl Gh {
             "-F",
             &format!("n={number}"),
             "-f",
-            &format!("query={LINE_QUERY}"),
+            &format!("query={}", line_query()),
         ])?;
         let r = &v["data"]["repository"];
         let body = r["issue"]["body"]
@@ -145,7 +153,8 @@ impl Gh {
             .ok_or_else(|| format!("{repo}#{number}: no such issue"))?
             .to_owned();
         for (key, what) in [
-            ("issues", "running issues"),
+            ("running", "running issues"),
+            ("ready", "ready issues"),
             ("pullRequests", "open pull requests"),
         ] {
             match r[key]["totalCount"].as_u64() {
@@ -155,15 +164,18 @@ impl Gh {
             }
         }
         let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
-        let running = nodes(&r["issues"])
-            .iter()
-            .filter_map(|i| {
-                Some(Running {
-                    number: i["number"].as_u64()?,
-                    body: s(i, "body"),
+        let issues = |key: &str| -> Vec<Running> {
+            nodes(&r[key])
+                .iter()
+                .filter_map(|i| {
+                    Some(Running {
+                        number: i["number"].as_u64()?,
+                        body: s(i, "body"),
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
+        let (running, ready) = (issues("running"), issues("ready"));
         let mut pulls = Vec::new();
         for p in nodes(&r["pullRequests"]) {
             let Some(n) = p["number"].as_u64() else {
@@ -193,6 +205,7 @@ impl Gh {
         Ok(Line {
             body,
             running,
+            ready,
             pulls,
         })
     }

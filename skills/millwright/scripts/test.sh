@@ -522,6 +522,8 @@ check "an overlap exits 1" 1 $?
 check "and prints what it meets" "running #10 lib/config.sh" "$out"
 MWB_RC=2 ov 12 >/dev/null 2>&1
 check "an unreadable line exits 2" 2 $?
+MWB_RC=3 ov 12 >/dev/null 2>&1
+check "an issue that names no paths exits 3" 3 $?
 : >"$MWB_LOG"
 ov x >/dev/null 2>&1
 check "overlap of a non-number exits 64" 64 $?

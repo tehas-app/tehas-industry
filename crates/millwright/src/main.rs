@@ -7,12 +7,14 @@ use millwright::github::Gh;
 use millwright::overlap;
 
 const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue>
-  overlap  each running cycle and open pull request whose paths meet the
-           paths the issue names in backticks, one a line:
+  overlap  each running cycle, ready issue and open pull request whose
+           paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
+             ready #<n> <shared paths>
              pull #<n> <shared paths>
 exit: 0 no overlap, 1 an overlap, 2 GitHub could not be read or the issue
-      is not there, 64 bad argument";
+      is not there, 3 the issue names no paths so nothing was compared,
+      64 bad argument";
 
 struct Overlap {
     repo: String,
@@ -80,11 +82,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Not 0: a caller that goes by the code alone must not take "nothing
+    // compared" for "no overlap" (rule 2).
     if overlap::paths(&line.body).is_empty() {
         eprintln!(
-            "industry-millwright: #{} names no paths in backticks; nothing to compare",
+            "industry-millwright: #{} names no paths in backticks; nothing compared",
             o.issue
         );
+        return ExitCode::from(3);
     }
     let found = overlap::overlap(o.issue, &line);
     for f in &found {

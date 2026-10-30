@@ -19,8 +19,8 @@
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
 # factory's MCP server has no tool for yet, 78 a setting missing. overlap
-# has its own: 0 none, 1 an overlap, 2 GitHub not read, 78 no
-# industry-millwright.
+# has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
+# no paths, 78 no industry-millwright.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then

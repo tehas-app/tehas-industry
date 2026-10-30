@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use millwright::github::{LINE_MAX, line_query};
 use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
 use serde_json::{Value, json};
 
@@ -70,6 +71,26 @@ fn line() -> Line {
                 body: "Edits `docs/x.md`.".into(),
             },
         ],
+        ready: vec![
+            // Running too: listed once, as running.
+            Running {
+                number: 10,
+                body: "Edits `lib/config.sh`.".into(),
+            },
+            Running {
+                number: 13,
+                body: "Edits `libexec/work/run.sh`.".into(),
+            },
+            Running {
+                number: 14,
+                body: "Edits `README.md`.".into(),
+            },
+            // Its own pull request is #24, so #24 is not listed again.
+            Running {
+                number: 15,
+                body: "Edits `docs/y.md`.".into(),
+            },
+        ],
         pulls: vec![
             // Closes the running #11, so its files are #11's.
             Pull {
@@ -86,6 +107,11 @@ fn line() -> Line {
                 number: 22,
                 files: v(&["README.md"]),
                 closes: vec![],
+            },
+            Pull {
+                number: 24,
+                files: v(&["lib/config.sh"]),
+                closes: vec![15],
             },
             // The issue's own pull request.
             Pull {
@@ -114,6 +140,16 @@ fn overlap_names_running_cycles_and_pull_requests() {
                 shared: v(&["libexec/work"])
             },
             Found {
+                kind: Kind::Ready,
+                number: 13,
+                shared: v(&["libexec/work/run.sh"])
+            },
+            Found {
+                kind: Kind::Ready,
+                number: 15,
+                shared: v(&["lib/config.sh"])
+            },
+            Found {
                 kind: Kind::Pull,
                 number: 21,
                 shared: v(&["libexec/work"])
@@ -121,13 +157,15 @@ fn overlap_names_running_cycles_and_pull_requests() {
         ]
     );
     assert_eq!(found[0].line(), "running #10 lib/config.sh");
-    assert_eq!(found[2].line(), "pull #21 libexec/work");
+    assert_eq!(found[2].line(), "ready #13 libexec/work/run.sh");
+    assert_eq!(found[4].line(), "pull #21 libexec/work");
 }
 
 #[test]
 fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
     let mut l = line();
     l.running.retain(|r| r.number == 10);
+    l.ready.clear();
     l.pulls.clear();
     assert!(overlap(10, &l).is_empty());
     l.body = "No paths at all.".into();
@@ -167,9 +205,14 @@ fn run(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn answer(running: Value, pulls: Value) -> Value {
+    answer_with_ready(running, json!([]), pulls)
+}
+
+fn answer_with_ready(running: Value, ready: Value, pulls: Value) -> Value {
     json!({"data": {"repository": {
         "issue": {"body": "Change `lib/config.sh` and `libexec/`."},
-        "issues": {"totalCount": running.as_array().unwrap().len(), "nodes": running},
+        "running": {"totalCount": running.as_array().unwrap().len(), "nodes": running},
+        "ready": {"totalCount": ready.as_array().unwrap().len(), "nodes": ready},
         "pullRequests": {"totalCount": pulls.as_array().unwrap().len(), "nodes": pulls},
     }}})
 }
@@ -232,7 +275,8 @@ fn an_unreadable_line_exits_2() {
     let out = run(&stub("fails", None), &["overlap", "--repo", "o/r", "12"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let missing = json!({"data": {"repository": {"issue": null,
-        "issues": {"totalCount": 0, "nodes": []}, "pullRequests": {"totalCount": 0, "nodes": []}}}});
+        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 0, "nodes": []},
+        "pullRequests": {"totalCount": 0, "nodes": []}}}});
     let out = run(
         &stub("missing", Some(&missing)),
         &["overlap", "--repo", "o/r", "12"],
@@ -240,12 +284,68 @@ fn an_unreadable_line_exits_2() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("no such issue"));
     let long = json!({"data": {"repository": {"issue": {"body": "`a.rs`"},
-        "issues": {"totalCount": 0, "nodes": []}, "pullRequests": {"totalCount": 101, "nodes": []}}}});
+        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 0, "nodes": []},
+        "pullRequests": {"totalCount": 101, "nodes": []}}}});
     let out = run(
         &stub("long", Some(&long)),
         &["overlap", "--repo", "o/r", "12"],
     );
     assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let long_ready = json!({"data": {"repository": {"issue": {"body": "`a.rs`"},
+        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 101, "nodes": []},
+        "pullRequests": {"totalCount": 0, "nodes": []}}}});
+    let out = run(
+        &stub("long-ready", Some(&long_ready)),
+        &["overlap", "--repo", "o/r", "12"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+}
+
+#[test]
+fn an_overlap_with_a_ready_issue_exits_1() {
+    let a = answer_with_ready(
+        json!([]),
+        json!([{"number": 12, "body": "Itself: `lib/config.sh`."},
+               {"number": 13, "body": "Edits `lib/config.sh`."}]),
+        json!([]),
+    );
+    let out = run(
+        &stub("ready", Some(&a)),
+        &["overlap", "--repo", "o/r", "12"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "ready #13 lib/config.sh\n"
+    );
+}
+
+#[test]
+fn an_issue_without_paths_exits_3() {
+    let mut a = answer(
+        json!([{"number": 10, "body": "Edits `lib/config.sh`."}]),
+        json!([]),
+    );
+    a["data"]["repository"]["issue"]["body"] = json!("No paths named.");
+    let out = run(
+        &stub("nopaths", Some(&a)),
+        &["overlap", "--repo", "o/r", "12"],
+    );
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing compared"));
+}
+
+#[test]
+fn the_query_reads_as_many_as_it_checks() {
+    let q = line_query();
+    let page = format!("first: {LINE_MAX})");
+    let connections: Vec<&str> = q
+        .lines()
+        .filter(|l| l.contains("issues(") || l.contains("pullRequests("))
+        .collect();
+    assert_eq!(connections.len(), 3, "{q}");
+    assert!(connections.iter().all(|l| l.contains(&page)), "{q}");
 }
 
 #[test]

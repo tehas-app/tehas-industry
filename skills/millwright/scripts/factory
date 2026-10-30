@@ -17,11 +17,14 @@
 #   chain <epic>         the epic's parts in order: done, review, running,
 #                        parked, waits (and on what), can start, not queued;
 #                        then the head, the parts that run or can start
-#   overlap <issue>      each running cycle and open pull request whose
-#                        paths meet the paths the issue names, one a line:
+#   overlap <issue>      each running cycle, ready issue and open pull
+#                        request whose paths meet the paths the issue
+#                        names, one a line:
 #                          running #<n> <shared paths>
+#                          ready #<n> <shared paths>
 #                          pull #<n> <shared paths>
-#                        exit 0 none, 1 an overlap, 2 GitHub not read
+#                        exit 0 none, 1 an overlap, 2 GitHub not read,
+#                        3 the issue names no paths
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 # the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
 set -uo pipefail
@@ -30,6 +33,6 @@ set -uo pipefail
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain | overlap) ;;
-  *) sed -n '2,26p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,29p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"
