@@ -1,4 +1,4 @@
-use chat::pacer::{Action, Input, Pacer};
+use chat::pacer::{Action, Input, Pacer, REPORT_PROMPT};
 use chat::rpc::ToPi;
 
 const PASS: &str = "Run one millwright pass.";
@@ -117,7 +117,42 @@ fn pass_waits_while_down() {
     assert_eq!(p.on(Input::Down(60)), vec![Action::Restart]);
     assert!(p.on(Input::Tick(HOUR)).is_empty());
     p.on(Input::Up);
-    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(PASS)]);
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR + 30)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn report_comes_an_hour_after_the_first_tick_and_each_hour_after() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(HOUR - 30)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Tick(HOUR + 30)).is_empty());
+    assert_eq!(p.on(Input::Tick(HOUR + 600)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(2 * HOUR)), vec![prompt(REPORT_PROMPT)]);
+}
+
+#[test]
+fn report_waits_for_a_turn_to_end() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("hello".into()));
+    assert!(p.on(Input::Tick(HOUR)).is_empty());
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR + 30)), vec![prompt(REPORT_PROMPT)]);
+}
+
+#[test]
+fn a_long_pass_cannot_keep_the_report_waiting() {
+    let mut p = idle_at(0);
+    // Every turn runs past the next pass's time, so a pass is always due.
+    for t in [15 * 60, 30 * 60, 45 * 60] {
+        assert_eq!(p.on(Input::Tick(t)), vec![prompt(PASS)]);
+        p.on(Input::TurnEnd);
+    }
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
 }
 
 #[test]

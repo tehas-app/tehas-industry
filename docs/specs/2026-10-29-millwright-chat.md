@@ -133,6 +133,14 @@ its text changes or it comes back after 30 minutes away. `start`, `done`,
 reach it. A turn with nothing to say, an event or a pass, replies with one
 agreed word, and the chat shows no reply for it.
 
+Millwright works all the time and speaks when it is worth a person's
+attention. A pass or an event gets a reply only when it is urgent or
+noteworthy: the factory is down, work waits on a person, a slot idles that
+only a person can fill, or work could be lost. The rest goes into an hourly
+report, which the pacer asks for an hour after the chat starts and each hour
+after that. A report with nothing to tell is not shown. A person's message
+always gets an answer at once.
+
 When millwright asks something of a person ("you need to rotate the MAIN and
 FLEET model keys"), the message is marked as a question and the tab shows a
 dot until the administrator replies. When the answer is an action on

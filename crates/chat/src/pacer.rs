@@ -1,5 +1,5 @@
 //! When to send what to pi: the administrator's messages, the factory's
-//! events, the queue's notes and the pass.
+//! events, the queue's notes, the pass and the hourly report.
 //!
 //! Pure: the clock comes in `Tick` and `Down`, in seconds. The session
 //! feeds every input in and carries out the actions it gets back.
@@ -9,6 +9,13 @@ use std::collections::VecDeque;
 
 /// What the pass asks pi for.
 pub const PASS_PROMPT: &str = "Run one millwright pass.";
+
+/// What asks pi for the report. `system.md` says how to write it.
+pub const REPORT_PROMPT: &str = "Write the hourly report.";
+
+/// Passes and events stay quiet unless something is urgent, so what they
+/// did reaches the chat this often.
+const REPORT_SECONDS: i64 = 3600;
 
 /// What starts a turn for a steer pi queued as its run settled. pi puts
 /// the queued steer after this prompt.
@@ -64,6 +71,9 @@ pub struct Pacer {
     jobs: u32,
     /// The time of the last pass; none yet means the first idle tick runs one.
     last_pass: Option<i64>,
+    /// The time of the last report, or of the first tick: the first report
+    /// has an hour to tell of.
+    last_report: Option<i64>,
     /// The administrator's messages kept while pi was down.
     admin: Vec<String>,
     /// Events and queue notes, in the order they came.
@@ -82,6 +92,7 @@ impl Pacer {
             running: false,
             jobs: 0,
             last_pass: None,
+            last_report: None,
             admin: Vec::new(),
             waiting: Vec::new(),
             stops: VecDeque::new(),
@@ -96,10 +107,16 @@ impl Pacer {
         let mut actions = Vec::new();
         match input {
             Input::Tick(now) => {
-                let due = self
+                let last_report = *self.last_report.get_or_insert(now);
+                let pass = self
                     .last_pass
                     .is_none_or(|last| now - last >= self.pass_seconds);
-                if due && self.idle() {
+                // The report first: passes that run long are always due and
+                // would keep it waiting.
+                if self.idle() && now - last_report >= REPORT_SECONDS {
+                    self.last_report = Some(now);
+                    actions.push(self.prompt(REPORT_PROMPT.to_string()));
+                } else if self.idle() && pass {
                     self.last_pass = Some(now);
                     actions.push(self.prompt(PASS_PROMPT.to_string()));
                 }
