@@ -194,6 +194,93 @@ const tests = {
     check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
   },
 
+  async replies_are_markdown() {
+    const p = await page();
+    const text = [
+      "## Plan",
+      "Two things, **both** small, and *one* is `cargo test`:",
+      "",
+      "1. Merge [#9](https://github.com/acme/acme-web/pull/9)",
+      "2. Then:",
+      "   - read snake_case_names",
+      "   - see https://example.org/a.",
+      "",
+      "| issue | state |",
+      "|---|---|",
+      "| #9 | ~~open~~ |",
+      "",
+      "```",
+      "**not bold**",
+      "```",
+      "> [x](javascript:alert(1))",
+    ].join("\n");
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 } });
+    p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine** stays as typed", links: [], at: 3 } });
+    await settle();
+    const [mw, ask, admin] = p.root.querySelectorAll(".stream .msg .body");
+    check(mw.querySelector("h3").textContent === "Plan", "no heading: " + mw.innerHTML);
+    check(mw.querySelector("p strong").textContent === "both" && mw.querySelector("p em").textContent === "one", "no emphasis: " + mw.innerHTML);
+    check(mw.querySelector("p code").textContent === "cargo test", "no code span");
+    const items = [...mw.querySelectorAll("ol > li")];
+    check(items.length === 2 && items[1].querySelectorAll("ul > li").length === 2, "the lists: " + mw.innerHTML);
+    check(items[1].querySelector("li").textContent === "read snake_case_names", "snake_case was emphasis: " + items[1].innerHTML);
+    const hrefs = [...mw.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    check(
+      JSON.stringify(hrefs) === JSON.stringify(["https://github.com/acme/acme-web/pull/9", "https://example.org/a"]),
+      "links: " + JSON.stringify(hrefs),
+    );
+    check(mw.querySelector("td del").textContent === "open", "no table: " + mw.innerHTML);
+    check(mw.querySelector("pre code").textContent === "**not bold**", "the code block was rendered");
+    check(mw.querySelector("blockquote").textContent === "[x](javascript:alert(1))", "the quote: " + mw.innerHTML);
+    check(ask.querySelector("strong").textContent === "#9", "a question is not Markdown");
+    check(!admin.querySelector("strong") && admin.textContent === "**mine** stays as typed", "the admin's line was rendered");
+  },
+
+  async a_short_log_sits_at_the_bottom() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Hello.", links: [], at: 1 } });
+    await settle();
+    const log = p.root.querySelector(".stream").getBoundingClientRect();
+    const msg = p.root.querySelector(".stream .msg").getBoundingClientRect();
+    check(log.bottom - msg.bottom < 40, "the line is " + Math.round(log.bottom - msg.bottom) + " px above the box");
+  },
+
+  async the_log_follows_until_the_reader_scrolls_up() {
+    const p = await page();
+    const log = p.root.querySelector(".stream");
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    let seq = 0;
+    const burst = (n) => {
+      for (let i = 0; i < n; i++) p.stream().send("line", { seq: ++seq, line: { kind: "millwright", text: "line " + seq, links: [], at: seq } });
+    };
+    // Lines that come between a move to the end and its scroll event.
+    for (let k = 0; k < 10; k++) {
+      burst(20);
+      await frame();
+      burst(20);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await frame();
+    await frame();
+    check(atEnd(), "the log stopped following on its own");
+    log.scrollTop = 0;
+    await frame();
+    await frame();
+    burst(5);
+    await frame();
+    await frame();
+    check(log.scrollTop < 40, "the log pulled a reader who scrolled up to the end");
+    log.scrollTop = log.scrollHeight;
+    await frame();
+    await frame();
+    burst(5);
+    await frame();
+    await frame();
+    check(atEnd(), "the log did not follow again at the end");
+  },
+
   async working_line_is_past_not_current() {
     const p = await page();
     p.stream().send("line", { seq: 1, line: { kind: "working", text: "Reading #943", links: [], at: 1 } });

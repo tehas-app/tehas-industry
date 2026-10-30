@@ -39,6 +39,8 @@ use crate::store::Store;
 pub const BODY_MAX: usize = 64 << 10;
 /// The most lines one answer or one read of the stream carries.
 const LINES_MAX: u32 = 500;
+/// The most lines a new page is sent from before now: the page keeps no more.
+pub const TAIL_MAX: u32 = 10_000;
 /// How often an open stream checks who has control and keeps itself open.
 const STREAM_TICK: Duration = Duration::from_secs(15);
 
@@ -726,7 +728,7 @@ impl App {
         // A new page asks for the last `tail` lines, not the whole history.
         let tail = match param(query, "tail").map(str::parse::<u32>) {
             None => None,
-            Some(Ok(n)) => Some(n),
+            Some(Ok(n)) => Some(n.min(TAIL_MAX)),
             Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "tail is not a number"),
         };
         let start = match (after, tail) {
