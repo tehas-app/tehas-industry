@@ -167,6 +167,15 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
     Ok(api.tehas)
 }
 
+/// What `upgrade` acts on.
+#[derive(Clone, Copy)]
+pub struct Upgrade<'a> {
+    pub repo: &'a Path,
+    pub secrets: &'a Path,
+    pub name: &'a str,
+    pub no_drain: bool,
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, move tehas to
 /// that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
@@ -175,15 +184,26 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
 /// that tag is put in place of the one on the machine. A factory drained
 /// before the upgrade stays drained. Any failure leaves it drained, and
 /// says where it stopped.
+///
+/// With `no_drain` no drain, undrain or limit call is made and any limit is
+/// left as it is. Only `tehas update --to` runs, then the tag check: tehas's
+/// update does not stop a cycle, and the install would run `tehas setup`
+/// under running cycles. Instance or token changes then need a `factory
+/// create`, and a release that needs a drain must not use this flag. It
+/// takes a release source only. A failure adds no drain.
 pub async fn upgrade<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
-    repo: &Path,
-    secrets: &Path,
-    name: &str,
+    target: Upgrade<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    let Upgrade {
+        repo,
+        secrets,
+        name,
+        no_drain,
+    } = target;
     let f = settings
         .factories
         .get(name)
@@ -198,7 +218,19 @@ pub async fn upgrade<R: Runner, B: Backend>(
         say(&format!("already at {}", f.tag));
         return Ok(());
     }
-    let before = held(backend, name).await?;
+    if no_drain && !matches!(source, settings::Source::Release { .. }) {
+        return Err("--no-drain needs a factory installed from a release".to_owned());
+    }
+    let stays = if no_drain {
+        ""
+    } else {
+        "; the factory stays drained"
+    };
+    let before = if no_drain {
+        Held::No
+    } else {
+        held(backend, name).await?
+    };
     if let Held::Person(reason) = &before {
         return Err(person(reason));
     }
@@ -207,7 +239,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
         from.as_deref().unwrap_or("an untagged checkout"),
         f.tag
     ));
-    drain(backend, name, say).await?;
+    if !no_drain {
+        drain(backend, name, say).await?;
+    }
     if let settings::Source::Release { .. } = source {
         // The size is only for the Machine; nothing here changes it.
         let size = settings
@@ -221,7 +255,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             cpus: size.cpus,
             memory_gib: size.memory_gib,
         };
-        let ids = ids(runner, &m).map_err(|e| format!("{e}; the factory stays drained"))?;
+        let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh: with the app's
         // token when the instance names an app, else with GH_TOKEN from
@@ -241,14 +275,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
             &format!("tehas update --to {}", f.tag),
             &["bash", "-c", &script],
         );
-        run_steps(runner, &[step], say).map_err(|e| format!("{e}; the factory stays drained"))?;
+        run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
-    install(runner, settings, repo, secrets, name, true, say)
-        .map_err(|e| format!("{e}; the factory stays drained"))?;
+    if !no_drain {
+        install(runner, settings, repo, secrets, name, true, say)
+            .map_err(|e| format!("{e}{stays}"))?;
+    }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(f.tag.as_str()) {
         return Err(format!(
-            "after the install tehas reports {}, not {}; the factory stays drained",
+            "tehas reports {}, not {}{stays}",
             now.as_deref().unwrap_or("no tag"),
             f.tag
         ));
@@ -267,6 +303,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 out.failure()
             ));
         }
+    }
+    if no_drain {
+        say(&format!("at {}", f.tag));
+        return Ok(());
     }
     if before == Held::Drain {
         say(&format!(

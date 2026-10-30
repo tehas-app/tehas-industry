@@ -16,7 +16,9 @@ use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--json]
-       industry factory create|upgrade <project> --repo DIR --secrets DIR
+       industry factory create <project> --repo DIR --secrets DIR
+       industry factory upgrade <project> --repo DIR --secrets DIR [--no-drain]
+       industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
@@ -43,7 +45,21 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tehas update --to that tag (or a checkout at it put in
                   place), install again, check the tag, undrain. A factory
                   drained before stays drained, and one that fails stays
-                  drained
+                  drained. --no-drain, for a release only, skips the drain,
+                  the undrain and the install: just tehas update --to and the
+                  tag check, any limit left as it is. Instance or token
+                  changes then need factory create
+  factory adopt   move a standalone tehas factory into the machine create
+                  made: stop the machine's timers and paths (a running
+                  cycle is not stopped), then pipe tehas state pack on the
+                  source (--from, reached over ssh as that user, in
+                  BatchMode) into tehas state unpack here. The source must be
+                  stopped and run the same tag; the machine's tehas must list
+                  state-move. Timers and paths stay stopped: run factory
+                  create next. --rehearse passes --rehearse to pack and
+                  unpack and leaves an inconsistent copy: destroy and create
+                  the machine again, never start it on that copy. A malformed
+                  --from exits 78 before anything runs
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
@@ -98,6 +114,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Create,
+    Adopt,
     Upgrade,
     Drain,
     Undrain,
@@ -157,6 +174,9 @@ enum Args {
         repo: PathBuf,
         secrets: Option<PathBuf>,
         delete_disk: bool,
+        from: Option<String>,
+        rehearse: bool,
+        no_drain: bool,
     },
 }
 
@@ -232,6 +252,7 @@ fn args() -> Option<Args> {
             }
             let op = match sub.as_str() {
                 "create" => Op::Create,
+                "adopt" => Op::Adopt,
                 "upgrade" => Op::Upgrade,
                 "drain" => Op::Drain,
                 "undrain" => Op::Undrain,
@@ -247,6 +268,7 @@ fn args() -> Option<Args> {
     let op = factory.as_ref().map(|(op, _)| *op);
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
+    let (mut from, mut rehearse, mut no_drain) = (None, false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -255,6 +277,9 @@ fn args() -> Option<Args> {
             "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade)) => {
                 secrets = Some(PathBuf::from(it.next()?))
             }
+            "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
+            "--rehearse" if op == Some(Op::Adopt) => rehearse = true,
+            "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -270,12 +295,18 @@ fn args() -> Option<Args> {
             if matches!(op, Op::Create | Op::Upgrade) && secrets.is_none() {
                 return None;
             }
+            if op == Op::Adopt && from.is_none() {
+                return None;
+            }
             Args::Factory {
                 op,
                 name,
                 repo: repo?,
                 secrets,
                 delete_disk,
+                from,
+                rehearse,
+                no_drain,
             }
         }
     })
@@ -379,7 +410,22 @@ async fn main() -> ExitCode {
             repo,
             secrets,
             delete_disk,
-        } => factory(op, &name, &repo, secrets.as_deref(), delete_disk).await,
+            from,
+            rehearse,
+            no_drain,
+        } => {
+            let adopt = from.as_deref().map(|f| (f, rehearse));
+            factory(
+                op,
+                &name,
+                &repo,
+                secrets.as_deref(),
+                delete_disk,
+                adopt,
+                no_drain,
+            )
+            .await
+        }
     }
 }
 
@@ -400,6 +446,8 @@ async fn factory(
     repo: &Path,
     secrets: Option<&Path>,
     delete_disk: bool,
+    adopt: Option<(&str, bool)>,
+    no_drain: bool,
 ) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -412,11 +460,42 @@ async fn factory(
         ));
         return ExitCode::from(78);
     }
-    let Backend::Incus { user, .. } = &s.backend;
+    if let Some((from, _)) = adopt
+        && !industry::adopt::valid_source(from)
+    {
+        log(&format!("--from {from:?} is not user@host"));
+        return ExitCode::from(78);
+    }
+    let Backend::Incus { user, image, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
     let done = match op {
+        Op::Adopt => {
+            let (from, rehearse) = adopt.unwrap_or_default();
+            let Some(size) = s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) else {
+                log(&format!("{name}: no size in the settings"));
+                return ExitCode::from(78);
+            };
+            let m = industry::create::Machine {
+                name,
+                user,
+                image,
+                cpus: size.cpus,
+                memory_gib: size.memory_gib,
+            };
+            industry::adopt::adopt(&runner, &m, from, rehearse, &mut say).map(|()| {
+                if rehearse {
+                    say(&format!(
+                        "rehearsed; the machine now holds an inconsistent copy and must not be started on it. Rebuild it: sudo industry factory destroy {name} --delete-disk, then sudo industry factory create {name}"
+                    ));
+                } else {
+                    say(&format!(
+                        "adopted; the timers and paths are stopped. Next: sudo industry factory create {name}"
+                    ));
+                }
+            })
+        }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)
@@ -424,7 +503,13 @@ async fn factory(
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            lifecycle::upgrade(&runner, &backend, &s, repo, secrets, name, &mut say).await
+            let target = lifecycle::Upgrade {
+                repo,
+                secrets,
+                name,
+                no_drain,
+            };
+            lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
         Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
         Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,

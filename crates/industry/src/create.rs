@@ -788,6 +788,23 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
     ));
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
+    // Starts what `adopt` stopped, as tehas's operating.md does after a
+    // restore: every enabled timer and path, and the energy service. A unit
+    // that runs is left alone. The MCP unit is not in the list: it is
+    // started below, with its key.
+    let start_units = as_user(
+        m,
+        ids,
+        &home,
+        "start the enabled timers and paths",
+        &[
+            "bash",
+            "-c",
+            "systemctl --user list-unit-files --state=enabled --plain --no-legend \
+             'tehas-*.timer' 'tehas-*.path' tehas-energy.service \
+             | cut -d' ' -f1 | xargs -r systemctl --user start",
+        ],
+    );
     for f in src.instance_files {
         let from = match (f.as_str(), src.models) {
             ("instance.env", _) => src.instance_env.to_path_buf(),
@@ -844,6 +861,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     ..user("install.sh", &["./install.sh"])
                 },
             ]);
+            finish.push(start_units.clone());
             finish.push(user("install.sh --check", &["./install.sh", "--check"]));
         }
         From::Release { setup } => {
@@ -863,6 +881,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     root(&["rm", "-f", "--", &app_key_for_setup(m.user)]),
                 ));
             }
+            finish.push(start_units);
             finish.push(as_user(
                 m,
                 ids,
