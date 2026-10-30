@@ -277,9 +277,10 @@ case "$1" in
     exec industry-millwright overlap --repo "$MW_REPO" "$2"
     ;;
   takeover)
-    # GAP: a stopped cycle's work is only in its kept workspace; the API has
-    # no export (tehas-app/tehas#1131). The binary reads it with these ssh
-    # settings, and holds the logic.
+    # GAP: a stopped cycle's work is only in its kept workspace, and the API
+    # has no way to get it out; tehas-app/tehas#1131 has the factory finish it
+    # instead. The binary reads it with these ssh settings, and holds the
+    # logic.
     num "${2:-}"
     if ! command -v industry-millwright >/dev/null; then
       echo "millwright: takeover needs industry-millwright on PATH (an industry release has it)" >&2

@@ -195,7 +195,10 @@ For each factory:
      - CI is red only on one runner.
 
      A failing test in the change's own files is not outside: change the
-     issue instead. Never push to the run's own branch.
+     issue instead. Never push to the run's own branch. This path is for a
+     cycle with no pull request: when the issue already has an open one,
+     including the draft `review-incomplete` leaves, it does not apply and
+     "Feed the line" decides.
 
      This path is for SSH reach, the owner's session. Over MCP
      `factory takeover` exits 69, and in the chat the path is tehas#1131.
@@ -206,10 +209,16 @@ For each factory:
      pushes nothing. On exit 0, read the output and the diff, fill in what
      the text leaves to you (the adapter's README), push the new branch and
      open the pull request. On exit 5 the checks passed but no rule above
-     held: read `outside:` and decide. On exit 1 a check failed or did not
-     run: fix it on the new branch, each fix its own commit, or change the
-     issue. On exit 2 nothing was kept: settle the conflict by hand or
-     requeue. Remove the worktree when the pull request is open.
+     held, or the cycle left a pull request (`open pull request:`): read
+     the output and decide, and close that draft first if you go on. On
+     exit 1 a check failed or did not run: fix it on the new branch, each
+     fix its own commit, or change the issue. On exit 2 nothing was kept:
+     settle the conflict by hand or requeue. On exit 3 the cycle still
+     runs, or there is no work to take: wait, requeue or change the issue.
+     On exit 4 fix the checkout. A second takeover of the issue exits 4
+     while `takeover/issue-<n>` or its worktree exists: after the pull
+     request is open, or when you decide against it, run `git worktree
+     remove` and `git branch -D` on them.
    - **Change the issue** so the next run does something different, then
      queue it. Where it goes depends on the change:
      - Guidance only, the same work run differently (no tests in explore,

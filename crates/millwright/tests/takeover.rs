@@ -9,8 +9,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use millwright::takeover::{
-    Check, Ending, Evidence, Pr, Seen, Source, Verdict, Worktree, choose, classify, default_branch,
-    from_first_mail, last_cap, mail_of_diff, origin_repo, parse_read, render_pr, test_files,
+    Check, Ending, Evidence, LastRun, Pr, Seen, Source, Verdict, Work, Worktree, choose, classify,
+    default_branch, from_first_mail, last_run, mail_of_diff, origin_repo, parse_read,
+    refuse_running, render_pr, test_files,
 };
 
 fn v(items: &[&str]) -> Vec<String> {
@@ -29,7 +30,8 @@ fn seen(workspace: &str, branches: &[(&str, u64)], trees: &[(&str, u64)]) -> See
             .iter()
             .map(|(p, f)| Worktree {
                 path: (*p).to_owned(),
-                tip: "t0".into(),
+                base: "t0".into(),
+                commits: 0,
                 files: *f,
             })
             .collect(),
@@ -79,10 +81,11 @@ fn uncommitted_work_is_taken_when_there_is_no_commit() {
     let (source, left) = choose(&found);
     assert_eq!(
         source,
-        Some(Source::Uncommitted {
+        Some(Source::Worktree {
             workspace: "w".into(),
             worktree: "w/y".into(),
-            tip: "t0".into(),
+            base: "t0".into(),
+            commits: 0,
             files: 2,
         })
     );
@@ -94,7 +97,7 @@ fn uncommitted_work_is_taken_when_there_is_no_commit() {
 #[test]
 fn the_read_counts_only_marked_lines_and_must_reach_its_end() {
     let text = "welcome to the host\nmw workspace /h/w-12\nmw base b1\nmw branch 2 feature/issue-12-x\n\
-        mw worktree 1 t1 /h/w-12/.worktrees/issue-12-a b\nmw failing FAILED: test/a_test.sh: c\n\
+        mw worktree 1 3 t1 /h/w-12/.worktrees/issue-12-a b\nmw failing FAILED: test/a_test.sh: c\n\
         mw lane ENOSPC\nmw unreadable /h/w-12.before-retry\nmw end\n";
     let read = parse_read(text).unwrap();
     assert_eq!(read.seen.len(), 1);
@@ -107,6 +110,8 @@ fn the_read_counts_only_marked_lines_and_must_reach_its_end() {
         read.seen[0].worktrees[0].path,
         "/h/w-12/.worktrees/issue-12-a b"
     );
+    assert_eq!(read.seen[0].worktrees[0].commits, 3);
+    assert_eq!(read.seen[0].worktrees[0].base, "t1");
     assert_eq!(read.failing, v(&["FAILED: test/a_test.sh: c"]));
     assert_eq!(read.lanes, v(&["ENOSPC"]));
     assert_eq!(read.unreadable, v(&["/h/w-12.before-retry"]));
@@ -234,6 +239,26 @@ fn ci_red_on_one_runner_is_outside_and_on_two_is_not() {
 }
 
 #[test]
+fn an_earlier_attempts_work_gets_no_verdict_from_the_newest_run() {
+    let e = Evidence {
+        earlier: true,
+        ..flake()
+    };
+    assert!(matches!(classify(&e), Verdict::NotShown(_)));
+    let inside = Evidence {
+        changed: v(&["test/a_test.sh"]),
+        ..e.clone()
+    };
+    assert!(matches!(classify(&inside), Verdict::NotShown(_)));
+    let timeout = Evidence {
+        cap: Some("child-timeout:develop".into()),
+        commits: 1,
+        ..e
+    };
+    assert!(matches!(classify(&timeout), Verdict::NotShown(_)));
+}
+
+#[test]
 fn nothing_known_is_not_shown() {
     assert!(matches!(
         classify(&Evidence::default()),
@@ -249,7 +274,9 @@ fn pr() -> Pr {
         failing: v(&["FAILED: test/a_test.sh: a case"]),
         verdict: Verdict::Outside("it passes on both".into()),
         onto: "main abc123".into(),
-        uncommitted: false,
+        work: Work::Branch,
+        earlier: false,
+        replaces: None,
         left_out: Vec::new(),
         checks: vec![
             Check {
@@ -289,7 +316,7 @@ fn the_pr_text_says_what_is_not_so() {
     let p = Pr {
         cap: None,
         verdict: Verdict::NotShown("no rule held".into()),
-        uncommitted: true,
+        work: Work::Uncommitted,
         left_out: v(&["a", "b"]),
         ..pr()
     };
@@ -301,6 +328,48 @@ fn the_pr_text_says_what_is_not_so() {
     );
     assert!(body.contains("never committed or checked"), "{body}");
     assert!(body.contains("Left out: a; b."), "{body}");
+}
+
+#[test]
+fn the_pr_text_names_the_pull_request_it_replaces_and_an_earlier_attempt() {
+    let p = Pr {
+        replaces: Some("https://github.com/a/b/pull/9".into()),
+        earlier: true,
+        ..pr()
+    };
+    let (_, body) = render_pr(&p);
+    assert!(
+        body.starts_with("Fixes #12.\nReplaces https://github.com/a/b/pull/9.\n\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("An earlier attempt of #12 built cli: a change."),
+        "{body}"
+    );
+    assert!(!body.contains("FAILED"), "{body}");
+    assert!(!body.contains("built cli: a change and stopped"), "{body}");
+}
+
+#[test]
+fn the_pr_text_says_work_left_in_a_worktree_is_unchecked_and_not_uncommitted() {
+    let (_, body) = render_pr(&Pr {
+        work: Work::InWorktree,
+        ..pr()
+    });
+    assert!(
+        body.contains("left in the inner worktree, and no gate has seen it."),
+        "{body}"
+    );
+    assert!(!body.contains("never committed"), "{body}");
+}
+
+#[test]
+fn the_pr_text_cuts_a_long_list_of_failing_lines() {
+    let failing: Vec<String> = (0..43).map(|i| format!("FAILED: t: {i}")).collect();
+    let (_, body) = render_pr(&Pr { failing, ..pr() });
+    assert!(body.contains("FAILED: t: 39\n"), "{body}");
+    assert!(!body.contains("FAILED: t: 40"), "{body}");
+    assert!(body.contains("and 3 more failing lines"), "{body}");
 }
 
 const SHA: &str = "0123456789012345678901234567890123456789";
@@ -317,14 +386,18 @@ fn a_patch_starts_at_its_first_from_line() {
 
 #[test]
 fn a_diff_becomes_a_mail_without_what_stood_before_it() {
-    let mail = mail_of_diff(12, "A <a@example.org>", b"stray\ndiff --git a/x b/x\n+y\n").unwrap();
+    let text = b"stray\ndiff --git a/x b/x\n+y\n";
+    let mail = mail_of_diff(Work::Uncommitted, 12, "A <a@example.org>", text).unwrap();
     let mail = String::from_utf8(mail).unwrap();
     assert!(mail.starts_with("From 0000"), "{mail}");
     assert!(mail.contains("From: A <a@example.org>\n"), "{mail}");
     assert!(mail.contains("uncommitted work of #12"), "{mail}");
     assert!(!mail.contains("stray"), "{mail}");
     assert!(mail.ends_with("diff --git a/x b/x\n+y\n"), "{mail}");
-    assert_eq!(mail_of_diff(12, "A", b"no diff\n"), None);
+    assert_eq!(mail_of_diff(Work::Uncommitted, 12, "A", b"no diff\n"), None);
+    let mail = mail_of_diff(Work::InWorktree, 12, "A", text).unwrap();
+    let mail = String::from_utf8(mail).unwrap();
+    assert!(!mail.contains("uncommitted"), "{mail}");
 }
 
 #[test]
@@ -351,15 +424,45 @@ fn an_origin_url_gives_owner_and_name() {
 }
 
 #[test]
-fn the_cap_is_of_the_newest_work_run() {
+fn the_last_run_is_the_newest_work_run() {
     let history = r#"line from env.sh
 {"api": 1, "cycles": [
-  {"kind": "work", "cap": "first"},
+  {"kind": "work", "cap": "first", "pr": "old"},
   {"kind": "work", "cap": "second"},
-  {"kind": "plan"}]}"#;
-    assert_eq!(last_cap(history).as_deref(), Some("second"));
-    assert_eq!(last_cap(r#"{"cycles":[{"kind":"work"}]}"#), None);
-    assert_eq!(last_cap("no json"), None);
+  {"kind": "plan", "pr": "plan"}]}"#;
+    assert_eq!(
+        last_run(history),
+        Ok(LastRun {
+            cap: Some("second".into()),
+            pr: None
+        })
+    );
+    assert_eq!(
+        last_run(r#"{"cycles":[{"kind":"work","pr":"u"}]}"#),
+        Ok(LastRun {
+            cap: None,
+            pr: Some("u".into())
+        })
+    );
+    assert_eq!(last_run(r#"{"cycles":[]}"#), Ok(LastRun::default()));
+    assert!(last_run("no json").is_err());
+    assert!(last_run("{}").is_err());
+}
+
+#[test]
+fn a_running_or_unknown_cycle_is_refused() {
+    let quiet = r#"line from env.sh
+{"stale": false, "running": [{"issue": 7, "step": "review"}]}"#;
+    assert_eq!(refuse_running(quiet, 12), Ok(()));
+    assert!(
+        refuse_running(quiet, 7).unwrap_err().contains("is running"),
+        "the issue runs"
+    );
+    for status in ["", "no json", "{}", r#"{"stale": false}"#] {
+        assert!(refuse_running(status, 12).is_err(), "{status}");
+    }
+    let stale = r#"{"stale": true, "running": []}"#;
+    assert!(refuse_running(stale, 12).is_err());
 }
 
 // The command, against the fixture.
@@ -439,6 +542,17 @@ impl Fixture {
             "echo 'line printed by env.sh'\n",
         );
         f.history("verify-failed");
+        f.status(r#"{"api":1,"stale":false,"running":[]}"#);
+        let tehas = f.dir.join("host/tehas/bin/tehas");
+        // Status exits 1 here, as on a factory in `fail`: the object still
+        // counts.
+        write(
+            &tehas,
+            "#!/bin/bash\nd=$(dirname \"$0\")\n\
+             if [ \"$1\" = status ]; then cat \"$d/status.json\"; exit 1; fi\n\
+             cat \"$d/history.json\"\n",
+        );
+        std::fs::set_permissions(tehas, std::fs::Permissions::from_mode(0o755)).unwrap();
         write(
             &f.dir.join("bin/ssh"),
             &format!(
@@ -457,14 +571,18 @@ impl Fixture {
     }
 
     fn history(&self, cap: &str) {
-        let tehas = self.dir.join("host/tehas/bin/tehas");
+        self.history_of(&format!(r#"{{"kind":"work","cap":"{cap}"}}"#));
+    }
+
+    fn history_of(&self, cycle: &str) {
         write(
-            &tehas,
-            &format!(
-                "#!/bin/bash\necho '{{\"api\":1,\"cycles\":[{{\"kind\":\"work\",\"cap\":\"{cap}\"}}]}}'\n"
-            ),
+            &self.dir.join("host/tehas/bin/history.json"),
+            &format!("{{\"api\":1,\"cycles\":[{cycle}]}}\n"),
         );
-        std::fs::set_permissions(tehas, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn status(&self, json: &str) {
+        write(&self.dir.join("host/tehas/bin/status.json"), json);
     }
 
     fn workspace(&self) -> PathBuf {
@@ -773,12 +891,171 @@ fn the_before_retry_copy_is_read_when_the_work_is_only_there() {
     );
     f.fail_on("FAILED: test/a_test.sh: a case");
     let out = f.run(&["12"]);
-    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
     assert!(
         stdout(&out).contains("acme-web-12.before-retry"),
         "{}",
         stdout(&out)
     );
+}
+
+#[test]
+fn commits_of_an_earlier_attempt_get_no_verdict_from_the_newest_run() {
+    let f = Fixture::new();
+    f.commit_work();
+    sh(
+        &f.dir,
+        "mv host/tehas/work/acme-web-12 host/tehas/work/acme-web-12.before-retry
+         git clone -q acme/acme-web.git host/tehas/work/acme-web-12",
+    );
+    f.history("child-timeout:develop");
+    f.fail_on("FAILED: test/a_test.sh: a case");
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("outside: not shown,"), "{text}");
+    assert!(
+        text.contains("An earlier attempt of #12 built numbers: spell five."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("spell five and stopped on child-timeout:develop"),
+        "{text}"
+    );
+    assert!(!text.contains("\nFAILED: test/a_test.sh"), "{text}");
+}
+
+#[test]
+fn work_on_an_old_base_keeps_what_main_gained_since() {
+    let f = Fixture::new();
+    let w = f.workspace();
+    sh(
+        &w,
+        "git worktree add -q -b inner .worktrees/issue-12-default
+         cd .worktrees/issue-12-default
+         sed -i 's/^5$/five/' lib/numbers
+         echo 'gitdir: /container/path/.git/worktrees/issue-12-default' >.git",
+    );
+    write(&f.dir.join("seed/lib/added"), "from main\n");
+    sh(&f.dir.join("seed"), "git add lib/added");
+    f.move_main("sed -i 's/^1$/one/' lib/numbers");
+    sh(&w, "git fetch -q origin main");
+    f.history("child-timeout:develop");
+
+    let out = f.run(&["12"]);
+
+    assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("from: 1 changed files uncommitted"),
+        "{}",
+        stdout(&out)
+    );
+    let tree = f.tree();
+    assert_eq!(
+        sh(&tree, "git diff --name-only origin/main..HEAD"),
+        "lib/numbers"
+    );
+    assert_eq!(sh(&tree, "cat lib/added"), "from main");
+    assert_eq!(sh(&tree, "sed -n '1p;5p' lib/numbers"), "one\nfive");
+}
+
+#[test]
+fn commits_in_an_inner_worktree_are_not_called_uncommitted() {
+    let f = Fixture::new();
+    sh(
+        &f.workspace(),
+        "git worktree add -q -b issue-12-default .worktrees/issue-12-default
+         cd .worktrees/issue-12-default
+         sed -i 's/^5$/five/' lib/numbers
+         git commit -qam 'numbers: spell five'
+         echo more >>lib/numbers
+         echo 'gitdir: /container/path/.git/worktrees/issue-12-default' >.git",
+    );
+    f.history("child-timeout:develop");
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("work left in the inner worktree, no gate has seen it"),
+        "{text}"
+    );
+    assert!(text.contains("with 1 commits, in"), "{text}");
+    assert!(!text.contains("never committed"), "{text}");
+    assert_eq!(
+        sh(&f.tree(), "git log --format=%s origin/main..HEAD"),
+        "Take over the work left in a worktree of #12"
+    );
+    assert_eq!(sh(&f.tree(), "sed -n '5p;$p' lib/numbers"), "five\nmore");
+}
+
+#[test]
+fn a_pull_request_the_cycle_left_exits_5_and_is_named() {
+    let f = Fixture::new();
+    f.commit_work();
+    f.history_of(
+        r#"{"kind":"work","cap":"child-timeout:develop","pr":"https://github.com/acme/acme-web/pull/9"}"#,
+    );
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("open pull request: https://github.com/acme/acme-web/pull/9"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Replaces https://github.com/acme/acme-web/pull/9."),
+        "{text}"
+    );
+    assert!(f.tree().is_dir());
+}
+
+#[test]
+fn work_already_on_the_default_branch_exits_3_and_keeps_nothing() {
+    let f = Fixture::new();
+    f.commit_work();
+    f.history("child-timeout:develop");
+    f.move_main("sed -i 's/^5$/five/' lib/numbers");
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 3, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains("the work of #12 is already on main; nothing kept"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(stdout(&out), "");
+    f.assert_untouched();
+}
+
+#[test]
+fn a_running_cycle_or_an_unread_status_is_left_alone() {
+    let f = Fixture::new();
+    f.commit_work();
+    f.status(r#"{"api":1,"stale":false,"running":[{"issue":12,"since":"t"}]}"#);
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 3, "{}{}", stdout(&out), stderr(&out));
+    assert!(stderr(&out).contains("is running"), "{}", stderr(&out));
+    f.assert_untouched();
+
+    f.status("");
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 3, "{}{}", stdout(&out), stderr(&out));
+    assert!(stderr(&out).contains("does not say"), "{}", stderr(&out));
+    f.assert_untouched();
+}
+
+#[test]
+fn a_stop_after_the_patch_applied_keeps_nothing() {
+    let f = Fixture::new();
+    f.commit_work();
+    f.fail_on("FAILED: test/a_test.sh: a case");
+    // The takeover's own worktree gets through; the default branch's does not.
+    let hook = f.checkout().join(".git/hooks/post-checkout");
+    write(&hook, "#!/bin/bash\ncase $PWD in */main) exit 1 ;; esac\n");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 4, "{}{}", stdout(&out), stderr(&out));
+    assert!(stderr(&out).contains("nothing kept"), "{}", stderr(&out));
+    f.assert_untouched();
 }
 
 #[test]
@@ -820,6 +1097,36 @@ fn a_missing_test_file_or_verify_is_never_a_pass() {
         "{}",
         stdout(&out)
     );
+}
+
+#[test]
+fn a_failing_file_past_the_fortieth_line_still_settles_it() {
+    let f = Fixture::new();
+    sh(
+        &f.workspace(),
+        "git checkout -q -b feature/issue-12-z
+         printf '#!/bin/bash\\nexit 0\\n' >test/z_test.sh
+         git add test/z_test.sh
+         git commit -qm 'test: add z'
+         git checkout -q main",
+    );
+    let mut log = String::new();
+    for i in 0..45 {
+        log.push_str(&format!(
+            "{{\"text\":\"FAILED: test/a_test.sh: case {i}\"}}\n"
+        ));
+    }
+    log.push_str("{\"text\":\"FAILED: test/z_test.sh: last\"}\n");
+    write(&f.dir.join("host/tehas/logs/work-12-1.jsonl"), &log);
+    f.history("child-timeout:develop");
+    let out = f.run(&["12"]);
+    assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("outside: no, the change touches test/z_test.sh"),
+        "{text}"
+    );
+    assert!(text.contains("and 6 more failing lines"), "{text}");
 }
 
 #[test]
@@ -970,6 +1277,22 @@ fn bad_arguments_exit_64() {
         vec!["takeover", "--repo", "acme/acme-web", "x"],
         vec!["takeover", "--repo", "nope", "12"],
         vec!["takeover", "--repo", "acme/acme-web", "12", "--ci-red-on"],
+        vec![
+            "takeover",
+            "--repo",
+            "acme/acme-web",
+            "12",
+            "--ci-red-on",
+            "",
+        ],
+        vec![
+            "takeover",
+            "--repo",
+            "acme/acme-web",
+            "12",
+            "--ci-red-on",
+            " ",
+        ],
         vec!["takeover", "--repo", "acme/acme-web", "12", "--force"],
         vec![
             "overlap",

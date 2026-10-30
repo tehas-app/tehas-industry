@@ -5,8 +5,8 @@
 //! checkout, runs the checks and prints the pull request's text. It pushes
 //! nothing and opens nothing.
 //!
-//! GAP: the kept workspace is the factory's files, not its API. tehas#1131
-//! would replace the read.
+//! GAP: the kept workspace is the factory's files, not its API, which has no
+//! way to get this work out. tehas#1131 has the factory finish it instead.
 //!
 //! The rules are pure functions here: [`choose`], [`test_files`],
 //! [`classify`] and [`render_pr`].
@@ -25,17 +25,22 @@ pub const APPLIED: u8 = 0;
 pub const CHECKS_FAILED: u8 = 1;
 /// The patch did not apply. Nothing is kept.
 pub const CONFLICT: u8 = 2;
-/// The work could not be read, or there is none.
+/// The cycle still runs, the work could not be read, there is none, or it is
+/// already on the default branch.
 pub const UNREADABLE: u8 = 3;
-/// The local checkout could not take the work.
+/// The local checkout could not take the work. Nothing of this run is kept.
 pub const CHECKOUT: u8 = 4;
-/// Applied and the checks passed, but the failure is not shown to be outside.
+/// Applied and the checks passed, but the failure is not shown to be outside,
+/// or the cycle left a pull request.
 pub const NOT_SHOWN: u8 = 5;
 /// A setting is missing, or the checkout is of another repository.
 pub const SETTINGS: u8 = 78;
 
 /// Lines of a failed check's output the report keeps.
 const TAIL: usize = 20;
+/// Failing lines the pull request's text shows. Only the text is cut: the rules
+/// read them all.
+const SHOWN: usize = 40;
 
 /// The factory's host, as this module needs it.
 pub trait Host {
@@ -125,17 +130,32 @@ pub struct Seen {
     pub base: String,
     /// The branches `feature/issue-<n>-*`, with their commits over `base`.
     pub branches: Vec<(String, u64)>,
-    /// The inner worktrees, with what each holds uncommitted.
+    /// The inner worktrees, with what each holds.
     pub worktrees: Vec<Worktree>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Worktree {
     pub path: String,
-    /// The commit the uncommitted work sits on.
-    pub tip: String,
+    /// The commit its work is read against: where its HEAD meets the branch
+    /// or the default branch. The workspace's `origin/<default>` has moved
+    /// past the cycle's start, and a diff against it would undo what moved.
+    pub base: String,
+    /// Commits made in it over `base`.
+    pub commits: u64,
     /// Files changed.
     pub files: u64,
+}
+
+/// What the work has been through, for what the text must say of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    /// Commits on the cycle's branch.
+    Branch,
+    /// In an inner worktree, committed there, at least in part.
+    InWorktree,
+    /// In an inner worktree, never committed.
+    Uncommitted,
 }
 
 /// Where the patch comes from.
@@ -147,10 +167,11 @@ pub enum Source {
         branch: String,
         commits: u64,
     },
-    Uncommitted {
+    Worktree {
         workspace: String,
         worktree: String,
-        tip: String,
+        base: String,
+        commits: u64,
         files: u64,
     },
 }
@@ -164,15 +185,46 @@ impl Source {
                 commits,
                 ..
             } => format!("{commits} commits on {branch} in {workspace}"),
-            Source::Uncommitted {
-                worktree, files, ..
+            Source::Worktree {
+                worktree,
+                commits: 0,
+                files,
+                ..
             } => format!("{files} changed files uncommitted in {worktree}"),
+            Source::Worktree {
+                worktree,
+                commits,
+                files,
+                ..
+            } => format!("{files} changed files, with {commits} commits, in {worktree}"),
+        }
+    }
+
+    fn workspace(&self) -> &str {
+        match self {
+            Source::Commits { workspace, .. } | Source::Worktree { workspace, .. } => workspace,
+        }
+    }
+
+    /// The commits the cycle made of this work.
+    fn commits(&self) -> u64 {
+        match self {
+            Source::Commits { commits, .. } | Source::Worktree { commits, .. } => *commits,
+        }
+    }
+
+    fn work(&self) -> Work {
+        match self {
+            Source::Commits { .. } => Work::Branch,
+            Source::Worktree { commits: 0, .. } => Work::Uncommitted,
+            Source::Worktree { .. } => Work::InWorktree,
         }
     }
 }
 
 /// The patch source, and a line for each other piece of work found. Commits
-/// win over uncommitted work, which no gate has seen, wherever each lies.
+/// on a branch win over an inner worktree's work, which no gate has seen,
+/// wherever each lies.
 /// Among equals the first workspace wins, so the newest attempt comes before
 /// its `.before-retry` copy, and then the most commits or files.
 pub fn choose(seen: &[Seen]) -> (Option<Source>, Vec<String>) {
@@ -190,10 +242,11 @@ pub fn choose(seen: &[Seen]) -> (Option<Source>, Vec<String>) {
     for s in seen {
         let mut trees: Vec<&Worktree> = s.worktrees.iter().filter(|t| t.files > 0).collect();
         trees.sort_by_key(|t| std::cmp::Reverse(t.files));
-        all.extend(trees.into_iter().map(|t| Source::Uncommitted {
+        all.extend(trees.into_iter().map(|t| Source::Worktree {
             workspace: s.workspace.clone(),
             worktree: t.path.clone(),
-            tip: t.tip.clone(),
+            base: t.base.clone(),
+            commits: t.commits,
             files: t.files,
         }));
     }
@@ -244,13 +297,14 @@ pub fn parse_read(text: &str) -> Result<Read, String> {
                 }
             }
             "worktree" => {
-                let mut w = value.splitn(3, ' ');
-                if let (Some(s), Some(files), Some(tip), Some(path)) =
-                    (read.seen.last_mut(), w.next(), w.next(), w.next())
+                let mut w = value.splitn(4, ' ');
+                if let (Some(s), Some(files), Some(commits), Some(base), Some(path)) =
+                    (read.seen.last_mut(), w.next(), w.next(), w.next(), w.next())
                 {
                     s.worktrees.push(Worktree {
                         path: path.to_owned(),
-                        tip: tip.to_owned(),
+                        base: base.to_owned(),
+                        commits: commits.parse().map_err(|_| "a bad count of commits")?,
                         files: files.parse().map_err(|_| "a bad count of files")?,
                     });
                 }
@@ -297,6 +351,9 @@ pub struct Evidence {
     pub lanes: Vec<String>,
     /// Commits the cycle made; 0 for uncommitted work.
     pub commits: u64,
+    /// The work is from an attempt before the newest run, which is the run
+    /// everything here but `changed` was read from.
+    pub earlier: bool,
     /// See [`test_files`].
     pub failing: Vec<String>,
     /// The change's files.
@@ -317,10 +374,17 @@ pub enum Verdict {
     NotShown(String),
 }
 
-/// Whether the failure is outside the change. A failing file in the change
-/// settles it first, whatever the cap says. Anything the rules do not cover
-/// is [`Verdict::NotShown`]: only a rule that holds says outside.
+/// Whether the failure is outside the change. Evidence of another run than
+/// the one that made the work says nothing, whatever it holds. Then a failing
+/// file in the change settles it, whatever the cap says. Anything the rules do
+/// not cover is [`Verdict::NotShown`]: only a rule that holds says outside.
 pub fn classify(e: &Evidence) -> Verdict {
+    if e.earlier {
+        return Verdict::NotShown(
+            "the work is from an earlier attempt, and the newest run's evidence does not speak for it"
+                .into(),
+        );
+    }
     let hit: Vec<&str> = e
         .failing
         .iter()
@@ -411,8 +475,12 @@ pub struct Pr {
     pub verdict: Verdict,
     /// The default branch and commit it was applied onto.
     pub onto: String,
-    /// The work was never committed.
-    pub uncommitted: bool,
+    pub work: Work,
+    /// The work is from an attempt before the newest run, so `cap` is of a
+    /// run that did not make it.
+    pub earlier: bool,
+    /// The pull request the cycle left, by the run's record.
+    pub replaces: Option<String>,
     pub left_out: Vec<String>,
     pub checks: Vec<Check>,
 }
@@ -425,14 +493,29 @@ pub fn render_pr(p: &Pr) -> (String, String) {
         .cloned()
         .unwrap_or_else(|| format!("Take over #{}", p.issue));
     let cap = p.cap.as_deref().unwrap_or("a cap not read");
-    let mut body = format!(
-        "Fixes #{}.\n\nThe cycle of #{} built {} and stopped on {cap}.",
-        p.issue,
-        p.issue,
-        p.subjects.join("; ")
-    );
-    for line in &p.failing {
-        let _ = write!(body, "\n{line}");
+    let mut body = format!("Fixes #{}.\n", p.issue);
+    if let Some(url) = &p.replaces {
+        let _ = writeln!(body, "Replaces {url}.");
+    }
+    let built = p.subjects.join("; ");
+    if p.earlier {
+        let _ = write!(
+            body,
+            "\nAn earlier attempt of #{} built {built}. The newest run stopped on {cap}, which does not speak for this work.",
+            p.issue
+        );
+    } else {
+        let _ = write!(
+            body,
+            "\nThe cycle of #{} built {built} and stopped on {cap}.",
+            p.issue
+        );
+        for line in p.failing.iter().take(SHOWN) {
+            let _ = write!(body, "\n{line}");
+        }
+        if p.failing.len() > SHOWN {
+            let _ = write!(body, "\nand {} more failing lines", p.failing.len() - SHOWN);
+        }
     }
     let why = match &p.verdict {
         Verdict::Outside(why) => format!("Outside the change: {why}."),
@@ -444,8 +527,14 @@ pub fn render_pr(p: &Pr) -> (String, String) {
         "\n\n{why} Taken from the kept workspace onto {}.",
         p.onto
     );
-    if p.uncommitted {
-        body.push_str(" This work was never committed or checked by the cycle.");
+    match p.work {
+        Work::Branch => {}
+        Work::InWorktree => {
+            body.push_str(" This work was left in the inner worktree, and no gate has seen it.");
+        }
+        Work::Uncommitted => {
+            body.push_str(" This work was never committed or checked by the cycle.");
+        }
     }
     body.push_str("\n\nChanged on top: unchanged.\n");
     if p.left_out.is_empty() {
@@ -485,13 +574,17 @@ fn from_line(text: &[u8], opens: impl Fn(&[u8]) -> bool) -> Option<&[u8]> {
 
 /// A diff as a mail, so `git am -3` is the one way in. `None` when there is
 /// no diff in `text`.
-pub fn mail_of_diff(issue: u64, ident: &str, text: &[u8]) -> Option<Vec<u8>> {
+pub fn mail_of_diff(work: Work, issue: u64, ident: &str, text: &[u8]) -> Option<Vec<u8>> {
     let diff = from_line(text, |l| l.starts_with(b"diff --git "))?;
+    let (what, how) = match work {
+        Work::Uncommitted => ("the uncommitted work", "uncommitted"),
+        Work::Branch | Work::InWorktree => ("the work left in a worktree", "in an inner worktree"),
+    };
     let head = format!(
         "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n\
          From: {ident}\n\
-         Subject: [PATCH] Take over the uncommitted work of #{issue}\n\n\
-         The cycle left this uncommitted. No gate has seen it.\n---\n\n"
+         Subject: [PATCH] Take over {what} of #{issue}\n\n\
+         The cycle left this {how}. No gate has seen it.\n---\n\n"
     );
     let mut mail = head.into_bytes();
     mail.extend_from_slice(diff);
@@ -560,15 +653,21 @@ for w in ~/tehas/work/*-$n ~/tehas/work/*-$n.before-retry; do
   done
   for t in "$w"/.worktrees/issue-$n-*; do
     [ -d "$t" ] || continue
-    out=$(kept_diff "$w" "$t" "$tip") || { echo "mw unreadable $t"; continue; }
-    echo "mw worktree $(printf '%s\n' "$out" | grep -c '^diff --git ') $tip $t"
+    # The worktree's .git link names the container's path; only its last part
+    # holds here.
+    g=$(sed -n 's|^gitdir: .*/||p' "$t/.git")
+    { head=$(git --git-dir="$w/.git/worktrees/$g" rev-parse -q --verify 'HEAD^{commit}') &&
+      from=$(git -C "$w" merge-base "$head" "$tip") &&
+      c=$(git -C "$w" rev-list --count --no-merges "$from..$head") &&
+      out=$(kept_diff "$w" "$t" "$from"); } || { echo "mw unreadable $t"; continue; }
+    echo "mw worktree $(printf '%s\n' "$out" | grep -c '^diff --git ') $c $from $t"
   done
 done
 w=$(ls -d ~/tehas/work/*-$n ~/tehas/work/*-$n.before-retry 2>/dev/null | head -1)
 r=$(ls -t ~/tehas/logs/work-$n-*.jsonl 2>/dev/null | head -1)
 if [ -n "$r" ]; then
   grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' "$w/.pi/work-state" "$r" "$r.err" 2>/dev/null |
-    sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort -u | head -40 | sed 's/^/mw failing /'
+    sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort -u | sed 's/^/mw failing /'
   {
     grep -hoE '[^"\\]{0,80}(ENOSPC|timed out|inactivity)[^"\\]{0,80}' "$r.err" "$w"/tmp/issue-$n/status-*.md 2>/dev/null
     grep -hoE '[^"\\]{0,80}ENOSPC[^"\\]{0,40}' "$r" 2>/dev/null
@@ -596,32 +695,65 @@ fn export_script(source: &Source, issue: u64, default: &str) -> String {
             sh_quote(workspace),
             sh_quote(&format!("{base}..{branch}")),
         ),
-        Source::Uncommitted {
+        Source::Worktree {
             workspace,
             worktree,
-            tip,
+            base,
             ..
         } => format!(
             "kept_diff {} {} {}",
             sh_quote(workspace),
             sh_quote(worktree),
-            sh_quote(tip),
+            sh_quote(base),
         ),
     };
     with_vars(issue, default, &line)
 }
 
-/// The cap of the issue's newest work run in `tehas history --json`, read
-/// from the first `{` so a line `env.sh` printed does not hide it.
-pub fn last_cap(history: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(&history[history.find('{')?..]).ok()?;
-    v["cycles"]
-        .as_array()?
+/// JSON from the first `{`, so a line `env.sh` printed does not hide it.
+fn json_of(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&text[text.find('{')?..]).ok()
+}
+
+/// Why the issue's workspace may not be read, from `tehas status --json`: the
+/// cycle still writes it, or what runs is not known.
+pub fn refuse_running(status: &str, issue: u64) -> Result<(), String> {
+    let unknown = format!("the factory's status does not say whether #{issue} runs");
+    let v = json_of(status).ok_or(&unknown)?;
+    let running = v["running"].as_array().ok_or(&unknown)?;
+    if running.iter().any(|r| r["issue"] == issue) {
+        return Err(format!(
+            "the cycle of #{issue} is running: its workspace is still being written"
+        ));
+    }
+    if v["stale"] != false {
+        return Err(unknown);
+    }
+    Ok(())
+}
+
+/// The issue's newest work run, as `tehas history --json` has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LastRun {
+    pub cap: Option<String>,
+    pub pr: Option<String>,
+}
+
+/// An issue with no work run yet has an empty [`LastRun`]; history that cannot
+/// be read is an error, as a pull request may be missing from it.
+pub fn last_run(history: &str) -> Result<LastRun, String> {
+    let bad = "the run's history could not be read";
+    let v = json_of(history).ok_or(bad)?;
+    let cycles = v["cycles"].as_array().ok_or(bad)?;
+    let text = |c: &serde_json::Value, key: &str| c[key].as_str().map(str::to_owned);
+    Ok(cycles
         .iter()
-        .rfind(|c| c["kind"] == "work")?
-        .get("cap")?
-        .as_str()
-        .map(str::to_owned)
+        .rfind(|c| c["kind"] == "work")
+        .map(|c| LastRun {
+            cap: text(c, "cap"),
+            pr: text(c, "pr"),
+        })
+        .unwrap_or_default())
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -680,11 +812,12 @@ impl Scratch {
     fn main_tree(&mut self, start: &str) -> Result<PathBuf, String> {
         let at = self.dir.join("main");
         let path = at.to_str().ok_or("a scratch path that is not UTF-8")?;
+        // Before the add: one that fails part way can still leave a worktree.
+        self.main = Some(at.clone());
         git(
             &self.checkout,
             &["worktree", "add", "-q", "--detach", path, start],
         )?;
-        self.main = Some(at.clone());
         Ok(at)
     }
 }
@@ -875,26 +1008,31 @@ fn worktree_path(req: &Request, root: &Path) -> Option<PathBuf> {
     )
 }
 
-fn read_host(
-    req: &Request,
-    default: &str,
-    host: &dyn Host,
-) -> Result<(Read, Option<String>), Stop> {
+/// What the host holds of the issue.
+struct Found {
+    read: Read,
+    last: LastRun,
+}
+
+fn read_host(req: &Request, default: &str, host: &dyn Host) -> Result<Found, Stop> {
     let unreadable = stop(UNREADABLE);
+    // tehas exits 1 with the object still printed on a fail or a stale file.
+    let status = host
+        .run("tehas/bin/tehas status --json || [ $? -eq 1 ]")
+        .map_err(&unreadable)?;
+    refuse_running(&String::from_utf8_lossy(&status), req.issue).map_err(&unreadable)?;
     let text = host
         .run(&with_vars(req.issue, default, READ_SCRIPT))
         .map_err(&unreadable)?;
     let read = parse_read(&String::from_utf8_lossy(&text)).map_err(&unreadable)?;
-    // The cap only informs the verdict: a read that fails leaves it unknown,
-    // and an unknown cap meets no rule.
-    let cap = host
+    let history = host
         .run(&format!(
             "tehas/bin/tehas history --json --issue {}",
             req.issue
         ))
-        .ok()
-        .and_then(|h| last_cap(&String::from_utf8_lossy(&h)));
-    Ok((read, cap))
+        .map_err(&unreadable)?;
+    let last = last_run(&String::from_utf8_lossy(&history)).map_err(&unreadable)?;
+    Ok(Found { read, last })
 }
 
 fn export(
@@ -910,10 +1048,11 @@ fn export(
         .map_err(&unreadable)?;
     let mail = match source {
         Source::Commits { .. } => from_first_mail(&text).map(<[u8]>::to_vec),
-        Source::Uncommitted { .. } => {
+        Source::Worktree { .. } => {
             let ident = git(root, &["var", "GIT_COMMITTER_IDENT"]).map_err(stop(CHECKOUT))?;
             let who: Vec<&str> = ident.rsplitn(3, ' ').collect();
-            mail_of_diff(req.issue, who.last().copied().unwrap_or(""), &text)
+            let who = who.last().copied().unwrap_or("");
+            mail_of_diff(source.work(), req.issue, who, &text)
         }
     };
     mail.ok_or_else(|| unreadable("the export held no patch".into()))
@@ -949,22 +1088,36 @@ fn apply(root: &Path, tree: &Path, branch: &str, start: &str, patch: &Path) -> R
     };
     let files = git(tree, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
     let _ = git(tree, &["am", "--abort"]);
-    let removed = git(root, &["worktree", "remove", "--force", path])
-        .and_then(|_| git(root, &["branch", "-D", branch]));
     let mut why = format!("the patch did not apply on {start}: {why}");
     if !files.is_empty() {
         let _ = write!(why, "; conflicts in {}", files.replace('\n', ", "));
     }
+    Err(discard(
+        root,
+        tree,
+        branch,
+        Stop {
+            code: CONFLICT,
+            why,
+        },
+    ))
+}
+
+/// Removes the worktree and the branch, and says so in the stop.
+fn discard(root: &Path, tree: &Path, branch: &str, mut stop: Stop) -> Stop {
+    let path = tree.to_string_lossy();
+    let removed = git(root, &["worktree", "remove", "--force", &path])
+        .and_then(|_| git(root, &["branch", "-D", branch]));
     match removed {
-        Ok(_) => why.push_str("; nothing kept"),
+        Ok(_) => stop.why.push_str("; nothing kept"),
         Err(e) => {
-            let _ = write!(why, "; and the cleanup failed, remove {path}: {e}");
+            let _ = write!(
+                stop.why,
+                "; and the cleanup failed, remove {path} and {branch}: {e}"
+            );
         }
     }
-    Err(Stop {
-        code: CONFLICT,
-        why,
-    })
+    stop
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -988,15 +1141,14 @@ pub fn run(req: &Request, host: &dyn Host) -> Result<Done, Stop> {
         return Err(taken(format!("{} already exists", tree.display())));
     }
 
-    let (read, cap) = read_host(req, &local.default, host)?;
+    let found = read_host(req, &local.default, host)?;
     let unreadable = stop(UNREADABLE);
-    if read.seen.is_empty() {
+    if found.read.seen.is_empty() {
         return Err(unreadable(format!("no kept workspace for #{}", req.issue)));
     }
-    let (source, mut left_out) = choose(&read.seen);
-    left_out.extend(read.unreadable.iter().map(|p| format!("not readable: {p}")));
+    let (source, left_out) = choose(&found.read.seen);
     let Some(source) = source else {
-        return Err(unreadable(match read.unreadable.first() {
+        return Err(unreadable(match found.read.unreadable.first() {
             Some(p) => format!("no work found for #{}; not readable: {p}", req.issue),
             None => format!("no work found for #{}", req.issue),
         }));
@@ -1005,36 +1157,59 @@ pub fn run(req: &Request, host: &dyn Host) -> Result<Done, Stop> {
 
     git(root, &["fetch", "-q", "origin"]).map_err(&taken)?;
     let start = format!("origin/{}", local.default);
-    let sha = git(root, &["rev-parse", "--short", &start]).map_err(&taken)?;
     let mut scratch = Scratch::new(req.issue, root).map_err(&taken)?;
     let patch_file = scratch.dir.join("work.patch");
     std::fs::write(&patch_file, patch).map_err(|e| taken(e.to_string()))?;
     apply(root, &tree, &branch, &start, &patch_file)?;
+    finish(req, &local, &tree, &source, found, left_out, &mut scratch)
+        .map_err(|s| discard(root, &tree, &branch, s))
+}
 
+/// From the applied patch to the report. Whatever stops here takes the
+/// worktree and the branch with it, so a stop never leaves them to block the
+/// next run. A check that fails is no stop: its worktree is the work to fix.
+fn finish(
+    req: &Request,
+    local: &Checkout,
+    tree: &Path,
+    source: &Source,
+    found: Found,
+    mut left_out: Vec<String>,
+    scratch: &mut Scratch,
+) -> Result<Done, Stop> {
+    let taken = stop(CHECKOUT);
+    let Found { read, last } = found;
+    let start = format!("origin/{}", local.default);
     let range = format!("{start}..HEAD");
-    let subjects = git(&tree, &["log", "--reverse", "--format=%s", &range]).map_err(&taken)?;
-    let changed = lines(&git(&tree, &["diff", "--name-only", &range]).map_err(&taken)?);
+    // `git am -3` skips a patch that is already applied, and exits 0.
+    let count = git(tree, &["rev-list", "--count", &range]).map_err(&taken)?;
+    if count == "0" {
+        return Err(Stop {
+            code: UNREADABLE,
+            why: format!("the work of #{} is already on {}", req.issue, local.default),
+        });
+    }
+    let sha = git(tree, &["rev-parse", "--short", &start]).map_err(&taken)?;
+    let subjects = git(tree, &["log", "--reverse", "--format=%s", &range]).map_err(&taken)?;
+    let changed = lines(&git(tree, &["diff", "--name-only", &range]).map_err(&taken)?);
     let failing = test_files(&read.failing);
-    let mut checks = run_test_files(&tree, &failing, &mut scratch).map_err(&taken)?;
+    let mut checks = run_test_files(tree, &failing, scratch).map_err(&taken)?;
     let on_change = (!failing.is_empty()).then(|| checks.iter().all(Check::passed));
     let on_main = if on_change == Some(true) && !failing.iter().any(|f| changed.contains(f)) {
         let main = scratch.main_tree(&start).map_err(&taken)?;
-        let runs = run_test_files(&main, &failing, &mut scratch).map_err(&taken)?;
+        let runs = run_test_files(&main, &failing, scratch).map_err(&taken)?;
         Some(runs.iter().all(Check::passed))
     } else {
         None
     };
-    checks.push(run_verify(&tree, &mut scratch).map_err(&taken)?);
+    checks.push(run_verify(tree, scratch).map_err(&taken)?);
 
-    let uncommitted = matches!(source, Source::Uncommitted { .. });
-    let commits = match source {
-        Source::Commits { commits, .. } => commits,
-        Source::Uncommitted { .. } => 0,
-    };
+    let earlier = source.workspace().ends_with(".before-retry");
     let verdict = classify(&Evidence {
-        cap: cap.clone(),
+        cap: last.cap.clone(),
         lanes: read.lanes,
-        commits,
+        commits: source.commits(),
+        earlier,
         failing,
         changed,
         on_change,
@@ -1043,25 +1218,29 @@ pub fn run(req: &Request, host: &dyn Host) -> Result<Done, Stop> {
     });
     let code = if !checks.iter().all(Check::passed) {
         CHECKS_FAILED
-    } else if matches!(verdict, Verdict::Outside(_)) {
+    } else if matches!(verdict, Verdict::Outside(_)) && last.pr.is_none() {
         APPLIED
     } else {
         NOT_SHOWN
     };
+    left_out.extend(read.unreadable.iter().map(|p| format!("not readable: {p}")));
     let pr = Pr {
         issue: req.issue,
         subjects: lines(&subjects),
-        cap,
+        cap: last.cap,
         failing: read.failing,
         verdict,
         onto: format!("{} {sha}", local.default),
-        uncommitted,
+        work: source.work(),
+        earlier,
+        replaces: last.pr,
         left_out,
         checks,
     };
     let mut head = format!(
-        "worktree: {}\nbranch: {branch}\nfrom: {}\n",
+        "worktree: {}\nbranch: {}\nfrom: {}\n",
         tree.display(),
+        branch_name(req.issue),
         source.line()
     );
     head.push_str(&report(&pr));
@@ -1070,10 +1249,12 @@ pub fn run(req: &Request, host: &dyn Host) -> Result<Done, Stop> {
 
 fn report(pr: &Pr) -> String {
     let mut out = String::new();
-    if pr.uncommitted {
-        out.push_str(
+    match pr.work {
+        Work::Branch => {}
+        Work::InWorktree => out.push_str("work left in the inner worktree, no gate has seen it\n"),
+        Work::Uncommitted => out.push_str(
             "this work was never committed or checked: the cycle left it uncommitted and no gate has seen it\n",
-        );
+        ),
     }
     for c in &pr.checks {
         let _ = writeln!(out, "check: {}", c.line());
@@ -1086,6 +1267,12 @@ fn report(pr: &Pr) -> String {
         Verdict::Inside(why) => format!("no, {why}"),
         Verdict::NotShown(why) => format!("not shown, {why}"),
     };
+    if let Some(url) = &pr.replaces {
+        let _ = writeln!(
+            out,
+            "open pull request: {url}, by the run's record; GitHub was not read"
+        );
+    }
     let (title, body) = render_pr(pr);
     let _ = write!(
         out,

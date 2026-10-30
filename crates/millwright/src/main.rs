@@ -29,10 +29,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            --ci-red-on names a runner CI is red on: it reads no CI itself.
   exit: 0 applied, the checks pass and the failure is outside the change,
         1 applied but a check failed or could not run (the worktree stays),
-        2 the patch did not apply (nothing kept), 3 the work could not be
-        read or there is none, 4 the checkout could not take it, 5 applied
-        and the checks pass but the failure is not shown to be outside (the
-        worktree stays), 64 bad argument, 78 a setting missing or the
+        2 the patch did not apply (nothing kept), 3 the cycle still runs,
+        the work could not be read, there is none, or it is already on the
+        default branch (nothing kept), 4 the checkout could not take it
+        (nothing of this run kept), 5 applied and the checks pass but the
+        failure is not shown to be outside, or the cycle left a pull request
+        (the worktree stays), 64 bad argument, 78 a setting missing or the
         checkout is of another repository";
 
 struct Overlap {
@@ -60,7 +62,8 @@ fn parse(args: &[String]) -> Result<Verb, String> {
             let r = it.next().ok_or("--repo needs a value")?;
             repo = Some(checked_repo(r)?);
         } else if a == "--ci-red-on" && takeover {
-            red_on.push(it.next().ok_or("--ci-red-on needs a value")?.clone());
+            let runner = it.next().filter(|r| !r.trim().is_empty());
+            red_on.push(runner.ok_or("--ci-red-on needs a value")?.clone());
         } else if issue.is_none() && !a.starts_with('-') {
             issue = Some(number(a)?);
         } else {

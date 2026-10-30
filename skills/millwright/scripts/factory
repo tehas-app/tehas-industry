@@ -38,9 +38,13 @@
 #                        exit 0 applied, checks pass, failure outside;
 #                        1 applied, a check failed or could not run;
 #                        2 the patch did not apply, nothing kept;
-#                        3 the work could not be read or there is none;
-#                        4 the checkout could not take it;
-#                        5 applied, checks pass, failure not shown outside;
+#                        3 the cycle still runs, the work could not be read,
+#                        there is none, or it is already on the default
+#                        branch, nothing kept;
+#                        4 the checkout could not take it, nothing of this
+#                        run kept;
+#                        5 applied, checks pass, failure not shown outside,
+#                        or the cycle left a pull request;
 #                        64 a bad argument; 69 over MCP;
 #                        78 a setting, or a checkout of another repository
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
@@ -51,6 +55,6 @@ set -uo pipefail
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover) ;;
-  *) sed -n '2,47p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,51p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"
