@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Running,
+    /// A planning turn runs on it (`tehas:planning`): work going on, as a
+    /// run is.
+    Planning,
     CanStart,
     /// Waits for these issues to close first.
     Waits(Vec<u64>),

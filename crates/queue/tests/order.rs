@@ -43,7 +43,7 @@ fn order(priority: Vec<Pin>, epics: Vec<u64>, loose: Vec<u64>) -> Order {
     }
 }
 
-use State::{CanStart, NeedsApproval, Running, Waits};
+use State::{CanStart, NeedsApproval, Planning, Running, Waits};
 
 /// Epics 1 (parts 2, 3) and 4 (part 5), loose 7, 8 and 9.
 fn sample() -> View {
@@ -219,6 +219,15 @@ fn running_issue_is_not_moved() {
         at: 0,
     };
     assert!(apply(&o, &v, &m).is_ok());
+}
+
+#[test]
+fn planned_issue_is_not_moved_and_leaves_priority() {
+    let v = view(vec![], vec![(7, Planning), (8, CanStart)]);
+    let o = order(vec![Pin::Issue(7)], vec![], vec![7, 8]);
+    let err = apply(&o, &v, &Move::Loose { issue: 7, at: 1 }).unwrap_err();
+    assert!(err.contains("is being planned"), "{err}");
+    assert_eq!(settle(&o, &v).priority, Vec::<Pin>::new());
 }
 
 #[test]

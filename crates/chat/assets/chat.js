@@ -224,6 +224,7 @@ const Chat = (() => {
   // Where an issue's state is shown: the words and the pill's colour.
   function stateOf(state) {
     if (state === "Running") return { text: "running", kind: "run" };
+    if (state === "Planning") return { text: "planning", kind: "run" };
     if (state === "CanStart") return { text: "can start", kind: "go" };
     if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
     if (state === "Reserved") return { text: "reserved", kind: "quiet" };
@@ -234,11 +235,18 @@ const Chat = (() => {
     return { text: "unknown", kind: "quiet" };
   }
 
+  // Work going on now: a cycle, or a planning turn.
+  function working(state) {
+    return state === "Running" || state === "Planning";
+  }
+
   // An epic's state, from its parts.
   function epicState(epic) {
     const parts = epic.parts || [];
     const running = parts.find((p) => p.state === "Running");
     if (running) return { text: "running #" + running.issue, kind: "run" };
+    const planning = parts.find((p) => p.state === "Planning");
+    if (planning) return { text: "planning #" + planning.issue, kind: "run" };
     if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
     if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
     if (parts.some((p) => p.state && p.state.Waits)) return { text: "waits", kind: "wait" };
@@ -530,7 +538,7 @@ const Chat = (() => {
     }
 
     // An item to drag: an epic or an issue, in a list (`from`). A running
-    // issue is not dragged: it runs to its end wherever it sits.
+    // or planning issue is not dragged: it goes on wherever it sits.
     function itemNode(kind, n, title, s, meta, from, extra) {
       const fixed = kind === "issue" && s.kind === "run";
       const node = el(
@@ -617,32 +625,32 @@ const Chat = (() => {
 
     // What runs now, to look at only: no grip, no drop, no buttons, so
     // nothing on the page stops work part way and wastes it.
-    function workNode(n, title, epic) {
+    function workNode(n, title, state, epic) {
       const meta = epic ? "part of epic #" + epic.epic + " " + epic.title : null;
       return el(
         "div",
         { class: "work", "data-n": n },
         numberNode(n),
         el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
-        pillNode(stateOf("Running"), n),
+        pillNode(stateOf(state), n),
       );
     }
 
-    // Running issues, epic parts first in the epics' order, then bugs and
-    // chores in theirs.
+    // Issues running or being planned, epic parts first in the epics'
+    // order, then bugs and chores in theirs.
     function running() {
       const out = [];
       const epicIds = q.order.epics.filter((n) => q.view.epics[n]);
       for (const n of Object.keys(q.view.epics).map(Number)) if (!epicIds.includes(n)) epicIds.push(n);
       for (const n of epicIds) {
         const e = q.view.epics[n];
-        for (const p of e.parts || []) if (p.state === "Running") out.push(workNode(p.issue, p.title, e));
+        for (const p of e.parts || []) if (working(p.state)) out.push(workNode(p.issue, p.title, p.state, e));
       }
       const looseIds = q.order.loose.filter((n) => q.view.loose[n]);
       for (const n of Object.keys(q.view.loose).map(Number)) if (!looseIds.includes(n)) looseIds.push(n);
       for (const n of looseIds) {
         const i = q.view.loose[n];
-        if (i.state === "Running") out.push(workNode(n, i.title, null));
+        if (working(i.state)) out.push(workNode(n, i.title, i.state, null));
       }
       return out;
     }
@@ -681,7 +689,7 @@ const Chat = (() => {
       );
       loose.replaceChildren(
         ...q.order.loose
-          .filter((n) => q.view.loose[n] && q.view.loose[n].state !== "Running" && !isPinned("issue", n))
+          .filter((n) => q.view.loose[n] && !working(q.view.loose[n].state) && !isPinned("issue", n))
           .map((n) => {
             const i = q.view.loose[n];
             return itemNode("issue", n, i.title, stateOf(i.state), null, "loose", null);

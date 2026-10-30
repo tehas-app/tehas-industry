@@ -135,6 +135,16 @@ fn state_running() {
 }
 
 #[test]
+fn state_planning() {
+    let mut planned = issue(6);
+    planned["labels"]["nodes"] = serde_json::json!([{"name": "tehas:planning"}]);
+    assert_eq!(
+        github::state(&planned, &none(), &none(), &markers()),
+        State::Planning
+    );
+}
+
+#[test]
 fn state_waits() {
     assert_eq!(
         github::state(&issue(3), &none(), &set(&[2, 3]), &markers()),
@@ -281,7 +291,6 @@ fn state_blocked_in_another_flow_needs_approval() {
     for flow in [
         "tehas:awaiting-merge",
         "tehas:question",
-        "tehas:planning",
         "tehas:refreshing",
         "tehas:plan",
         "tehas:refine",
