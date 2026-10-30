@@ -22,6 +22,15 @@ writes the spec. No heading is parsed, so write for that model:
   reads the whole body and parks on a contradiction a later note fixes.
 - When the cause is known, say "do not reproduce": explore will otherwise run
   the race or the slow test and time out.
+  Say it for develop too, and for a flake beside the change: on 2026-10-30 a
+  developer ran 64 busy loops and a test file ten times at 16 jobs to
+  reproduce an unrelated flake, and loaded the whole host (#1056). Name the one
+  test file to run, once, after the change.
+- Before a ticket says code is dead and can go, delete it in a scratch tree
+  and run the tests that name it. Fixtures often still feed the old shape: a
+  removal ticket parked on intent when 21 of 54 cases relied on the branch it
+  removed, and the saved lines were 10, not 15 (#1065). Name the fixtures to
+  change, and set the ceiling target from the measured cut.
 - No square brackets in a deliverable's text before its `[paths: ...]`
   list: a Rust slice type (`&[&str]`) or a jq filter there made the
   planner read the paths as `(...)` and drop the deliverable, twice (#725).
