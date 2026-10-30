@@ -427,7 +427,7 @@ const Chat = (() => {
           : "";
       chatPanel.classList.toggle("is-reader", reader);
       queuePanel.classList.toggle("is-reader", reader);
-      for (const item of root.querySelectorAll(".item:not(.fixed)")) item.setAttribute("draggable", reader ? "false" : "true");
+      for (const item of root.querySelectorAll(".item, .work")) item.setAttribute("draggable", reader ? "false" : "true");
     }
 
     function locked(answer) {
@@ -626,18 +626,41 @@ const Chat = (() => {
       }
     });
 
+    // Sends `text` as the person's message. True when it went.
+    async function say(text) {
+      send.disabled = true;
+      const { status, answer } = await post("say", { text });
+      send.disabled = isReader();
+      if (status === 423) locked(answer);
+      else if (status !== 200) note(reasonOf(answer, "The message was not sent."));
+      return status === 200;
+    }
+
     compose.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = box.value.trim();
       if (!text || isReader()) return;
-      send.disabled = true;
-      const { status, answer } = await post("say", { text });
-      send.disabled = isReader();
-      if (status === 200) {
+      if (await say(text)) {
         box.value = "";
         fitBox();
-      } else if (status === 423) locked(answer);
-      else note(reasonOf(answer, "The message was not sent."));
+      }
+    });
+
+    // An epic or issue dropped on the chat asks millwright what it is about.
+    chatPanel.addEventListener("dragover", (e) => {
+      if (!dragged || isReader()) return;
+      e.preventDefault();
+      chatPanel.classList.add("over");
+    });
+    chatPanel.addEventListener("dragleave", (e) => {
+      if (!chatPanel.contains(e.relatedTarget)) chatPanel.classList.remove("over");
+    });
+    chatPanel.addEventListener("drop", async (e) => {
+      chatPanel.classList.remove("over");
+      const d = dragged;
+      if (!d || isReader()) return;
+      e.preventDefault();
+      await say("Summarize #" + d.n + " in at most 3 short paragraphs");
     });
 
     // --- the queue ----------------------------------------------------------
@@ -661,8 +684,33 @@ const Chat = (() => {
         : el("span", { class: "pill", "data-state": s.kind, text: s.text });
     }
 
-    // An item to drag: an epic or an issue, in a list (`from`). A running
-    // or planning issue is not dragged: it goes on wherever it sits.
+    // Makes `node` draggable as `d`. Anything can be dropped on the chat. A
+    // `fixed` item, a running or planning issue, stays where it is in the
+    // queue: it goes on wherever it sits.
+    function grabbable(node, d) {
+      node.addEventListener("dragstart", (e) => {
+        e.stopPropagation();
+        if (isReader()) {
+          e.preventDefault();
+          return;
+        }
+        dragged = d;
+        node.classList.add("dragging");
+        try {
+          e.dataTransfer.setData("text/plain", "#" + d.n);
+          e.dataTransfer.effectAllowed = "move";
+        } catch (_) {
+          // Some browsers start a drag only with data set; the drag works without.
+        }
+      });
+      node.addEventListener("dragend", () => {
+        node.classList.remove("dragging");
+        dragged = null;
+        for (const over of root.querySelectorAll(".over")) over.classList.remove("over");
+      });
+    }
+
+    // An item to drag: an epic or an issue, in a list (`from`).
     function itemNode(kind, n, title, s, meta, from, extra) {
       const fixed = kind === "issue" && s.kind === "run";
       const node = el(
@@ -672,7 +720,7 @@ const Chat = (() => {
           "data-kind": kind,
           "data-n": n,
           "data-from": from,
-          draggable: fixed || isReader() ? "false" : "true",
+          draggable: isReader() ? "false" : "true",
         },
         el("span", { class: "grip", "aria-hidden": "true", text: "⋮⋮" }),
         numberNode(n),
@@ -680,26 +728,7 @@ const Chat = (() => {
         pillNode(s, n),
         extra,
       );
-      node.addEventListener("dragstart", (e) => {
-        e.stopPropagation();
-        if (fixed || isReader()) {
-          e.preventDefault();
-          return;
-        }
-        dragged = { kind, n, from };
-        node.classList.add("dragging");
-        try {
-          e.dataTransfer.setData("text/plain", "#" + n);
-          e.dataTransfer.effectAllowed = "move";
-        } catch (_) {
-          // Some browsers start a drag only with data set; the drag works without.
-        }
-      });
-      node.addEventListener("dragend", () => {
-        node.classList.remove("dragging");
-        dragged = null;
-        for (const l of root.querySelectorAll(".list.over")) l.classList.remove("over");
-      });
+      grabbable(node, { kind, n, from, fixed });
       return node;
     }
 
@@ -747,17 +776,19 @@ const Chat = (() => {
       return itemNode("epic", e.epic, e.title, epicState(e), meta, "epics", list);
     }
 
-    // What runs now, to look at only: no grip, no drop, no buttons, so
-    // nothing on the page stops work part way and wastes it.
+    // What runs now: no grip, no drop, no buttons, so nothing on the page
+    // stops work part way and wastes it. It can only go to the chat.
     function workNode(n, title, state, epic) {
       const meta = epic ? "part of epic #" + epic.epic + " " + epic.title : null;
-      return el(
+      const node = el(
         "div",
-        { class: "work", "data-n": n },
+        { class: "work", "data-n": n, draggable: isReader() ? "false" : "true" },
         numberNode(n),
         el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
         pillNode(stateOf(state), n),
       );
+      grabbable(node, { kind: "issue", n, from: "now", fixed: true });
+      return node;
     }
 
     // Issues running or being planned, epic parts first in the epics'
@@ -827,7 +858,7 @@ const Chat = (() => {
 
     // Whether `list` takes what is dragged.
     function takes(list, d) {
-      if (!d || isReader()) return false;
+      if (!d || d.fixed || isReader()) return false;
       const name = list.dataset.list;
       if (name === "prio") return true;
       if (name === "epics") return d.kind === "epic" && (d.from === "epics" || d.from === "prio");
