@@ -119,8 +119,8 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 @keyframes think { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .thinking .dots i { animation: none; opacity: 0.6; } }
 .compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }
-.compose input { flex: 1; min-width: 0; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
-.compose input:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }
+.compose textarea { flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
+.compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }
 .compose button { font: inherit; font-weight: 500; padding: 0 16px; border: 0; border-radius: var(--radius); background: var(--good); color: var(--text-on-good); cursor: pointer; }
 .compose :disabled { opacity: 0.55; cursor: not-allowed; }
 

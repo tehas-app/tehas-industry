@@ -530,7 +530,7 @@ const tests = {
     p.stream().send("queue", queue());
     at(p, "Viewer 1", "Viewer 2");
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     const send = p.root.querySelector(".compose button");
     check(box.disabled && send.disabled, "a reader can type");
     const items = [...p.root.querySelectorAll(".item")];
@@ -550,7 +550,7 @@ const tests = {
     const p = await page();
     at(p, null);
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     check(!box.disabled, "the box is greyed while control is free");
     box.value = "prioritize epic 1";
     p.root.querySelector(".compose").requestSubmit();
@@ -561,11 +561,49 @@ const tests = {
     check(box.value === "", "the box was not cleared");
   },
 
+  async enter_sends_and_ctrl_enter_makes_a_line() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    const press = (init) => {
+      const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      box.dispatchEvent(e);
+      return e;
+    };
+    const says = () => p.server.posts("/api/acme-web/say");
+    const before = box.offsetHeight;
+
+    box.value = "one two";
+    box.setSelectionRange(3, 4);
+    const ctrl = press({ ctrlKey: true });
+    check(ctrl.defaultPrevented, "ctrl+enter was left to the browser");
+    check(box.value === "one\ntwo", "the line went wrong: " + JSON.stringify(box.value));
+    check(box.selectionStart === 4 && box.selectionEnd === 4, "the caret is not after the new line");
+
+    box.value = "one\ntwo\nthree\nfour";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    check(box.offsetHeight > before, "the box did not grow");
+
+    check(!press({ shiftKey: true }).defaultPrevented, "shift+enter did not make a line");
+    press({ isComposing: true });
+    await settle();
+    check(says().length === 0, "a line or a composition was sent");
+
+    press();
+    press();
+    await settle();
+    check(says().length === 1, "enter sent " + says().length + " times");
+    check(JSON.parse(says()[0].body).text === "one\ntwo\nthree\nfour", "say: " + says()[0].body);
+    check(box.value === "", "the box was not cleared");
+    check(box.offsetHeight === before, "the box did not shrink back");
+  },
+
   async locked_answer_makes_a_reader() {
     const p = await page({ routes: { "POST /api/acme-web/say": [423, { error: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
     at(p, null);
     await settle();
-    const box = p.root.querySelector(".compose input");
+    const box = p.root.querySelector(".compose textarea");
     box.value = "hello";
     p.root.querySelector(".compose").requestSubmit();
     await settle();
@@ -591,7 +629,7 @@ const tests = {
     yes.root.querySelector(".take").click();
     await settle();
     check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
-    check(!yes.root.querySelector(".compose input").disabled, "still a reader after taking control");
+    check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
   },
 };
 

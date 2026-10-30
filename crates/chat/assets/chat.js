@@ -334,7 +334,7 @@ const Chat = (() => {
       el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
       el("span", { text: "Millwright is thinking" }),
     );
-    const box = el("input", { type: "text", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
+    const box = el("textarea", { rows: "1", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
     const send = el("button", { type: "submit", text: "Send" });
     const compose = el("form", { class: "compose" }, box, send);
     const chatPanel = el(
@@ -606,6 +606,26 @@ const Chat = (() => {
       }
     }
 
+    // The box grows with its text, up to the height the stylesheet allows.
+    function fitBox() {
+      box.style.height = "auto";
+      box.style.height = box.scrollHeight + box.offsetHeight - box.clientHeight + "px";
+    }
+
+    box.addEventListener("input", fitBox);
+
+    // Enter sends. Shift+Enter makes a line on its own, Ctrl+Enter does not.
+    box.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      if (e.ctrlKey) {
+        box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
+        fitBox();
+      } else if (!send.disabled) {
+        compose.requestSubmit();
+      }
+    });
+
     compose.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = box.value.trim();
@@ -613,8 +633,10 @@ const Chat = (() => {
       send.disabled = true;
       const { status, answer } = await post("say", { text });
       send.disabled = isReader();
-      if (status === 200) box.value = "";
-      else if (status === 423) locked(answer);
+      if (status === 200) {
+        box.value = "";
+        fitBox();
+      } else if (status === 423) locked(answer);
       else note(reasonOf(answer, "The message was not sent."));
     });
 
