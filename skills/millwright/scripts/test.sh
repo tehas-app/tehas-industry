@@ -403,6 +403,18 @@ check "MW_REACH=nope exits 78" 78 $?
 m1 MW_SSH_HOST=h MW_SSH_USER=u MW_GRANT=nope
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
 check "MW_GRANT=nope exits 78" 78 $?
+for bad in 2 yes on; do
+  m1 MW_SSH_HOST=h MW_SSH_USER=u MW_FEED="$bad"
+  MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
+  check "MW_FEED=$bad exits 78" 78 $?
+done
+m1 MW_SSH_HOST=h MW_SSH_USER=u
+feed() { (unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/m1.env mw_load && echo "ok ${MW_FEED:-unset}"); }
+check "MW_FEED may be unset" "ok unset" "$(unset MW_FEED; feed 2>/dev/null)"
+check "MW_FEED=0 loads" "ok 0" "$(MW_FEED=0 feed 2>/dev/null)"
+check "MW_FEED=1 loads" "ok 1" "$(MW_FEED=1 feed 2>/dev/null)"
+MW_FEED=2 feed >/dev/null 2>&1
+check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"

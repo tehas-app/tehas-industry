@@ -79,6 +79,9 @@ pub struct Reach {
     pub mcp_url: String,
     /// Its key, a file of mode 600; the skill's adapter reads it.
     pub mcp_key_file: PathBuf,
+    /// Its `instance.env` in the clone of the settings repository, the copy
+    /// industry keeps: the factory's own files are not the chat's to read.
+    pub instance_env: PathBuf,
     /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
     pub gh_config_dir: PathBuf,
     /// The chat's key for the model gateway.
@@ -86,6 +89,15 @@ pub struct Reach {
     /// The providers of the `models.json` pi reads, each pointed at the
     /// gateway with its key as `$TEHAS_MODEL_KEY_<PROVIDER>`.
     pub providers: Vec<String>,
+}
+
+/// `MW_FEED` for a factory: 1 only when its `instance.env` can be read and
+/// turns tehas's feed on. Any doubt leaves the first ready to a person.
+fn feed(instance_env: &Path) -> &'static str {
+    let on = std::fs::read_to_string(instance_env).is_ok_and(|text| {
+        settings::env_value(&text, "TEHAS_MILLWRIGHT_FEED").as_deref() == Some("1")
+    });
+    if on { "1" } else { "0" }
 }
 
 /// pi's environment for `factory`: the skill's settings for the chat and the
@@ -106,6 +118,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, Str
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
+        ("MW_FEED".to_string(), feed(&reach.instance_env).to_string()),
         ("MW_MCP_URL".to_string(), reach.mcp_url.clone()),
         (
             "MW_MCP_KEY_FILE".to_string(),

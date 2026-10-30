@@ -83,6 +83,10 @@ A factory's settings come from two places. Run every script with
 
    Any other value of either stops every script with 78.
 
+   `MW_FEED`, `0` or `1`, goes in neither: the chat passes it, from the
+   factory's settings (see "Grant mode"). `0` when unset, and any other value
+   stops every script with 78.
+
    No secrets in either: a key is named by its path, never pasted.
 3. For filing findings: `MW_BACKLOG`, the private repository new issues go
    to, and `MW_COMPONENTS`, the parts a finding can be about
@@ -320,6 +324,18 @@ requeue is the person's. That, and anything else
 that starts work (a new or reshaped issue's first approval, a planning
 session), is prepared by the millwright, then asked of the person in the
 chat with the issue's link.
+
+With `MW_FEED=1` the grant also lets the millwright give the first ready to
+an issue a person wrote. Take those clear enough to run as they are, in the
+order `scripts/queue` prints, and ready them untouched, after the same checks
+as any other ready ("Feed the line"). Never edit the title or body of one
+first: a text the millwright changed is not the author's, and the factory
+will not start it. One that needs shaping is shaped and handed to the owner
+with its link. The adapter's README says which issues the feed never takes,
+how many of its cycles run at once, and what to do with a ready that does not
+start. A fed cycle rests on no person's approval, so
+once it ends the grant cannot start it again: the next cycle is the person's.
+With `MW_FEED=0` every first approval is the person's.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's
