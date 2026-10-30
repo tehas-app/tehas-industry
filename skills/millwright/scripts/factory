@@ -25,6 +25,28 @@
 #                          pull #<n> <shared paths>
 #                        exit 0 none, 1 an overlap, 2 GitHub not read,
 #                        3 the issue names no paths
+#   takeover <issue> [--ci-red-on <runner>]...
+#                        from a checkout of MW_REPO, moves a stopped run's
+#                        finished work to a new branch off the default
+#                        branch, in a new worktree beside the checkout, runs
+#                        the test files the failing lines name and
+#                        scripts/verify.sh --changed with a clean HOME, and
+#                        prints the worktree, the branch, whether the failure
+#                        is outside the change and the pull request's text.
+#                        Pushes nothing, opens nothing. --ci-red-on names a
+#                        runner CI is red on; it reads no CI itself.
+#                        exit 0 applied, checks pass, failure outside;
+#                        1 applied, a check failed or could not run;
+#                        2 the patch did not apply, nothing kept;
+#                        3 the cycle still runs, the work could not be read,
+#                        there is none, or it is already on the default
+#                        branch, nothing kept;
+#                        4 the checkout could not take it, nothing of this
+#                        run kept;
+#                        5 applied, checks pass, failure not shown outside,
+#                        or the cycle left a pull request;
+#                        64 a bad argument; 69 over MCP;
+#                        78 a setting, or a checkout of another repository
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 # the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
 set -uo pipefail
@@ -32,7 +54,7 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras | chain | overlap) ;;
-  *) sed -n '2,29p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover) ;;
+  *) sed -n '2,51p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"

@@ -535,10 +535,40 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/industry-mcp"
 chmod +x "$tmp/bin/industry-mcp"
 mf overlap 12 >/dev/null 2>&1
 check "mcp reach: overlap reads GitHub the same way" "0 overlap --repo o/r 12" "$? $(cat "$MWB_LOG")"
+# The tehas adapter's takeover only routes: the logic, its ssh and git have
+# Rust tests against a fixture workspace.
+: >"$MWB_LOG"
+err=$(mf takeover 12 2>&1 >/dev/null)
+check "mcp reach: takeover exits 69" 69 $?
+check "and names the tehas issue for it" 1 "$(grep -c 'until tehas has tehas-app/tehas#1131' <<<"$err")"
+check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
+to() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" takeover "$@"; }
+to 12 >/dev/null 2>&1
+check "takeover hands the repository and the issue to industry-millwright" "0 takeover --repo o/r 12" "$? $(tail -n 1 "$MWB_LOG")"
+to 12 --ci-red-on runner-a >/dev/null 2>&1
+check "takeover passes on the runner CI is red on" "takeover --repo o/r 12 --ci-red-on runner-a" "$(tail -n 1 "$MWB_LOG")"
+for rc in 1 2 3 4 5 78; do
+  MWB_RC=$rc to 12 >/dev/null 2>&1
+  check "takeover keeps its exit code $rc" "$rc" $?
+done
+: >"$MWB_LOG"
+to x >/dev/null 2>&1
+check "takeover of a non-number exits 64" 64 $?
+to >/dev/null 2>&1
+check "takeover of no issue exits 64" 64 $?
+check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
+check "takeover is in the usage" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -c 'takeover <issue>')"
+check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | tail -n 1 | grep -c 'no tool yet')"
+grep -v '^MW_SSH_HOST=' "$tmp/other/t1.env" >"$tmp/other/t2.env"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t2.env "$here/factory" takeover 12 >/dev/null 2>&1
+check "takeover without MW_SSH_HOST exits 78" 78 $?
 rm "$tmp/bin/industry-millwright" "$tmp/bin/industry-mcp"
 err=$(PATH="$tmp/bin:/usr/bin:/bin" ov 12 2>&1 >/dev/null)
 check "overlap without industry-millwright exits 78" 78 $?
 check "and says so" 1 "$(grep -c 'needs industry-millwright on PATH' <<<"$err")"
+err=$(PATH="$tmp/bin:/usr/bin:/bin" to 12 2>&1 >/dev/null)
+check "takeover without industry-millwright exits 78" 78 $?
+check "and says so" 1 "$(grep -c 'takeover needs industry-millwright on PATH' <<<"$err")"
 # release, against a gh that keeps the tracker's body in a file and answers
 # each part's state from $REL/<n>.json.
 export REL=$tmp/rel; mkdir -p "$REL"
