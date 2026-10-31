@@ -141,6 +141,7 @@ async fn chat_page_is_served() {
         "<script src=\"/chat.js\"",
         "href=\"/theme.css\"",
         "href=\"/chat.css\"",
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
     ] {
         assert!(html.contains(want), "{want} not in {html}");
     }
@@ -181,6 +182,13 @@ async fn chat_page_is_served() {
     assert_eq!(ofl.status, 200);
     assert!(ofl.text().contains("SIL Open Font License"));
 
+    for host in ["chat.example.org", "industry.example.org"] {
+        let logo = s.get("/favicon.svg", host).await;
+        assert_eq!(logo.status, 200, "{host}");
+        assert_eq!(logo.kind, "image/svg+xml", "{host}");
+        assert!(logo.text().starts_with("<svg"), "{host}");
+    }
+
     // The landing page uses the same theme and fonts.
     let theme = s.get("/theme.css", "industry.example.org").await;
     assert_eq!(theme.status, 200);
@@ -209,6 +217,9 @@ async fn landing_lists_factories_from_status() {
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
     for want in [
+        // The logo, in the header and the browser tab.
+        "<img src=\"/favicon.svg\" alt=\"\"",
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
         // The pools and their ceilings.
         "main",
         "1 of 4 cycles running",

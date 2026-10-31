@@ -183,7 +183,7 @@ const tests = {
       line: { kind: "question", text: evil + "?", links: ["javascript:alert(1)", "https://github.com/acme/acme-web/issues/9"], at: 2 },
     });
     await settle();
-    check(!p.root.querySelector("img"), "an <img> was made from a title or a line");
+    check(p.root.querySelectorAll("img:not(.mark img)").length === 0, "an <img> was made from a title or a line");
     const titles = [...p.root.querySelectorAll(".item .title-text")].map((t) => t.textContent);
     check(titles.filter((t) => t === evil).length === 2, "the titles are not shown as text: " + JSON.stringify(titles));
     check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
@@ -209,6 +209,15 @@ const tests = {
     check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
     check(took < 2000, n + " lines took " + Math.round(took) + " ms");
     check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
+  },
+
+  async the_mark_shows_the_logo() {
+    const p = await page();
+    const logo = p.root.querySelector(".mark img");
+    check(logo, "no logo in the mark");
+    check(logo.getAttribute("src") === "/favicon.svg", "the logo's address: " + logo.getAttribute("src"));
+    check(logo.getAttribute("alt") === "", "the logo is decoration");
+    check(logo.nextElementSibling.tagName === "SPAN", "the logo comes before the text");
   },
 
   async replies_are_markdown() {

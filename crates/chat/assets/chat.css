@@ -28,7 +28,8 @@ code { font: 0.92em var(--font-code); background: var(--surface-quiet); border: 
 
 /* From business.css: the top bar */
 .topbar { position: sticky; top: 0; z-index: 5; background: var(--bar); color: var(--bar-text); box-shadow: var(--stripe); display: flex; align-items: center; gap: clamp(16px, 2.6vw, 40px); min-height: 56px; padding: 0 clamp(16px, 2.4vw, 32px); }
-.mark { display: flex; align-items: baseline; gap: 10px; font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }
+.mark { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }
+.mark img { flex: none; width: 26px; height: 26px; }
 .mark small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--bar-quiet); border-left: var(--edge) solid var(--line); padding-left: 11px; }
 .tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }
 .tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }
@@ -192,7 +193,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 @media (max-width: 600px) {
   .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }
-  .mark { min-height: 40px; align-items: center; }
+  .mark { min-height: 40px; }
   .links { margin-left: auto; gap: 14px; }
   .tabs { order: 3; flex-basis: 100%; gap: 22px; }
   .tab { padding: 10px 2px 9px; }
