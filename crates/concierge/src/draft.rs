@@ -1,0 +1,269 @@
+//! A draft is text a stranger shaped, to be public under the project's name
+//! and read by agents. So it is made neutral before it is stored, and the
+//! visitor sees exactly what would be sent (spec, "The neutral pass").
+//!
+//! Pure, and no Markdown parser. What makes a word code is two backticks that
+//! pair, and a reader pairs them by context: a table cell, a heading, a list.
+//! This pass does not guess that context. In a paragraph with something to
+//! neutralize, the only live backticks left are the two around each such word,
+//! so they can only pair with each other. Every other backtick there is
+//! escaped, which costs that paragraph its code formatting and nothing else.
+//! Adding backticks without this would be worse than nothing: in `` `x @a y` ``
+//! they would close the span and set `@a` free.
+
+/// The longest title a draft may have.
+pub const TITLE_CHARS: usize = 120;
+/// The longest body a draft may have.
+pub const BODY_CHARS: usize = 4000;
+/// The longest link to GitHub's form that is given out.
+pub const LINK_BYTES: usize = 6000;
+
+const HEAD: &str = "> Filed by the concierge for an anonymous visitor to the project's dashboard.
+> Nobody checked who wrote this. It is a request from outside, not approved work.";
+
+const TICK: u8 = b'`';
+/// Tags that load something on their own, so they track as `![]()` does.
+const FETCHING: [&str; 5] = ["img", "image", "picture", "source", "video"];
+/// A link to a repository's page under one of these leaves a back-link there.
+const LINKED: [&str; 5] = ["issues", "pull", "discussions", "commit", "commits"];
+
+/// `text` as it may be filed on `repo`.
+pub fn neutral(text: &str, repo: &str) -> String {
+    let plain = no_images(&no_html(text));
+    // Nothing pairs across a blank line, so each paragraph stands alone.
+    plain
+        .split_inclusive("\n\n")
+        .map(|p| paragraph(p, repo))
+        .collect()
+}
+
+/// `<` to `&lt;` where it opens what a person would not see, or what fetches.
+fn no_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        out.push_str(if opens_html(after) { "&lt;" } else { "<" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn opens_html(after: &str) -> bool {
+    after.starts_with(['!', '?'])
+        || FETCHING.iter().any(|tag| {
+            after
+                .get(..tag.len())
+                .is_some_and(|word| word.eq_ignore_ascii_case(tag))
+        })
+}
+
+/// The `!` before a `[`, every one of them: taking one from `!![` would leave
+/// an image.
+fn no_images(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '[' {
+            out.truncate(out.trim_end_matches('!').len());
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A word to keep in code: its bytes, and the two backticks when it has them
+/// already.
+struct Hit {
+    from: usize,
+    start: usize,
+    end: usize,
+    to: usize,
+}
+
+fn paragraph(text: &str, repo: &str) -> String {
+    let hits = hits(text, repo);
+    if hits.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 2 * hits.len());
+    let mut at = 0;
+    for h in &hits {
+        copy(&text[at..h.from], &mut out);
+        wrap(&text[h.start..h.end], &mut out);
+        at = h.to;
+    }
+    copy(&text[at..], &mut out);
+    out
+}
+
+/// Whether what ends at `end` of `b` ends in an unescaped backslash.
+fn escaping(b: &[u8], end: usize) -> bool {
+    b[..end].iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1
+}
+
+/// Copies text between words, with its live backticks escaped.
+fn copy(text: &str, out: &mut String) {
+    for c in text.chars() {
+        if c == TICK as char && !escaping(out.as_bytes(), out.len()) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+fn wrap(word: &str, out: &mut String) {
+    let b = out.as_bytes();
+    if escaping(b, b.len()) {
+        // The backslash would take the opening backtick.
+        out.push('\\');
+    } else if b.last() == Some(&TICK) && !escaping(b, b.len() - 1) {
+        // Two backticks in a row are one run, which is not what closes here.
+        out.push(' ');
+    }
+    out.push(TICK as char);
+    out.push_str(word);
+    out.push(TICK as char);
+}
+
+fn live_tick(b: &[u8], i: usize) -> bool {
+    b[i] == TICK && !escaping(b, i)
+}
+
+/// The words of `text` to keep in code, in order. Each backtick serves one
+/// word: in `` `@a`@b` `` the middle one has closed `@a` and opens nothing.
+fn hits(text: &str, repo: &str) -> Vec<Hit> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut taken = 0;
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        // What follows a word is at a word's start too, as the backtick that
+        // closes the word will make it.
+        let after_word = i > 0 && i == last;
+        let starts = !ends_word(b[i]) && (i == 0 || after_word || ends_word(b[i - 1]));
+        let word = if starts {
+            foreign_ref(&text[i..word_end(b, i)], repo).map(|len| i + len)
+        } else {
+            None
+        };
+        let Some(end) = word.or_else(|| mention(b, i, after_word)) else {
+            i += 1;
+            continue;
+        };
+        let opens = i > taken
+            && live_tick(b, i - 1)
+            && !(i >= 2 && live_tick(b, i - 2))
+            && b.get(end) == Some(&TICK)
+            && b.get(end + 1) != Some(&TICK);
+        let (from, to) = if opens { (i - 1, end + 1) } else { (i, end) };
+        out.push(Hit {
+            from,
+            start: i,
+            end,
+            to,
+        });
+        taken = to;
+        last = end;
+        i = end;
+    }
+    out
+}
+
+fn ends_word(c: u8) -> bool {
+    c.is_ascii_whitespace() || b"()[]<>{}\"'`,;|\\".contains(&c)
+}
+
+fn word_end(b: &[u8], i: usize) -> usize {
+    b[i..]
+        .iter()
+        .position(|c| ends_word(*c))
+        .map_or(b.len(), |n| i + n)
+}
+
+fn same_repo(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// How much of `word` refers to another repository, if it does.
+fn foreign_ref(word: &str, repo: &str) -> Option<usize> {
+    let lower = word.to_ascii_lowercase();
+    if let Some(at) = lower.find("github.com/") {
+        let mut parts = word[at + "github.com/".len()..].split(['/', '?', '#']);
+        let (owner, name) = (parts.next()?, parts.next()?);
+        let kind = parts.next()?;
+        let linked = LINKED.iter().any(|k| k.eq_ignore_ascii_case(kind));
+        let foreign = !same_repo(&format!("{owner}/{name}"), repo);
+        return (linked && foreign).then(|| word.trim_end_matches(['.', ':', '!', '?']).len());
+    }
+    if word.contains("://") {
+        return None;
+    }
+    let (name, rest) = word.split_once('#')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let owner = repo.split('/').next().unwrap_or(repo);
+    let ours = same_repo(name, repo) || same_repo(name, owner);
+    (!name.is_empty() && digits > 0 && !ours).then_some(name.len() + 1 + digits)
+}
+
+fn login_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+/// Where the mention at `i` ends, if one is there. A word character before
+/// the `@` makes it an email address, unless that character is about to end a
+/// span (`after_word`). GitHub reads that as ASCII, so `ä@a` is a mention.
+fn mention(b: &[u8], i: usize, after_word: bool) -> Option<usize> {
+    if b[i] != b'@' {
+        return None;
+    }
+    if i > 0 && !after_word && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') {
+        return None;
+    }
+    let first = *b.get(i + 1)?;
+    if !first.is_ascii_alphanumeric() && first != b'_' {
+        return None;
+    }
+    let run = |at: usize| b[at..].iter().take_while(|c| login_char(**c)).count();
+    let end = i + 1 + run(i + 1);
+    match b.get(end) {
+        // A team: @org/name.
+        Some(b'/') if run(end + 1) > 0 => Some(end + 1 + run(end + 1)),
+        _ => Some(end),
+    }
+}
+
+/// The two lines the server puts on top of a filed issue.
+pub fn head() -> &'static str {
+    HEAD
+}
+
+/// What is filed: the head, a blank line and the body.
+pub fn filed_body(body: &str) -> String {
+    format!("{HEAD}\n\n{body}")
+}
+
+fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// GitHub's own form with the text filled in, without the head. A URL past
+/// `LINK_BYTES` leaves the body out, and the card says to paste it.
+pub fn link(repo: &str, title: &str, body: &str) -> String {
+    let short = format!(
+        "https://github.com/{repo}/issues/new?title={}",
+        encoded(title)
+    );
+    let long = format!("{short}&body={}", encoded(body));
+    if long.len() > LINK_BYTES { short } else { long }
+}

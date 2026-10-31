@@ -7,4 +7,5 @@
 //! reached only through its MCP server and public GitHub.
 
 pub mod config;
+pub mod draft;
 pub mod limits;
