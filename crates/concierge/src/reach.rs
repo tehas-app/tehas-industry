@@ -174,8 +174,8 @@ impl Live {
             );
         }
         Ok(Live {
+            github: github.reserving(sites.len()),
             sites,
-            github,
             gates: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kept::default()),
         })
@@ -270,6 +270,21 @@ impl Live {
         }
     }
 
+    /// `factory_issues`, kept as a result is: it is the same for every number,
+    /// so a run of lookups costs the factory one fetch.
+    async fn stages(&self, factory: &str, site: &Site) -> Result<Value, String> {
+        if let Some(v) = self.kept(factory, ISSUES) {
+            return Ok(v);
+        }
+        let issues = site
+            .client
+            .call(ISSUES, json!({}))
+            .await
+            .map_err(|_| UNREAD.to_owned())?;
+        self.keep(factory, ISSUES, &issues);
+        Ok(issues)
+    }
+
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
         locked(&self.kept).get(factory, what, clock())
     }
@@ -313,11 +328,7 @@ impl Facts for Live {
         }
         let mut found = self.github.issue(&site.repo, number).await?;
         if found["exists"] == json!(true) {
-            let issues = site
-                .client
-                .call(ISSUES, json!({}))
-                .await
-                .map_err(|_| UNREAD.to_owned())?;
+            let issues = self.stages(factory, site).await?;
             found["stage"] = json!(stage_of(&issues, number));
         }
         let v = marked(found, "github and factory_issues");

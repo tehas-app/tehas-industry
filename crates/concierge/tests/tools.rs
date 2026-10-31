@@ -255,6 +255,23 @@ async fn what_is_stored_keeps_to_the_limits() {
 }
 
 #[tokio::test]
+async fn the_limits_hold_before_the_pass_too() {
+    // The pass also drops characters, so text over the limit could come out
+    // under it. What the model sent is what is refused.
+    let s = setup();
+    let facts = FakeFacts::default();
+    let hidden = "\u{200B}".repeat(BODY_CHARS + 1);
+    let bad = [
+        json!({"title": "t", "body": format!("b{hidden}")}),
+        json!({"title": format!("t{hidden}"), "body": "b"}),
+    ];
+    for args in bad {
+        assert!(is_error(&s.run(&facts, "propose_issue", args).await));
+    }
+    assert!(s.drafts().is_empty());
+}
+
+#[tokio::test]
 async fn propose_needs_a_title_and_a_body() {
     let s = setup();
     let facts = FakeFacts::default();

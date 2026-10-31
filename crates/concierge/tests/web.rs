@@ -531,6 +531,110 @@ async fn lines_are_at_most_a_hundred_and_oldest_first() {
     assert_eq!(lines[99]["seq"], 100);
 }
 
+/// A read that will wait: past the last line, with a turn done.
+fn waiting_read(s: &Site, secret: &str) -> tokio::task::JoinHandle<Got> {
+    let port = s.port;
+    let path = format!("/f/{F}/lines?after=99");
+    let extra = bearer(secret);
+    tokio::spawn(async move { request(port, "GET", &path, &extra, "").await })
+}
+
+#[tokio::test]
+async fn a_second_wait_answers_at_once() {
+    let s = site().await;
+    let secret = s.open().await;
+    let first = waiting_read(&s, &secret);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!first.is_finished());
+
+    let second = waiting_read(&s, &secret);
+    let got = tokio::time::timeout(Duration::from_secs(2), second)
+        .await
+        .expect("the second read waited")
+        .unwrap();
+    assert_eq!(
+        got.json(),
+        json!({"lines": [], "thinking": false, "state": "open"})
+    );
+    assert!(!first.is_finished(), "the first still has the wait");
+}
+
+#[tokio::test]
+async fn the_wait_comes_free_when_it_ends() {
+    let s = Build {
+        options: Options {
+            wait: Duration::from_millis(100),
+            ..Options::default()
+        },
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let secret = s.open().await;
+    waiting_read(&s, &secret).await.unwrap();
+    let start = std::time::Instant::now();
+    waiting_read(&s, &secret).await.unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(100), "it waited");
+}
+
+#[tokio::test]
+async fn a_read_that_went_away_gives_the_wait_back() {
+    let s = Build {
+        options: Options {
+            wait: Duration::from_millis(100),
+            ..Options::default()
+        },
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let secret = s.open().await;
+    let head = format!(
+        "GET /f/{F}/lines?after=99 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {secret}\r\n\r\n"
+    );
+    let mut gone = TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
+    gone.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(gone);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let start = std::time::Instant::now();
+    waiting_read(&s, &secret).await.unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(100), "it waited");
+}
+
+#[tokio::test]
+async fn two_chats_wait_side_by_side() {
+    let s = site().await;
+    let one = s.open().await;
+    let two = s.say_at(F, None, "203.0.113.8", "hello").await;
+    let two = two.json()["secret"].as_str().unwrap().to_owned();
+    s.settled(&two).await;
+    let a = waiting_read(&s, &one);
+    let b = waiting_read(&s, &two);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!a.is_finished() && !b.is_finished());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_secret_cannot_hold_the_connections() {
+    let s = site().await;
+    let secret = s.open().await;
+    let mut held = Vec::new();
+    for _ in 0..CONNECTIONS {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
+        let head = format!(
+            "GET /f/{F}/lines?after=99 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {secret}\r\n\r\n"
+        );
+        c.write_all(head.as_bytes()).await.unwrap();
+        held.push(c);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let got = tokio::time::timeout(Duration::from_secs(3), s.get("/health", None))
+        .await
+        .expect("no connection left");
+    assert_eq!(got.status, 200);
+}
+
 #[tokio::test]
 async fn bad_after_is_400() {
     let s = site().await;
@@ -883,6 +987,59 @@ async fn last_value_of_a_list_is_the_address() {
         .count(F, None, &s.hash("198.51.100.1"), NOW)
         .unwrap();
     assert_eq!(first.address_conversations, 0);
+}
+
+#[tokio::test]
+async fn an_ipv6_address_counts_by_its_64() {
+    let s = site().await;
+    for address in ["2001:db8:1:2::1", "2001:db8:1:2:2:3:4:5"] {
+        let got = s.say_at(F, None, address, "hi").await;
+        assert_eq!(got.status, 202, "{}", got.body);
+    }
+    let count = s
+        .store
+        .count(F, None, &s.hash("2001:db8:1:2::"), NOW)
+        .unwrap();
+    assert_eq!(count.address_conversations, 2);
+    assert_eq!(s.say_at(F, None, "2001:DB8:1:3::1", "hi").await.status, 202);
+    let next = s
+        .store
+        .count(F, None, &s.hash("2001:db8:1:3::"), NOW)
+        .unwrap();
+    assert_eq!(next.address_conversations, 1, "the next /64 is its own");
+}
+
+#[tokio::test]
+async fn a_64_cannot_mint_chats() {
+    let s = site().await;
+    for i in 0..5 {
+        let got = s
+            .say_at(F, None, &format!("2001:db8:1:2::{i:x}"), "hi")
+            .await;
+        assert_eq!(got.status, 202);
+    }
+    let got = s.say_at(F, None, "2001:db8:1:2:ffff::9", "hi").await;
+    refused(&got, 429, Refusal::AddressConversations);
+}
+
+#[tokio::test]
+async fn an_ipv4_mapped_address_is_the_ipv4_address() {
+    let s = site().await;
+    for address in ["::ffff:203.0.113.9", "::ffff:cb00:7109", "203.0.113.9"] {
+        assert_eq!(s.say_at(F, None, address, "hi").await.status, 202);
+    }
+    let count = s.store.count(F, None, &s.hash("203.0.113.9"), NOW).unwrap();
+    assert_eq!(count.address_conversations, 3);
+}
+
+#[tokio::test]
+async fn an_address_that_does_not_parse_counts_as_it_is() {
+    let s = site().await;
+    for text in ["not an address", "[2001:db8::1]:443"] {
+        assert_eq!(s.say_at(F, None, text, "hi").await.status, 202);
+        let count = s.store.count(F, None, &s.hash(text), NOW).unwrap();
+        assert_eq!(count.address_conversations, 1, "{text}");
+    }
 }
 
 #[tokio::test]
