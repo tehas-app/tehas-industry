@@ -1544,6 +1544,8 @@ fn chat_of(factories: &[&str]) -> settings::Chat {
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
         pass_minutes: 10,
+        shift_hours: settings::SHIFT_HOURS_DEFAULT,
+        shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         app_id: 1,
         installation: 2,
         login: "acme-chat[bot]".to_owned(),

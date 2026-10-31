@@ -15,6 +15,8 @@ fn chat() -> settings::Chat {
         listen: "0.0.0.0:8490".parse().unwrap(),
         factories: vec!["acme-web".to_owned()],
         pass_minutes: 10,
+        shift_hours: settings::SHIFT_HOURS_DEFAULT,
+        shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         app_id: 123456,
         installation: 7890123,
         login: "acme-millwright[bot]".to_owned(),

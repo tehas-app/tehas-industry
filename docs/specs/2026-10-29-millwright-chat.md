@@ -427,6 +427,8 @@ In industry's settings repository:
   with a session, `pass_minutes`, the App's id and installation (not
   secrets). A factory named there must exist under `factories/`. Missing or
   malformed stops `industry-chat` before it starts any session (rule 2).
+  `shift_hours` and `shift_context_tokens` are in
+  `2026-10-30-chat-shifts.md`, "Settings".
 - Each such factory gets `factories/<project>/millwright.env` and
   `millwright.md`, as `hosts/tehas-tehas/` has today. Its
   `millwright.env` may set the schedule (above): `MW_PASS_MINUTES`,
