@@ -116,6 +116,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "concierge"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "mcp",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "settings",
+ "tokio",
+]
+
+[[package]]
 name = "control"
 version = "0.1.0"
 dependencies = [
