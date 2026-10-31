@@ -1,11 +1,16 @@
 //! When to send what to pi: the administrator's messages, the factory's
 //! events, the queue's notes, the pass, the hourly report and the slower
-//! jobs.
+//! jobs. It also decides when a shift ends, and holds everything while the
+//! outgoing agent writes its handover.
 //!
 //! Pure: the clock comes in `Tick` and `Down`, in seconds. The session
 //! feeds every input in and carries out the actions it gets back.
 
 use crate::rpc::ToPi;
+use crate::shift::{
+    HANDOVER_SECONDS, SHIFT_FLOOR_SECONDS, SHIFT_SHORT_SECONDS, SHORT_ALLOWED, SHORT_NOTE, Shift,
+    ShiftEnd, Why,
+};
 use std::collections::VecDeque;
 
 /// What the pass asks pi for.
@@ -75,6 +80,8 @@ pub enum Input {
     /// pi holds a steer that came as its run settled. pi queues a steer
     /// even when idle, and no step reads it until a run starts.
     Stranded,
+    /// The size of pi's context, in tokens.
+    Context(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +91,12 @@ pub enum Action {
     Restart,
     /// Stop the session for good and show why.
     GiveUp(String),
+    /// Send this prompt. Its turn is the handover, not for the chat.
+    Handover(String),
+    /// Stop pi and start the next agent.
+    EndShift(ShiftEnd),
+    /// Show this note.
+    Note(String),
 }
 
 /// A job on a slower clock: its prompt, its interval in seconds, and when
@@ -135,10 +148,28 @@ pub struct Pacer {
     waiting: Vec<String>,
     stops: VecDeque<i64>,
     gave_up: bool,
+    shift: Shift,
+    /// The last tick's time. A settle has no time of its own.
+    clock: i64,
+    /// The latest reading of this agent's context, and its highest.
+    context: u64,
+    peak: u64,
+    /// The first tick after this agent came up.
+    shift_start: Option<i64>,
+    /// When the hold began and what ended the shift. The outgoing agent is
+    /// writing its handover, and nothing else reaches it.
+    holding: Option<(i64, Why)>,
+    /// This agent's first pass is running.
+    first_pass: bool,
+    /// The reading as this agent's first pass settled.
+    start_size: Option<u64>,
+    /// Short shifts in a row, and whether the note on them was shown.
+    short: u32,
+    warned: bool,
 }
 
 impl Pacer {
-    pub fn new(schedule: Schedule) -> Pacer {
+    pub fn new(schedule: Schedule, shift: Shift) -> Pacer {
         Pacer {
             pass_seconds: i64::from(schedule.pass_minutes) * 60,
             slow: [
@@ -158,6 +189,16 @@ impl Pacer {
             waiting: Vec::new(),
             stops: VecDeque::new(),
             gave_up: false,
+            shift,
+            clock: 0,
+            context: 0,
+            peak: 0,
+            shift_start: None,
+            holding: None,
+            first_pass: false,
+            start_size: None,
+            short: 0,
+            warned: false,
         }
     }
 
@@ -168,12 +209,22 @@ impl Pacer {
         let mut actions = Vec::new();
         match input {
             Input::Tick(now) => {
+                self.clock = now;
+                if self.up {
+                    self.shift_start.get_or_insert(now);
+                }
                 // The slower jobs and the report count from the first tick:
                 // what fell due before the chat ran is not owed.
                 for s in &mut self.slow {
                     s.last.get_or_insert(now);
                 }
                 self.last_report.get_or_insert(now);
+                if self
+                    .holding
+                    .is_some_and(|(since, _)| now - since >= HANDOVER_SECONDS)
+                {
+                    actions.extend(self.end_hold());
+                }
                 if self.idle()
                     && let Some(m) = self.job(now)
                 {
@@ -183,6 +234,9 @@ impl Pacer {
             Input::Admin(m) => {
                 if !self.up {
                     self.admin.push(m);
+                } else if self.holding.is_some() {
+                    // The outgoing agent's words on it would be lost. The
+                    // keeper has it and hands it to the new agent.
                 } else if self.running || self.jobs > 0 {
                     // pi refuses a prompt while it runs, and a report owed
                     // can start a run at any moment. A steer is queued
@@ -203,6 +257,7 @@ impl Pacer {
                 self.up = false;
                 self.running = false;
                 self.jobs = 0;
+                self.holding = None;
                 while self.stops.front().is_some_and(|&t| t <= now - STOP_WINDOW) {
                     self.stops.pop_front();
                 }
@@ -221,6 +276,12 @@ impl Pacer {
                 // run's end is the turn's end.
                 if self.jobs == 0 {
                     self.running = false;
+                    if std::mem::take(&mut self.first_pass) {
+                        self.start_size = Some(self.context);
+                    }
+                    if self.holding.is_some() {
+                        actions.extend(self.end_hold());
+                    }
                 }
             }
             Input::Jobs(n) => self.jobs = n,
@@ -230,7 +291,12 @@ impl Pacer {
                     actions.push(self.prompt(STRANDED_PROMPT.to_string()));
                 }
             }
+            Input::Context(n) => {
+                self.context = n;
+                self.peak = self.peak.max(n);
+            }
         }
+        actions.extend(self.shift_step());
         actions.extend(self.flush());
         actions
     }
@@ -240,18 +306,87 @@ impl Pacer {
         self.running = false;
         // A new pi owes no reports; pi-rukas says "0" on attach too.
         self.jobs = 0;
+        self.holding = None;
+        self.context = 0;
+        self.peak = 0;
+        self.shift_start = None;
+        self.first_pass = false;
+        self.start_size = None;
+    }
+
+    /// What would end this shift now. The clock is the last tick's.
+    fn shift_due(&self) -> Option<Why> {
+        let ran = self.clock - self.shift_start?;
+        if ran >= i64::from(self.shift.hours) * 3600 {
+            Some(Why::Hours)
+        } else if self.context >= self.shift.context_tokens && ran >= SHIFT_FLOOR_SECONDS {
+            Some(Why::Context)
+        } else {
+            None
+        }
+    }
+
+    fn report_due(&self, now: i64) -> bool {
+        self.last_report
+            .is_some_and(|last| now - last >= REPORT_SECONDS)
+    }
+
+    /// Runs on every input, not only the tick: a steady run of events can
+    /// keep every tick busy, and a busy factory is where a shift matters most.
+    fn shift_step(&mut self) -> Option<Action> {
+        if !self.idle() {
+            return None;
+        }
+        let why = self.shift_due()?;
+        if self.report_due(self.clock) {
+            self.last_report = Some(self.clock);
+            return Some(self.prompt(REPORT_PROMPT.to_string()));
+        }
+        self.holding = Some((self.clock, why));
+        self.running = true;
+        Some(Action::Handover(self.shift.handover_prompt.to_string()))
+    }
+
+    /// The hold is over. pi stays down until the keeper reports the new one,
+    /// and what comes meanwhile waits as it does for any restart. No stop is
+    /// counted: a planned change is not a failure.
+    fn end_hold(&mut self) -> Vec<Action> {
+        let Some((_, why)) = self.holding.take() else {
+            return Vec::new();
+        };
+        let ran = self.clock - self.shift_start.unwrap_or(self.clock);
+        self.up = false;
+        self.running = false;
+        self.jobs = 0;
+        self.short = if why == Why::Context && ran < SHIFT_SHORT_SECONDS {
+            self.short + 1
+        } else {
+            0
+        };
+        let mut actions = vec![Action::EndShift(ShiftEnd {
+            why,
+            minutes: ran / 60,
+            peak: self.peak,
+            start_size: self.start_size,
+        })];
+        if self.short >= SHORT_ALLOWED && !self.warned {
+            self.warned = true;
+            actions.push(Action::Note(SHORT_NOTE.to_string()));
+        }
+        actions
     }
 
     /// The job due at `now`, if one is, marked as started.
     fn job(&mut self, now: i64) -> Option<&'static str> {
         // The report first: passes that run long are always due and would
         // keep it waiting.
-        if self
-            .last_report
-            .is_some_and(|last| now - last >= REPORT_SECONDS)
-        {
+        if self.report_due(now) {
             self.last_report = Some(now);
             return Some(REPORT_PROMPT);
+        }
+        // What is due runs in the fresh agent.
+        if self.shift_due().is_some() {
+            return None;
         }
         let pass = self
             .last_pass
@@ -265,6 +400,7 @@ impl Pacer {
             _ if pass => {
                 self.last_pass = Some(now);
                 self.passed = true;
+                self.first_pass = self.start_size.is_none();
                 Some(PASS_PROMPT)
             }
             _ => None,
@@ -272,7 +408,7 @@ impl Pacer {
     }
 
     fn idle(&self) -> bool {
-        self.up && !self.running && self.jobs == 0
+        self.up && !self.running && self.jobs == 0 && self.holding.is_none()
     }
 
     fn prompt(&mut self, m: String) -> Action {

@@ -17,6 +17,7 @@ use chat::config::{self, FactoryConfig};
 use chat::github::Gh;
 use chat::pages::Known;
 use chat::session::{self, Reach, Session, Spec};
+use chat::shift::{self, Shift};
 use chat::store::Store;
 use chat::watch::{self, Gate, Watched};
 use chat::web::{App, Sink};
@@ -223,6 +224,7 @@ struct Ready {
     chat: settings::Chat,
     known: Known,
     factories: Vec<(FactoryConfig, Spec, settings::Schedule, String)>,
+    shift: Shift,
     gh: Gh,
     gate: Gate,
 }
@@ -339,8 +341,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     if let Some(api) = &s.github_api {
         gh = gh.with_api(api);
     }
+    let shift = shift::millwright(chat.shift_hours, chat.shift_context_tokens);
     Ok(Ready {
         gh,
+        shift,
         chat,
         known,
         factories,
@@ -388,6 +392,7 @@ async fn serve(s: Serve) -> ExitCode {
             spec,
             Arc::clone(&store),
             schedule,
+            r.shift,
             notify.clone(),
         ));
         let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {

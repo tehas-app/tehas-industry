@@ -7,6 +7,7 @@ use std::time::Duration;
 use chat::line::{Kind, Line};
 use chat::pacer::{Input, Schedule};
 use chat::session::{Reach, Session, Spec, pi_args, pi_env};
+use chat::shift::{self, Shift};
 use chat::store::Store;
 use tokio::sync::broadcast;
 
@@ -105,7 +106,16 @@ impl Running {
     }
 }
 
+/// A shift that never falls due in a test.
+fn long_shift() -> Shift {
+    shift::millwright(8, 56000)
+}
+
 fn start_with(program: PathBuf, seed: &[Line]) -> Running {
+    start_shift(program, seed, long_shift())
+}
+
+fn start_shift(program: PathBuf, seed: &[Line], shift: Shift) -> Running {
     let dir = dir();
     let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
     for l in seed {
@@ -126,7 +136,7 @@ fn start_with(program: PathBuf, seed: &[Line]) -> Running {
         state,
     };
     let (notify, _) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), Schedule::default(), notify);
+    let session = Session::start(spec, store.clone(), Schedule::default(), shift, notify);
     Running {
         dir,
         store,
@@ -189,7 +199,13 @@ async fn new_lines_are_announced() {
         state,
     };
     let (notify, mut heard) = broadcast::channel(64);
-    let session = Session::start(spec, store.clone(), Schedule::default(), notify);
+    let session = Session::start(
+        spec,
+        store.clone(),
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
     session.input(Input::Admin("hello".into()));
     let (factory, seq) = tokio::time::timeout(Duration::from_secs(10), heard.recv())
         .await
@@ -621,7 +637,13 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
         };
         sessions.push((
             log,
-            Session::start(spec, store.clone(), Schedule::default(), notify.clone()),
+            Session::start(
+                spec,
+                store.clone(),
+                Schedule::default(),
+                long_shift(),
+                notify.clone(),
+            ),
         ));
     }
     for (log, _) in &sessions {

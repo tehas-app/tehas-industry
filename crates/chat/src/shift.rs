@@ -103,8 +103,9 @@ Start no subagents. Your reply is read only by the next agent and never reaches 
 the rules on how you talk do not apply. If there is nothing to hand over, reply `NOTHING_NEW`.";
 
 const FIRST_PROMPT: &str = "A handover from your predecessor follows, then the chat's last \
-lines. Take in what is there and carry on from it. Reply `NOTHING_NEW` unless something in it is urgent or a message from the administrator follows. A \
-message from the administrator gets a real answer.";
+lines. Take in what is there and carry on from it. Reply `NOTHING_NEW` unless something in it \
+is urgent or a message from the administrator follows. A message from the administrator gets \
+a real answer.";
 
 /// The millwright's shifts, with the limits from the settings.
 pub fn millwright(hours: u32, context_tokens: u64) -> Shift {

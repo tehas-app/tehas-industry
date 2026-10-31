@@ -2,9 +2,12 @@ use chat::pacer::{
     Action, DONE_PROMPT, IMPROVE_PROMPT, Input, Pacer, REPORT_PROMPT, Schedule, TRIAGE_PROMPT,
 };
 use chat::rpc::ToPi;
+use chat::shift::{SHORT_NOTE, Shift, ShiftEnd, Why};
 
 const PASS: &str = "Run one millwright pass.";
 const HOUR: i64 = 3600;
+const MIN: i64 = 60;
+const LIMIT: u64 = 56000;
 
 fn prompt(m: &str) -> Action {
     Action::Send(ToPi::Prompt(m.to_string()))
@@ -14,9 +17,22 @@ fn steer(m: &str) -> Action {
     Action::Send(ToPi::Steer(m.to_string()))
 }
 
+fn shift() -> Shift {
+    Shift {
+        hours: 8,
+        context_tokens: LIMIT,
+        handover_prompt: "hand over",
+        first_prompt: "first",
+    }
+}
+
+fn handover() -> Action {
+    Action::Handover("hand over".to_string())
+}
+
 /// A pacer whose pi is up, idle, and has just run its first pass at `t`.
 fn idle_at(t: i64) -> Pacer {
-    let mut p = Pacer::new(Schedule::default());
+    let mut p = Pacer::new(Schedule::default(), shift());
     assert!(p.on(Input::Up).is_empty());
     assert_eq!(p.on(Input::Tick(t)), vec![prompt(PASS)]);
     assert!(p.on(Input::TurnEnd).is_empty());
@@ -25,7 +41,7 @@ fn idle_at(t: i64) -> Pacer {
 
 #[test]
 fn nothing_is_sent_before_pi_is_up() {
-    let mut p = Pacer::new(Schedule::default());
+    let mut p = Pacer::new(Schedule::default(), shift());
     assert!(p.on(Input::Tick(0)).is_empty());
     assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
     assert!(p.on(Input::Admin("hello".into())).is_empty());
@@ -254,7 +270,7 @@ fn resumed_sends_the_summary_before_what_waited() {
 
 #[test]
 fn resumed_alone_is_one_prompt() {
-    let mut p = Pacer::new(Schedule::default());
+    let mut p = Pacer::new(Schedule::default(), shift());
     assert_eq!(
         p.on(Input::Resumed("Where you left off: x".into())),
         vec![prompt("Where you left off: x")]
@@ -371,7 +387,7 @@ fn an_improve_review_due_during_a_pass_waits_for_it() {
 
 #[test]
 fn the_slower_jobs_fall_on_the_clock_and_take_turns_with_the_pass() {
-    let mut p = Pacer::new(Schedule::default());
+    let mut p = Pacer::new(Schedule::default(), shift());
     p.on(Input::Up);
     let midnight = 20_000 * 24 * HOUR;
     // The first tick runs a pass, and nothing of the slower jobs: what fell
@@ -416,11 +432,19 @@ fn the_report_goes_before_the_slower_jobs_and_the_pass() {
 
 #[test]
 fn intervals_come_from_the_schedule() {
-    let mut p = Pacer::new(Schedule {
-        pass_minutes: 30,
-        improve_hours: 1,
-        triage_hours: 48,
-    });
+    // Runs for days, so no shift falls due in it.
+    let days = Shift {
+        hours: 1000,
+        ..shift()
+    };
+    let mut p = Pacer::new(
+        Schedule {
+            pass_minutes: 30,
+            improve_hours: 1,
+            triage_hours: 48,
+        },
+        days,
+    );
     p.on(Input::Up);
     assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
     p.on(Input::TurnEnd);
@@ -452,4 +476,461 @@ fn intervals_come_from_the_schedule() {
     );
     p.on(Input::TurnEnd);
     assert!(p.on(Input::Tick(24 * HOUR + 60)).is_empty());
+}
+
+/// Ticks up to 7h35 with each turn settling, a report on each tick, so that at
+/// eight hours the hours are all that is due.
+fn up_to_eight_hours(p: &mut Pacer) {
+    for t in (1..=7).map(|n| n * 65 * MIN) {
+        assert_eq!(p.on(Input::Tick(t)), vec![prompt(REPORT_PROMPT)]);
+        p.on(Input::TurnEnd);
+    }
+}
+
+fn ended(why: Why, minutes: i64, peak: u64, start_size: Option<u64>) -> Action {
+    Action::EndShift(ShiftEnd {
+        why,
+        minutes,
+        peak,
+        start_size,
+    })
+}
+
+/// One whole shift from `start`, `minutes` long, with `reading` as the context
+/// at its end: a new agent takes over before it returns. What ended the hold
+/// comes back.
+fn one_shift(p: &mut Pacer, start: i64, minutes: i64, reading: u64) -> Vec<Action> {
+    p.on(Input::Tick(start));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(reading));
+    let mut sent = p.on(Input::Tick(start + minutes * MIN));
+    while !sent.contains(&handover()) {
+        assert!(!sent.is_empty(), "no shift at {minutes} minutes");
+        sent = p.on(Input::TurnEnd);
+    }
+    let end = p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Resumed("first".into())), vec![prompt("first")]);
+    p.on(Input::TurnEnd);
+    end
+}
+
+fn notes(actions: &[Action]) -> usize {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::Note(_)))
+        .count()
+}
+
+#[test]
+fn hours_end_a_shift_when_idle() {
+    let mut p = idle_at(0);
+    up_to_eight_hours(&mut p);
+    assert_eq!(p.on(Input::Tick(8 * HOUR)), vec![handover()]);
+}
+
+#[test]
+fn the_context_ends_a_shift_after_the_floor() {
+    let mut p = idle_at(0);
+    assert!(p.on(Input::Context(LIMIT)).is_empty());
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+}
+
+#[test]
+fn the_context_waits_for_the_floor() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(29 * MIN)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn a_context_below_the_limit_ends_nothing() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT - 1));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn hours_ignore_the_floor() {
+    let mut p = Pacer::new(
+        Schedule::default(),
+        Shift {
+            hours: 1,
+            ..shift()
+        },
+    );
+    p.on(Input::Up);
+    p.on(Input::Tick(0));
+    p.on(Input::TurnEnd);
+    // The report fell due with the shift, so it goes first.
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn zero_context_never_ends_a_shift() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(45 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    assert!(p.on(Input::TurnEnd).is_empty());
+}
+
+#[test]
+fn a_shift_waits_for_a_run() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Admin("hello".into()));
+    assert!(p.on(Input::Tick(31 * MIN)).is_empty());
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn a_shift_waits_for_reports_owed() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Admin("dispatch a review".into()));
+    p.on(Input::Jobs(1));
+    assert!(p.on(Input::Tick(31 * MIN)).is_empty());
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert!(p.on(Input::Jobs(0)).is_empty());
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn the_report_goes_before_the_shift() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn the_shift_goes_before_the_pass() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(45 * MIN)), vec![handover()]);
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::TurnEnd);
+    // It runs in the fresh agent.
+    assert_eq!(p.on(Input::Tick(46 * MIN)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn the_shift_goes_before_a_slower_job() {
+    let mut p = idle_at(3 * HOUR - 40 * MIN);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(3 * HOUR)), vec![handover()]);
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::TurnEnd);
+    assert_eq!(
+        p.on(Input::Tick(3 * HOUR + MIN)),
+        vec![prompt(IMPROVE_PROMPT)]
+    );
+}
+
+#[test]
+fn a_shift_due_at_a_settle_goes_before_what_waited() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Admin("first".into()));
+    p.on(Input::Event("run 7 parked".into()));
+    p.on(Input::Done("done #7".into()));
+    assert!(p.on(Input::Tick(31 * MIN)).is_empty());
+    // A steady run of events never leaves a tick idle.
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn a_report_due_at_a_settle_goes_before_the_shift() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Admin("first".into()));
+    p.on(Input::Event("run 7 parked".into()));
+    assert!(p.on(Input::Tick(HOUR)).is_empty());
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt(REPORT_PROMPT)]);
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+}
+
+#[test]
+fn the_hold_ends_at_the_settle() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    p.on(Input::Up);
+    assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
+    p.on(Input::Context(20000));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+    p.on(Input::Context(LIMIT + 500));
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![ended(Why::Context, 31, LIMIT + 500, Some(20000))]
+    );
+}
+
+#[test]
+fn reports_owed_keep_the_hold() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+    p.on(Input::Jobs(1));
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert!(p.on(Input::Jobs(0)).is_empty());
+    let end = p.on(Input::TurnEnd);
+    assert!(matches!(end[..], [Action::EndShift(_)]), "{end:?}");
+}
+
+#[test]
+fn the_timeout_ends_the_hold() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+    assert!(p.on(Input::Tick(40 * MIN)).is_empty());
+    let end = p.on(Input::Tick(41 * MIN));
+    assert_eq!(end, vec![ended(Why::Context, 41, LIMIT, Some(0))]);
+}
+
+#[test]
+fn admin_in_the_hold_sends_nothing() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    assert!(p.on(Input::Admin("hello".into())).is_empty());
+    let end = p.on(Input::TurnEnd);
+    assert!(matches!(end[..], [Action::EndShift(_)]), "{end:?}");
+}
+
+#[test]
+fn a_stranded_steer_in_the_hold_sends_nothing() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    assert!(p.on(Input::Stranded).is_empty());
+}
+
+#[test]
+fn events_in_the_hold_follow_the_first_prompt() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Resumed("first".into())), vec![prompt("first")]);
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt("run 7 parked")]);
+}
+
+#[test]
+fn a_message_kept_for_the_new_agent_joins_the_first_prompt() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Admin("m".into())).is_empty());
+    assert_eq!(
+        p.on(Input::Resumed("first".into())),
+        vec![prompt("first\n\nm")]
+    );
+}
+
+#[test]
+fn a_change_adds_no_stop() {
+    let mut p = idle_at(0);
+    for i in 0..10 {
+        one_shift(&mut p, i * 40 * MIN, 31, LIMIT);
+    }
+    let t = 10 * 40 * MIN;
+    for down in [t, t + 1, t + 2, t + 3] {
+        assert_eq!(p.on(Input::Down(down)), vec![Action::Restart]);
+        p.on(Input::Up);
+    }
+}
+
+#[test]
+fn an_exit_in_the_hold_is_a_stop() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    assert_eq!(p.on(Input::Down(32 * MIN)), vec![Action::Restart]);
+    assert_eq!(
+        p.on(Input::Resumed("where you left off".into())),
+        vec![prompt("where you left off")]
+    );
+    p.on(Input::TurnEnd);
+    // A normal shift: the pass runs, and the timeout of the old hold ends
+    // nothing.
+    assert_eq!(p.on(Input::Tick(33 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Tick(41 * MIN)).is_empty());
+    assert_eq!(p.on(Input::Tick(43 * MIN)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn the_pacer_gives_up_in_the_hold_as_ever() {
+    let mut p = idle_at(0);
+    for t in [100, 200, 300, 400] {
+        p.on(Input::Down(t));
+        p.on(Input::Up);
+    }
+    p.on(Input::Tick(500));
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(500 + 31 * MIN)), vec![handover()]);
+    let gave_up = p.on(Input::Down(500 + 32 * MIN));
+    assert!(matches!(gave_up[..], [Action::GiveUp(_)]), "{gave_up:?}");
+    assert!(p.on(Input::Tick(500 + 41 * MIN)).is_empty());
+    assert!(p.on(Input::Tick(10 * HOUR)).is_empty());
+}
+
+#[test]
+fn the_clocks_carry_over_a_change() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(45 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::TurnEnd);
+    // No pass early: the last one was at 45 minutes.
+    assert!(p.on(Input::Tick(47 * MIN)).is_empty());
+    assert!(p.on(Input::Tick(54 * MIN)).is_empty());
+    assert_eq!(p.on(Input::Tick(55 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    // The report keeps its hour.
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+}
+
+#[test]
+fn a_new_agent_reads_zero() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(32 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::TurnEnd);
+    // Past the new shift's floor, and the old reading ends nothing.
+    assert_eq!(p.on(Input::Tick(63 * MIN)), vec![prompt(REPORT_PROMPT)]);
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert_eq!(p.on(Input::Tick(64 * MIN)), vec![prompt(PASS)]);
+}
+
+#[test]
+fn a_new_agent_starts_its_shift_at_the_first_tick() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(31 * MIN));
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::Context(LIMIT));
+    // No tick since it came up, so no shift of its is under way yet.
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert!(p.on(Input::Tick(32 * MIN)).len() == 1);
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(61 * MIN)), vec![prompt(REPORT_PROMPT)]);
+    assert_ne!(p.on(Input::TurnEnd), vec![handover()]);
+    assert_eq!(p.on(Input::Tick(62 * MIN)), vec![handover()]);
+}
+
+#[test]
+fn start_size_is_the_reading_as_the_first_pass_settles() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(59 * MIN)), vec![handover()]);
+    p.on(Input::TurnEnd);
+    // The first prompt and the report are not the first pass.
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::Context(5000));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR)), vec![prompt(REPORT_PROMPT)]);
+    p.on(Input::Context(6000));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR + 30)), vec![prompt(PASS)]);
+    p.on(Input::Context(19000));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR + 11 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(HOUR + 31 * MIN)), vec![handover()]);
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![ended(Why::Context, 31, LIMIT, Some(19000))]
+    );
+}
+
+#[test]
+fn start_size_is_none_with_no_pass() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Tick(30 * MIN)), vec![prompt(PASS)]);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+    p.on(Input::TurnEnd);
+    p.on(Input::Resumed("first".into()));
+    p.on(Input::TurnEnd);
+    assert!(p.on(Input::Tick(32 * MIN)).is_empty());
+    // One long answer fills the shift, so no pass runs in it.
+    p.on(Input::Admin("a long question".into()));
+    p.on(Input::Context(LIMIT));
+    assert!(p.on(Input::Tick(63 * MIN)).is_empty());
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt(REPORT_PROMPT)]);
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![ended(Why::Context, 31, LIMIT, None)]
+    );
+}
+
+#[test]
+fn three_short_shifts_give_one_note() {
+    let mut p = idle_at(0);
+    let counts: Vec<usize> = (0..5)
+        .map(|i| notes(&one_shift(&mut p, i * 40 * MIN, 31, LIMIT)))
+        .collect();
+    assert_eq!(counts, vec![0, 0, 1, 0, 0]);
+    let mut p = idle_at(0);
+    one_shift(&mut p, 0, 31, LIMIT);
+    one_shift(&mut p, 40 * MIN, 31, LIMIT);
+    assert_eq!(
+        one_shift(&mut p, 80 * MIN, 31, LIMIT)[1],
+        Action::Note(SHORT_NOTE.to_string())
+    );
+}
+
+#[test]
+fn a_long_shift_resets_the_count() {
+    let mut p = idle_at(0);
+    let mut sent = Vec::new();
+    for (i, minutes) in [31, 31, 60, 31, 31].into_iter().enumerate() {
+        let start = i64::try_from(i).unwrap() * 70 * MIN;
+        sent.extend(one_shift(&mut p, start, minutes, LIMIT));
+    }
+    assert_eq!(notes(&sent), 0, "{sent:?}");
+}
+
+#[test]
+fn an_hours_shift_resets_the_count() {
+    let one_hour = Shift {
+        hours: 1,
+        ..shift()
+    };
+    let mut p = Pacer::new(Schedule::default(), one_hour);
+    p.on(Input::Up);
+    let mut sent = Vec::new();
+    for (i, (minutes, reading)) in [(31, LIMIT), (31, LIMIT), (60, 0), (31, LIMIT), (31, LIMIT)]
+        .into_iter()
+        .enumerate()
+    {
+        let start = i64::try_from(i).unwrap() * 70 * MIN;
+        sent.extend(one_shift(&mut p, start, minutes, reading));
+    }
+    assert_eq!(notes(&sent), 0, "{sent:?}");
+    assert!(sent.iter().any(|a| matches!(
+        a,
+        Action::EndShift(ShiftEnd {
+            why: Why::Hours,
+            ..
+        })
+    )));
 }

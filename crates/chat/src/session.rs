@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
+use crate::shift::Shift;
 use crate::store::Store;
 
 /// The rules and the voice pi is given, beside the skill.
@@ -159,6 +160,7 @@ impl Session {
         spec: Spec,
         store: Arc<Store>,
         schedule: Schedule,
+        shift: Shift,
         notify: broadcast::Sender<(String, i64)>,
     ) -> Session {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -167,7 +169,7 @@ impl Session {
             spec,
             store,
             notify,
-            pacer: Pacer::new(schedule),
+            pacer: Pacer::new(schedule, shift),
             child: None,
             stdin: None,
             generation: 0,
@@ -401,6 +403,9 @@ impl Keeper {
             for action in self.pacer.on(i) {
                 match action {
                     Action::Send(m) => self.send(&m).await,
+                    Action::Handover(p) => self.send(&ToPi::Prompt(p)).await,
+                    Action::EndShift(_) => {}
+                    Action::Note(text) => self.note(&text),
                     Action::Restart => {
                         let next = self.spawn_input(true);
                         inputs.push_back(next);
@@ -529,6 +534,7 @@ impl Keeper {
                 self.feed_all(inputs).await;
             }
             FromPi::Jobs(n) => self.feed(Input::Jobs(n)).await,
+            FromPi::Context(n) => self.feed(Input::Context(n)).await,
             FromPi::Steering(queue) => {
                 self.queue = queue;
                 // A pacer that is idle has seen the settle, so no run will
