@@ -14,6 +14,8 @@ const NOT_FILED = "This could not be filed. You can still open it on GitHub.";
 
 const LINES_MAX = 100;
 const RETRIES = 12;
+const RETRY_MS = 5000;
+const PAUSE_MS = 2000;
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 // What may stand next to a #N. Anything else makes it part of something
@@ -213,6 +215,12 @@ const Concierge = (() => {
             say(ENDED);
           }
           if (!thinking && lines.length < LINES_MAX) return;
+          // A chat has one wait, and another tab may hold it. The server then
+          // answers at once, so reading straight away would spin.
+          if (!lines.length) {
+            await new Promise((done) => env.later(done, PAUSE_MS));
+            if (chat !== epoch) return;
+          }
           continue;
         }
         if (r && r.status === 403 && v.refused) {
@@ -229,7 +237,7 @@ const Concierge = (() => {
         if (tries <= RETRIES) {
           env.later(() => {
             if (chat === epoch) follow();
-          });
+          }, RETRY_MS);
         }
         return;
       }
@@ -372,7 +380,7 @@ if (typeof document !== "undefined" && document.body.dataset.project) {
     fetch: window.fetch.bind(window),
     storage: () => window.localStorage,
     clipboard: navigator.clipboard,
-    later: (fn) => window.setTimeout(fn, 5000),
+    later: (fn, ms) => window.setTimeout(fn, ms),
     select: (node) => window.getSelection().selectAllChildren(node),
     copySelected: () => {
       try {

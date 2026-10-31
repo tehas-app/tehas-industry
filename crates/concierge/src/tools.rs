@@ -218,8 +218,14 @@ fn propose(store: &Store, scope: &Scope<'_>, args: &Value) -> Value {
     let (Some(title), Some(body)) = (args["title"].as_str(), args["body"].as_str()) else {
         return error(BAD_DRAFT);
     };
-    let title = draft::neutral(title.trim(), scope.repo);
-    let body = draft::neutral(body.trim(), scope.repo);
+    let (title, body) = (title.trim(), body.trim());
+    // Before the pass too, which also takes text out, so what is over the
+    // limits costs nothing and cannot come out under them.
+    if title.chars().count() > TITLE_CHARS || body.chars().count() > BODY_CHARS {
+        return error(BAD_DRAFT);
+    }
+    let title = draft::neutral(title, scope.repo);
+    let body = draft::neutral(body, scope.repo);
     // Counted after the pass, which adds to the text: the limits hold for what
     // the visitor sees. Too long is an error and not a cut, so the model
     // shortens it and no draft ends in the middle of a sentence.

@@ -534,6 +534,12 @@ holds **no GitHub token at all**. Its anonymous allowance is 60 calls an hour
 and 10 searches a minute, from one address, which is small and is enough for a
 start. Past it the tool says it cannot read just now.
 
+The gate has a reserve of that allowance: 6 calls an hour for each factory
+served, plus 4. Tool reads stop once GitHub's `x-ratelimit-remaining` is at or
+below it, with the same words, so a visitor's lookups cannot close every
+factory by leaving the gate nothing to ask with. The gate ignores the service's
+own wait and always asks. If GitHub then refuses, that answer cannot be read.
+
 ## Visitors
 
 **A visitor is a secret.** On the first message the server makes 32 random
