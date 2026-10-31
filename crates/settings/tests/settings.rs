@@ -1123,7 +1123,7 @@ fn example_settings_load() {
 
 const CHAT: &str = "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
 app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-const CHAT_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#;
+const CHAT_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
 const CHAT_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
 
 /// A repository with a gateway, `[chat]` for acme-web, and acme-web ready
@@ -1170,6 +1170,8 @@ fn chat_loads() {
             listen: "0.0.0.0:8490".parse().unwrap(),
             factories: vec!["acme-web".to_owned()],
             pass_minutes: 10,
+            shift_hours: 8,
+            shift_context_tokens: 56000,
             app_id: 123456,
             installation: 7890123,
             login: "acme-millwright[bot]".to_owned(),
@@ -1184,6 +1186,111 @@ fn chat_pass_minutes_defaults_to_ten() {
     let repo = chat_repo();
     rewrite_industry(&repo, "pass_minutes = 10\n", "");
     assert_eq!(repo.load().unwrap().chat.unwrap().pass_minutes, 10);
+}
+
+#[test]
+fn chat_shifts_default_to_eight_hours_and_56000() {
+    let chat = chat_repo().load().unwrap().chat.unwrap();
+    assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_DEFAULT);
+    assert_eq!(chat.shift_hours, 8);
+    assert_eq!(
+        chat.shift_context_tokens,
+        settings::SHIFT_CONTEXT_TOKENS_DEFAULT
+    );
+    assert_eq!(chat.shift_context_tokens, 56000);
+}
+
+#[test]
+fn chat_shifts_can_be_set() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_hours = 24\nshift_context_tokens = 16000\n",
+    );
+    let chat = repo.load().unwrap().chat.unwrap();
+    assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_MAX);
+    assert_eq!(
+        chat.shift_context_tokens,
+        settings::SHIFT_CONTEXT_TOKENS_MIN
+    );
+}
+
+#[test]
+fn chat_shift_hours_range() {
+    for hours in [0, 25] {
+        let repo = chat_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\nshift_hours = {hours}\n"),
+        );
+        refused(&repo, "chat shift_hours");
+    }
+}
+
+#[test]
+fn chat_shift_context_tokens_floor() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_context_tokens = 15999\n",
+    );
+    refused(&repo, "chat shift_context_tokens");
+}
+
+#[test]
+fn chat_shift_limit_must_sit_below_the_window() {
+    let repo = chat_repo();
+    repo.write(
+        "models.json",
+        &CHAT_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
+    );
+    refused(&repo, "chat shift_context_tokens 56000");
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_context_tokens = 55999\n",
+    );
+    assert_eq!(
+        repo.load().unwrap().chat.unwrap().shift_context_tokens,
+        55999
+    );
+}
+
+#[test]
+fn chat_model_needs_a_context_window() {
+    let repo = chat_repo();
+    repo.write(
+        "models.json",
+        &CHAT_MODELS.replace(",\"contextWindow\":262144", ""),
+    );
+    refused(
+        &repo,
+        "chat model \"qwen3.8-flash-next\" has no contextWindow",
+    );
+}
+
+#[test]
+fn chat_model_needs_a_context_window_under_every_provider() {
+    let repo = chat_repo();
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]},"other":{"baseUrl":"http://y/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#,
+    );
+    refused(&repo, "has no contextWindow");
+}
+
+#[test]
+fn chat_keys_are_still_exact() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_min_minutes = 30\n",
+    );
+    refused(&repo, "shift_min_minutes");
 }
 
 #[test]
@@ -1510,7 +1617,7 @@ fn chat_and_millwright_repo() -> Repo {
     );
     repo.write(
         "models.json",
-        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next"}]}}}"#,
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#,
     );
     repo.factory("acme-api");
     repo.write(

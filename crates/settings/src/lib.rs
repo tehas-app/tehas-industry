@@ -65,6 +65,9 @@
 //! listen = "0.0.0.0:8490"
 //! factories = ["acme-web"]       # the factories with a session
 //! pass_minutes = 10              # optional, this is the default; 1 to 120
+//! shift_hours = 8                # optional, this is the default; 1 to 24
+//! shift_context_tokens = 56000   # optional, this is the default; 16000 up,
+//!                                # below the model's contextWindow less 16384
 //! app_id = 123456                # the chat's GitHub App; its key is a secret
 //! installation = 7890123
 //! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
@@ -133,6 +136,10 @@ pub struct Chat {
     pub listen: std::net::SocketAddr,
     pub factories: Vec<String>,
     pub pass_minutes: u32,
+    /// The longest a shift runs (spec `2026-10-30-chat-shifts.md`).
+    pub shift_hours: u32,
+    /// The context a shift may reach before it ends.
+    pub shift_context_tokens: u64,
     pub app_id: u64,
     pub installation: u64,
     /// The App's login, `<slug>[bot]`, each factory's `TEHAS_MILLWRIGHT_LOGIN`.
@@ -145,6 +152,17 @@ pub struct Chat {
 pub const PASS_MINUTES_DEFAULT: u32 = 10;
 /// The longest pass interval: past two hours a stopped run waits too long.
 pub const PASS_MINUTES_MAX: u32 = 120;
+/// The longest shift when `[chat]` sets none, in hours.
+pub const SHIFT_HOURS_DEFAULT: u32 = 8;
+/// The most `shift_hours` may be.
+pub const SHIFT_HOURS_MAX: u32 = 24;
+/// The context that ends a shift when `[chat]` sets none.
+pub const SHIFT_CONTEXT_TOKENS_DEFAULT: u64 = 56000;
+/// The least `shift_context_tokens` may be.
+pub const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
+/// pi's default `reserveTokens`. pi compacts once the context comes this close
+/// to the window, so a shift must end before that.
+pub const PI_RESERVE_TOKENS: u64 = 16384;
 /// The longest interval of a slower job in the chat, in hours.
 pub const HOURS_MAX: u32 = 168;
 
@@ -428,6 +446,8 @@ struct ChatFile {
     listen: String,
     factories: Vec<String>,
     pass_minutes: Option<u32>,
+    shift_hours: Option<u32>,
+    shift_context_tokens: Option<u64>,
     app_id: u64,
     installation: u64,
     login: String,
@@ -1300,6 +1320,22 @@ fn model_ids(models: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `contextWindow` of a model in a `models.json`. An id under several
+/// providers gives the smallest, and `None` if any of them has none: the
+/// limit must hold whichever one pi uses.
+fn context_window(models: &str, id: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(models).unwrap_or_default();
+    v["providers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.values())
+        .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
+        .filter(|m| m["id"].as_str() == Some(id))
+        .map(|m| m["contextWindow"].as_u64())
+        .min()
+        .flatten()
+}
+
 /// What millwright needs of a factory, from its `instance.env`, or why it
 /// cannot decide for it.
 pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
@@ -1388,6 +1424,20 @@ fn chat(
             "industry.toml: chat pass_minutes {pass_minutes} is not 1 to {PASS_MINUTES_MAX}"
         ));
     }
+    let shift_hours = c.shift_hours.unwrap_or(SHIFT_HOURS_DEFAULT);
+    if !(1..=SHIFT_HOURS_MAX).contains(&shift_hours) {
+        problems.push(format!(
+            "industry.toml: chat shift_hours {shift_hours} is not 1 to {SHIFT_HOURS_MAX}"
+        ));
+    }
+    let shift_context_tokens = c
+        .shift_context_tokens
+        .unwrap_or(SHIFT_CONTEXT_TOKENS_DEFAULT);
+    if shift_context_tokens < SHIFT_CONTEXT_TOKENS_MIN {
+        problems.push(format!(
+            "industry.toml: chat shift_context_tokens {shift_context_tokens} is below {SHIFT_CONTEXT_TOKENS_MIN}"
+        ));
+    }
     if c.app_id == 0 {
         problems.push("industry.toml: chat app_id 0 is not an ID".to_owned());
     }
@@ -1416,6 +1466,22 @@ fn chat(
                     "industry.toml: chat model {:?} is not a model in {MODELS}",
                     c.model
                 ));
+            } else {
+                match context_window(&g.models, &c.model) {
+                    None => problems.push(format!(
+                        "industry.toml: chat model {:?} has no contextWindow in {MODELS}",
+                        c.model
+                    )),
+                    Some(window) => {
+                        let limit = window.saturating_sub(PI_RESERVE_TOKENS);
+                        if shift_context_tokens >= limit {
+                            problems.push(format!(
+                                "industry.toml: chat shift_context_tokens {shift_context_tokens} is not below {limit}, {:?}'s contextWindow {window} less {PI_RESERVE_TOKENS}: pi would compact first",
+                                c.model
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -1470,6 +1536,8 @@ fn chat(
         listen: listen.ok()?,
         factories: c.factories,
         pass_minutes,
+        shift_hours,
+        shift_context_tokens,
         app_id: c.app_id,
         installation: c.installation,
         login: c.login,
