@@ -1224,3 +1224,163 @@ async fn connections_are_bounded() {
         .unwrap();
     assert_eq!(got.status, 200);
 }
+
+// --- the page ----------------------------------------------------------------
+
+const NOTICE: &str = "This is an automatic assistant for this project. It only knows what is \
+                      public, and it can be wrong. Your chat is private from other visitors, and \
+                      this browser is the only key to it. The project's operators can read it, \
+                      and it is removed after 30 days. Please do not share secrets or personal \
+                      data.";
+
+fn asset(name: &str) -> String {
+    let path = format!("{}/assets/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The part of `html` from each `<tag` to its `>`.
+fn tags<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
+    let open = format!("<{tag}");
+    html.match_indices(&open)
+        .map(|(i, _)| {
+            let rest = &html[i..];
+            &rest[..rest.find('>').unwrap()]
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn page_has_no_inline_script_or_style() {
+    let s = site().await;
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    let scripts = tags(&page, "script");
+    assert!(!scripts.is_empty());
+    for tag in scripts {
+        assert!(tag.contains("src=\"/assets/"), "{tag}");
+    }
+    assert!(page.matches("<script").count() == page.matches("></script>").count());
+    assert!(!page.contains("<style"));
+    assert!(!page.contains(" style="));
+    for tag in tags(&page, "") {
+        assert!(!tag.contains(" on"), "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn page_says_the_notice_word_for_word() {
+    let s = site().await;
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    assert!(page.contains(NOTICE), "{page}");
+}
+
+#[tokio::test]
+async fn page_tells_its_script_the_project_and_the_repository() {
+    let s = site().await;
+    let page = s.get(&format!("/f/{OTHER}"), None).await.body;
+    assert!(page.contains(r#"data-project="acme-site""#), "{page}");
+    assert!(page.contains(r#"data-repo="acme/site""#), "{page}");
+    assert!(page.contains(r#"data-open="true""#), "{page}");
+}
+
+#[tokio::test]
+async fn page_of_a_closed_factory_has_no_box() {
+    let s = site().await;
+    s.facts.close(F);
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    assert!(page.contains(r#"data-open="false""#), "{page}");
+    assert!(
+        page.contains(r#"<form id="box" class="compose" hidden"#),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn page_assets_are_all_served() {
+    let s = site().await;
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    let theme = s.get("/assets/theme.css", None).await;
+    assert_eq!(theme.status, 200);
+    assert!(
+        theme
+            .header("content-type")
+            .unwrap()
+            .starts_with("text/css")
+    );
+
+    let mut paths: Vec<String> = Vec::new();
+    for text in [page.as_str(), theme.body.as_str()] {
+        for (i, _) in text.match_indices("/assets/") {
+            let rest = &text[i..];
+            let end = rest.find('"').unwrap();
+            paths.push(rest[..end].to_owned());
+        }
+    }
+    assert!(paths.iter().any(|p| p.ends_with(".woff2")), "{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with(".js")), "{paths:?}");
+    assert!(
+        !theme.body.contains("url(\"/fonts/"),
+        "CSP aside, no such path"
+    );
+    for path in paths {
+        let got = s.get(&path, None).await;
+        assert_eq!(got.status, 200, "{path}");
+        assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
+    }
+    let licence = s.get("/assets/IBMPlex-OFL.txt", None).await;
+    assert_eq!(licence.status, 200);
+}
+
+#[tokio::test]
+async fn page_assets_are_a_fixed_list() {
+    let s = site().await;
+    for path in [
+        "/assets/concierge.test.html",
+        "/assets/../src/web.rs",
+        "/assets/%2e%2e/Cargo.toml",
+        "/assets/",
+        "/assets/nothing.css",
+    ] {
+        assert_eq!(s.get(path, None).await.status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn page_script_has_no_way_to_make_html() {
+    let script = asset("concierge.js");
+    for sink in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        "DOMParser",
+        "createContextualFragment",
+        "srcdoc",
+        "setAttribute(\"style",
+        "location.hash",
+        "location.search",
+    ] {
+        assert!(!script.contains(sink), "{sink}");
+    }
+}
+
+#[tokio::test]
+async fn page_script_keeps_the_secret_out_of_urls() {
+    let script = asset("concierge.js");
+    // One place builds the header, and no URL is built from the secret.
+    assert_eq!(script.matches("Bearer").count(), 1);
+    assert!(script.contains("\"concierge:\" + "));
+}
+
+#[tokio::test]
+async fn page_look_comes_from_the_chat() {
+    let s = site().await;
+    let theme = s.get("/assets/theme.css", None).await.body;
+    let chat = std::fs::read_to_string(format!(
+        "{}/../chat/assets/theme.css",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    assert_eq!(theme, chat.replace("url(\"/fonts/", "url(\"/assets/"));
+}

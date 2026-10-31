@@ -63,8 +63,34 @@ const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
-const PAGE: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-                    <title>Concierge</title>\n</head>\n<body>{closed}</body>\n</html>\n";
+const PAGE: &str = include_str!("../assets/concierge.html");
+const STYLE: &str = include_str!("../assets/concierge.css");
+const SCRIPT: &str = include_str!("../assets/concierge.js");
+// The chat's look, by path at build time: no Rust dependency on the chat.
+const THEME: &str = include_str!("../../chat/assets/theme.css");
+const FONTS: [(&str, &[u8]); 4] = [
+    (
+        "IBMPlexSans-400.woff2",
+        include_bytes!("../../chat/assets/fonts/IBMPlexSans-400.woff2"),
+    ),
+    (
+        "IBMPlexSans-500.woff2",
+        include_bytes!("../../chat/assets/fonts/IBMPlexSans-500.woff2"),
+    ),
+    (
+        "IBMPlexSans-600.woff2",
+        include_bytes!("../../chat/assets/fonts/IBMPlexSans-600.woff2"),
+    ),
+    (
+        "IBMPlexMono-400.woff2",
+        include_bytes!("../../chat/assets/fonts/IBMPlexMono-400.woff2"),
+    ),
+];
+const FONT_LICENCE: &str = include_str!("../../chat/assets/fonts/IBMPlex-OFL.txt");
+const ASSET_CACHE: &str = "max-age=3600";
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The time as the service sees it, moved by the tests.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -144,6 +170,8 @@ pub struct App<M, F> {
     /// The turns let in: those with a place and those waiting for one.
     seats: Arc<Semaphore>,
     running: Arc<Running>,
+    /// `theme.css` with its fonts where this service keeps them.
+    theme: String,
 }
 
 /// Why a message goes no further.
@@ -283,6 +311,14 @@ fn address_of(headers: &HeaderMap, name: &str) -> String {
         .to_owned()
 }
 
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -364,6 +400,7 @@ where
                 set: Mutex::new(HashSet::new()),
                 ended,
             }),
+            theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
         })
     }
 
@@ -419,7 +456,8 @@ where
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
-            ["", "health"] if get => answer(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
+            ["", "health"] if get => answer(StatusCode::OK, TEXT, "ok"),
+            ["", "assets", file] if get => self.asset(file),
             ["", "f", project] if get => self.page(project),
             ["", "f", project, "messages"] if post => self.message(project, req, by).await,
             ["", "f", project, "lines"] if get => self.lines(project, req).await,
@@ -429,6 +467,23 @@ where
         Ok(r)
     }
 
+    /// A fixed list, so no path from a request reaches a file.
+    fn asset(&self, file: &str) -> Response<Out> {
+        let mut r = match file {
+            "theme.css" => answer(StatusCode::OK, CSS, self.theme.clone()),
+            "concierge.css" => answer(StatusCode::OK, CSS, STYLE),
+            "concierge.js" => answer(StatusCode::OK, JS, SCRIPT),
+            "IBMPlex-OFL.txt" => answer(StatusCode::OK, TEXT, FONT_LICENCE),
+            _ => match FONTS.iter().find(|(name, _)| *name == file) {
+                Some((_, bytes)) => answer(StatusCode::OK, "font/woff2", *bytes),
+                None => return not_found(),
+            },
+        };
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(ASSET_CACHE));
+        r
+    }
+
     fn page(&self, project: &str) -> Response<Out> {
         let Some(factory) = self.config.concierge.factories.get(project) else {
             return not_found();
@@ -436,16 +491,21 @@ where
         let Ok(csp) = policy(&factory.dashboard) else {
             return broken();
         };
-        let closed = if self.open(project) {
-            ""
+        let open = self.open(project);
+        let closed = if open {
+            String::new()
         } else {
-            Refusal::Closed.text()
+            format!("<p class=\"note\">{}</p>", Refusal::Closed.text())
         };
-        let mut r = answer(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            PAGE.replace("{closed}", closed),
-        );
+        // Settings, checked by `config::load`, escaped all the same: this is
+        // the one place text goes into HTML.
+        let body = PAGE
+            .replace("{project}", &escaped(project))
+            .replace("{repo}", &escaped(&factory.repo))
+            .replace("{open}", if open { "true" } else { "false" })
+            .replace("{hidden}", if open { "" } else { " hidden" })
+            .replace("{closed}", &closed);
+        let mut r = answer(StatusCode::OK, "text/html; charset=utf-8", body);
         r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
         r
     }
