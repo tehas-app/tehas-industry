@@ -52,7 +52,7 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp`, `industry-millwright`, `industry-concierge` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry chat create` puts in the chat's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
@@ -433,3 +433,290 @@ container gets a new industry release or a changed secret:
 
 `incus exec millwright -- journalctl -u industry-chat` shows the chat, and
 `journalctl _COMM=sshd` on the host the gate's logins.
+
+## The concierge
+
+A customer service bot on a factory's dashboard, for anonymous visitors. It
+explains why a ticket is stuck and helps shape a request into an issue. The
+design is `docs/specs/2026-10-30-concierge.md`. It runs in a container of its
+own, shares nothing with the chat, has no shell tool, and only serves a factory
+whose repository anyone can read. A factory on a private repository stays
+closed.
+
+Two words are used below. A **managed** factory has a folder in `factories/`
+of the settings, so industry runs it. An **unmanaged** factory has none: it
+runs on a host of its own, and a person types the commands there.
+
+### What it waits for
+
+The concierge cannot be turned on until one tehas release has both of these.
+`tehas api --json` lists them under `features`.
+
+| Feature | tehas issue | What it gives |
+| --- | --- | --- |
+| `panels` | tehas #1145 | a page on the dashboard that shows the concierge |
+| `mcp-dashboard-keys` | tehas #1146 | a key that reads only what the dashboard shows |
+
+On 2026-11-01 no release has both. v0.19.2, the latest, has neither. #1146 is
+merged and waits for a release. #1145 is still open.
+
+Until a release has both, stop at step 1 below and do not merge `[concierge]`:
+
+- `concierge create` refuses a managed factory without them, with exit 78,
+  before it touches anything.
+- An unmanaged factory has no list to put the key in and no panel to show the
+  page. A full key is no way round that: the concierge closes a factory whose
+  key sees more than the dashboard does.
+- Once `[concierge]` is merged, `factory create` and `factory upgrade` write a
+  dashboard key to a managed factory. An older tehas does not read it. A factory
+  with no chat then has no key at all, and `tehas-mcp.service` will not start.
+  The command fails, and a failed upgrade leaves the factory drained.
+
+### Turning it on
+
+Do these in this order. Some steps ask for a command as a factory's user. On a
+managed factory, open a shell in its machine. `tehas` here is the `user` of the
+settings' `[backend]`:
+
+```
+incus exec <project> -- su -l tehas
+. ~/tehas/env.sh
+```
+
+`exit` leaves that shell. On an unmanaged factory, log in to its host as its
+user.
+
+1. Choose the first factory, and move it to a tehas release with both features.
+   - Managed: change `tag` in `factories/<project>/factory.toml` by a pull
+     request. Wait up to five minutes for the host to pull it, then run `sudo
+     industry factory upgrade <project>`.
+   - Unmanaged: run `tehas update --to <tag>` on its host.
+
+   Then run `tehas api --json` as the factory's user. Go on only when
+   `features` lists `panels` and `mcp-dashboard-keys`.
+2. `sudo industry upgrade`, to a release that has the concierge. A host on a
+   release from before the concierge needs the second run with `--force` that
+   the first run asks for. Do this before step 3: an older program refuses the
+   table `[concierge]`.
+3. Add `[concierge]` to `industry.toml` by a pull request. `example/industry.toml`
+   has the block, and `industry settings check` lists every problem. Leave out
+   `app_id` until step 8. Put nothing else in this pull request, above all no
+   new factory. "The gateway and steps 3 and 4" says why.
+4. After the merge, wait up to five minutes for the host to pull it, then run
+   `sudo industry init`. It does three things:
+   - It generates `INDUSTRY_GATEWAY_KEY_CONCIERGE` and one
+     `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` for each factory, managed or not.
+     `<PROJECT>` is the name in capitals with `-` as `_`.
+   - It adds the name `concierge.<domain>`, where `<domain>` is your answer to
+     `names`, and shuts every other site in Caddy to the concierge's address.
+   - It restarts the gateway, once, at its end, so the gateway reads the new
+     key. Do not restart the gateway yourself.
+
+   If `init` stops to wait for something, do what it says and run it again. The
+   restart comes with the run that finishes.
+
+   Then run `sudo industry secrets list`. It must show those names. If it does
+   not, `init` ran before the pull: wait and run it again.
+5. Give each factory its key, then make the container.
+
+   For a managed factory, `factory create` puts the key in its
+   `~/.config/tehas/env` and starts `tehas-mcp.service`. A `factory upgrade`
+   does not do this for a factory already at its tag. Drain it first, because
+   `tehas setup` under running cycles is not proven safe. The drain waits for
+   running cycles and stops none:
+
+   ```
+   sudo industry factory drain <project>
+   sudo industry factory create <project>
+   sudo industry factory undrain <project>
+   ```
+
+   For an unmanaged factory, a person carries the key across:
+
+   1. On industry's host, read the key `init` made. `industry secrets` shows
+      names only, so this asks systemd. Change the name to your project's:
+
+      ```
+      sudo systemd-creds decrypt /etc/credstore.encrypted/industry.env - \
+        | sed -n 's/^INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE=//p'
+      ```
+
+      It prints the one key. Without the `sed` it prints every shared secret.
+      Copy the key to the next step and nowhere else: not into a chat, an issue,
+      a command line or the settings repository.
+   2. On the factory's host, as its user, open `~/.config/tehas/env` in an editor
+      and add these lines. If `TEHAS_MCP_DASHBOARD_KEYS` is there already, add
+      the key to it after a space. Leave `TEHAS_MCP_KEYS` as it is, and never
+      put the same key in both. These lines never go in `instance.env`.
+
+      ```
+      TEHAS_MCP=1
+      TEHAS_MCP_DASHBOARD_KEYS="<the key>"
+      ```
+   3. Still as its user, start the server on that file:
+
+      ```
+      systemctl --user enable tehas-mcp.service
+      systemctl --user restart tehas-mcp.service
+      ```
+   4. The factory's `/mcp` must answer at the `mcp_url` you gave in `[concierge]`.
+      tehas's `host/docs/mcp-server.md`, "Switching it on", step 4, shows the
+      route.
+
+   Then, for either kind, run `sudo industry concierge create`. See "When
+   `concierge create` stops" if it does.
+
+   On a managed factory this also sets the panel. Until step 7 the panel shows a
+   failed frame to everyone who opens the dashboard. To hide it, run `tehas panel
+   clear concierge` as the factory's user. The next `concierge create` sets it
+   again.
+6. Open `http://concierge.<domain>/f/<project>` on the tailnet and try it. The
+   first check of the gate runs at start, and the page says so while it is
+   closed. See "When a factory is closed".
+7. Give `url`'s name a way in from the internet, in the machine repository.
+   Whatever does it must end TLS, forward to the container's port, and set
+   the header `address_header` names on every request, overwriting what the
+   client sent. Without that, a visitor can choose their own address and the
+   limits per address hold nobody. Keep the container's port off the
+   internet any other way.
+
+   Then, on an unmanaged factory, set the panel as its user, with `label` and
+   `url` from `[concierge]`:
+
+   ```
+   tehas panel set concierge --label <label> --url <url>/f/<project>
+   ```
+
+   On a managed factory whose panel you cleared, run `sudo industry concierge
+   create`. Watch `sudo industry concierge status` for a week.
+8. Later, for filing: make a GitHub App with Issues read and write, Metadata
+   read and nothing else. Install it on the public repositories it serves,
+   and only those. Set `INDUSTRY_CONCIERGE_APP_KEY` to the base64 of its
+   `.pem` and `app_id`, `installation` and `login` in `[concierge]`. Run
+   `sudo industry concierge create`. Do not set `app_id` before the release
+   that has filing. The `File it` button follows that setting.
+
+### The gateway and steps 3 and 4
+
+The merge reaches the host by itself, and `init` is a person's step, so there
+is a gap between them. The gateway reads its callers only when it starts.
+
+During the gap the running gateway goes on as before. If it restarts in the gap
+(a reboot, a crash, `industry upgrade`, `industry secrets set`), it starts
+without the concierge as a caller, and its log says `caller concierge:
+INDUSTRY_GATEWAY_KEY_CONCIERGE is not set`. The factories keep their models. No
+concierge is running yet, so nothing is lost. `init` then makes the key and
+restarts the gateway, and the concierge can call.
+
+The concierge is the only caller that may wait like this. These stop the
+gateway, and with it the models of every factory, with exit 78 and a new try
+every 10 seconds:
+
+- a new factory, `[chat]` or `[millwright]` whose key is not there yet;
+- a concierge key that is there but malformed, shorter than 32 characters or
+  the same as another caller's.
+
+So keep the pull request of step 3 to `[concierge]`, and run `init` soon after
+it. `journalctl -u industry-gateway` names the variable. `sudo industry init`
+makes a missing key. To replace a bad one:
+
+```
+openssl rand -hex 24 | sudo industry secrets set INDUSTRY_GATEWAY_KEY_CONCIERGE
+```
+
+That restarts the gateway. Run `sudo industry concierge create` after it, so the
+container gets the new key.
+
+### When `concierge create` stops
+
+It stops with 78, before it touches anything, when a setting or secret is
+missing, a repository is not public, or a managed factory lacks a feature. It
+says which. A missing key means step 4 has not run.
+
+Past that point a failure says which step failed. Fix the cause and run it
+again. A run that stopped halfway does all its work again.
+
+- **`wait for the boot to end` fails.** The container did not finish booting in
+  180 seconds. `incus exec concierge -- systemctl list-jobs` shows what it waits
+  for. Do not turn on nesting to get past this: see below.
+- **`the concierge's container is not at <address>`.** Something else holds that
+  address on the bridge. Free it, run `incus restart concierge`, and run `concierge
+  create` again.
+- **`see the concierge answer` fails.** The service did not answer on its port in
+  30 seconds. `incus exec concierge -- journalctl -u industry-concierge` says why.
+- **`the concierge did not run under its sandbox`.** The service is stopped and
+  will not start at boot. Do not start it by hand. Look for what changed in the
+  image, see below, and run `concierge create` again.
+
+`concierge create` is safe to run again, and it is how the container gets a new
+release or a changed setting.
+
+### The container and its sandbox
+
+`concierge create` sets all of this. Leave it as it is: each line is there
+because a hole in the service must find nothing to use.
+
+- **No nesting.** `security.nesting` stays off. Nesting would boot the container
+  too, but it gives far more than the service needs.
+- **Two AppArmor rules.** `raw.apparmor` allows `signal (send) peer=**` and
+  `ptrace (read) peer=**`. Without them `images:ubuntu/26.04` never finishes
+  booting on a host with `kernel.apparmor_restrict_unprivileged_userns=1`. They
+  reach no further than the container's own processes.
+- **One CPU, 512 MiB, port isolated.** Other containers cannot reach it.
+- **A fixed address.** It is the last address of the bridge's prefix, pinned and
+  filtered, so nothing else can take it. Caddy answers that address with 403 on
+  the chat and on every dashboard, and lets it reach `/mcp` only for its own
+  factories.
+- **No setuid file.** Each run removes the setuid and setgid bits from every file
+  in the container.
+- **Its user has no login shell.** The user `concierge` writes only
+  `/var/lib/industry-concierge`. Its config and secrets are root's, under
+  `/etc/industry-concierge`, and it reads them through its group, mode 640.
+- **The unit's sandbox.** `deploy/concierge/industry-concierge.service` makes the
+  system read only but for that one directory. `/tmp` and `/var/tmp` are private
+  to the service. `/run/lock`, `/dev/shm` and `/dev/mqueue` are read only. It has
+  no capabilities and a filter on system calls.
+- **A drop-in that has the last word.** The image's generator writes a drop-in
+  with `NoNewPrivileges=no` and `ProtectProc=default` for every service.
+  `zzzz-sandbox.conf` sorts after it and says both lines again.
+- **A check of the running process.** After each restart `concierge create` reads
+  the process itself. Without `NoNewPrivs`, or with any capability, it stops the
+  service, turns it off at boot and records nothing.
+
+To see that check by hand:
+
+```
+incus exec concierge -- sh -c 'grep -E "NoNewPrivs|CapEff|CapBnd" \
+  /proc/$(systemctl show -p MainPID --value industry-concierge)/status'
+```
+
+`NoNewPrivs` must be 1, and `CapEff` and `CapBnd` all zeros.
+
+### Running it
+
+`sudo industry concierge status` prints each factory's counts for today and
+yesterday, and the state of its gate: conversations, messages, tokens, drafts,
+filed, refusals by word. Counts only. Spend also shows in `industry status`,
+under the caller `concierge`.
+
+The container's state is `concierge.db` in `/var/lib/industry-concierge`.
+Operators can read the chats there. They go 30 days after their last message.
+Logs hold no text and no address.
+
+**To stop it for every visitor at once:** `incus stop concierge`. The panel
+then shows a failed frame, so also run `tehas panel clear concierge` as each
+factory's user. `incus start concierge` brings it back, and the chats with it.
+A factory taken out of `[concierge]` keeps its panel until that clear.
+
+**When a factory is closed:** the page loads and says so, and every call
+answers 403. `concierge status` shows why. A repository that went private
+closes at once. A key that sees more than the dashboard does closes it. So does
+GitHub being unreadable for 30 minutes. It opens by itself once the next check,
+every 10 minutes, finds all of it right.
+
+**Limits:** `[concierge.limits]` sets tokens, chats and filings per factory per
+UTC day, and messages per chat. A hit stops the answers and says so. The
+anonymous allowance from GitHub is 60 calls an hour for the whole service, and
+visitors' lookups stop short of it so the gate can still ask. So lookups fail
+for the rest of an hour on a busy day. The gate takes 6 calls an hour for each
+factory, so from about 9 factories on one address visitors get no lookups.
