@@ -921,6 +921,26 @@ async fn a_message_typed_in_the_hold_reaches_the_new_agent_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_typed_while_pi_stops_reaches_the_new_agent_once() {
+    let r = start_shifting("stubborn");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("records-1", |t| t.contains("stubborn")).await;
+    // pi ignores its stdin closing, so the keeper waits out the grace.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    r.say("typed in the wait");
+    r.log_until("records-2", |t| t.contains("typed in the wait"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        r.log("records-2").matches("typed in the wait").count(),
+        1,
+        "{}",
+        r.log("records-2")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_steer_unread_at_the_stop_reaches_the_new_agent() {
     let r = start_shifting("hand over");
     r.pass().await;

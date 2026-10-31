@@ -333,6 +333,10 @@ impl Keeper {
     fn spawn_input(&mut self, restarted: bool) -> Input {
         // Read before the restart note is added: the note is not news to pi.
         let summary = self.summary();
+        self.spawn_with(summary, restarted)
+    }
+
+    fn spawn_with(&mut self, summary: Option<String>, restarted: bool) -> Input {
         if let Err(e) = self.spawn() {
             self.record(&serde_json::json!({ "industry-chat": "pi did not start", "error": e }));
             return Input::Down(now());
@@ -449,6 +453,20 @@ impl Keeper {
     /// never a stopped chat.
     async fn end_shift(&mut self, end: ShiftEnd) -> Vec<Input> {
         self.handing_over = false;
+        // Nothing settled during the hold, so any of these may be unread or
+        // read in the turn that showed nothing. The new agent gets them all,
+        // and not also in the last lines.
+        let mut inputs = Vec::new();
+        for m in std::mem::take(&mut self.unsettled) {
+            if !self.resent.contains(&m) {
+                self.resent.push(m.clone());
+            }
+            inputs.push(Input::Admin(m));
+        }
+        // Read before the stop: its wait can take seconds, and a message
+        // typed in it arrives as an input of its own, so it must not also be
+        // in these lines.
+        let summary = self.summary();
         self.stop().await;
         let said = self.handover.take();
         let kept = said
@@ -467,17 +485,7 @@ impl Keeper {
                 body.unwrap_or(NOTHING_TO_HAND_OVER)
             ),
         });
-        // Nothing settled during the hold, so any of these may be unread or
-        // read in the turn that showed nothing. The new agent gets them all,
-        // and not also in the last lines.
-        let mut inputs = Vec::new();
-        for m in std::mem::take(&mut self.unsettled) {
-            if !self.resent.contains(&m) {
-                self.resent.push(m.clone());
-            }
-            inputs.push(Input::Admin(m));
-        }
-        let next = self.spawn_input(false);
+        let next = self.spawn_with(summary, false);
         // After the last lines were read: the note is not news to pi.
         if said.is_none() {
             self.note(NO_HANDOVER);
