@@ -38,6 +38,12 @@
 //! size = "small"
 //! priority = "high"      # high, normal or low; optional, normal by default
 //! public = true          # optional; the dashboard without the login (front)
+//!
+//! [machine]              # optional; what the image lacks, kept over a rebuild
+//! packages = ["sqlite3"] # apt packages installed on the machine
+//! ssh_keys = ["ssh-ed25519 AAAA... name"] # may log in as the factory's user:
+//!                        # sshd, keys only, that user only. These public keys
+//!                        # are all of its authorized_keys
 //! ```
 //!
 //! The front proxy's part of `industry.toml` is optional for every other
@@ -535,6 +541,20 @@ pub struct Factory {
     pub pool: String,
     pub size: String,
     pub priority: Priority,
+    pub machine: FactoryMachine,
+}
+
+/// What a factory's `[machine]` adds to the image.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryMachine {
+    /// apt packages.
+    #[serde(default)]
+    pub packages: Vec<String>,
+    /// The public keys that may log in as the factory's user. Any at all
+    /// makes the machine offer SSH.
+    #[serde(default)]
+    pub ssh_keys: Vec<String>,
 }
 
 /// Every problem found, one per line.
@@ -669,6 +689,44 @@ struct FactoryFile {
     size: String,
     priority: Option<String>,
     public: Option<bool>,
+    #[serde(default)]
+    machine: FactoryMachine,
+}
+
+/// A Debian package name. Each goes on apt-get's command line, so nothing it
+/// could read as an option.
+pub fn is_package(s: &str) -> bool {
+    s.len() >= 2
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
+}
+
+/// One public key as `authorized_keys` takes it: a key type, its base64 and
+/// perhaps a comment. Nothing before the type, so no `command=` or other
+/// option, and a single line.
+pub fn is_ssh_key(s: &str) -> bool {
+    const TYPES: [&str; 7] = [
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    ];
+    if s.chars().any(char::is_control) {
+        return false;
+    }
+    let mut fields = s.split(' ');
+    let (Some(kind), Some(key)) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    TYPES.contains(&kind)
+        && !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
 }
 
 /// A name that can be a DNS label: the project's name is its dashboard's
@@ -1182,6 +1240,12 @@ fn factory(
             Priority::Normal
         }),
     };
+    for p in file.machine.packages.iter().filter(|p| !is_package(p)) {
+        problems.push(format!("{at}/factory.toml: {p:?} is not a package name"));
+    }
+    for k in file.machine.ssh_keys.iter().filter(|k| !is_ssh_key(k)) {
+        problems.push(format!("{at}/factory.toml: {k:?} is not one public key"));
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1192,6 +1256,7 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
+        machine: file.machine,
     })
 }
 

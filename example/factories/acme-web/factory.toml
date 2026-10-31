@@ -2,3 +2,9 @@ tag = "v0.10.2"
 pool = "main"
 size = "small"
 priority = "normal"
+
+# What the image lacks, kept over a rebuild. A key makes the machine offer SSH
+# as the factory's user, and the keys are all of its authorized_keys.
+# [machine]
+# packages = ["sqlite3"]
+# ssh_keys = ["ssh-ed25519 AAAA... name"]

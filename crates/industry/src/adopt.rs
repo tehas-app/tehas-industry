@@ -4,6 +4,13 @@
 //! user. Every check on either side is theirs; industry reaches the factory
 //! only by running commands (AGENTS.md rule 1). The timers and paths stay
 //! stopped until `create` starts them.
+//!
+//! What a move leaves behind it takes care of too: the units the source had
+//! enabled are enabled here, the tools are brought level with the clones
+//! that came over, the docs server is recreated on the new `live/`, and the
+//! store is compared with the source's.
+
+use std::collections::BTreeMap;
 
 use crate::create::{Ids, Machine, Runner, Step, as_user, ids, run_steps};
 
@@ -82,11 +89,156 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
     vec![stop, pipe]
 }
 
-/// Move `from`'s state into `m`. Refuses a machine whose tehas lacks
-/// `state-move` before anything is stopped or copied.
+/// `create` decides this unit from `[chat]`, with the key it holds.
+const MCP_UNIT: &str = "tehas-mcp.service";
+
+/// The units `systemctl --user list-unit-files --plain --no-legend` names.
+/// Refuses a list with anything but a `tehas-` timer, path or service: the
+/// names go on a command line here, from another machine.
+pub fn enabled_units(listing: &str) -> Result<Vec<String>, String> {
+    let units: Vec<String> = listing
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+    for unit in &units {
+        let name = [".timer", ".path", ".service"]
+            .iter()
+            .find_map(|end| unit.strip_suffix(end))
+            .and_then(|u| u.strip_prefix("tehas-"));
+        let good = name.is_some_and(|n| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if !good {
+            return Err(format!("the source lists a unit {unit:?}"));
+        }
+    }
+    if units.is_empty() {
+        return Err("the source has no enabled tehas unit".to_owned());
+    }
+    Ok(units)
+}
+
+/// What `store check` answers (tehas `console/store`).
+#[derive(serde::Deserialize)]
+struct Store {
+    integrity: String,
+    schema: i64,
+    rows: BTreeMap<String, i64>,
+}
+
+fn store(side: &str, answer: &str) -> Result<Store, String> {
+    let s: Store = serde_json::from_str(answer.trim())
+        .map_err(|e| format!("store check on {side} answered no report: {e}"))?;
+    if s.integrity != "ok" {
+        return Err(format!("the store on {side}: {}", s.integrity));
+    }
+    Ok(s)
+}
+
+/// One line on the store that arrived, against the source's when there is
+/// one to hold it to. A rehearsal has none: its source is running.
+pub fn store_report(source: Option<&str>, machine: &str) -> Result<String, String> {
+    let here = store("the machine", machine)?;
+    let total: i64 = here.rows.values().sum();
+    let line = format!(
+        "the store: integrity ok, schema {}, {total} rows in {} tables",
+        here.schema,
+        here.rows.len()
+    );
+    let Some(source) = source else {
+        return Ok(line);
+    };
+    let there = store("the source", source)?;
+    if there.schema != here.schema {
+        return Err(format!(
+            "the store: schema {} on the source, {} here",
+            there.schema, here.schema
+        ));
+    }
+    let tables: std::collections::BTreeSet<&String> =
+        there.rows.keys().chain(here.rows.keys()).collect();
+    let differ: Vec<String> = tables
+        .into_iter()
+        .filter(|t| there.rows.get(*t) != here.rows.get(*t))
+        .map(|t| {
+            let count = |rows: &BTreeMap<String, i64>| rows.get(t).copied().unwrap_or(0);
+            format!("{t} {} here {}", count(&there.rows), count(&here.rows))
+        })
+        .collect();
+    if !differ.is_empty() {
+        return Err(format!(
+            "the store differs from the source's (source, here): {}",
+            differ.join(", ")
+        ));
+    }
+    Ok(format!("{line}, the same as the source"))
+}
+
+/// What a real move needs once the state is here. `tree` is the tehas tree
+/// on the machine, where `bootstrap.sh` is. No unit starts: `enable` alone,
+/// so `create` still starts them. The router is `create`'s too, once the
+/// last settings are pushed, since the address it binds comes from them.
+pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> Vec<Step> {
+    let home = m.home();
+    let docs = format!(
+        ". {home}/tehas/env.sh && \
+         docker compose -f {home}/tehas/edge/docs.compose.yaml up -d --force-recreate"
+    );
+    let enable: Vec<&str> = ["systemctl", "--user", "enable"]
+        .into_iter()
+        .chain(units.iter().map(String::as_str))
+        .collect();
+    vec![
+        // The clone of pi-rukas came over; what is built from it did not.
+        as_user(
+            m,
+            ids,
+            tree,
+            "bring the tools level with the clones (bootstrap.sh user)",
+            &["./bootstrap.sh", "user"],
+        ),
+        // live/ is a bind mount, and unpack put another directory there
+        // (tehas host/docs/api.md, "tehas state").
+        as_user(
+            m,
+            ids,
+            &home,
+            "recreate the docs server on the new live/",
+            &["bash", "-c", &docs],
+        ),
+        as_user(m, ids, &home, "enable the units the source had", &enable),
+    ]
+}
+
+/// Ask the source something: it is read over ssh, as the pack is.
+fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result<String, String> {
+    let args: Vec<String> = ["-o", "BatchMode=yes", "--", from, cmd]
+        .map(str::to_owned)
+        .to_vec();
+    let out = runner
+        .ask("ssh", &args)
+        .map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!("{what}: {}", out.failure()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The store's check, as tehas's restore steps run it (host/docs/operating.md).
+/// tehas#1185 asks for a command of the API in its place.
+const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
+
+/// Move `from`'s state into `m`, then what the move leaves behind: `tree` is
+/// the tehas tree on the machine. Refuses a machine whose tehas lacks
+/// `state-move` before anything is stopped or copied, and a source whose
+/// units cannot be read too.
 pub fn adopt<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
+    tree: &str,
     from: &str,
     rehearse: bool,
     say: &mut impl FnMut(&str),
@@ -107,5 +259,58 @@ pub fn adopt<R: Runner>(
             "the machine's tehas has no {FEATURE}; move it to a release that has it first"
         ));
     }
-    run_steps(runner, &adopt_steps(m, ids, from, rehearse), say)
+    // A rehearsal is rebuilt, so it enables nothing and owes nothing.
+    let units = if rehearse {
+        Vec::new()
+    } else {
+        enabled_units(&on_source(
+            runner,
+            from,
+            "the source's enabled units",
+            ". ~/tehas/env.sh && systemctl --user list-unit-files --state=enabled \
+             --plain --no-legend 'tehas-*'",
+        )?)?
+    };
+    run_steps(runner, &adopt_steps(m, ids, from, rehearse), say)?;
+
+    let home = m.home();
+    let check = as_user(
+        m,
+        ids,
+        &home,
+        "",
+        &[
+            "env",
+            &format!("TEHAS_HOME={home}/tehas"),
+            &format!("{home}/tehas/libexec/store"),
+            "check",
+        ],
+    );
+    let moved = "the state is on the machine";
+    // A store that fails its check answers with exit 1 and a report, so the
+    // report is read either way.
+    let here = runner
+        .ask(check.program, &check.args)
+        .map_err(|e| format!("{moved}, but store check: {e}"))?;
+    let here = String::from_utf8_lossy(&here.stdout);
+    let source = if rehearse {
+        None
+    } else {
+        Some(
+            on_source(runner, from, "store check on the source", STORE_CHECK)
+                .map_err(|e| format!("{moved}, but {e}"))?,
+        )
+    };
+    let line = store_report(source.as_deref(), &here).map_err(|e| format!("{moved}, but {e}"))?;
+    say(&line);
+    if rehearse {
+        return Ok(());
+    }
+    let (mcp, units): (Vec<String>, Vec<String>) = units.into_iter().partition(|u| u == MCP_UNIT);
+    if !mcp.is_empty() {
+        say(&format!(
+            "the source had {MCP_UNIT} enabled; here [chat] decides it, with its key"
+        ));
+    }
+    run_steps(runner, &after_steps(m, ids, tree, &units), say)
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use common::Host;
-use industry::adopt::{adopt, adopt_steps, valid_source};
+use industry::adopt::{adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source};
 use industry::create::{Ids, Machine, Step};
 
 fn machine() -> Machine<'static> {
@@ -38,7 +38,29 @@ fn host(api: &str) -> Host {
     h.answer("incus exec acme-web -- id -u tehas", 0, "1001\n");
     h.answer("incus exec acme-web -- id -g tehas", 0, "1001\n");
     h.answer_containing("tehas api --json", 0, api);
+    h.answer_containing("list-unit-files", 0, UNITS);
+    h.answer_containing("libexec/store check", 0, STORE);
     h
+}
+
+const TREE: &str = "/home/tehas/tehas/current";
+const UNITS: &str = "tehas-dispatch.path enabled enabled\n\
+                     tehas-dispatch.timer enabled enabled\n\
+                     tehas-refresh.timer enabled enabled\n\
+                     tehas-mcp.service enabled disabled\n";
+const STORE: &str = r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3,"meta":6}}"#;
+
+fn run(h: &Host, rehearse: bool) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let r = adopt(
+        h,
+        &machine(),
+        TREE,
+        "boss@192.0.2.7",
+        rehearse,
+        &mut |l: &str| said.push(l.to_owned()),
+    );
+    (r, said)
 }
 
 #[test]
@@ -103,7 +125,7 @@ fn copy_tree(from: &Path, to: &Path) {
 #[test]
 fn a_factory_without_state_move_is_refused() {
     let h = host(API_OLD);
-    let err = adopt(&h, &machine(), "boss@192.0.2.7", false, &mut |_: &str| {}).unwrap_err();
+    let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("state-move"), "{err}");
     assert!(!h.ran("bash"), "nothing is copied");
     assert!(!h.ran("ssh"));
@@ -113,11 +135,7 @@ fn a_factory_without_state_move_is_refused() {
 #[test]
 fn adopt_runs_the_steps_when_the_machine_has_state_move() {
     let h = host(API);
-    let mut said = Vec::new();
-    adopt(&h, &machine(), "boss@192.0.2.7", false, &mut |l: &str| {
-        said.push(l.to_owned())
-    })
-    .unwrap();
+    run(&h, false).0.unwrap();
     let calls = h.calls.borrow();
     let stop = calls.iter().position(|c| c.contains("systemctl")).unwrap();
     let pipe = calls.iter().position(|c| c.starts_with("bash -c")).unwrap();
@@ -128,7 +146,7 @@ fn adopt_runs_the_steps_when_the_machine_has_state_move() {
 fn a_failed_pipe_fails_the_adopt() {
     let h = host(API);
     h.answer("bash -c", 3, "");
-    let err = adopt(&h, &machine(), "boss@192.0.2.7", false, &mut |_: &str| {}).unwrap_err();
+    let err = run(&h, false).0.unwrap_err();
     assert!(err.contains("192.0.2.7"), "{err}");
 }
 
@@ -263,4 +281,164 @@ fn the_host_form_parses_and_reaches_adopt() {
     assert_eq!(out.status.code(), Some(78), "{err}");
     assert!(err.contains("no-at-sign"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_source_whose_units_cannot_be_read_stops_before_anything_moves() {
+    for (status, listing, says) in [
+        (255, "", "enabled units"),
+        (0, "", "no enabled tehas unit"),
+        (0, "evil;id enabled enabled\n", "evil;id"),
+    ] {
+        let h = host(API);
+        h.answer_containing("list-unit-files", status, listing);
+        let err = run(&h, false).0.unwrap_err();
+        assert!(err.contains(says), "{err}");
+        assert!(!h.ran("bash"), "nothing is copied");
+        assert!(
+            !h.calls
+                .borrow()
+                .iter()
+                .any(|c| c.contains("systemctl --user stop")),
+            "nothing is stopped"
+        );
+    }
+}
+
+#[test]
+fn the_units_are_the_names_of_tehas_alone() {
+    assert_eq!(
+        enabled_units("tehas-clean.timer enabled enabled\ntehas-top.service enabled -\n").unwrap(),
+        ["tehas-clean.timer", "tehas-top.service"]
+    );
+    for bad in [
+        "ssh.service enabled enabled\n",
+        "tehas-.timer enabled enabled\n",
+        "tehas-cycle@1.service enabled enabled\n",
+        "tehas-x.socket enabled enabled\n",
+        "tehas-x.timer;id enabled enabled\n",
+        "--now enabled enabled\n",
+    ] {
+        assert!(enabled_units(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn after_the_move_the_tools_docs_and_units_follow() {
+    let h = host(API);
+    let (r, said) = run(&h, false);
+    r.unwrap();
+    let calls = h.calls.borrow();
+    let at = |text: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(text))
+            .unwrap_or_else(|| panic!("{text} in {calls:#?}"))
+    };
+    assert!(at("'unpack'") < at("bootstrap.sh"));
+    assert!(calls[at("bootstrap.sh")].contains("--cwd /home/tehas/tehas/current"));
+    assert!(at("bootstrap.sh") < at("docs.compose.yaml"));
+    assert!(at("docs.compose.yaml") < at("systemctl --user enable"));
+    let enable = &calls[at("systemctl --user enable")];
+    assert!(
+        enable.ends_with(
+            "systemctl --user enable tehas-dispatch.path tehas-dispatch.timer tehas-refresh.timer"
+        ),
+        "{enable}"
+    );
+    assert!(
+        said.iter().any(|l| l.contains("tehas-mcp.service")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|l| l.contains("integrity ok")
+            && l.contains("9 rows in 2 tables")
+            && l.contains("the same as the source")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn nothing_after_the_move_starts_a_unit() {
+    let units = ["tehas-refresh.timer".to_owned()];
+    for step in after_steps(&machine(), IDS, TREE, &units) {
+        let l = line(&step);
+        assert!(!l.contains("--now"), "{l}");
+        assert!(!l.contains("systemctl --user start"), "{l}");
+    }
+}
+
+#[test]
+fn a_rehearsal_reports_the_store_and_does_nothing_more() {
+    let h = host(API);
+    let (r, said) = run(&h, true);
+    r.unwrap();
+    assert!(
+        !h.ran("ssh"),
+        "its source is running, so nothing is compared"
+    );
+    let calls = h.calls.borrow();
+    for text in [
+        "bootstrap.sh",
+        "docs.compose.yaml",
+        "systemctl --user enable",
+    ] {
+        assert!(!calls.iter().any(|c| c.contains(text)), "{text}");
+    }
+    assert!(said.iter().any(|l| l.contains("integrity ok")), "{said:?}");
+    assert!(
+        !said.iter().any(|l| l.contains("same as the source")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_store_that_differs_stops_before_the_rest() {
+    let h = host(API);
+    h.answer_containing(
+        "ssh -o BatchMode=yes -- boss@192.0.2.7 TEHAS_HOME",
+        0,
+        r#"{"schema":9,"integrity":"ok","rows":{"issues":4,"meta":6}}"#,
+    );
+    let err = run(&h, false).0.unwrap_err();
+    assert!(err.contains("the state is on the machine"), "{err}");
+    assert!(err.contains("issues 4 here 3"), "{err}");
+    assert!(!h.calls.borrow().iter().any(|c| c.contains("bootstrap.sh")));
+}
+
+#[test]
+fn the_report_holds_the_store_to_the_source() {
+    let ok = |rows: &str| format!(r#"{{"schema":9,"integrity":"ok","rows":{rows}}}"#);
+    let line = store_report(Some(&ok(r#"{"a":1,"b":2}"#)), &ok(r#"{"a":1,"b":2}"#)).unwrap();
+    assert_eq!(
+        line,
+        "the store: integrity ok, schema 9, 3 rows in 2 tables, the same as the source"
+    );
+    assert_eq!(
+        store_report(None, &ok(r#"{"a":1}"#)).unwrap(),
+        "the store: integrity ok, schema 9, 1 rows in 1 tables"
+    );
+
+    let err = store_report(Some(&ok(r#"{"a":1}"#)), &ok(r#"{"a":1,"b":2}"#)).unwrap_err();
+    assert!(err.contains("b 0 here 2"), "{err}");
+
+    let bad = r#"{"schema":9,"integrity":"page 3 is corrupt","rows":{}}"#;
+    let err = store_report(None, bad).unwrap_err();
+    assert!(
+        err.contains("the machine") && err.contains("page 3"),
+        "{err}"
+    );
+    let err = store_report(Some(bad), &ok("{}")).unwrap_err();
+    assert!(
+        err.contains("the source") && err.contains("page 3"),
+        "{err}"
+    );
+
+    let other = r#"{"schema":8,"integrity":"ok","rows":{}}"#;
+    assert!(
+        store_report(Some(other), &ok("{}"))
+            .unwrap_err()
+            .contains("schema 8")
+    );
+    assert!(store_report(None, "").unwrap_err().contains("no report"));
 }

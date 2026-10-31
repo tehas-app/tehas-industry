@@ -13,8 +13,8 @@ use industry::backend::Output;
 use industry::create::{
     From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, app_key,
     create, endpoint, factory_tokens, fetch_steps, forget_steps, gateway_models, install_steps,
-    instance_env, keep_steps, machine_steps, merge_tokens, providers, release_files, release_steps,
-    restore_steps, run_steps, tokens, with_mcp,
+    instance_env, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
+    release_files, release_steps, restore_steps, run_steps, tokens, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -460,7 +460,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         )
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
-    let tail = &order[order.len() - 5..];
+    let tail = &order[order.len() - 6..];
     assert_eq!(
         tail,
         [
@@ -468,6 +468,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             "bootstrap.sh check",
             "install.sh",
             "start the enabled timers and paths",
+            "start the edge router where it is wanted",
             "install.sh --check"
         ],
         "tehas's order"
@@ -498,6 +499,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "push the tokens",
             "tehas setup",
             "start the enabled timers and paths",
+            "start the edge router where it is wanted",
             "install.sh --check",
         ],
         "no checkout, no bootstrap: the installer did that"
@@ -676,6 +678,7 @@ impl Dirs {
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: Priority::Normal,
+                    machine: settings::FactoryMachine::default(),
                 },
             )]),
             gateway: None,
@@ -956,6 +959,44 @@ fn create_again_keeps_adopted_state() {
         for kept in ["tehas/state", "tehas/repos"] {
             assert!(!call.contains(kept), "{kept} is adopted state: {call}");
         }
+    }
+}
+
+#[test]
+fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() {
+    let d = Dirs::new();
+    let with_extra = |mut s: settings::Settings| {
+        s.factories.get_mut("acme-web").unwrap().machine = settings::FactoryMachine {
+            packages: vec!["sqlite3".into()],
+            ssh_keys: vec!["ssh-ed25519 AAAA millwright".into()],
+        };
+        s
+    };
+    for settings in [with_extra(d.settings()), with_extra(d.release())] {
+        let fake = Fake::default();
+        fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+        fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+        fake.answer("ask: incus exec acme-web -- dpkg -s", 1, "");
+        create(
+            &fake,
+            &settings,
+            &d.repo,
+            &d.secrets,
+            "acme-web",
+            &mut |_: &str| {},
+        )
+        .unwrap();
+        let calls = fake.calls();
+        let at = |text: &str| {
+            calls
+                .iter()
+                .position(|c| c.contains(text))
+                .unwrap_or_else(|| panic!("{text} in {calls:#?}"))
+        };
+        assert!(
+            at("apt-get install -y -q -- sqlite3 openssh-server") < at("systemctl restart ssh")
+        );
+        assert!(at("systemctl restart ssh") < at("install.sh --check"));
     }
 }
 
@@ -1383,6 +1424,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "tehas setup",
             "remove the app key setup was given",
             "start the enabled timers and paths",
+            "start the edge router where it is wanted",
             "install.sh --check",
         ]
     );
@@ -1994,7 +2036,131 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
         assert!(start < check);
         let l = args(&steps[start]);
         assert!(l.contains("--state=enabled") && l.contains("xargs -r systemctl --user start"));
-        assert!(l.contains("'tehas-*.timer' 'tehas-*.path' tehas-energy.service"));
+        assert!(
+            l.contains("'tehas-*.timer' 'tehas-*.path' tehas-energy.service tehas-top.service")
+        );
         assert!(!l.contains("mcp"), "the MCP unit is not started here: {l}");
     }
+}
+
+#[test]
+fn the_edge_router_starts_only_where_its_timers_are_enabled() {
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    let steps = install_steps(
+        &machine(),
+        ids,
+        &sources(&files, From::Release { setup: &setup }),
+    );
+    let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
+    let router = at("start the edge router where it is wanted");
+    assert!(at("start the enabled timers and paths") < router);
+    assert!(router < at("install.sh --check"));
+    let script = steps[router].args.last().unwrap();
+    let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
+    assert!(gate.contains("is-enabled -q tehas-protolab.timer tehas-preview.timer"));
+    assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
+    assert!(
+        start.contains("docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d"),
+        "{start}"
+    );
+    assert!(!start.contains("--force-recreate"), "a running one stays");
+}
+
+const IDS: Ids = Ids {
+    uid: 1001,
+    gid: 1002,
+};
+
+#[test]
+fn an_empty_machine_table_adds_nothing() {
+    let none = settings::FactoryMachine::default();
+    assert!(machine_extra_steps(&machine(), IDS, &none).is_empty());
+}
+
+#[test]
+fn packages_are_installed_once_and_never_upgraded() {
+    let extra = settings::FactoryMachine {
+        packages: vec!["sqlite3".into(), "zstd".into()],
+        ssh_keys: Vec::new(),
+    };
+    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "refresh the package index",
+            "install the factory's packages"
+        ]
+    );
+    let there = ["exec", "acme-web", "--", "dpkg", "-s", "sqlite3", "zstd"].map(str::to_owned);
+    for s in &steps {
+        assert_eq!(s.unless.as_deref(), Some(&there[..]), "{}", s.what);
+    }
+    assert!(
+        args(&steps[1]).ends_with(
+            "-- env DEBIAN_FRONTEND=noninteractive apt-get install -y -q -- sqlite3 zstd"
+        ),
+        "{}",
+        args(&steps[1])
+    );
+    assert!(!steps.iter().any(|s| args(s).contains("upgrade")));
+}
+
+#[test]
+fn keys_make_the_machine_offer_ssh_for_the_factory_user_alone() {
+    let key = "ssh-ed25519 AAAA millwright";
+    let extra = settings::FactoryMachine {
+        packages: vec!["sqlite3".into()],
+        ssh_keys: vec![key.into()],
+    };
+    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    let step = |what: &str| steps.iter().find(|s| s.what == what).unwrap();
+    assert!(
+        args(step("install the factory's packages")).ends_with("-- sqlite3 openssh-server"),
+        "sshd comes with the keys"
+    );
+    let rules = step("write sshd's rules").stdin.as_deref().unwrap();
+    for line in [
+        "PasswordAuthentication no",
+        "KbdInteractiveAuthentication no",
+        "PermitRootLogin no",
+        "AllowUsers tehas",
+    ] {
+        assert!(rules.lines().any(|l| l == line), "{line} in {rules}");
+    }
+    let keys = step("write the keys that may log in");
+    assert_eq!(keys.stdin.as_deref(), Some("ssh-ed25519 AAAA millwright\n"));
+    assert!(!args(keys).contains(key), "the keys go on standard input");
+    for what in [
+        "make ~/.ssh",
+        "write the keys that may log in",
+        "close the keys file",
+    ] {
+        assert!(
+            args(step(what)).contains("runuser -u tehas --"),
+            "root does not write in a directory the user owns: {what}"
+        );
+    }
+    let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    let at = |what: &str| order.iter().position(|w| *w == what).unwrap();
+    assert!(at("install the factory's packages") < at("write sshd's rules"));
+    assert!(at("write sshd's rules") < at("check sshd's rules"));
+    assert!(at("check sshd's rules") < at("offer SSH"));
+    assert!(at("close the keys file") < at("offer SSH"));
+    assert_eq!(*order.last().unwrap(), "start sshd with its rules");
+}
+
+#[test]
+fn openssh_named_in_packages_is_not_named_twice() {
+    let extra = settings::FactoryMachine {
+        packages: vec!["openssh-server".into()],
+        ssh_keys: vec!["ssh-ed25519 AAAA".into()],
+    };
+    let steps = machine_extra_steps(&machine(), IDS, &extra);
+    assert_eq!(args(&steps[1]).matches("openssh-server").count(), 1);
 }

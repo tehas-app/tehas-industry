@@ -150,6 +150,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             pool: "main".to_owned(),
             size: "small".to_owned(),
             priority: decision::Priority::Normal,
+            machine: settings::FactoryMachine::default(),
         }
     };
     let web = factory("acme-web");

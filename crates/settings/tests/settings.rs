@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, GithubApp, Instance, Settings, Source, concurrency_in_env, instance_in_env, is_name,
-    is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, FactoryMachine, GithubApp, Instance, Settings, Source, concurrency_in_env,
+    instance_in_env, is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env,
+    secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -445,6 +446,64 @@ fn factory_toml_values() {
             "factories/acme-web/factory.toml",
             &FACTORY.replacen(from, to, 1),
         );
+        refused(&repo, says);
+    }
+}
+
+const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@teddy";
+
+#[test]
+fn the_machine_table_is_optional_and_carries_packages_and_keys() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert_eq!(s.factories["acme-web"].machine, FactoryMachine::default());
+
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[machine]\npackages = [\"sqlite3\", \"libssl-dev\", \"g++\"]\nssh_keys = [\"{SSH_KEY}\"]\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"].machine,
+        FactoryMachine {
+            packages: vec!["sqlite3".into(), "libssl-dev".into(), "g++".into()],
+            ssh_keys: vec![SSH_KEY.into()],
+        }
+    );
+}
+
+#[test]
+fn a_bad_machine_table_is_refused() {
+    let table = |body: &str| format!("{FACTORY}\n[machine]\n{body}\n");
+    let cases = [
+        ("packages = [\"-oDebug\"]", "not a package name"),
+        ("packages = [\"a b\"]", "not a package name"),
+        ("packages = [\"x;id\"]", "not a package name"),
+        ("packages = [\"Upper\"]", "not a package name"),
+        ("packages = [\"\"]", "not a package name"),
+        ("ssh_keys = [\"\"]", "not one public key"),
+        ("ssh_keys = [\"AAAA\"]", "not one public key"),
+        ("ssh_keys = [\"ssh-ed25519\"]", "not one public key"),
+        (
+            "ssh_keys = [\"ssh-ed25519 not*base64\"]",
+            "not one public key",
+        ),
+        ("ssh_keys = [\"ssh-dss AAAA\"]", "not one public key"),
+        (
+            "ssh_keys = [\"command=\\\"id\\\" ssh-ed25519 AAAA\"]",
+            "not one public key",
+        ),
+        (
+            "ssh_keys = [\"ssh-ed25519 AAAA a\\nb\"]",
+            "not one public key",
+        ),
+        ("password = \"x\"", "unknown field"),
+    ];
+    for (body, says) in cases {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/factory.toml", &table(body));
         refused(&repo, says);
     }
 }
