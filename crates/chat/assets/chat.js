@@ -233,11 +233,17 @@ const Chat = (() => {
     if (state === "CanStart") return { text: "can start", kind: "go" };
     if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
     if (state === "Reserved") return { text: "reserved", kind: "quiet" };
+    if (state && state.Stuck) return stuckPill(state.Stuck);
     if (state && Array.isArray(state.Waits)) {
       const on = state.Waits.map((n) => "#" + n).join(", ");
       return { text: on ? "waits on " + on : "waits", kind: "wait" };
     }
     return { text: "unknown", kind: "quiet" };
+  }
+
+  // A pull request whose cycle stopped. The pill links to it, not its issue.
+  function stuckPill(pull) {
+    return { text: "stuck, PR #" + pull, kind: "ask", link: pull, hint: "The cycle stopped and this pull request needs someone" };
   }
 
   // Work going on now: a cycle, or a planning turn.
@@ -252,6 +258,8 @@ const Chat = (() => {
     if (running) return { text: "running #" + running.issue, kind: "run" };
     const planning = parts.find((p) => p.state === "Planning");
     if (planning) return { text: "planning #" + planning.issue, kind: "run" };
+    const stuck = parts.find((p) => p.state && p.state.Stuck);
+    if (stuck) return stuckPill(stuck.state.Stuck);
     if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
     if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
     if (parts.some((p) => p.state && p.state.Waits)) return { text: "waits", kind: "wait" };
@@ -678,10 +686,10 @@ const Chat = (() => {
     }
 
     function pillNode(s, n) {
-      const url = s.kind === "ask" ? issueUrl(n) : null;
+      const url = s.kind === "ask" ? issueUrl(s.link || n) : null;
       return url
-        ? el("a", { class: "pill", "data-state": s.kind, href: url, target: "_blank", rel: "noopener", text: s.text + " ↗" })
-        : el("span", { class: "pill", "data-state": s.kind, text: s.text });
+        ? el("a", { class: "pill", "data-state": s.kind, title: s.hint, href: url, target: "_blank", rel: "noopener", text: s.text + " ↗" })
+        : el("span", { class: "pill", "data-state": s.kind, title: s.hint, text: s.text });
     }
 
     // Makes `node` draggable as `d`. Anything can be dropped on the chat. A

@@ -126,6 +126,73 @@ fn state_reserved_by_pull_request_in_review() {
     );
 }
 
+/// An issue in review: `labels` on it, one open pull request from `head`
+/// with `pull_labels`.
+fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> Value {
+    let names = |l: &[&str]| -> Value { l.iter().map(|n| json!({"name": n})).collect() };
+    json!({
+        "number": number,
+        "labels": {"nodes": names(labels)},
+        "comments": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": [{
+            "number": number + 100,
+            "headRefName": head,
+            "labels": {"nodes": names(pull_labels)},
+        }]},
+    })
+}
+
+#[test]
+fn a_stopped_cycle_with_a_pull_request_is_stuck() {
+    let needs = "needs-human-attention";
+    let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
+    assert_eq!(
+        github::state(&i, &none(), &none(), &markers()),
+        State::Stuck(105)
+    );
+    // Reserved or not, the pull request is stuck and is shown so.
+    assert_eq!(
+        github::state(&i, &set(&[5]), &none(), &markers()),
+        State::Stuck(105)
+    );
+}
+
+#[test]
+fn a_pull_request_is_not_stuck_while_a_cycle_runs_or_nobody_is_needed() {
+    let needs = "needs-human-attention";
+    let head = "feature/issue-5-a-word";
+    for (labels, pull_labels) in [
+        (vec![needs, "tehas:running"], vec![]),
+        (vec![needs], vec!["tehas:refreshing"]),
+        (vec![], vec![]),
+        (vec!["tehas:running"], vec![]),
+    ] {
+        let i = in_review(5, &labels, head, &pull_labels);
+        assert_eq!(
+            github::state(&i, &none(), &none(), &markers()),
+            State::Reserved,
+            "{labels:?} {pull_labels:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
+    let needs = "needs-human-attention";
+    for head in [
+        "a-persons-branch",
+        "feature/issue-6-another",
+        "takeover/issue-5",
+    ] {
+        let i = in_review(5, &[needs], head, &[]);
+        assert_eq!(
+            github::state(&i, &none(), &none(), &markers()),
+            State::Reserved,
+            "{head}"
+        );
+    }
+}
+
 #[test]
 fn state_running() {
     assert_eq!(

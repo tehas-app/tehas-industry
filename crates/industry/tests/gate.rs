@@ -40,6 +40,14 @@ fn gate_allows_three_commands() {
 }
 
 #[test]
+fn gate_allows_a_read_of_the_factory_api() {
+    assert_eq!(
+        parse("factory api acme-web", &chat()),
+        Ok(Gated::Api("acme-web".to_owned()))
+    );
+}
+
+#[test]
 fn gate_allows_the_disk_read_and_the_cleaner() {
     let c = chat();
     let name = "acme-web".to_owned();
@@ -77,6 +85,7 @@ fn gate_allows_the_disk_read_and_the_cleaner() {
 fn gate_refuses_other_factory() {
     for command in [
         "factory drain other",
+        "factory api other",
         "factory disk other",
         "factory disk other --full",
         "factory clean other",
@@ -95,6 +104,8 @@ fn gate_refuses_other_commands() {
         "factory destroy acme-web --delete-disk",
         "factory drain acme-web --repo /tmp",
         "factory drain",
+        "factory api",
+        "factory api acme-web --json",
         "factory disk",
         "factory clean",
         "factory disk acme-web --dry-run",

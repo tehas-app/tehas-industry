@@ -15,6 +15,9 @@ pub enum State {
     NeedsApproval,
     /// Held by someone (`MW_RESERVED`, or in review): never marked.
     Reserved,
+    /// In review with a cycle stopped: this pull request needs someone. As
+    /// Reserved, never marked.
+    Stuck(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

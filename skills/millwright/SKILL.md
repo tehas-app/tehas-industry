@@ -62,6 +62,10 @@ A factory's settings come from two places. Run every script with
    - `MW_BACKLOG` and `MW_COMPONENTS`, for filing findings (item 3);
    - `MW_DISK_FLOOR`, optional: a size like `30g` or `800m`, the free space
      under which a pass frees the disk (`millwright-disk`). `30g` when unset.
+   - `MW_FACTORY_LOGIN`: the login the factory opens its pull requests as,
+     `<slug>[bot]` for an App. `factory stuck` and `factory titles` stop
+     with 78 without it. The chat sets it from the factory's
+     `TEHAS_BOT_LOGIN` when that is set.
    - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`,
      optional: how often `industry-chat` asks for the pass, the improve
      review and triage (10 minutes, 3 and 24 hours when unset). The
@@ -125,6 +129,8 @@ around it.
 | `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
 | `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read, 3 when the issue names no paths |
 | `scripts/factory takeover <issue>` | From a checkout of the repository, moves a stopped run's work to a new branch in a new worktree, runs the checks, and prints the verdict and the pull request's text; pushes nothing; SSH reach only (see "Unstick a stopped run") |
+| `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, when it stopped and for how long (see "Stuck pull requests") |
+| `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
@@ -149,8 +155,8 @@ factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
 `health`, `disk` (a file system under the floor). Run the pass below for each of those, one factory
-at a time with its own `MW_FACTORY`; leave the `ok` ones until the next
-sweep.
+at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
+sweep, but for step 5, which the sweep does not see: run that for each.
 
 For each factory:
 
@@ -177,9 +183,10 @@ For each factory:
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
 4. **Unstick stopped runs** (below), most recent first.
-5. **Feed the line** (below) when queued startable work is below free slots
+5. **Stuck pull requests** (below).
+6. **Feed the line** (below) when queued startable work is below free slots
    plus one.
-6. **Report** (below).
+7. **Report** (below).
 
 ### Unstick a stopped run
 
@@ -262,6 +269,31 @@ For each factory:
 Never queue an issue again after the same stop with nothing new for the run
 to read: the same body, and no new guidance where a comment reaches it. Two
 identical stops waste two slots.
+
+### Stuck pull requests
+
+A cycle that stopped with its pull request open is not in the sweep's
+`stopped`: its issue counts as in review. It looks like a draft whose cycle
+still runs, so the pass lists these itself. Merging stays the owner's, whatever
+is left to do.
+
+1. `factory titles`. It brings the titles to the rule in the adapter's README,
+   or leaves them to a factory that keeps them itself. This is the only way
+   the millwright changes a title. A `failed` line goes in the report and holds
+   nothing up. Exit 3: the factory's features were not read, so nothing was
+   written; say so in the report.
+2. `factory stuck`. For each `stuck` line, most recent first:
+   - If `reserved is <issue>` exits 0, leave it and name it in the report.
+   - Find its cap in the adapter's `parks.md` ("Stuck pull requests") and do
+     what that says is the millwright's, within what "Feed the line" says of
+     drafts. With no cap (`cap=-`), or a cause none of it covers, use
+     `millwright-diagnose`.
+   - What only the owner can do stays stuck and goes in the report. Record the
+     question with `mw-mem ask add` the first time. Record the case as in
+     "Unstick a stopped run".
+
+A `left` line names a pull request whose state was not read: its title stays
+as it is. Say so in the report if it stays that way.
 
 ### Feed the line
 
@@ -362,6 +394,12 @@ pull request or comment). Other owner steps that are not asks (a merge, a
 close the harness refused) go in the same table without an id. Otherwise: the factory's state, what you
 queued, what you changed and why, what waits and on what, and what needs a
 person. Numbers, not stories.
+
+Each stuck pull request the pass could not resolve is named in the report,
+every time, with its link, its cap, how long it has been stopped and what it
+needs from the owner. The cap and the time are `factory stuck`'s `cap=` and
+`for=`. `for=` counts from when the stop label last went on the issue. When it
+is `-` say the time is not known, not a guess.
 
 ## File a finding
 

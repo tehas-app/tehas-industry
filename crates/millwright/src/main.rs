@@ -1,16 +1,21 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
 //! its scripts. `overlap` reads GitHub through `gh` as `gh` is logged in.
 //! `takeover` reads a factory's kept workspace over SSH and works beside the
-//! local checkout.
+//! local checkout. `stuck` and `titles` read a factory's pull requests through
+//! `gh` too, and `titles` writes their titles.
 
+use std::io::Read;
 use std::process::ExitCode;
 
 use millwright::github::Gh;
 use millwright::overlap;
+use millwright::pulls::{self, Titles};
 use millwright::takeover::{self, Request, Ssh};
 
 const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright takeover --repo OWNER/NAME <issue> [--ci-red-on RUNNER]...
+       industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
+       industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -35,22 +40,47 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
         (nothing of this run kept), 5 applied and the checks pass but the
         failure is not shown to be outside, or the cycle left a pull request
         (the worktree stays), 64 bad argument, 78 a setting missing or the
-        checkout is of another repository";
+        checkout is of another repository
+  stuck    the factory's open pull requests that are stopped, one a line:
+             stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> since=<ISO> for=<age> <title>
+             left #<pr> <why its state was not read>
+           cap, since and for are - when GitHub does not say. since is when
+           needs-human-attention last went on the issue.
+  titles   with the output of `tehas api --json` on standard input, keeps
+           the title rule of the factory's pull requests through REST, unless
+           the factory lists pr-title, one a line:
+             titled #<pr> <title>     written
+             failed #<pr> <why>       not written; the rest go on
+             left #<pr> <why>         the state was not read, the title stays
+             differs #<pr> <title>    the factory keeps it, and has not yet
+  exit: 0 read, 2 GitHub could not be read, 3 (titles) the features could not
+        be read so no title was written, 64 bad argument, 78 the login is not
+        one";
 
 struct Overlap {
     repo: String,
     issue: u64,
 }
 
+struct Factory {
+    repo: String,
+    login: String,
+}
+
 enum Verb {
     Overlap(Overlap),
     Takeover(Request),
+    Stuck(Factory),
+    Titles(Factory),
 }
 
 fn parse(args: &[String]) -> Result<Verb, String> {
     let [verb, rest @ ..] = args else {
         return Err(USAGE.into());
     };
+    if verb == "stuck" || verb == "titles" {
+        return parse_factory(verb, rest);
+    }
     if verb != "overlap" && verb != "takeover" {
         return Err(USAGE.into());
     }
@@ -84,6 +114,33 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     })
 }
 
+fn parse_factory(verb: &str, args: &[String]) -> Result<Verb, String> {
+    let titles = verb == "titles";
+    let (mut repo, mut login, mut stdin) = (None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repo" if repo.is_none() => {
+                repo = Some(checked_repo(it.next().ok_or("--repo needs a value")?)?);
+            }
+            "--login" if login.is_none() => {
+                login = Some(it.next().ok_or("--login needs a value")?.clone());
+            }
+            "--api-stdin" if titles => stdin = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(repo), Some(login), true) = (repo, login, stdin || !titles) else {
+        return Err(USAGE.into());
+    };
+    let factory = Factory { repo, login };
+    Ok(if titles {
+        Verb::Titles(factory)
+    } else {
+        Verb::Stuck(factory)
+    })
+}
+
 fn checked_repo(r: &str) -> Result<String, String> {
     let word = |w: &str| {
         !w.is_empty()
@@ -109,9 +166,74 @@ fn main() -> ExitCode {
     match parse(&args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
         Ok(Verb::Takeover(r)) => takeover_verb(&r),
+        Ok(Verb::Stuck(f)) => stuck_verb(&f),
+        Ok(Verb::Titles(f)) => titles_verb(&f),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
+        }
+    }
+}
+
+/// A malformed setting stops a verb before it reads anything (rule 2).
+fn login_ok(f: &Factory) -> Result<(), ExitCode> {
+    if pulls::is_login(&f.login) {
+        return Ok(());
+    }
+    eprintln!(
+        "industry-millwright: the factory's login is <name> or <slug>[bot], not {:?}",
+        f.login
+    );
+    Err(ExitCode::from(78))
+}
+
+fn stuck_verb(f: &Factory) -> ExitCode {
+    if let Err(code) = login_ok(f) {
+        return code;
+    }
+    let found = match Gh::ambient().pulls(&f.repo) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    for line in pulls::stuck(&found, &f.login, now) {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn titles_verb(f: &Factory) -> ExitCode {
+    if let Err(code) = login_ok(f) {
+        return code;
+    }
+    let mut api = String::new();
+    let read = std::io::stdin().read_to_string(&mut api);
+    let keeper = match read
+        .map_err(|e| e.to_string())
+        .and_then(|_| pulls::keeper(&api, &f.repo))
+    {
+        Ok(k) => k,
+        Err(why) => {
+            eprintln!("industry-millwright: no title written: {why}");
+            return ExitCode::from(3);
+        }
+    };
+    match pulls::keep(&Gh::ambient(), &f.repo, &f.login, keeper) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            ExitCode::from(2)
         }
     }
 }

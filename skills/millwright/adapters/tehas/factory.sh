@@ -16,7 +16,10 @@
 # runs industry-millwright, which reads it as gh is logged in. takeover runs
 # it too, with the ssh settings above. disk and clean run on the machine, so
 # over MCP they go through industry's gate, MW_GATE, the SSH host `industry
-# chat create` writes; without it they exit 69 too.
+# chat create` writes; without it they exit 69 too. stuck and titles read
+# GitHub, either way, through industry-millwright, and need MW_FACTORY_LOGIN.
+# titles reads `tehas api` over ssh, or through the gate; a read that fails
+# writes no title.
 #
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
@@ -24,7 +27,7 @@
 # factory's MCP server has no tool for yet, 78 a setting missing. overlap
 # has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
 # no paths, 78 no industry-millwright. takeover has its own, in
-# scripts/factory's usage.
+# scripts/factory's usage, and so have stuck and titles.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then
@@ -320,6 +323,28 @@ case "$1" in
       exit 78
     fi
     exec industry-millwright takeover --repo "$MW_REPO" "${@:2}"
+    ;;
+  stuck | titles)
+    if ! command -v industry-millwright >/dev/null; then
+      echo "millwright: $1 needs industry-millwright on PATH (an industry release has it)" >&2
+      exit 78
+    fi
+    if [ -z "${MW_FACTORY_LOGIN:-}" ]; then
+      echo "millwright: $1 needs MW_FACTORY_LOGIN, the login the factory opens its pull requests as" >&2
+      exit 78
+    fi
+    who=(--repo "$MW_REPO" --login "$MW_FACTORY_LOGIN")
+    [ "$1" = titles ] || exec industry-millwright stuck "${who[@]}"
+    # The binary reads the features and holds the rule. No answer is an empty
+    # input, and it then writes no title.
+    if [ "$reach" != mcp ]; then
+      api=$(on_host 'tehas/bin/tehas api --json')
+    elif [ -n "${MW_GATE:-}" ]; then
+      api=$(ssh "$MW_GATE" "factory api $MW_FACTORY")
+    else
+      api=
+    fi
+    exec industry-millwright titles "${who[@]}" --api-stdin <<<"$api"
     ;;
   follow)
     # GAP: no event stream in the API; this tails the dispatcher and refresh

@@ -427,10 +427,15 @@ fn describe_says_why_a_pin_does_not_go_next() {
             (8, Waits(vec![5, 7])),
             (9, NeedsApproval),
             (10, Running),
+            (11, State::Stuck(12)),
         ],
     );
-    let o = order(vec![], vec![1, 4], vec![7, 8, 9, 10]);
+    let o = order(vec![], vec![1, 4], vec![7, 8, 9, 10, 11]);
     let pin = |pin: Pin, at: usize| Move::Pin { pin, at };
+    assert_eq!(
+        note(&o, &v, &pin(Pin::Issue(11), 0)),
+        "Moved #11 to place 1 in Priority: its pull request #12 is stuck"
+    );
     assert_eq!(
         note(&o, &v, &pin(Pin::Issue(7), 0)),
         "Moved #7 to place 1 in Priority: it is reserved, so it does not start"

@@ -14,6 +14,11 @@ asks for, is filed straight in tehas (`writing-issues.md`), not here.
   read and links their whole logs. The loop has named test files that do not
   exist (`test/docs_test.sh`); a docs-only change needs no test.
 
+A stuck pull request is not a backlog item. The pass takes it as work
+(`SKILL.md`, "Stuck pull requests", and `parks.md`, section 6), so do not file
+a finding for one, and close a finding that only says one stopped as a
+duplicate of what the pass reports.
+
 ## Where each verdict goes
 
 | Component | factory | by hand | other team |

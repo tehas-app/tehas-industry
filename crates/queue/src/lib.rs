@@ -7,6 +7,7 @@
 
 mod order;
 mod pick;
+pub mod pull;
 
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
 pub use pick::{Changes, Epic, Item, Order, Pin, State, View, labels, pick};

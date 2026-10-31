@@ -497,6 +497,23 @@ const tests = {
     check(epic.textContent === "planning #2", "the epic's pill: " + epic.textContent);
   },
 
+  async a_stuck_pull_request_says_so_in_words_and_links_to_it() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = { Stuck: 72 };
+    q.view.loose[11] = item(11, "Rotate the keys", { Stuck: 73 });
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    await settle();
+    const pill = p.root.querySelector('[data-list="loose"] .item[data-n="11"] > .pill');
+    check(pill.textContent.startsWith("stuck, PR #73"), "the pill: " + pill.textContent);
+    check(pill.title.includes("needs someone"), "the pill's title: " + pill.title);
+    check(pill.href.endsWith("/73"), "the pill's link: " + pill.href);
+    const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
+    check(epic.textContent.startsWith("stuck, PR #72"), "the epic's pill: " + epic.textContent);
+  },
+
   async nothing_running_says_so() {
     const p = await page();
     p.stream().send("queue", queue());

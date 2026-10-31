@@ -49,6 +49,21 @@
 #                        or the cycle left a pull request;
 #                        64 a bad argument; 69 over MCP;
 #                        78 a setting, or a checkout of another repository
+#   stuck                the factory's open pull requests that are stopped:
+#                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>
+#                            since=<ISO time> for=<age> <title>
+#                          left #<pr> <why its state was not read>
+#                        with - for what GitHub does not say.
+#                        exit 0 read, 2 GitHub not read, 78 a setting
+#   titles               the title prefixes of its pull requests, by the rule
+#                        in the adapter's README, written only when the
+#                        factory does not keep them itself:
+#                          titled #<pr> <title>    written
+#                          failed #<pr> <why>      not written
+#                          left #<pr> <why>        state not read, title stays
+#                          differs #<pr> <title>   the factory's to write
+#                        exit 0 read, 2 GitHub not read, 3 the factory's
+#                        features not read, so nothing written, 78 a setting
 #   disk [--full]        the disk: free and total per file system, and with
 #                        --full where the space went
 #   clean [--dry-run]    one run of the factory's own cleaner, or what it
@@ -60,7 +75,7 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | disk | clean) ;;
-  *) sed -n '2,57p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | disk | clean) ;;
+  *) sed -n '2,72p' "$0" >&2; exit 64 ;;
 esac
 exec "$MW_ADAPTER_SH" "$@"

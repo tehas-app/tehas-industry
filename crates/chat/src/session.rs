@@ -100,6 +100,14 @@ fn feed(instance_env: &Path) -> &'static str {
     if on { "1" } else { "0" }
 }
 
+/// `MW_FACTORY_LOGIN` for a factory, when its `instance.env` names its bot.
+/// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
+/// that need it stop.
+fn bot_login(instance_env: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(instance_env).ok()?;
+    settings::env_value(&text, "TEHAS_BOT_LOGIN").filter(|l| !l.is_empty())
+}
+
 /// pi's environment for `factory`: the skill's settings for the chat and the
 /// gateway key under each provider's name. The key is read from its file
 /// here, so it reaches pi in its environment and never on a command line.
@@ -129,6 +137,9 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, Str
             reach.gh_config_dir.display().to_string(),
         ),
     ];
+    if let Some(login) = bot_login(&reach.instance_env) {
+        env.push(("MW_FACTORY_LOGIN".to_string(), login));
+    }
     for p in &reach.providers {
         env.push((settings::model_key_env(p), key.to_string()));
     }
