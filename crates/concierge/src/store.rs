@@ -421,6 +421,27 @@ impl Store {
         Ok(seq)
     }
 
+    /// Takes back the message a visitor's line counted on `day`, when its turn
+    /// gave no answer. The line stays, as the visitor wrote it, and so does
+    /// what was spent. So does the address's window: the rate holds down model
+    /// calls, and those were made. Never below zero, so a count cannot wrap.
+    pub fn uncount(&self, conversation: i64, day: i64) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let factory = factory_of(&tx, conversation)?;
+        tx.execute(
+            "UPDATE conversations SET messages = MAX(messages - 1, 0) WHERE id = ?1",
+            params![conversation],
+        )
+        .map_err(sqlerr)?;
+        tx.execute(
+            "UPDATE days SET messages = MAX(messages - 1, 0) WHERE factory = ?1 AND day = ?2",
+            params![factory, day],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)
+    }
+
     /// Up to `limit` lines of `conversation` after number `after`, oldest
     /// first.
     pub fn lines(&self, conversation: i64, after: i64, limit: u32) -> Result<Vec<Line>, String> {
