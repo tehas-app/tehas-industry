@@ -980,3 +980,34 @@ async fn a_pi_that_will_not_start_after_a_change_is_as_any_failed_start() {
     assert_eq!(r.shift_records().len(), 1);
     assert!(!notes(&lines).iter().any(|n| n.text == NO_HANDOVER));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_stdin_stops_pi() {
+    let r = start_shifting("hand over");
+    r.pass().await;
+    assert!(r.log("eof-1").is_empty());
+    r.session.input(Input::Tick(T0 + 1801));
+    r.new_agent_first().await;
+    assert_eq!(r.log("eof-1").trim(), "eof");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_that_ignores_its_stdin_closing_is_killed() {
+    let r = start_shifting("stubborn");
+    r.pass().await;
+    let pid = r.file("pid-1").await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("starts", |t| t.trim() == "2").await;
+    assert!(
+        !Path::new(&format!("/proc/{}", pid.trim())).exists(),
+        "pi {} still runs",
+        pid.trim()
+    );
+    assert!(r.log("eof-1").is_empty());
+    // The change is otherwise whole: its handover reaches the new pi.
+    let first = r.new_agent_first().await;
+    assert!(first.contains(REPLY), "{first}");
+    assert_eq!(r.shift_records().len(), 1);
+    let lines = r.settled_lines().await;
+    assert!(notes(&lines).is_empty(), "{lines:?}");
+}

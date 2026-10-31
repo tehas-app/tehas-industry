@@ -654,8 +654,17 @@ impl Keeper {
         child.wait().await.ok()
     }
 
+    /// Stops pi in order: closing its stdin lets its shutdown hooks run, and
+    /// those stop any subagents. A kill would leave them behind.
     async fn stop(&mut self) {
-        let _ = self.reap().await;
+        self.stdin = None;
+        if let Some(mut child) = self.child.take() {
+            let grace = Duration::from_secs(shift::STOP_GRACE_SECONDS);
+            if tokio::time::timeout(grace, child.wait()).await.is_err() {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
         // Records still on their way from the old process are not read.
         self.generation += 1;
     }

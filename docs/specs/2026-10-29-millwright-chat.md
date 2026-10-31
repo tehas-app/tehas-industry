@@ -263,8 +263,9 @@ create` does for a factory). It holds:
   `industry-millwright`, the skill's verbs that hold logic (`factory
   overlap`), pushed in with `industry-chat`;
 - `gh`, `jq` 1.7 or later, `sqlite3`, and the skills' scripts;
-- a persistent state directory: transcripts, the skill's memory (`mw-mem`),
-  the tickets index, and a read-only clone of the settings repository.
+- a persistent state directory: transcripts, the shift records
+  (`shifts/<factory>.jsonl`), the skill's memory (`mw-mem`), the tickets
+  index, and a read-only clone of the settings repository.
 
 It survives an industry upgrade as a factory does: the binary and skills are
 replaced, the state directory is kept, and the sessions resume from it.
@@ -335,6 +336,11 @@ A pi process that exits is started again with the transcript's recent
 history summarised into its first prompt, and a quiet note in the chat says
 so. Five restarts within an hour stops the session and shows that in its tab
 (fail closed, AGENTS rule 2).
+
+Besides that, the agent works in shifts: every `shift_hours`, or sooner once
+the context reaches `shift_context_tokens`, it writes a handover and a fresh
+pi takes over, unseen in the chat. A planned change is not a restart and does
+not count toward the five. See `2026-10-30-chat-shifts.md`.
 
 ### Reaching a factory
 
