@@ -162,6 +162,14 @@ impl Client {
             .ok_or_else(|| McpError::Failed(format!("{tool}: the answer has no structuredContent")))
     }
 
+    /// The tools the server lists for this key now, not the list kept from
+    /// earlier: a key's scope can change under a long-lived client.
+    pub async fn tools(&self) -> Result<Vec<String>, McpError> {
+        self.forget();
+        let (_, tools, _) = self.ready().await?;
+        Ok(tools)
+    }
+
     /// Drops the kept handshake and list, so the next call makes them again.
     fn forget(&self) {
         *self.ready.lock().expect("ready lock") = None;
@@ -196,12 +204,19 @@ impl Client {
         let (list, _) = self
             .send("tools/list", Some(json!({})), Some(&conn))
             .await?;
+        // A list read in part reads as a narrower key than it is.
+        if !list["nextCursor"].is_null() {
+            return Err(McpError::Failed(
+                "tools/list: the list has more pages".into(),
+            ));
+        }
         let tools: Vec<String> = list["tools"]
             .as_array()
             .ok_or_else(|| McpError::Failed("tools/list: the answer has no tools".into()))?
             .iter()
-            .filter_map(|t| t["name"].as_str().map(str::to_owned))
-            .collect();
+            .map(|t| t["name"].as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| McpError::Failed("tools/list: a tool has no name".into()))?;
         *self.ready.lock().expect("ready lock") = Some((conn.clone(), tools.clone()));
         Ok((conn, tools, true))
     }

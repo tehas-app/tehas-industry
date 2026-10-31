@@ -245,7 +245,8 @@ pub fn filed_body(body: &str) -> String {
     format!("{HEAD}\n\n{body}")
 }
 
-fn encoded(text: &str) -> String {
+/// `text` as one part of a URL's query.
+pub(crate) fn encoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
