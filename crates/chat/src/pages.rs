@@ -34,6 +34,7 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         ),
         "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
         "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
+        "/favicon.svg" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
         "/fonts/IBMPlexSans-400.woff2" => (
             FONT,
             include_bytes!("../assets/fonts/IBMPlexSans-400.woff2"),
