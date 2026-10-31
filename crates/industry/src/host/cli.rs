@@ -39,8 +39,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
   doctor          the preflight and the check, changing nothing
   upgrade         move this host's programs and the chat's skills to a
                   release: checked, kept as .prev, and put back when the
-                  check fails. Factories and the chat's container are not
-                  touched: chat create after it gives the chat the new ones
+                  check fails. Factories and the chat's and concierge's
+                  containers are not touched: chat create and concierge
+                  create after it give them the new ones
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
