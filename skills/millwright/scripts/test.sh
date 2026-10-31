@@ -65,6 +65,54 @@ check "another industry sees only the global lesson" "topic-g" "$(grep -o 'topic
 check "export lists lessons seen twice" "topic-i" "$(m export 2 | grep -o 'topic-[a-z]')"
 m lesson set "$l1" retired
 check "a retired lesson is not recalled" 0 "$(m recall cap-a | grep -c topic-f)"
+
+# Stale lessons, in a memory of their own so the ids and counts above and
+# below stay as they are.
+sm() { MW_MEMORY=$tmp/stale.db "$here/mw-mem" "$@"; }
+age() { sqlite3 "$tmp/stale.db" "update lessons set last_seen = strftime('%Y-%m-%dT%H:%M:%SZ','now','-$2 days') where id = $1"; }
+s_old=$(sm lesson add factory s-old "rule old" "why old")
+s_young=$(sm lesson add factory s-young "rule young" "why young")
+s_global=$(sm lesson add global s-global r w)
+s_ind=$(sm lesson add industry s-ind r w)
+s_trait=$(sm lesson add trait:lang=rust s-trait r w)
+s_other=$(MW_FACTORY=f2 sm lesson add factory s-other r w)
+s_gone=$(sm lesson add factory s-gone r w)
+s_adopted=$(sm lesson add factory s-adopted r w)
+sm lesson set "$s_gone" retired
+sm lesson set "$s_adopted" adopted
+for id in "$s_old" "$s_global" "$s_ind" "$s_trait" "$s_other" "$s_gone" "$s_adopted"; do age "$id" 30; done
+age "$s_young" 3
+out=$(sm lesson stale 14)
+check "lesson stale lists an old factory lesson" 1 "$(grep -c "^#$s_old | .* | s-old | rule old | why old$" <<<"$out")"
+check "lesson stale leaves out a young lesson" 0 "$(grep -c s-young <<<"$out")"
+check "lesson stale leaves out other scopes" 0 "$(grep -cE 's-(global|ind|trait)' <<<"$out")"
+check "lesson stale leaves out another factory's lesson" 0 "$(grep -c s-other <<<"$out")"
+check "lesson stale leaves out a retired lesson" 0 "$(grep -c s-gone <<<"$out")"
+check "lesson stale lists an old adopted lesson" 1 "$(grep -c s-adopted <<<"$out")"
+sm lesson keep "$s_old"
+check "a kept lesson is not listed again until it ages" 0 "$(sm lesson stale 14 | grep -c s-old)"
+sqlite3 "$tmp/stale.db" "update lessons set reviewed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 days') where id = $s_old"
+check "a lesson kept long ago is listed again" 1 "$(sm lesson stale 14 | grep -c s-old)"
+sm lesson keep "$s_other" 2>/dev/null
+check "lesson keep refuses another factory's lesson" 1 $?
+sm lesson keep "$s_global" 2>/dev/null
+check "lesson keep refuses a lesson of another scope" 1 $?
+check "a refused lesson stays unreviewed" 0 "$(sqlite3 "$tmp/stale.db" "select count(*) from lessons where id in ($s_other, $s_global) and reviewed_at is not null")"
+sm lesson stale soon 2>/dev/null
+check "lesson stale takes a number of days" 64 $?
+sm lesson keep soon 2>/dev/null
+check "lesson keep takes a number" 64 $?
+sm lesson stale >/dev/null 2>&1
+check "lesson stale needs its days" 64 $?
+first=""
+for n in $(seq 1 22); do
+  id=$(sm lesson add factory "s-many-$n" r w)
+  age "$id" $((100 + n))
+  first=$id
+done
+out=$(sm lesson stale 14)
+check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
+check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
 m act 12 label "tehas:ready" && m observe eras "x"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
 check "ask add prints an id" 1 "$a1"
@@ -309,6 +357,13 @@ MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
 check "the migrated memory takes a trait lesson" 0 $?
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
+check "the oldest memory gains reviewed_at" 1 "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'")"
+cp "$tmp/stale.db" "$tmp/prior.db"
+sqlite3 "$tmp/prior.db" 'alter table lessons drop column reviewed_at'
+rows=$(sqlite3 "$tmp/prior.db" 'select count(*) from lessons')
+MW_MEMORY=$tmp/prior.db m recall >/dev/null
+check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
+  "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
 
 # The industry sweep, against a stub scripts/factory that answers from
 # $STUB/<factory>.sweep and fails without one.

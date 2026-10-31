@@ -15,6 +15,11 @@
 #                                           its id
 #   lesson seen <id|topic> [case-id]        the lesson held again; prints it
 #   lesson set <id> <candidate|adopted|retired>
+#   lesson stale <days>                     this factory's own lessons neither
+#                                           seen nor kept in that many days,
+#                                           oldest first, at most 20
+#   lesson keep <id>                        reviewed and kept: off that list
+#                                           until it ages again
 #   recall [signal] [words]                 lessons in scope (factory, trait,
 #                                           industry, global), then past
 #                                           cases and how each action ended
@@ -66,7 +71,7 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,51p' "$0" >&2; exit 64; }
+usage() { sed -n '6,56p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -87,7 +92,8 @@ CREATE TABLE IF NOT EXISTS $1 (
   last_seen TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'candidate'
     CHECK (status IN ('candidate', 'adopted', 'retired')),
-  trait TEXT CHECK ((scope = 'trait') = (trait IS NOT NULL))
+  trait TEXT CHECK ((scope = 'trait') = (trait IS NOT NULL)),
+  reviewed_at TEXT
 );
 SQL
 }
@@ -136,14 +142,15 @@ CREATE TABLE IF NOT EXISTS observations (
 SQL
 }
 
-# What an older memory lacks: cases.traits, lessons.trait, and the trait
-# scope in the lessons CHECK. Prints three 0/1 flags.
+# What an older memory lacks: cases.traits, lessons.trait, the trait scope in
+# the lessons CHECK, and lessons.reviewed_at. Prints four 0/1 flags.
 schema_flags() {
   sql -separator ' ' "SELECT
     (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'traits'),
     (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'trait'),
     (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lessons'
-      AND sql LIKE '%''trait''%')"
+      AND sql LIKE '%''trait''%'),
+    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'reviewed_at')"
 }
 
 # Brings an older memory up to date in place; every row stays. A column is
@@ -200,23 +207,24 @@ migrate() {
   sql "$asks_ddl" || return 1
   sql "$audits_ddl" || return 1
   sql "$triage_ddl" || return 1
-  local has_traits has_trait has_scope steps=""
-  read -r has_traits has_trait has_scope < <(schema_flags) || return 1
-  [ "$has_traits$has_trait$has_scope" = 111 ] && return 0
+  local has_traits has_trait has_scope has_reviewed steps=""
+  read -r has_traits has_trait has_scope has_reviewed < <(schema_flags) || return 1
+  [ "$has_traits$has_trait$has_scope$has_reviewed" = 1111 ] && return 0
   [ "$has_traits" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN traits TEXT NOT NULL DEFAULT '';"
   [ "$has_trait" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN trait TEXT;"
+  [ "$has_reviewed" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN reviewed_at TEXT;"
   if [ "$has_scope" != 1 ]; then
     steps+="$(lessons_ddl lessons_new)
       INSERT INTO lessons_new (id, at, scope, industry, factory, topic, rule, why,
-          seen, last_seen, status, trait)
+          seen, last_seen, status, trait, reviewed_at)
         SELECT id, at, scope, industry, factory, topic, rule, why,
-          seen, last_seen, status, trait FROM lessons;
+          seen, last_seen, status, trait, reviewed_at FROM lessons;
       DROP TABLE lessons;
       ALTER TABLE lessons_new RENAME TO lessons;"
   fi
   if ! sql "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; $steps COMMIT;" 2>/dev/null; then
     # Another run may have migrated it first.
-    [ "$(schema_flags | tr -d ' ')" = 111 ] && return 0
+    [ "$(schema_flags | tr -d ' ')" = 1111 ] && return 0
     echo "millwright: could not bring $db up to date" >&2
     return 1
   fi
@@ -315,6 +323,26 @@ case "${1:-}" in
         num "$3"
         case "$4" in candidate | adopted | retired) ;; *) usage ;; esac
         sql "UPDATE lessons SET status = $(q "$4") WHERE id = $3"
+        ;;
+      stale)
+        [ $# -ge 3 ] || usage
+        num "$3"
+        cutoff="strftime('%Y-%m-%dT%H:%M:%SZ','now','-$3 days')"
+        # Only this factory's: one factory must not retire what another,
+        # or a trait's other factories, rely on.
+        sql -separator ' | ' "SELECT '#' || id, last_seen, topic, rule, why FROM lessons
+          WHERE scope = 'factory' AND industry = $I AND factory = $F
+            AND status != 'retired' AND last_seen < $cutoff
+            AND (reviewed_at IS NULL OR reviewed_at < $cutoff)
+          ORDER BY last_seen, id LIMIT 20"
+        ;;
+      keep)
+        [ $# -ge 3 ] || usage
+        num "$3"
+        sql "UPDATE lessons SET reviewed_at = $now
+          WHERE id = $3 AND scope = 'factory' AND industry = $I AND factory = $F;
+          SELECT changes();" | grep -qx 1 ||
+          { echo "millwright: no lesson $3 of this factory" >&2; exit 1; }
         ;;
       *) usage ;;
     esac
