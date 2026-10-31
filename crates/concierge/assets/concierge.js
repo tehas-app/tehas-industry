@@ -1,0 +1,385 @@
+"use strict";
+
+// The concierge's page. What it shows comes from a model, an issue or a
+// stranger, so all of it is put in text nodes, and the one link it makes it
+// builds itself. The secret goes in a header and in storage, never a URL.
+
+const WARNING = "Filing this makes it public on GitHub, under the concierge's name. Anyone can read it.";
+const PASTE = "This text is too long for the link. Copy it, then paste it on GitHub.";
+const ENDED = "This chat has ended. Start a new one to continue.";
+const NOT_KEPT = "This browser will not keep this chat. It lasts until you close this page.";
+const LOST = "The connection was lost. Trying again.";
+const NOT_SENT = "The connection was lost. Your message was not sent.";
+const NOT_FILED = "This could not be filed. You can still open it on GitHub.";
+
+const LINES_MAX = 100;
+const RETRIES = 12;
+
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// What may stand next to a #N. Anything else makes it part of something
+// bigger: a URL's fragment, another repository's issue, an entity.
+const BEFORE = /[\s(\[{"',;:]/u;
+const AFTER = /[\p{L}\p{N}_/#-]/u;
+
+function make(tag, className, text) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function outward(a, href) {
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+// `text` as text nodes, with each #N of it a link to this project's issue.
+function linked(text, repo) {
+  const out = [];
+  let from = 0;
+  if (REPO.test(repo)) {
+    for (const m of text.matchAll(/#([1-9]\d{0,8})/g)) {
+      const end = m.index + m[0].length;
+      const before = text[m.index - 1];
+      if (before !== undefined && !BEFORE.test(before)) continue;
+      if (AFTER.test([...text.slice(end, end + 2)][0] || "")) continue;
+      out.push(document.createTextNode(text.slice(from, m.index)));
+      out.push(outward(make("a", "", m[0]), "https://github.com/" + repo + "/issues/" + m[1]));
+      from = end;
+    }
+  }
+  out.push(document.createTextNode(text.slice(from)));
+  return out;
+}
+
+function bubble(className, line, repo) {
+  const n = make("div", className);
+  n.append(...linked(String(line.text), repo));
+  return n;
+}
+
+function draftCard(line, repo) {
+  const n = make("article", "card");
+  n.dataset.id = String(line.id);
+  const text = make("div", "card-text");
+  text.append(make("p", "title", String(line.title)), make("pre", "body", String(line.body)));
+  n.append(make("p", "warning", WARNING), text);
+  const link = String(line.link);
+  const ours = REPO.test(repo) && link.startsWith("https://github.com/" + repo + "/issues/new?");
+  if (ours && !link.includes("&body=")) n.append(make("p", "paste", PASTE));
+  const actions = make("div", "actions");
+  if (line.file === true) {
+    const file = make("button", "act main", "File it");
+    file.type = "button";
+    file.dataset.do = "file";
+    actions.append(file);
+  }
+  if (ours) actions.append(outward(make("a", "act", "Open on GitHub to file it yourself"), link));
+  const copy = make("button", "act", "Copy");
+  copy.type = "button";
+  copy.dataset.do = "copy";
+  actions.append(copy);
+  n.append(actions);
+  return n;
+}
+
+// One line as DOM nodes. It reads nothing but its arguments.
+function view(line, repo) {
+  switch (line.kind) {
+    case "visitor":
+      return bubble("msg me", line, repo);
+    case "concierge":
+      return bubble("msg bot", line, repo);
+    case "draft":
+      return draftCard(line, repo);
+    default:
+      return make("p", "note", String(line.text));
+  }
+}
+
+const Concierge = (() => {
+  function start(env) {
+    const part = (id) => env.root.querySelector("#" + id);
+    const log = part("log");
+    const scroller = part("scroller");
+    const thinkingLine = part("thinking");
+    const form = part("box");
+    const box = part("text");
+    const send = part("send");
+    const fresh = part("new");
+    const base = "/f/" + env.project;
+    const key = "concierge:" + env.project;
+
+    let secret = null;
+    let after = 0;
+    let thinking = false;
+    let sending = false;
+    let following = false;
+    let warned = false;
+    let tries = 0;
+    // Changes with each chat, so an answer to an old one is dropped.
+    let epoch = 0;
+
+    const stored = (act) => {
+      try {
+        return { value: act(env.storage()), ok: true };
+      } catch {
+        return { value: null, ok: false };
+      }
+    };
+
+    const say = (text) => {
+      if (log.lastChild && log.lastChild.textContent === text) return;
+      log.append(view({ kind: "note", text }, env.repo));
+      scroller.scrollTop = scroller.scrollHeight;
+    };
+
+    const notKept = () => {
+      if (warned) return;
+      warned = true;
+      say(NOT_KEPT);
+    };
+
+    const paint = () => {
+      thinkingLine.hidden = !thinking;
+      send.disabled = thinking || sending;
+      fresh.hidden = secret === null;
+    };
+
+    const auth = () => ({ Authorization: "Bearer " + secret });
+
+    const answerOf = async (r) => {
+      try {
+        return await r.json();
+      } catch {
+        return {};
+      }
+    };
+
+    const close = () => {
+      form.hidden = true;
+      thinking = false;
+      paint();
+    };
+
+    const drop = () => {
+      epoch += 1;
+      secret = null;
+      after = 0;
+      thinking = false;
+      following = false;
+      tries = 0;
+      if (!stored((s) => s.removeItem(key)).ok) notKept();
+      paint();
+    };
+
+    const refused = (v) => {
+      if (v.refused === "closed") close();
+      if (v.refused === "read-only") form.hidden = true;
+      say(v.text);
+    };
+
+    const show = (lines) => {
+      for (const line of lines) {
+        log.append(view(line, env.repo));
+        after = line.seq;
+      }
+      if (lines.length) scroller.scrollTop = scroller.scrollHeight;
+    };
+
+    // Reads until the turn is over and nothing is left. Between turns no
+    // connection is held, so a page left open costs the service nothing.
+    async function read(chat) {
+      for (;;) {
+        let r;
+        let v;
+        try {
+          r = await env.fetch(base + "/lines?after=" + after, { headers: auth() });
+          v = await answerOf(r);
+        } catch {
+          r = null;
+        }
+        if (chat !== epoch) return;
+        if (r && r.status === 200) {
+          tries = 0;
+          const lines = v.lines || [];
+          show(lines);
+          thinking = v.thinking === true;
+          paint();
+          if (v.state === "read-only") {
+            form.hidden = true;
+            say(ENDED);
+          }
+          if (!thinking && lines.length < LINES_MAX) return;
+          continue;
+        }
+        if (r && r.status === 403 && v.refused) {
+          refused(v);
+          return;
+        }
+        if (r && (r.status === 401 || r.status === 404)) {
+          drop();
+          say(ENDED);
+          return;
+        }
+        say(LOST);
+        tries += 1;
+        if (tries <= RETRIES) {
+          env.later(() => {
+            if (chat === epoch) follow();
+          });
+        }
+        return;
+      }
+    }
+
+    async function follow() {
+      if (following || secret === null) return;
+      following = true;
+      const chat = epoch;
+      await read(chat);
+      if (chat === epoch) following = false;
+    }
+
+    async function sendText() {
+      const text = box.value;
+      if (!text.trim() || thinking || sending) return;
+      sending = true;
+      paint();
+      const headers = { "Content-Type": "application/json" };
+      if (secret !== null) Object.assign(headers, auth());
+      const chat = epoch;
+      let r = null;
+      let v = {};
+      try {
+        r = await env.fetch(base + "/messages", { method: "POST", headers, body: JSON.stringify({ text }) });
+        v = await answerOf(r);
+      } catch {
+        r = null;
+      }
+      sending = false;
+      paint();
+      if (chat !== epoch) return;
+      if (!r) {
+        say(NOT_SENT);
+      } else if (r.status === 202) {
+        box.value = "";
+        if (v.secret) {
+          secret = v.secret;
+          if (!stored((s) => s.setItem(key, secret)).ok) notKept();
+        }
+        thinking = true;
+        paint();
+        follow();
+      } else if (r.status === 409) {
+        // The text stays in the box until this turn is over.
+        follow();
+      } else if (r.status === 401 || r.status === 404) {
+        drop();
+        say(ENDED);
+      } else {
+        refused(v.text ? v : { text: v.error || NOT_SENT });
+      }
+    }
+
+    const copyText = (card) => {
+      const title = card.querySelector(".title").textContent;
+      return title + "\n\n" + card.querySelector(".body").textContent;
+    };
+
+    // A frame gets no clipboard, as the panel grants no permissions, so a
+    // selection is the path most visitors in the panel take.
+    async function copy(card, button) {
+      try {
+        await env.clipboard.writeText(copyText(card));
+        button.textContent = "Copied";
+      } catch {
+        env.select(card.querySelector(".card-text"));
+        button.textContent = env.copySelected() ? "Copied" : "Selected";
+      }
+    }
+
+    async function file(card, button) {
+      button.disabled = true;
+      let r = null;
+      let v = {};
+      try {
+        r = await env.fetch(base + "/drafts/" + card.dataset.id + "/file", { method: "POST", headers: auth() });
+        v = await answerOf(r);
+      } catch {
+        r = null;
+      }
+      const made = r && r.status === 201 && /\/issues\/([1-9]\d*)$/.exec(String(v.url));
+      if (made) {
+        const filed = make("p", "filed");
+        filed.append(...linked("Filed as #" + made[1] + ".", env.repo));
+        button.replaceWith(filed);
+        return;
+      }
+      button.disabled = false;
+      refused(r && v.text ? v : { text: NOT_FILED });
+    }
+
+    log.addEventListener("click", (e) => {
+      const button = e.target.closest("button[data-do]");
+      if (!button) return;
+      const card = button.closest(".card");
+      if (button.dataset.do === "copy") copy(card, button);
+      if (button.dataset.do === "file") file(card, button);
+    });
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      sendText();
+    });
+
+    box.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.isComposing) return;
+      e.preventDefault();
+      sendText();
+    });
+
+    fresh.addEventListener("click", () => {
+      drop();
+      log.textContent = "";
+      form.hidden = false;
+      box.focus();
+    });
+
+    if (!env.open) {
+      form.hidden = true;
+      return;
+    }
+    const kept = stored((s) => s.getItem(key));
+    if (!kept.ok) notKept();
+    secret = kept.value;
+    paint();
+    follow();
+  }
+
+  return { start };
+})();
+
+if (typeof document !== "undefined" && document.body.dataset.project) {
+  const { project, repo, open } = document.body.dataset;
+  Concierge.start({
+    root: document.body,
+    project,
+    repo,
+    open: open === "true",
+    fetch: window.fetch.bind(window),
+    storage: () => window.localStorage,
+    clipboard: navigator.clipboard,
+    later: (fn) => window.setTimeout(fn, 5000),
+    select: (node) => window.getSelection().selectAllChildren(node),
+    copySelected: () => {
+      try {
+        return document.execCommand("copy");
+      } catch {
+        return false;
+      }
+    },
+  });
+}
