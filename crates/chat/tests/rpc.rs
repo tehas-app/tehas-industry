@@ -331,3 +331,83 @@ fn queue_update_gives_the_steering_left() {
     let none = r#"{"type":"queue_update","steering":[],"followUp":["later"]}"#;
     assert_eq!(parse(none), FromPi::Steering(Vec::new()));
 }
+
+fn reading(role: &str, stop: &str, usage: &str) -> String {
+    format!(
+        r#"{{"type":"message_end","message":{{"role":"{role}","stopReason":"{stop}","usage":{usage}}}}}"#
+    )
+}
+
+#[test]
+fn a_reading_is_the_total() {
+    let usage = r#"{"input":1668,"output":42,"cacheRead":38,"cacheWrite":0,"totalTokens":1748}"#;
+    assert_eq!(
+        parse(&reading("assistant", "stop", usage)),
+        FromPi::Context(1748)
+    );
+}
+
+#[test]
+fn a_reading_falls_back_to_the_sum() {
+    let zero = r#"{"input":1000,"output":50,"cacheRead":29000,"cacheWrite":0,"totalTokens":0}"#;
+    assert_eq!(
+        parse(&reading("assistant", "stop", zero)),
+        FromPi::Context(30050)
+    );
+    let absent = r#"{"input":1000,"output":50,"cacheRead":28000,"cacheWrite":1000}"#;
+    assert_eq!(
+        parse(&reading("assistant", "toolUse", absent)),
+        FromPi::Context(30050)
+    );
+}
+
+#[test]
+fn a_reading_skips_zero_error_and_aborted() {
+    let none = r#"{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}"#;
+    let some = r#"{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":15}"#;
+    assert_eq!(parse(&reading("assistant", "stop", none)), FromPi::Other);
+    assert_eq!(parse(&reading("assistant", "error", some)), FromPi::Other);
+    assert_eq!(parse(&reading("assistant", "aborted", some)), FromPi::Other);
+}
+
+#[test]
+fn only_the_assistant_gives_a_reading() {
+    let some = r#"{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":15}"#;
+    assert_eq!(parse(&reading("user", "stop", some)), FromPi::Other);
+    assert_eq!(parse(&reading("system", "stop", some)), FromPi::Other);
+}
+
+#[test]
+fn the_fixture_gives_its_readings() {
+    let readings: Vec<u64> = FIXTURE
+        .lines()
+        .filter_map(|l| match parse(l) {
+            FromPi::Context(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(readings, vec![1710, 1748]);
+}
+
+#[test]
+fn reply_is_the_last_thing_said() {
+    let turn = turn_of(vec![
+        FromPi::Text("Let me look.".into()),
+        FromPi::ToolStart("{}".into()),
+        FromPi::Text("  The answer.\n".into()),
+        FromPi::MessageStart,
+        FromPi::Text("  ".into()),
+    ]);
+    assert_eq!(turn.reply(), Some("The answer."));
+    let quiet = turn_of(vec![FromPi::Text(QUIET.into())]);
+    assert_eq!(quiet.reply(), Some(QUIET));
+    assert_eq!(Turn::default().reply(), None);
+    assert_eq!(turn_of(vec![FromPi::Text(" \n".into())]).reply(), None);
+}
+
+#[test]
+fn a_turn_with_a_reading_gives_the_same_lines() {
+    let with = turn_of(vec![FromPi::Text("Done.".into()), FromPi::Context(30050)]);
+    let without = turn_of(vec![FromPi::Text("Done.".into())]);
+    assert_eq!(with.lines(7), without.lines(7));
+}
