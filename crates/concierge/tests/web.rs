@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concierge::config::Config;
+use concierge::github::Filer;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
 };
@@ -15,6 +16,7 @@ use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
 use facts::FakeFacts;
 use serde_json::{Value, json};
+use settings::ConciergeApp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -1234,11 +1236,25 @@ fn propose(title: &str, body: &str) -> Result<Answer, Failure> {
     ))
 }
 
+/// What a service with an App is given. Nothing here reaches GitHub.
+fn filing() -> Options {
+    let app = ConciergeApp {
+        id: 1,
+        installation: 2,
+        login: "acme-concierge[bot]".to_owned(),
+    };
+    let key = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+    Options {
+        filer: Some(Filer::new_at("http://127.0.0.1:1", &app, key.to_owned())),
+        ..Options::default()
+    }
+}
+
 async fn card(app: bool, body: &str) -> Value {
     let s = Build {
         config: config(app),
         model: Fake::saying(vec![propose("A title", body)]),
-        ..Build::default()
+        options: if app { filing() } else { Options::default() },
     }
     .start()
     .await;
@@ -1276,7 +1292,7 @@ async fn file_follows_the_app_and_the_chat() {
     let s = Build {
         config: config(true),
         model: Fake::saying(vec![propose("A title", "A body.")]),
-        ..Build::default()
+        options: filing(),
     }
     .start()
     .await;
@@ -1289,7 +1305,7 @@ async fn file_follows_the_app_and_the_chat() {
 }
 
 #[tokio::test]
-async fn filing_is_not_here_yet() {
+async fn no_app_no_filing_path() {
     let s = site().await;
     let secret = s.open().await;
     let path = format!("/f/{F}/drafts/1/file");

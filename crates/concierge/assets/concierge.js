@@ -394,7 +394,9 @@ const Concierge = (() => {
         follow();
         return;
       }
-      refused(r && v.text ? v : { text: NOT_FILED });
+      // A 404 means no filing here, and its "Not found." would say nothing.
+      const said = r && r.status !== 404 && v.error;
+      refused(r && v.text ? v : { text: said || NOT_FILED });
     }
 
     log.addEventListener("click", (e) => {

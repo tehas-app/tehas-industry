@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use concierge::config::{self, Config};
 use concierge::gate::Rounds;
-use concierge::github::Anonymous;
+use concierge::github::{Anonymous, Filer};
 use concierge::keeper::keep_gate;
 use concierge::model::Gateway;
 use concierge::reach::Live;
@@ -28,7 +28,8 @@ const USAGE: &str = "usage: industry-concierge serve --config FILE --secrets DIR
   serve   answer visitors on the address the config names
           --config   the config.json of `industry concierge create`
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: the gateway key and each factory's dashboard key
+                     variable: the gateway key, each factory's dashboard key
+                     and, with an app, its key as the base64 of the .pem
           --state    where the store is kept
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
@@ -157,6 +158,17 @@ struct Ready {
     config: Config,
     gateway: Gateway,
     live: Live,
+    filer: Option<Filer>,
+}
+
+/// The App's key from its secret. It is read here and only with an App, so a
+/// service that files nothing holds no such key. What `pem_of_base64` says
+/// names another app's secret, so the words are this file's.
+fn app_pem(secrets: &Path) -> Result<String, String> {
+    let name = settings::CONCIERGE_APP_KEY;
+    let b64 = config::secret(&secrets.join(name))?;
+    github_app::pem_of_base64(&b64)
+        .map_err(|_| format!("{name}: not the base64 of the app's .pem file"))
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -174,13 +186,24 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             keys.insert(name.clone(), key);
         }
     }
+    let pem = match config.concierge.app {
+        Some(_) => app_pem(&s.secrets).map_err(|e| problems.push(e)).ok(),
+        None => None,
+    };
     let (Some(gateway_key), true) = (gateway_key, problems.is_empty()) else {
         return Err(problems);
     };
-    let github = s
-        .github_api
-        .as_deref()
-        .map_or_else(Anonymous::new, Anonymous::new_at);
+    let api = s.github_api.as_deref();
+    let filer = config
+        .concierge
+        .app
+        .as_ref()
+        .zip(pem)
+        .map(|(app, pem)| match api {
+            Some(base) => Filer::new_at(base, app, pem),
+            None => Filer::new(app, pem),
+        });
+    let github = api.map_or_else(Anonymous::new, Anonymous::new_at);
     let live = Live::at(&config, keys, github).map_err(|e| vec![e])?;
     let c = &config.concierge;
     let gateway = Gateway::new(&config.gateway_url, &c.pool, gateway_key, &c.model);
@@ -188,6 +211,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         config,
         gateway,
         live,
+        filer,
     })
 }
 
@@ -249,7 +273,18 @@ async fn serve(s: Serve) -> ExitCode {
         Options::default().log,
     ));
     tokio::spawn(keep_swept(Arc::clone(&store)));
-    let app = App::new(r.config, store, Arc::new(r.gateway), live, wall_clock());
+    let options = Options {
+        filer: r.filer,
+        ..Options::default()
+    };
+    let app = App::with(
+        r.config,
+        store,
+        Arc::new(r.gateway),
+        live,
+        wall_clock(),
+        options,
+    );
     eprintln!("industry-concierge: listening");
     app.serve(listener).await;
     ExitCode::SUCCESS

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 bytes = "1"
+github-app = { path = "../github-app" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
@@ -26,6 +27,7 @@ settings = { path = "../settings" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+base64 = "0.22"
 comrak = { version = "0.28", default-features = false }
 
 [lints]

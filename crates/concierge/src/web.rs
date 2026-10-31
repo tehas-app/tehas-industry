@@ -26,10 +26,11 @@ use tokio::time::Instant;
 use crate::config::Config;
 use crate::draft;
 use crate::gate::State;
+use crate::github::{Filer, Unfiled};
 use crate::limits::{self, CALLS_AT_ONCE, Refusal, TURNS_WAITING};
 use crate::model::Model;
 use crate::reach::{Facts, Gated};
-use crate::store::{self, Conversation, Kind, Line, Secret, Store};
+use crate::store::{self, Claim, Conversation, Draft, Kind, Line, Press, Secret, Store};
 use crate::tools::Scope;
 use crate::turn::{self, Outcome};
 
@@ -63,6 +64,10 @@ const NOT_JSON: &str = "A message is sent as JSON.";
 const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
+const ALREADY_FILED: &str = "This chat has filed an issue, or is filing one now.";
+const NOT_TAKEN: &str = "GitHub did not take this. You can try again, or open it on GitHub.";
+const NOT_SURE: &str = "GitHub did not say if this was filed. Look there before you file it \
+                        yourself.";
 
 const PAGE: &str = include_str!("../assets/concierge.html");
 const STYLE: &str = include_str!("../assets/concierge.css");
@@ -116,6 +121,9 @@ pub struct Options {
     /// How long a whole request may take to arrive.
     pub request: Duration,
     pub store_max: u64,
+    /// The App, when `[concierge]` has one. The File it button and its path
+    /// follow this and nothing else, so one cannot show without the other.
+    pub filer: Option<Filer>,
 }
 
 impl Default for Options {
@@ -126,6 +134,7 @@ impl Default for Options {
             look: LOOK,
             request: REQUEST,
             store_max: STORE_MAX,
+            filer: None,
         }
     }
 }
@@ -516,6 +525,9 @@ where
             ["", "f", project] if get => self.page(project),
             ["", "f", project, "messages"] if post => self.message(project, req, by).await,
             ["", "f", project, "lines"] if get => self.lines(project, req).await,
+            ["", "f", project, "drafts", id, "file"] if post && self.options.filer.is_some() => {
+                self.file(project, id, req, by).await
+            }
             _ => not_found(),
         };
         finish(&mut r);
@@ -743,6 +755,121 @@ where
         }
     }
 
+    /// A visitor's press: the one way anything reaches the [`Filer`]. Every
+    /// check that costs nothing comes first, so a press past a limit asks
+    /// GitHub nothing. The rest runs in a task of its own: a visitor who leaves
+    /// must not stop it between posting and marking the draft filed.
+    async fn file(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+        req: Request<Incoming>,
+        by: Instant,
+    ) -> Response<Out> {
+        let Some(repo) = self
+            .config
+            .concierge
+            .factories
+            .get(project)
+            .map(|f| f.repo.clone())
+        else {
+            return not_found();
+        };
+        let (parts, body) = req.into_parts();
+        if let Err(r) = body_of(Request::new(body), by).await {
+            return r;
+        }
+        let now = (self.clock)();
+        let day = store::day(now);
+        if !self.open(project) {
+            return self.refuse(project, day, Refusal::Closed);
+        }
+        let conversation = match self.visitor(project, &parts.headers) {
+            Ok(Some(c)) => c,
+            Ok(None) => return unauthorized(),
+            Err(b) => return b.into(),
+        };
+        let Ok(draft) = id.parse() else {
+            return not_found();
+        };
+        let address = address_of(&parts.headers, &self.config.concierge.address_header);
+        let Ok(address) = self.store.address(day, &address) else {
+            return self.store_failed(project);
+        };
+        let press = Press {
+            factory: project.to_owned(),
+            conversation: conversation.id,
+            draft,
+            address,
+            now,
+        };
+        let limits = &self.config.concierge.limits;
+        match self.store.claim(&press, |c| limits::may_file(limits, c)) {
+            Ok(Claim::Taken(draft)) => {
+                let app = Arc::clone(self);
+                tokio::spawn(async move { app.post(press, &repo, &draft).await })
+                    .await
+                    .unwrap_or_else(|_| broken())
+            }
+            Ok(Claim::NoDraft) => not_found(),
+            Ok(Claim::Filed) => error(StatusCode::CONFLICT, ALREADY_FILED),
+            Ok(Claim::Refused(r)) => self.refuse(project, day, r),
+            Err(_) => self.store_failed(project),
+        }
+    }
+
+    /// Files a claimed draft. GitHub is asked last of all whether the
+    /// repository is public, then the stored text goes as it is. A claim that
+    /// comes to nothing is given back, unless an issue may have been made.
+    async fn post(&self, press: Press, repo: &str, draft: &Draft) -> Response<Out> {
+        let project = &press.factory;
+        let Some(filer) = &self.options.filer else {
+            return not_found();
+        };
+        let open = self.facts.recheck(project, press.now).await;
+        if !matches!(open, State::Open { .. }) {
+            self.give_back(&press);
+            return self.refuse(project, store::day(press.now), Refusal::Closed);
+        }
+        let body = draft::filed_body(&draft.body);
+        let at = u64::try_from(press.now).unwrap_or_default();
+        match filer.file(repo, &draft.title, &body, at).await {
+            Ok(url) => {
+                // The issue is there whatever the store says, and the claim
+                // keeps the chat from filing it again.
+                if self
+                    .store
+                    .mark_filed(press.conversation, draft.id, &url)
+                    .is_err()
+                {
+                    self.log(&format!("{project} store-failed"));
+                }
+                self.log(&format!("{project} filed"));
+                json_answer(StatusCode::CREATED, &json!({"url": url}))
+            }
+            Err(Unfiled::Refused) => {
+                self.give_back(&press);
+                self.log(&format!("{project} file-refused"));
+                error(StatusCode::BAD_GATEWAY, NOT_TAKEN)
+            }
+            Err(Unfiled::Unsure) => {
+                self.log(&format!("{project} file-unsure"));
+                error(StatusCode::BAD_GATEWAY, NOT_SURE)
+            }
+        }
+    }
+
+    fn give_back(&self, press: &Press) {
+        if self.store.unclaim(press).is_err() {
+            self.log(&format!("{} store-failed", press.factory));
+        }
+    }
+
+    fn store_failed(&self, project: &str) -> Response<Out> {
+        self.log(&format!("{project} store-failed"));
+        broken()
+    }
+
     fn line(&self, factory: &ConciergeFactory, c: &Conversation, line: &Line) -> Value {
         let mut v = json!({
             "seq": line.seq,
@@ -755,7 +882,7 @@ where
             v["title"] = json!(d.title);
             v["body"] = json!(d.body);
             v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
-            v["file"] = json!(self.config.concierge.app.is_some() && !c.filed);
+            v["file"] = json!(self.options.filer.is_some() && !c.filed);
         }
         v
     }

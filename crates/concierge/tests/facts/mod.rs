@@ -78,4 +78,8 @@ impl Gated for FakeFacts {
             State::Open { checked: 0 }
         }
     }
+
+    async fn recheck(&self, factory: &str, _now: i64) -> State {
+        Gated::state(self, factory)
+    }
 }

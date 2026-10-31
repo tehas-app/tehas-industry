@@ -15,6 +15,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use concierge::store::{self, Kind, Secret, Store};
 use serde_json::{Value, json};
 
@@ -22,6 +24,8 @@ const F: &str = "acme-web";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_industry-concierge");
 const GATEWAY_FILE: &str = "INDUSTRY_GATEWAY_KEY_CONCIERGE";
 const MCP_FILE: &str = "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB";
+const APP_FILE: &str = "INDUSTRY_CONCIERGE_APP_KEY";
+const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -150,6 +154,137 @@ fn a_missing_secret_exits_78_and_names_every_one() {
         said.contains(GATEWAY_FILE) && said.contains(MCP_FILE),
         "{said}"
     );
+}
+
+/// A good directory whose config has an App.
+fn app_dir() -> Dir {
+    let d = good_dir();
+    let mut c = config(free_port(), "http://127.0.0.1:1", "http://127.0.0.1:1/mcp");
+    c["concierge"]["app"] = json!({
+        "id": 1,
+        "installation": 2,
+        "login": "acme-concierge[bot]",
+    });
+    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
+    d
+}
+
+#[test]
+fn an_app_with_no_key_exits_78() {
+    let d = app_dir();
+    let out = run(&serve_args(&d.0));
+    assert_eq!(out.status.code(), Some(78));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(APP_FILE), "{said}");
+}
+
+#[test]
+fn an_app_with_a_bad_key_exits_78() {
+    let d = app_dir();
+    let not_a_key = STANDARD.encode("a-secret-that-is-no-key");
+    let good = STANDARD.encode(PEM);
+    for (bad, mode) in [
+        ("not base64 %%%", 0o600),
+        (&not_a_key, 0o600),
+        // As GitHub gave it: the secret is its base64.
+        (PEM, 0o600),
+        (&good, 0o644),
+    ] {
+        secret(&d.0, APP_FILE, bad, mode);
+        let out = run(&serve_args(&d.0));
+        assert_eq!(out.status.code(), Some(78), "mode {mode:o}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(APP_FILE), "{said}");
+        assert!(!said.contains("a-secret-that-is-no-key"), "{said}");
+        assert!(!said.contains(&not_a_key), "{said}");
+        assert!(!said.contains("PRIVATE KEY"), "{said}");
+    }
+}
+
+#[test]
+fn an_app_with_a_good_key_files_through_the_program() {
+    let github = fake::start();
+    github.set("/repos/acme/web", 200, &json!({"private": false}));
+    github.set(
+        "/app/installations/2/access_tokens",
+        201,
+        &json!({"token": "a-token"}),
+    );
+    let url = "https://github.com/acme/web/issues/9";
+    github.set("/repos/acme/web/issues", 201, &json!({"html_url": url}));
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool("factory_status", json!({"repo": "acme/web"}))
+            .tool("factory_issues", json!({})),
+    );
+    let gateway = fake::start();
+    let call = json!({
+        "id": "c1",
+        "function": {
+            "name": "propose_issue",
+            "arguments": json!({"title": "A title", "body": "A body."}).to_string(),
+        },
+    });
+    // Each round offers tools and the fake always asks for one, so the fourth
+    // call, with none on offer, is what ends the turn.
+    gateway.set(
+        "/main/v1/chat/completions",
+        200,
+        &json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {"content": "a reply", "tool_calls": [call]},
+            }],
+            "usage": {"total_tokens": 42},
+        }),
+    );
+
+    let d = app_dir();
+    let port = free_port();
+    let mut c = config(port, &gateway.url, &mcp.url);
+    c["concierge"]["app"] = json!({
+        "id": 1,
+        "installation": 2,
+        "login": "acme-concierge[bot]",
+    });
+    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
+    secret(&d.0, MCP_FILE, fake_mcp::KEY, 0o600);
+    secret(&d.0, APP_FILE, &STANDARD.encode(PEM), 0o600);
+    let mut args = serve_args(&d.0);
+    args.extend(["--github-api".to_owned(), github.url.clone()]);
+    let child = Command::new(PROGRAM)
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+
+    let body = json!({"text": "please make a draft"}).to_string();
+    let message = format!(
+        "POST /f/{F}/messages HTTP/1.1\r\nContent-Type: application/json\r\nx-visitor: 203.0.113.7"
+    );
+    let (_, opened) = until("the gate never opened", || {
+        ask(port, &message, &body).filter(|(s, _)| *s == 202)
+    });
+    let opened: Value = serde_json::from_str(&opened).unwrap();
+    let key = opened["secret"].as_str().unwrap();
+    let auth = format!("Authorization: Bearer {key}");
+    let lines = format!("GET /f/{F}/lines?after=0 HTTP/1.1\r\n{auth}");
+    let shown = until("no card came", || {
+        let (_, text) = ask(port, &lines, "")?;
+        let v: Value = serde_json::from_str(&text).ok()?;
+        let lines = v["lines"].as_array()?.clone();
+        lines.into_iter().find(|l| l["kind"] == "draft")
+    });
+    assert_eq!(shown["file"], true);
+
+    let press = format!("POST /f/{F}/drafts/1/file HTTP/1.1\r\n{auth}\r\nx-visitor: 203.0.113.7");
+    let (status, answer) = ask(port, &press, "").unwrap();
+    assert_eq!(status, 201, "{answer}");
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["url"], url);
+    assert_eq!(github.asked("/repos/acme/web/issues"), 1);
 }
 
 #[test]

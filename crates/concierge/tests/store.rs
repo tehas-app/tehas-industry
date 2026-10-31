@@ -2,9 +2,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 
-use concierge::limits::{Count, Refusal};
-use concierge::store::{self, Kind, Secret, Store};
+use concierge::limits::{self, Count, Refusal};
+use concierge::store::{self, Claim, Kind, Press, Secret, Store};
+use settings::Limits;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const DAY: i64 = 86_400;
@@ -254,6 +256,162 @@ fn a_conversation_files_once() {
     assert!(s.mark_filed(a, two, "https://x/2").is_err());
     assert!(s.mark_filed(a, one, "https://x/3").is_err());
     assert_eq!(s.draft(a, two).unwrap().unwrap().filed, None);
+}
+
+fn press(conversation: i64, draft: i64, address: &str) -> Press {
+    Press {
+        factory: "acme-web".to_owned(),
+        conversation,
+        draft,
+        address: address.to_owned(),
+        now: NOW,
+    }
+}
+
+fn free(_: &Count) -> Result<(), Refusal> {
+    Ok(())
+}
+
+#[test]
+fn a_claim_gives_the_text_counts_and_shuts_the_chat() {
+    let (s, _d) = open();
+    let (a, address) = (conv(&s, "a"), addr(&s, NOW));
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    let Claim::Taken(draft) = s.claim(&press(a, id, &address), free).unwrap() else {
+        panic!("not taken");
+    };
+    assert_eq!((draft.title.as_str(), draft.body.as_str()), ("t", "x"));
+
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert!(c.filed);
+    assert_eq!(s.draft(a, id).unwrap().unwrap().filed, None);
+    let c = s.count("acme-web", None, &address, NOW).unwrap();
+    assert_eq!((c.address_filed, c.factory_filed), (1, 1));
+    assert!(matches!(
+        s.claim(&press(a, id, &address), free).unwrap(),
+        Claim::Filed
+    ));
+}
+
+#[test]
+fn mark_filed_ends_a_claim() {
+    let (s, _d) = open();
+    let (a, address) = (conv(&s, "a"), addr(&s, NOW));
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    s.claim(&press(a, id, &address), free).unwrap();
+    s.mark_filed(a, id, "https://x/1").unwrap();
+    assert_eq!(
+        s.draft(a, id).unwrap().unwrap().filed.as_deref(),
+        Some("https://x/1")
+    );
+    assert!(s.mark_filed(a, id, "https://x/2").is_err());
+    // A filing that came to its end is not taken back.
+    s.unclaim(&press(a, id, &address)).unwrap();
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert!(c.filed);
+    let c = s.count("acme-web", None, &address, NOW).unwrap();
+    assert_eq!((c.address_filed, c.factory_filed), (1, 1));
+}
+
+#[test]
+fn unclaim_gives_back_what_the_claim_took_once() {
+    let (s, _d) = open();
+    let (a, address) = (conv(&s, "a"), addr(&s, NOW));
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    s.note_filed("acme-web", &address, store::day(NOW)).unwrap();
+    s.claim(&press(a, id, &address), free).unwrap();
+    s.unclaim(&press(a, id, &address)).unwrap();
+    s.unclaim(&press(a, id, &address)).unwrap();
+    let c = s.count("acme-web", None, &address, NOW).unwrap();
+    assert_eq!((c.address_filed, c.factory_filed), (1, 1));
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert!(!c.filed);
+    assert!(matches!(
+        s.claim(&press(a, id, &address), free).unwrap(),
+        Claim::Taken(_)
+    ));
+}
+
+#[test]
+fn a_claim_of_nothing_or_another_factory_takes_nothing() {
+    let (s, _d) = open();
+    let (a, address) = (conv(&s, "a"), addr(&s, NOW));
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    assert!(matches!(
+        s.claim(&press(a, id + 1, &address), free).unwrap(),
+        Claim::NoDraft
+    ));
+    let mut other = press(a, id, &address);
+    other.factory = "acme-site".to_owned();
+    assert!(matches!(s.claim(&other, free).unwrap(), Claim::NoDraft));
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert!(!c.filed);
+}
+
+#[test]
+fn a_claim_past_the_limit_takes_nothing() {
+    let (s, _d) = open();
+    let (a, address) = (conv(&s, "a"), addr(&s, NOW));
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    let got = s
+        .claim(&press(a, id, &address), |_| Err(Refusal::FactoryDay))
+        .unwrap();
+    assert!(matches!(got, Claim::Refused(Refusal::FactoryDay)));
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert!(!c.filed);
+    let c = s.count("acme-web", None, &address, NOW).unwrap();
+    assert_eq!((c.address_filed, c.factory_filed), (0, 0));
+}
+
+#[test]
+fn a_claim_refuses_a_plain_address() {
+    let (s, d) = open();
+    let a = conv(&s, "a");
+    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
+    assert!(s.claim(&press(a, id, "203.0.113.7"), free).is_err());
+    assert!(!holds(&on_disk(&d), "203.0.113.7"));
+}
+
+/// Every thread starts together, each with a chat of its own, so nothing but
+/// the claim can keep them inside the limit.
+#[test]
+fn claims_at_once_stay_within_the_limit() {
+    let l = Limits {
+        tokens_per_day: 1,
+        conversations_per_day: 1,
+        filed_per_day: 5,
+        messages_per_conversation: 1,
+    };
+    for _ in 0..20 {
+        let (s, _d) = open();
+        let s = Arc::new(s);
+        let address = addr(&s, NOW);
+        let barrier = Arc::new(Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let (s, barrier, l) = (Arc::clone(&s), Arc::clone(&barrier), l);
+                let id = conv(&s, &format!("c{i}"));
+                s.add_draft(id, "t", "x", NOW).unwrap().unwrap();
+                // Each its own address, so the factory's limit is what holds.
+                let a = s
+                    .address(store::day(NOW), &format!("203.0.113.{i}"))
+                    .unwrap();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let p = press(id, 1, &a);
+                    s.claim(&p, |c| limits::may_file(&l, c)).unwrap()
+                })
+            })
+            .collect();
+        let taken = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|c| matches!(c, Claim::Taken(_)))
+            .count();
+        assert_eq!(taken, 5);
+        let c = s.count("acme-web", None, &address, NOW).unwrap();
+        assert_eq!(c.factory_filed, 5);
+    }
 }
 
 #[test]

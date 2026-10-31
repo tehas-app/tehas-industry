@@ -1,20 +1,22 @@
-//! GitHub, read as a stranger reads it. `Anonymous` has no token and no way to
-//! be given one: the gate's question is what a stranger can see, and a
-//! credential could see more. No redirect is followed, so a request reaches
-//! the one host it was built for.
+//! GitHub, read as a stranger reads it, and the one write. `Anonymous` has no
+//! token and no way to be given one: the gate's question is what a stranger
+//! can see, and a credential could see more. `Filer` files, and only the
+//! server's press handler holds one: no tool or model reaches it. No redirect
+//! is followed, so a request reaches the one host it was built for.
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::header::{self, HeaderMap};
+use http_body_util::{BodyExt, Empty, Full, Limited};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
+use settings::ConciergeApp;
 
 use crate::draft::encoded;
 use crate::gate::Seen;
@@ -22,6 +24,8 @@ use crate::gate::Seen;
 const API: &str = "https://api.github.com";
 const AGENT: &str = "industry-concierge";
 const ACCEPT: &str = "application/vnd.github+json";
+/// The one label this crate sends to GitHub (spec, "Filing").
+pub const LABEL: &str = "concierge";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 16 << 20;
 const BODY_CHARS: usize = 4000;
@@ -122,6 +126,14 @@ fn wait_until(headers: &HeaderMap, now: i64) -> i64 {
     renewal(headers, now).unwrap_or(now + WAIT_SECS)
 }
 
+fn https() -> HttpsConnector<HttpConnector> {
+    hyper_rustls::HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .build()
+}
+
 pub struct Anonymous {
     http: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
     base: String,
@@ -147,13 +159,8 @@ impl Anonymous {
 
     /// The same, at another address: the tests' fake GitHub.
     pub fn new_at(base: &str) -> Anonymous {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
         Anonymous {
-            http: Client::builder(TokioExecutor::new()).build(https),
+            http: Client::builder(TokioExecutor::new()).build(https()),
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
             reserve: gate_reserve(1),
@@ -336,5 +343,129 @@ impl Anonymous {
             })
             .collect();
         Ok(json!({"results": results}))
+    }
+}
+
+/// Why a filing gave no issue. A press may be tried again only after
+/// `Refused`: anything else could make a second issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfiled {
+    /// Nothing was made.
+    Refused,
+    /// An issue may have been made.
+    Unsure,
+}
+
+/// The App the concierge files as. No `Debug` and no field in the open, so its
+/// key does not reach a log by accident.
+pub struct Filer {
+    http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    base: String,
+    app: u64,
+    installation: u64,
+    pem: String,
+}
+
+impl Filer {
+    pub fn new(app: &ConciergeApp, pem: String) -> Filer {
+        Filer::new_at(API, app, pem)
+    }
+
+    /// The same, at another address: the tests' fake GitHub.
+    pub fn new_at(base: &str, app: &ConciergeApp, pem: String) -> Filer {
+        Filer {
+            http: Client::builder(TokioExecutor::new()).build(https()),
+            base: base.trim_end_matches('/').to_owned(),
+            app: app.id,
+            installation: app.installation,
+            pem,
+        }
+    }
+
+    /// One POST: its status and body. Only a connection that was never made
+    /// says nothing reached GitHub.
+    async fn post(
+        &self,
+        target: &str,
+        bearer: &str,
+        body: &Value,
+    ) -> Result<(u16, Bytes), Unfiled> {
+        let mut auth =
+            HeaderValue::from_str(&format!("Bearer {bearer}")).map_err(|_| Unfiled::Refused)?;
+        auth.set_sensitive(true);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{}{target}", self.base))
+            .header(header::USER_AGENT, AGENT)
+            .header(header::ACCEPT, ACCEPT)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, auth)
+            .body(Full::new(Bytes::from(body.to_string())))
+            .map_err(|_| Unfiled::Refused)?;
+        tokio::time::timeout(TIMEOUT, async {
+            let res = self.http.request(req).await.map_err(|e| {
+                if e.is_connect() {
+                    Unfiled::Refused
+                } else {
+                    Unfiled::Unsure
+                }
+            })?;
+            let status = res.status().as_u16();
+            // A status said what it said, whatever became of the body.
+            let bytes = Limited::new(res.into_body(), ANSWER_MAX)
+                .collect()
+                .await
+                .map(|b| b.to_bytes())
+                .unwrap_or_default();
+            Ok((status, bytes))
+        })
+        .await
+        .map_err(|_| Unfiled::Unsure)?
+    }
+
+    /// A token for `repo` alone, with `issues: write` and nothing else, good
+    /// for an hour. The caller uses it once and keeps it for nothing. An error
+    /// is this service's own words.
+    pub async fn token(&self, repo: &str, now: u64) -> Result<String, String> {
+        let (_, name) = repo.split_once('/').ok_or("not a repository's name")?;
+        let jwt = github_app::jwt(self.app, &self.pem, now)
+            .map_err(|_| "the app's key could not sign".to_owned())?;
+        let body = json!({"repositories": [name], "permissions": {"issues": "write"}});
+        let target = format!("/app/installations/{}/access_tokens", self.installation);
+        let (status, bytes) = self
+            .post(&target, &jwt, &body)
+            .await
+            .map_err(|_| "GitHub gave no token".to_owned())?;
+        let given: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        match (status, given["token"].as_str()) {
+            (201, Some(token)) if !token.is_empty() => Ok(token.to_owned()),
+            _ => Err("GitHub gave no token".to_owned()),
+        }
+    }
+
+    /// Files one issue on `repo` and gives its URL. A token that did not come
+    /// means nothing was posted, so that is a refusal. So is a 4xx: GitHub
+    /// made nothing. A 5xx or a silence may have made an issue, and so has a
+    /// 201 with no URL.
+    pub async fn file(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        now: u64,
+    ) -> Result<String, Unfiled> {
+        let token = self.token(repo, now).await.map_err(|_| Unfiled::Refused)?;
+        let issue = json!({"title": title, "body": body, "labels": [LABEL]});
+        let (status, bytes) = self
+            .post(&format!("/repos/{repo}/issues"), &token, &issue)
+            .await?;
+        match status {
+            201 => serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| v["html_url"].as_str().map(str::to_owned))
+                .ok_or(Unfiled::Unsure),
+            400..=499 => Err(Unfiled::Refused),
+            _ => Err(Unfiled::Unsure),
+        }
     }
 }

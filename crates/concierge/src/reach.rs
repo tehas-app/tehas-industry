@@ -51,6 +51,9 @@ pub trait Facts: Send + Sync {
 /// on every request and a tool never does.
 pub trait Gated: Send + Sync {
     fn state(&self, factory: &str) -> State;
+    /// What a filing goes by, just before it posts: asks GitHub again, and
+    /// says closed on any doubt.
+    fn recheck(&self, factory: &str, now: i64) -> impl Future<Output = State> + Send;
 }
 
 /// Results for a minute, so a burst does not reach the factory or GitHub.
@@ -314,6 +317,10 @@ impl Live {
 impl Gated for Live {
     fn state(&self, factory: &str) -> State {
         Live::state(self, factory)
+    }
+
+    async fn recheck(&self, factory: &str, now: i64) -> State {
+        Live::recheck(self, factory, now).await
     }
 }
 

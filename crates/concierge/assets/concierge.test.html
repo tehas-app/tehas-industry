@@ -891,6 +891,17 @@ test("a_real_close_on_a_press_closes", async () => {
   assert(answer, "the card came from a read");
 });
 
+test("github_saying_no_shows_the_services_words", async () => {
+  const words = "GitHub did not take this.";
+  const p = withCard({ file: true }, { "POST /f/acme-web/drafts/3/file": [502, { error: words }] });
+  await settle();
+  button(p, "File it").click();
+  await settle();
+  equal(button(p, "File it").disabled, false);
+  assert(texts(p).join("|").includes(words));
+  assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
+});
+
 test("a_filing_turned_off_says_so_and_keeps_the_card", async () => {
   const p = withCard({ file: true }, {});
   await settle();

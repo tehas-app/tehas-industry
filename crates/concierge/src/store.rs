@@ -99,6 +99,11 @@ const DRAFTS: i64 = 5;
 /// The most one call may add to a count. A model server's figure is not
 /// trusted to fit: SQLite turns an integer that overflows into a float.
 const TOKENS_MAX: u64 = 1 << 40;
+/// `conversations.filed`: nothing, one issue filed, or a press that GitHub has
+/// not answered yet or did not answer clearly. A claim that outlives its press
+/// stays: a chat that cannot file again is better than a second issue.
+const FILED: i64 = 1;
+const CLAIMED: i64 = 2;
 
 /// The day of `now`, in UTC.
 pub fn day(now: i64) -> i64 {
@@ -209,6 +214,28 @@ pub struct Conversation {
     pub filed: bool,
 }
 
+/// A visitor's press on a draft, from its claim until GitHub has answered.
+/// `address` is what [`Store::address`] gave.
+pub struct Press {
+    pub factory: String,
+    pub conversation: i64,
+    pub draft: i64,
+    pub address: String,
+    pub now: i64,
+}
+
+/// What came of a claim.
+#[derive(Debug)]
+pub enum Claim {
+    /// It is this press's to file, and it counts from now.
+    Taken(Draft),
+    /// This conversation of this factory has no such draft.
+    NoDraft,
+    /// This draft or conversation has filed, or another press holds it.
+    Filed,
+    Refused(Refusal),
+}
+
 pub struct Store {
     // A mutex, so turns on other threads write while the server reads. Each
     // call holds it for one short statement or transaction.
@@ -273,6 +300,77 @@ fn factory_of(tx: &Transaction<'_>, conversation: i64) -> Result<String, String>
     .optional()
     .map_err(sqlerr)?
     .ok_or_else(|| format!("store: no conversation {conversation}"))
+}
+
+fn count_filed(tx: &Transaction<'_>, factory: &str, address: &str, day: i64) -> Result<(), String> {
+    bump_address(tx, day, address, "filed")?;
+    bump_day(tx, factory, day, "filed", 1)
+}
+
+fn draft_row(db: &Connection, conversation: i64, id: i64) -> Result<Option<Draft>, String> {
+    db.query_row(
+        "SELECT id, title, body, filed FROM drafts WHERE conversation = ?1 AND id = ?2",
+        params![conversation, id],
+        |r| {
+            Ok(Draft {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                body: r.get(2)?,
+                filed: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(sqlerr)
+}
+
+fn counted(
+    db: &Connection,
+    factory: &str,
+    conversation: Option<i64>,
+    address: &str,
+    now: i64,
+) -> Result<Count, String> {
+    let mut c = Count::default();
+    if let Some(id) = conversation {
+        (c.messages, c.tokens) = db
+            .query_row(
+                "SELECT messages, tokens FROM conversations WHERE id = ?1 AND factory = ?2",
+                params![id, factory],
+                |r| Ok((r.get(0)?, big(r.get(1)?))),
+            )
+            .optional()
+            .map_err(sqlerr)?
+            .ok_or_else(|| format!("store: no conversation {id} of this factory"))?;
+    }
+    c.address_window = db
+        .query_row(
+            "SELECT messages FROM windows WHERE window = ?1 AND address = ?2",
+            params![now / ADDRESS_WINDOW_SECS, address],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sqlerr)?
+        .unwrap_or(0);
+    (c.address_conversations, c.address_filed) = db
+        .query_row(
+            "SELECT conversations, filed FROM addresses WHERE day = ?1 AND address = ?2",
+            params![day(now), address],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlerr)?
+        .unwrap_or((0, 0));
+    (c.factory_conversations, c.factory_tokens, c.factory_filed) = db
+        .query_row(
+            "SELECT conversations, tokens, filed FROM days WHERE factory = ?1 AND day = ?2",
+            params![factory, day(now)],
+            |r| Ok((r.get(0)?, big(r.get(1)?), r.get(2)?)),
+        )
+        .optional()
+        .map_err(sqlerr)?
+        .unwrap_or((0, 0, 0));
+    Ok(c)
 }
 
 /// Puts a line at the end of `conversation` and gives its number.
@@ -621,25 +719,81 @@ impl Store {
     }
 
     pub fn draft(&self, conversation: i64, id: i64) -> Result<Option<Draft>, String> {
-        self.db()
-            .query_row(
-                "SELECT id, title, body, filed FROM drafts WHERE conversation = ?1 AND id = ?2",
-                params![conversation, id],
-                |r| {
-                    Ok(Draft {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        body: r.get(2)?,
-                        filed: r.get(3)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlerr)
+        draft_row(&self.db(), conversation, id)
     }
 
-    /// Marks a draft filed. An error when it is not this conversation's, when
-    /// it was filed, or when the conversation has filed: one issue each.
+    /// Takes a draft for one press, or says why not. `may` is asked what has
+    /// been used, and the draft is taken and counted, all in one transaction:
+    /// the filing limits are read and spent as one step, so presses at once,
+    /// here or in other conversations, cannot share the last place.
+    pub fn claim(
+        &self,
+        press: &Press,
+        may: impl FnOnce(&Count) -> Result<(), Refusal>,
+    ) -> Result<Claim, String> {
+        hashed(&press.address)?;
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let id = press.conversation;
+        let filed: Option<i64> = tx
+            .query_row(
+                "SELECT filed FROM conversations WHERE id = ?1 AND factory = ?2",
+                params![id, press.factory],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        let (Some(filed), Some(draft)) = (filed, draft_row(&tx, id, press.draft)?) else {
+            return Ok(Claim::NoDraft);
+        };
+        if filed != 0 || draft.filed.is_some() {
+            return Ok(Claim::Filed);
+        }
+        let count = counted(&tx, &press.factory, None, &press.address, press.now)?;
+        if let Err(r) = may(&count) {
+            return Ok(Claim::Refused(r));
+        }
+        tx.execute(
+            "UPDATE conversations SET filed = ?2 WHERE id = ?1",
+            params![id, CLAIMED],
+        )
+        .map_err(sqlerr)?;
+        count_filed(&tx, &press.factory, &press.address, day(press.now))?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(Claim::Taken(draft))
+    }
+
+    /// Gives back what [`Store::claim`] took, when nothing was filed. Only a
+    /// claim still standing gives anything back, so a count is never taken
+    /// twice. Never below zero: the day may have rolled and its row gone.
+    pub fn unclaim(&self, press: &Press) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let released = tx
+            .execute(
+                "UPDATE conversations SET filed = 0 WHERE id = ?1 AND filed = ?2",
+                params![press.conversation, CLAIMED],
+            )
+            .map_err(sqlerr)?;
+        if released == 1 {
+            let day = day(press.now);
+            tx.execute(
+                "UPDATE addresses SET filed = MAX(filed - 1, 0) WHERE day = ?1 AND address = ?2",
+                params![day, press.address],
+            )
+            .map_err(sqlerr)?;
+            tx.execute(
+                "UPDATE days SET filed = MAX(filed - 1, 0) WHERE factory = ?1 AND day = ?2",
+                params![press.factory, day],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// Marks a draft filed, a claim on it or not. An error when it is not this
+    /// conversation's, when it was filed, or when the conversation has filed:
+    /// one issue each.
     pub fn mark_filed(&self, conversation: i64, id: i64, url: &str) -> Result<(), String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
@@ -652,8 +806,8 @@ impl Store {
             .map_err(sqlerr)?;
         let chat = tx
             .execute(
-                "UPDATE conversations SET filed = 1 WHERE id = ?1 AND filed = 0",
-                params![conversation],
+                "UPDATE conversations SET filed = ?2 WHERE id = ?1 AND filed != ?2",
+                params![conversation, FILED],
             )
             .map_err(sqlerr)?;
         if draft != 1 || chat != 1 {
@@ -728,47 +882,7 @@ impl Store {
         address: &str,
         now: i64,
     ) -> Result<Count, String> {
-        let db = self.db();
-        let mut c = Count::default();
-        if let Some(id) = conversation {
-            (c.messages, c.tokens) = db
-                .query_row(
-                    "SELECT messages, tokens FROM conversations WHERE id = ?1 AND factory = ?2",
-                    params![id, factory],
-                    |r| Ok((r.get(0)?, big(r.get(1)?))),
-                )
-                .optional()
-                .map_err(sqlerr)?
-                .ok_or_else(|| format!("store: no conversation {id} of this factory"))?;
-        }
-        c.address_window = db
-            .query_row(
-                "SELECT messages FROM windows WHERE window = ?1 AND address = ?2",
-                params![now / ADDRESS_WINDOW_SECS, address],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(sqlerr)?
-            .unwrap_or(0);
-        (c.address_conversations, c.address_filed) = db
-            .query_row(
-                "SELECT conversations, filed FROM addresses WHERE day = ?1 AND address = ?2",
-                params![day(now), address],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(sqlerr)?
-            .unwrap_or((0, 0));
-        (c.factory_conversations, c.factory_tokens, c.factory_filed) = db
-            .query_row(
-                "SELECT conversations, tokens, filed FROM days WHERE factory = ?1 AND day = ?2",
-                params![factory, day(now)],
-                |r| Ok((r.get(0)?, big(r.get(1)?), r.get(2)?)),
-            )
-            .optional()
-            .map_err(sqlerr)?
-            .unwrap_or((0, 0, 0));
-        Ok(c)
+        counted(&self.db(), factory, conversation, address, now)
     }
 
     /// One message from `address` in the window of `now`. The window is
@@ -789,12 +903,12 @@ impl Store {
         tx.commit().map_err(sqlerr)
     }
 
+    /// One filing counted with no claim on a draft.
     pub fn note_filed(&self, factory: &str, address: &str, day: i64) -> Result<(), String> {
         hashed(address)?;
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
-        bump_address(&tx, day, address, "filed")?;
-        bump_day(&tx, factory, day, "filed", 1)?;
+        count_filed(&tx, factory, address, day)?;
         tx.commit().map_err(sqlerr)
     }
 

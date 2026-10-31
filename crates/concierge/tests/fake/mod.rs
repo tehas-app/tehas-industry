@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -36,6 +37,7 @@ pub struct Fake {
     pub url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     answers: Arc<Mutex<HashMap<String, Answer>>>,
+    delays: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 impl Fake {
@@ -58,6 +60,11 @@ impl Fake {
         );
     }
 
+    /// Answers `path` this much later, so requests can overlap.
+    pub fn delay(&self, path: &str, by: Duration) {
+        self.delays.lock().unwrap().insert(path.to_owned(), by);
+    }
+
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -75,6 +82,7 @@ pub fn start() -> Fake {
         url: format!("http://127.0.0.1:{port}"),
         seen: Arc::new(Mutex::new(Vec::new())),
         answers: Arc::new(Mutex::new(HashMap::new())),
+        delays: Arc::new(Mutex::new(HashMap::new())),
     };
     let shared = fake.clone();
     std::thread::spawn(move || {
@@ -116,6 +124,10 @@ async fn answer(fake: &Fake, req: Request<Incoming>) -> Response<Full<Bytes>> {
             .collect(),
         body: String::from_utf8_lossy(&body).into_owned(),
     });
+    let delay = fake.delays.lock().unwrap().get(&path).copied();
+    if let Some(by) = delay {
+        tokio::time::sleep(by).await;
+    }
     let got = fake.answers.lock().unwrap().get(&path).cloned();
     let Some(a) = got else {
         return Response::builder()
