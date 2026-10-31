@@ -39,8 +39,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
-                  instance directory and tokens, then tehas setup. Safe to
-                  run again
+                  instance directory and tokens, then tehas setup. What
+                  [machine] in factory.toml names goes on the machine too, and
+                  the edge router starts where its timers are enabled. Safe
+                  to run again
   factory upgrade move the factory to the tag in its factory.toml: drain,
                   tehas update --to that tag (or a checkout at it put in
                   place), install again, check the tag, undrain. A factory
@@ -53,13 +55,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   made: stop the machine's timers and paths (a running
                   cycle is not stopped), then pipe tehas state pack on the
                   source (--from, reached over ssh as that user, in
-                  BatchMode) into tehas state unpack here. The source must be
-                  stopped and run the same tag; the machine's tehas must list
-                  state-move. Timers and paths stay stopped: run factory
-                  create next. --rehearse passes --rehearse to pack and
-                  unpack and leaves an inconsistent copy: destroy and create
-                  the machine again, never start it on that copy. A malformed
-                  --from exits 78 before anything runs
+                  BatchMode) into tehas state unpack here. Then it compares
+                  the store with the source's, runs bootstrap.sh user,
+                  recreates the docs server and enables the units the source
+                  had enabled. The source must be stopped and run the same
+                  tag; the machine's tehas must list state-move. Timers and
+                  paths stay stopped: run factory create next. --rehearse
+                  passes --rehearse to pack and unpack, reports the store and
+                  does nothing after, and leaves an inconsistent copy: destroy
+                  and create the machine again, never start it on that copy.
+                  A malformed --from exits 78 before anything runs
   factory drain   start nothing more and wait until no cycle runs. The drain
                   holds until undrain, also if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
@@ -466,7 +471,11 @@ async fn factory(
         log(&format!("--from {from:?} is not user@host"));
         return ExitCode::from(78);
     }
-    let Backend::Incus { user, image, .. } = &s.backend;
+    let Backend::Incus {
+        user,
+        image,
+        source,
+    } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
@@ -484,14 +493,25 @@ async fn factory(
                 cpus: size.cpus,
                 memory_gib: size.memory_gib,
             };
-            industry::adopt::adopt(&runner, &m, from, rehearse, &mut say).map(|()| {
+            let tree = match source {
+                settings::Source::Release { .. } => m.current(),
+                settings::Source::Checkout { .. } => m.platform(),
+            };
+            let ssh = s
+                .factories
+                .get(name)
+                .is_some_and(|f| !f.machine.ssh_keys.is_empty());
+            industry::adopt::adopt(&runner, &m, &tree, from, rehearse, &mut say).map(|()| {
                 if rehearse {
                     say(&format!(
                         "rehearsed; the machine now holds an inconsistent copy and must not be started on it. Rebuild it: sudo industry factory destroy {name} --delete-disk, then sudo industry factory create {name}"
                     ));
                 } else {
+                    if !ssh {
+                        say("no ssh_keys in [machine] of factory.toml: a login that reached the source does not reach this machine");
+                    }
                     say(&format!(
-                        "adopted; the timers and paths are stopped. Next: sudo industry factory create {name}"
+                        "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
                     ));
                 }
             })

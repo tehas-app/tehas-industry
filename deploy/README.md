@@ -122,16 +122,19 @@ installed from a release. A failed upgrade adds no drain.
 
 ### Moving a standalone factory in
 
-`sudo industry factory adopt <project> --repo /var/lib/industry/settings
---from <user@host> [--rehearse]` moves a tehas factory that runs on its own
-host into the machine `create` made for it. It runs as root with an explicit
-`--repo`, needs no secrets, and is not one of the commands `industry` wraps.
-Root's ssh key must be in the source's `authorized_keys`, and the source in
-root's `known_hosts`, because `BatchMode` refuses an unknown host.
+`sudo industry factory adopt <project> --repo <settings> --from <user@host>
+[--rehearse]` moves a tehas factory that runs on its own host into the machine
+`create` made for it. `<settings>` is `/var/lib/industry/settings`, with the
+answers' `settings_dir` after it when the settings are in a directory of their
+checkout. It runs as root with an explicit `--repo`, needs no secrets, and is
+not one of the commands `industry` wraps. Root's ssh key must be in the source's
+`authorized_keys`, and the source in root's `known_hosts`, because `BatchMode`
+refuses an unknown host.
 
 The machine should have no work. Create it on a repository nobody is
 labelling, and run `industry factory drain <project>` straight after `create`.
-Run `create` at the same tag the source runs. `adopt` stops the machine's
+Run `create` at the same tag the source runs. `adopt` reads the units the
+source has enabled, and stops there if it cannot. It stops the machine's
 `tehas-*.timer` and `tehas-*.path` units, `tehas-energy.service` and
 `tehas-mcp.service`. It does not stop a cycle, so a running cycle stays active
 and `unpack` refuses with its name. Then it runs one pipe: `tehas state pack -`
@@ -142,16 +145,61 @@ and the machine's tehas must list `state-move` in `tehas api --json`. The
 checks of tag, schema and active units are `pack`'s and `unpack`'s. A `--from`
 that is not `user@host` exits 78 before anything runs.
 
+Once the state has arrived, `adopt`:
+
+1. runs `store check` on both sides and prints one line: integrity, rows, and
+   that they are the source's. A store that differs stops it here, with the
+   state in place;
+2. runs `bootstrap.sh user`, which brings pi-rukas and the tools level with
+   the clones that came over;
+3. recreates the docs server, because `live/` is a bind mount;
+4. enables the units the source had enabled. `tehas-mcp.service` is left out,
+   since `[chat]` decides it and holds its key.
+
 The timers and paths stay stopped. `sudo industry factory create <project>`
-again starts every enabled timer and path and the energy service. The limit
-travels in `state/`: a source drained before it stopped brings its drain, so
-the factory arrives held until `industry factory undrain <project>`, and a
-drain set on the machine is lost at the swap. Both are safe.
+again starts every enabled timer and path, the energy and top services, and
+the edge router where `tehas-protolab.timer` or `tehas-preview.timer` is
+enabled. The limit travels in `state/`: a source drained before it stopped
+brings its drain, so the factory arrives held until `industry factory undrain
+<project>`, and a drain set on the machine is lost at the swap. Both are safe.
+`industry status --state /var/lib/industry/state/loop` then shows it among the
+loop's factories.
+
+One step is still by hand. The product's clone comes as the source left it,
+and `tehas setup` runs the gates on it. When `create` stops at the gates on a
+clone that is behind, run this as the factory's user and `create` again:
+
+```
+git -C ~/tehas/repos/<name> fetch origin
+git -C ~/tehas/repos/<name> merge --ff-only origin/main
+```
+
+That belongs to `tehas setup`, and tehas#1184 asks for it there.
 
 `--rehearse` passes `--rehearse` to both `pack` and `unpack`, which refuses a
-rehearsal archive without it. A rehearsal leaves the machine with an
-inconsistent copy. Do not start it on that copy: run `industry factory destroy
-<project> --delete-disk` and `create` again.
+rehearsal archive without it. It reports the machine's store and does none of
+the steps after it. A rehearsal leaves the machine with an inconsistent copy.
+Do not start it on that copy: run `industry factory destroy <project>
+--delete-disk` and `create` again.
+
+### What the image lacks
+
+A factory's machine is a minimal image, and a rebuilt machine has only what
+the settings say. `[machine]` in `factory.toml` says it:
+
+```toml
+[machine]
+packages = ["sqlite3", "zstd", "tmux"]
+ssh_keys = ["ssh-ed25519 AAAA... millwright"]
+```
+
+`create` and `upgrade` install the packages that are missing, and upgrade none,
+so a run changes nothing under a cycle. A key makes the machine offer SSH:
+`openssh-server`, keys only, the factory's user only, no root. The keys listed
+are all of that user's `authorized_keys`, so a key added by hand goes at the
+next `create`. A machine with none offers no SSH and is left alone, and `adopt`
+says so, because a login that reached the source does not reach it. These are
+public keys, so they belong in the settings; a private key never does.
 
 The release is downloaded with the factory's own `GH_TOKEN` (the merged
 tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside

@@ -135,6 +135,7 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: *priority,
+                    machine: settings::FactoryMachine::default(),
                 },
             )
         })

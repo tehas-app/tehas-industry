@@ -273,7 +273,7 @@ impl Machine<'_> {
     }
 
     /// The platform checkout on the machine (`Source::Checkout`).
-    fn platform(&self) -> String {
+    pub fn platform(&self) -> String {
         format!("{}/tehas/platform", self.home())
     }
 
@@ -377,6 +377,96 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
 pub struct Ids {
     pub uid: u32,
     pub gid: u32,
+}
+
+/// Where a machine offering SSH keeps its rules for sshd.
+pub const SSHD_RULES: &str = "/etc/ssh/sshd_config.d/10-industry.conf";
+
+/// What the factory's `[machine]` adds to the image, so a rebuilt machine
+/// has it too. Nothing when the table is empty. Safe to run again: packages
+/// that are there are left alone, so a run upgrades nothing under a cycle.
+pub fn machine_extra_steps(
+    m: &Machine<'_>,
+    ids: Ids,
+    extra: &settings::FactoryMachine,
+) -> Vec<Step> {
+    let incus = |what: &str, cmd: &[&str]| {
+        let args = m.root(cmd);
+        Step::new(what, "incus", args)
+    };
+    let mut packages: Vec<&str> = extra.packages.iter().map(String::as_str).collect();
+    let ssh = !extra.ssh_keys.is_empty();
+    if ssh && !packages.contains(&"openssh-server") {
+        packages.push("openssh-server");
+    }
+    let mut steps = Vec::new();
+    if !packages.is_empty() {
+        let installed = [&["dpkg", "-s"][..], &packages[..]].concat();
+        let installed = m.root(&installed);
+        let installed: Vec<&str> = installed.iter().map(String::as_str).collect();
+        let install = [
+            &[
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install",
+                "-y",
+                "-q",
+                "--",
+            ][..],
+            &packages[..],
+        ]
+        .concat();
+        steps.push(
+            incus("refresh the package index", &["apt-get", "update", "-q"]).unless(&installed),
+        );
+        steps.push(incus("install the factory's packages", &install).unless(&installed));
+    }
+    if ssh {
+        let home = m.home();
+        let rules = format!(
+            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+             PermitRootLogin no\nAllowUsers {}\n",
+            m.user
+        );
+        let keys: String = extra.ssh_keys.iter().map(|k| format!("{k}\n")).collect();
+        let authorized = format!("{home}/.ssh/authorized_keys");
+        let dot_ssh = format!("{home}/.ssh");
+        steps.extend([
+            incus("write sshd's rules", &["tee", SSHD_RULES]).input(rules),
+            incus("check sshd's rules", &["sshd", "-t"]),
+            // As the factory's user: root writing in a directory that user
+            // owns would follow a link planted there.
+            as_user(
+                m,
+                ids,
+                &home,
+                "make ~/.ssh",
+                &["install", "-d", "-m", "700", "--", &dot_ssh],
+            ),
+            as_user(
+                m,
+                ids,
+                &home,
+                "write the keys that may log in",
+                &["tee", "--", &authorized],
+            )
+            .input(keys),
+            as_user(
+                m,
+                ids,
+                &home,
+                "close the keys file",
+                &["chmod", "600", "--", &authorized],
+            ),
+            incus("offer SSH", &["systemctl", "enable", "--now", "ssh"]),
+            incus(
+                "start sshd with its rules",
+                &["systemctl", "restart", "ssh"],
+            ),
+        ]);
+    }
+    steps
 }
 
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
@@ -801,8 +891,26 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             "bash",
             "-c",
             "systemctl --user list-unit-files --state=enabled --plain --no-legend \
-             'tehas-*.timer' 'tehas-*.path' tehas-energy.service \
+             'tehas-*.timer' 'tehas-*.path' tehas-energy.service tehas-top.service \
              | cut -d' ' -f1 | xargs -r systemctl --user start",
+        ],
+    );
+    // tehas never starts the router, and it is what serves the Protolab and
+    // the previews (tehas host/docs/edge.md). Their timers say it is wanted.
+    // A router that runs is left alone unless its address changed.
+    let start_router = as_user(
+        m,
+        ids,
+        &home,
+        "start the edge router where it is wanted",
+        &[
+            "bash",
+            "-c",
+            &format!(
+                "systemctl --user is-enabled -q tehas-protolab.timer tehas-preview.timer || exit 0; \
+                 . {home}/tehas/env.sh && \
+                 docker compose -f {home}/tehas/edge/router.compose.yaml up -d"
+            ),
         ],
     );
     for f in src.instance_files {
@@ -862,6 +970,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                 },
             ]);
             finish.push(start_units.clone());
+            finish.push(start_router.clone());
             finish.push(user("install.sh --check", &["./install.sh", "--check"]));
         }
         From::Release { setup } => {
@@ -882,6 +991,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                 ));
             }
             finish.push(start_units);
+            finish.push(start_router);
             finish.push(as_user(
                 m,
                 ids,
@@ -1557,6 +1667,7 @@ pub fn install<R: Runner>(
             }
             run_steps(runner, &machine_steps(&m), say)?;
             let ids = ids(runner, &m)?;
+            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -1628,6 +1739,7 @@ pub fn install<R: Runner>(
                 run_steps(runner, &release_steps(&m, &dir, &f.tag), say)?;
             }
             let ids = ids(runner, &m)?;
+            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
