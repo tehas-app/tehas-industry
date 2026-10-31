@@ -59,6 +59,10 @@ scope, none suggests the industry or global scope.
   merged, a version moved on). Do not delete: a retired lesson explains old
   cases.
 - `lesson set <id> adopted` once it is folded into the skill.
+- `lesson stale <days>`: this factory's own lessons neither seen nor kept in
+  that many days, oldest first, at most 20.
+- `lesson keep <id>` when a stale lesson stays: it leaves that list until it
+  ages again. Works only on this factory's lessons.
 
 ## Folding into the skill
 
