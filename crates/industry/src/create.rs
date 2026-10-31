@@ -1269,8 +1269,9 @@ pub fn factory_tokens(
 /// The tokens of a factory in `[chat]`: `tokens` with its MCP server
 /// switched on and given the factory's key from industry's secrets
 /// (`all`), the one the chat reads with. tehas reads both from
-/// `~/.config/tehas/env`; a line of the secrets that sets either is left
-/// out, so the server has industry's key alone.
+/// `~/.config/tehas/env`; a line of the secrets that sets any of
+/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
+/// alone.
 pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     let key_env = settings::mcp_key_env(name);
     let key = value_of(all, &key_env).ok_or_else(|| {

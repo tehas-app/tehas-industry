@@ -72,8 +72,46 @@
 //! pool = "main"                  # the gateway pool its model calls go through
 //! ```
 //!
-//! No factory may be named `chat` or `industry`: those are the chat's and
-//! the landing page's names under the domain.
+//! No factory may be named `chat`, `industry` or `concierge`: those are the
+//! chat's, the landing page's and the concierge's names under the domain.
+//!
+//! The concierge's part is optional too: a customer service bot for anonymous
+//! visitors, read by `concierge create`. Everything in it fails closed. A
+//! factory it names need not be in `factories/`: one that is, called managed,
+//! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
+//! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP`,
+//! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` are refused there. `login`
+//! must be none of a managed factory's own accounts, and neither the chat's
+//! nor millwright's: a label from those starts work, and this login files
+//! what strangers wrote.
+//!
+//! ```toml
+//! [concierge]
+//! listen = "0.0.0.0:8491"
+//! url = "https://concierge.example.org" # an origin; a tailnet name works too
+//! address_header = "cf-connecting-ip"   # the one header that says who is asking
+//! label = "Ask the concierge"           # optional, this is the default
+//! model = "qwen3.8-flash-next"          # a model of industry's models.json
+//! pool = "main"                         # the gateway pool of its model calls
+//! app_id = 123456                       # optional, the three together: filing
+//! installation = 7890123
+//! login = "acme-concierge[bot]"
+//!
+//! [concierge.limits]                    # optional, each one; these are the defaults
+//! tokens_per_day = 500000
+//! conversations_per_day = 100
+//! filed_per_day = 5
+//! messages_per_conversation = 12
+//!
+//! [concierge.factory.acme-web]          # a factory of factories/
+//! repo = "acme/web"
+//! dashboard = "https://acme-web.example.org"
+//!
+//! [concierge.factory.acme-site]         # or one this industry does not run
+//! repo = "acme/site"
+//! dashboard = "https://acme.example.org"
+//! mcp_url = "https://acme.example.org/mcp"
+//! ```
 //!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
@@ -88,7 +126,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
 pub const MAX_WAIT_DEFAULT: i64 = 86_400;
@@ -123,6 +161,8 @@ pub struct Settings {
     pub millwright: Option<Millwright>,
     /// The chat, when industry runs it.
     pub chat: Option<Chat>,
+    /// The concierge, when industry runs it.
+    pub concierge: Option<Concierge>,
 }
 
 /// The chat's settings (spec `2026-10-29-millwright-chat.md`, "Settings"):
@@ -216,6 +256,82 @@ pub fn schedule(
 /// The variable in industry's secrets that holds the chat App's private key.
 pub const CHAT_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
 
+/// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
+/// `[concierge]` in industry.toml. `concierge create` writes this struct as
+/// the service's `config.json`, so it reads back as strictly as it was read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concierge {
+    pub listen: std::net::SocketAddr,
+    /// How visitors reach it: an origin, see [`is_origin`].
+    pub url: String,
+    /// The one header that says who is asking.
+    pub address_header: String,
+    /// The panel's name on the dashboard.
+    pub label: String,
+    pub model: String,
+    pub pool: String,
+    /// The GitHub App it files with. None: no filing.
+    pub app: Option<ConciergeApp>,
+    pub limits: Limits,
+    pub factories: BTreeMap<String, ConciergeFactory>,
+}
+
+/// The App the concierge files with. Its key is a secret,
+/// [`CONCIERGE_APP_KEY`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConciergeApp {
+    pub id: u64,
+    pub installation: u64,
+    /// The App's login, `<slug>[bot]`.
+    pub login: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConciergeFactory {
+    /// `owner/name`.
+    pub repo: String,
+    /// The one origin that may frame its page: an origin, see [`is_origin`].
+    pub dashboard: String,
+    pub mcp_url: String,
+    /// It is in `factories/`, so `concierge create` sets its panel and
+    /// `factory create` gives it its key. For one that is not, a person does.
+    pub managed: bool,
+}
+
+/// What one factory's visitors may use in a UTC day, and in one conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub tokens_per_day: u64,
+    pub conversations_per_day: u32,
+    pub filed_per_day: u32,
+    pub messages_per_conversation: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            tokens_per_day: 500_000,
+            conversations_per_day: 100,
+            filed_per_day: 5,
+            messages_per_conversation: 12,
+        }
+    }
+}
+
+/// The concierge's name as the gateway's caller and under the domain. No
+/// project may take it.
+pub const CONCIERGE: &str = "concierge";
+/// The variable in industry's secrets that holds the concierge App's private key.
+pub const CONCIERGE_APP_KEY: &str = "INDUSTRY_CONCIERGE_APP_KEY";
+/// The panel's name when `[concierge]` sets none.
+pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
+/// The longest label `tehas panel set` takes.
+const CONCIERGE_LABEL_MAX: usize = 24;
+
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
 /// the millwright's grant.
@@ -295,6 +411,12 @@ pub fn mcp_key_env(project: &str) -> String {
     format!("INDUSTRY_MCP_KEY_{}", env_suffix(project))
 }
 
+/// The variable in industry's secrets holding the concierge's dashboard key
+/// for factory `project`'s MCP server.
+pub fn concierge_mcp_key_env(project: &str) -> String {
+    format!("INDUSTRY_CONCIERGE_MCP_KEY_{}", env_suffix(project))
+}
+
 fn env_suffix(name: &str) -> String {
     name.to_ascii_uppercase().replace('-', "_")
 }
@@ -303,8 +425,9 @@ fn env_suffix(name: &str) -> String {
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a
-/// factory in `[chat]` (tehas `host/docs/mcp-server.md`, "Switching it on").
-pub const MCP_SETTINGS: [&str; 2] = ["TEHAS_MCP", "TEHAS_MCP_KEYS"];
+/// factory in `[chat]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
+/// "Switching it on").
+pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
@@ -420,6 +543,7 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     chat: Option<ChatFile>,
+    concierge: Option<ConciergeFile>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +557,40 @@ struct ChatFile {
     login: String,
     model: String,
     pool: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConciergeFile {
+    listen: String,
+    url: String,
+    address_header: String,
+    label: Option<String>,
+    model: String,
+    pool: String,
+    app_id: Option<u64>,
+    installation: Option<u64>,
+    login: Option<String>,
+    limits: Option<LimitsFile>,
+    #[serde(default)]
+    factory: BTreeMap<String, ConciergeFactoryFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    tokens_per_day: Option<u64>,
+    conversations_per_day: Option<u32>,
+    filed_per_day: Option<u32>,
+    messages_per_conversation: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConciergeFactoryFile {
+    repo: String,
+    dashboard: String,
+    mcp_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -809,7 +967,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        if name == CHAT_NAME || name == INDUSTRY_NAME {
+        if name == CHAT_NAME || name == INDUSTRY_NAME || name == CONCIERGE {
             problems.push(format!(
                 "{at}: {name}.<domain> is industry's own name; pick another project name"
             ));
@@ -837,6 +995,14 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
+    // Taken below, and a section with a problem gives nothing back. The
+    // concierge's login is compared with both either way.
+    let own_logins: Vec<(&str, String)> = file
+        .millwright
+        .iter()
+        .map(|m| (MILLWRIGHT, m.login.clone()))
+        .chain(file.chat.iter().map(|c| (CHAT_NAME, c.login.clone())))
+        .collect();
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
@@ -853,6 +1019,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             c.pool, m.pool
         ));
     }
+    let concierge = file
+        .concierge
+        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -863,6 +1032,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             gateway,
             millwright,
             chat,
+            concierge,
         }),
         _ => Err(Problems(problems)),
     }
@@ -1545,6 +1715,333 @@ fn millwright(
         pool: b.pool,
         tickets: b.tickets,
         factories: decides,
+    })
+}
+
+/// Whether two GitHub logins are one account: GitHub's logins do not care for
+/// case, and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL.
+fn same_login(a: &str, b: &str) -> bool {
+    let slug = |l| str::strip_suffix(l, "[bot]").unwrap_or(l);
+    slug(a).eq_ignore_ascii_case(slug(b))
+}
+
+/// The host of an origin, see [`is_origin`]: without its scheme and port.
+fn origin_host(s: &str) -> Option<&str> {
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))?;
+    match rest.split_once(':') {
+        Some((host, port)) => {
+            let whole = !port.starts_with('0') && port.bytes().all(|b| b.is_ascii_digit());
+            (whole && port.parse::<u16>().is_ok()).then_some(host)
+        }
+        None => Some(rest),
+    }
+}
+
+/// An origin as a browser writes it: `http` or `https`, a host of lowercase
+/// labels, and a port if any. No path, query, user, wildcard or trailing
+/// slash, so it can go in a `frame-ancestors` header as it is. An IPv6
+/// literal is refused too: nothing here needs one.
+pub fn is_origin(s: &str) -> bool {
+    origin_host(s).is_some_and(|h| h.len() <= 253 && h.split('.').all(is_name))
+}
+
+/// A header's name, in any case. Nothing that could end the name early.
+pub fn is_header_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+/// A label `tehas panel set` takes as it is: one line of 1 to 24 characters.
+/// It goes on that command's line, so it is nothing tehas would read as an
+/// option.
+pub fn is_label(s: &str) -> bool {
+    (1..=CONCIERGE_LABEL_MAX).contains(&s.chars().count())
+        && !s.chars().any(char::is_control)
+        && s.trim() == s
+        && !s.starts_with('-')
+}
+
+fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits {
+    let d = Limits::default();
+    let Some(l) = l else { return d };
+    let limits = Limits {
+        tokens_per_day: l.tokens_per_day.unwrap_or(d.tokens_per_day),
+        conversations_per_day: l.conversations_per_day.unwrap_or(d.conversations_per_day),
+        filed_per_day: l.filed_per_day.unwrap_or(d.filed_per_day),
+        messages_per_conversation: l
+            .messages_per_conversation
+            .unwrap_or(d.messages_per_conversation),
+    };
+    for (name, zero) in [
+        ("tokens_per_day", limits.tokens_per_day == 0),
+        ("conversations_per_day", limits.conversations_per_day == 0),
+        ("filed_per_day", limits.filed_per_day == 0),
+        (
+            "messages_per_conversation",
+            limits.messages_per_conversation == 0,
+        ),
+    ] {
+        if zero {
+            problems.push(format!(
+                "industry.toml: concierge limit {name} 0 lets no one in; stop the concierge instead"
+            ));
+        }
+    }
+    limits
+}
+
+fn concierge_app(
+    id: Option<u64>,
+    installation: Option<u64>,
+    login: Option<String>,
+    problems: &mut Vec<String>,
+) -> Option<ConciergeApp> {
+    let (id, installation, login) = match (id, installation, login) {
+        (None, None, None) => return None,
+        (Some(i), Some(n), Some(l)) => (i, n, l),
+        _ => {
+            problems.push(
+                "industry.toml: concierge app_id, installation and login: all three or none"
+                    .to_owned(),
+            );
+            return None;
+        }
+    };
+    if id == 0 {
+        problems.push("industry.toml: concierge app_id 0 is not an ID".to_owned());
+    }
+    if installation == 0 {
+        problems.push("industry.toml: concierge installation 0 is not an ID".to_owned());
+    }
+    if !login.strip_suffix("[bot]").is_some_and(is_login) {
+        problems.push(format!(
+            "industry.toml: concierge login {login:?} is not an app's login, <slug>[bot]"
+        ));
+    }
+    Some(ConciergeApp {
+        id,
+        installation,
+        login,
+    })
+}
+
+/// What `[concierge]` requires of a factory of `factories/`, from its
+/// `instance.env`. Gives the `mcp_url` its `TEHAS_DOMAIN` makes, which it
+/// needs unless `[concierge]` gave one (`has_mcp_url`).
+fn concierge_managed(
+    name: &str,
+    repo: &str,
+    url: &str,
+    login: Option<&str>,
+    has_mcp_url: bool,
+    env: &str,
+    problems: &mut Vec<String>,
+) -> Option<String> {
+    let at = format!("factories/{name}/instance.env");
+    let have = env_value(env, "TEHAS_REPO").unwrap_or_default();
+    if have != repo {
+        problems.push(format!(
+            "{at}: TEHAS_REPO is {have:?}; [concierge] says {repo:?}, and they must be one repository"
+        ));
+    }
+    for var in MCP_SETTINGS {
+        if assignments(env).any(|(n, _)| n == var) {
+            problems.push(format!(
+                "{at}: {var} is set; industry sets it in the factory's ~/.config/tehas/env for the concierge, take it out"
+            ));
+        }
+    }
+    if let Some(login) = login {
+        let labellers = env_value(env, "TEHAS_ALLOWED_LABELERS").unwrap_or_default();
+        let accounts = ["TEHAS_BOT_LOGIN", "TEHAS_MILLWRIGHT_LOGIN"]
+            .into_iter()
+            .filter_map(|var| Some((var, env_value(env, var)?)))
+            .chain(
+                labellers
+                    .split_whitespace()
+                    .map(|l| ("TEHAS_ALLOWED_LABELERS", l.to_owned())),
+            );
+        for (var, account) in accounts {
+            if same_login(&account, login) {
+                problems.push(format!(
+                    "{at}: {var} has {login}; the concierge files what strangers wrote, so its login stays an outsider"
+                ));
+            }
+        }
+    }
+    let Some(domain) = env_value(env, "TEHAS_DOMAIN") else {
+        if !has_mcp_url {
+            problems.push(format!(
+                "{at}: TEHAS_DOMAIN is not set, and [concierge] gives no mcp_url"
+            ));
+        }
+        return None;
+    };
+    if !is_domain(&domain) {
+        problems.push(format!("{at}: TEHAS_DOMAIN {domain:?} is not a domain"));
+        return None;
+    }
+    if origin_host(url) == Some(domain.as_str()) {
+        problems.push(format!(
+            "{at}: TEHAS_DOMAIN is the concierge's own host; tehas frames a panel only on another origin"
+        ));
+    }
+    Some(format!("http://{domain}/mcp"))
+}
+
+fn concierge(
+    c: ConciergeFile,
+    gateway: Option<&Gateway>,
+    factories: &BTreeMap<String, Factory>,
+    own_logins: &[(&str, String)],
+    problems: &mut Vec<String>,
+) -> Option<Concierge> {
+    let start = problems.len();
+    let listen = c
+        .listen
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|a| a.port() != 0);
+    if listen.is_none() {
+        problems.push(format!(
+            "industry.toml: concierge listen {:?} is not an address and port",
+            c.listen
+        ));
+    }
+    if !is_origin(&c.url) {
+        problems.push(format!(
+            "industry.toml: concierge url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+            c.url
+        ));
+    }
+    if !is_header_name(&c.address_header) {
+        problems.push(format!(
+            "industry.toml: concierge address_header {:?} is not a header's name",
+            c.address_header
+        ));
+    }
+    let label = c
+        .label
+        .unwrap_or_else(|| CONCIERGE_LABEL_DEFAULT.to_owned());
+    if !is_label(&label) {
+        problems.push(format!(
+            "industry.toml: concierge label {label:?} is not one line of 1 to {CONCIERGE_LABEL_MAX} characters"
+        ));
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [concierge] needs a [gateway]: its model calls go through it"
+                .to_owned(),
+        ),
+        Some(g) => {
+            if !g.servers.contains_key(&c.pool) {
+                problems.push(format!(
+                    "industry.toml: concierge pool {:?} is not a pool with model servers",
+                    c.pool
+                ));
+            }
+            if !model_ids(&g.models).contains(&c.model) {
+                problems.push(format!(
+                    "industry.toml: concierge model {:?} is not a model in {MODELS}",
+                    c.model
+                ));
+            }
+        }
+    }
+    for (who, login) in own_logins {
+        if c.login.as_deref().is_some_and(|l| same_login(l, login)) {
+            problems.push(format!(
+                "industry.toml: concierge login {login:?} is {who}'s; the concierge files what strangers wrote, so its login stays an outsider"
+            ));
+        }
+    }
+    if c.factory.is_empty() {
+        problems.push(
+            "industry.toml: [concierge] names no factory; add a [concierge.factory.<project>]"
+                .to_owned(),
+        );
+    }
+    let mut named = BTreeMap::new();
+    for (name, f) in c.factory {
+        let at = format!("industry.toml: concierge factory {name}");
+        if !is_name(&name) {
+            problems.push(format!("{at}: not a name"));
+        }
+        if name == CONCIERGE {
+            problems.push(format!(
+                "{at}: {CONCIERGE} is the service's own name; pick another"
+            ));
+        }
+        if !is_repo(&f.repo) {
+            problems.push(format!("{at}: repo {:?} is not owner/name", f.repo));
+        }
+        if !is_origin(&f.dashboard) {
+            problems.push(format!(
+                "{at}: dashboard {:?} is not an origin: http(s), a host, a port if any, nothing after",
+                f.dashboard
+            ));
+        } else if origin_host(&f.dashboard) == origin_host(&c.url) {
+            problems.push(format!(
+                "{at}: dashboard is on the concierge's own host; tehas frames a panel only on another origin"
+            ));
+        }
+        let managed = factories.get(&name);
+        let env = managed.and_then(|m| {
+            let path = m.dir.join("instance.env");
+            std::fs::read_to_string(path)
+                .map_err(|e| problems.push(format!("factories/{name}/instance.env: {e}")))
+                .ok()
+        });
+        let login = c.login.as_deref();
+        let default = env.as_deref().and_then(|env| {
+            let given = f.mcp_url.is_some();
+            concierge_managed(&name, &f.repo, &c.url, login, given, env, problems)
+        });
+        let mcp_url = match (f.mcp_url, default) {
+            (Some(url), _) if is_server_url(&url) => url,
+            (Some(url), _) => {
+                problems.push(format!(
+                    "{at}: mcp_url {url:?} is not an http(s) URL without a user or a query"
+                ));
+                continue;
+            }
+            (None, Some(url)) => url,
+            // concierge_managed said why.
+            (None, None) if managed.is_some() => continue,
+            (None, None) => {
+                problems.push(format!("{at}: not in factories/, so it needs an mcp_url"));
+                continue;
+            }
+        };
+        named.insert(
+            name,
+            ConciergeFactory {
+                repo: f.repo,
+                dashboard: f.dashboard,
+                mcp_url,
+                managed: managed.is_some(),
+            },
+        );
+    }
+    let limits = concierge_limits(c.limits, problems);
+    let app = concierge_app(c.app_id, c.installation, c.login, problems);
+    if problems.len() != start {
+        return None;
+    }
+    Some(Concierge {
+        listen: listen?,
+        url: c.url,
+        address_header: c.address_header,
+        label,
+        model: c.model,
+        pool: c.pool,
+        app,
+        limits,
+        factories: named,
     })
 }
 

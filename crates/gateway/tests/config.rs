@@ -187,6 +187,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         }),
         millwright: None,
         chat: None,
+        concierge: None,
     }
 }
 

@@ -153,6 +153,7 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
         gateway: None,
         millwright: None,
         chat: None,
+        concierge: None,
     }
 }
 
