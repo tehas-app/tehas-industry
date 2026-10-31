@@ -46,6 +46,12 @@ pub trait Facts: Send + Sync {
     ) -> impl Future<Output = Result<Value, String>> + Send;
 }
 
+/// Whether a factory is open. Apart from [`Facts`], since the server asks this
+/// on every request and a tool never does.
+pub trait Gated: Send + Sync {
+    fn state(&self, factory: &str) -> State;
+}
+
 /// Results for a minute, so a burst does not reach the factory or GitHub.
 #[derive(Default)]
 pub struct Kept {
@@ -270,6 +276,12 @@ impl Live {
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
         locked(&self.kept).put(factory, what, value.clone(), clock());
+    }
+}
+
+impl Gated for Live {
+    fn state(&self, factory: &str) -> State {
+        Live::state(self, factory)
     }
 }
 
