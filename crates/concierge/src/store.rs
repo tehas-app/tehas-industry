@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS refusals (
     times INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (factory, day, word)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS gates (
+    factory TEXT PRIMARY KEY,
+    open INTEGER NOT NULL,
+    why TEXT NOT NULL,
+    at INTEGER NOT NULL
+) WITHOUT ROWID;
 ";
 
 const DAY_SECS: i64 = 86_400;
@@ -208,6 +214,16 @@ pub struct Store {
     // call holds it for one short statement or transaction.
     db: Mutex<Connection>,
     path: PathBuf,
+}
+
+fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+    Ok(Conversation {
+        id: r.get(0)?,
+        last: r.get(1)?,
+        messages: r.get(2)?,
+        tokens: big(r.get(3)?),
+        filed: r.get::<_, i64>(4)? != 0,
+    })
 }
 
 /// Every method that keeps an address takes what [`Store::address`] gave. One
@@ -372,17 +388,41 @@ impl Store {
                 "SELECT id, last, messages, tokens, filed FROM conversations
                  WHERE factory = ?1 AND secret_hash = ?2",
                 params![factory, &secret_hash[..]],
-                |r| {
-                    Ok(Conversation {
-                        id: r.get(0)?,
-                        last: r.get(1)?,
-                        messages: r.get(2)?,
-                        tokens: big(r.get(3)?),
-                        filed: r.get::<_, i64>(4)? != 0,
-                    })
-                },
+                conversation_row,
             )
             .optional()
+            .map_err(sqlerr)
+    }
+
+    /// The row of a conversation this service already holds the id of, again:
+    /// its counts move during a wait. None once the sweep has removed it.
+    pub fn conversation_by_id(
+        &self,
+        factory: &str,
+        id: i64,
+    ) -> Result<Option<Conversation>, String> {
+        self.db()
+            .query_row(
+                "SELECT id, last, messages, tokens, filed FROM conversations
+                 WHERE factory = ?1 AND id = ?2",
+                params![factory, id],
+                conversation_row,
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// Whether any conversation of any factory opens with this hash. It tells
+    /// a secret used on the wrong path from one that opens nothing.
+    pub fn secret_is_known(&self, secret_hash: &[u8; 32]) -> Result<bool, String> {
+        self.db()
+            .query_row(
+                "SELECT 1 FROM conversations WHERE secret_hash = ?1",
+                params![&secret_hash[..]],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|found| found.is_some())
             .map_err(sqlerr)
     }
 
@@ -709,6 +749,44 @@ impl Store {
             )
             .map(|_| ())
             .map_err(sqlerr)
+    }
+
+    /// How `factory`'s gate stood at `at`. It lives in the server, and `stats`
+    /// is another process, so this is how the operator's view hears of it.
+    /// `why` is one of the gate's words.
+    pub fn note_gate(&self, factory: &str, open: bool, why: &str, at: i64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO gates (factory, open, why, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (factory) DO UPDATE
+                 SET open = excluded.open, why = excluded.why, at = excluded.at",
+                params![factory, open, why, at],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Each factory's gate, as last noted.
+    pub fn gates(&self) -> Result<Value, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT factory, open, why, at FROM gates")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({"open": r.get::<_, bool>(1)?, "why": r.get::<_, String>(2)?,
+                           "at": r.get::<_, i64>(3)?}),
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (factory, gate) = row.map_err(sqlerr)?;
+            out.insert(factory, gate);
+        }
+        Ok(json!(out))
     }
 
     /// Removes conversations 30 days after their last message, lines and
