@@ -13,7 +13,7 @@
 //!   { url = "http://fleet.example/v1" },
 //! ]
 //!
-//! [[caller]]                 # a factory, or millwright
+//! [[caller]]                 # a factory, millwright or the concierge
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
@@ -153,7 +153,8 @@ impl Config {
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
     /// millwright when industry runs it or the chat, with
-    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
+    /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and the concierge when industry
+    /// runs it, with `INDUSTRY_GATEWAY_KEY_CONCIERGE`.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -205,6 +206,11 @@ impl Config {
                             key_env: settings::gateway_key_env(settings::MILLWRIGHT),
                         }),
                 )
+                .chain(settings.concierge.as_ref().map(|c| CallerFile {
+                    name: settings::CONCIERGE.to_owned(),
+                    pool: c.pool.clone(),
+                    key_env: settings::gateway_key_env(settings::CONCIERGE),
+                }))
                 .collect(),
         };
         Config::build(file, env)

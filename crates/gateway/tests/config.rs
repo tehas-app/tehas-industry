@@ -187,6 +187,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         }),
         millwright: None,
         chat: None,
+        concierge: None,
     }
 }
 
@@ -316,6 +317,76 @@ fn chat_alone_is_a_gateway_caller() {
         e.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT is not set"),
         "{e}"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn concierge(pool: &str) -> settings::Concierge {
+    settings::Concierge {
+        listen: "0.0.0.0:8491".parse().unwrap(),
+        url: "https://concierge.example.org".into(),
+        address_header: "cf-connecting-ip".into(),
+        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
+        model: "m".into(),
+        pool: pool.into(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: std::collections::BTreeMap::new(),
+    }
+}
+
+#[test]
+fn concierge_is_a_caller_of_its_pool() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.gateway.as_mut().unwrap().servers.insert(
+        "other".to_owned(),
+        vec![settings::Server {
+            url: "http://other.example/v1".to_owned(),
+            token_env: None,
+        }],
+    );
+    s.concierge = Some(concierge("other"));
+    let key = "k".repeat(40);
+    let env = |var: &str| match var {
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(key.clone()),
+        v => industry_env(v),
+    };
+    let c = Config::from_settings(&s, env).unwrap();
+    let caller = c.caller(&key).unwrap();
+    assert_eq!(
+        (caller.name.as_str(), caller.pool.as_str()),
+        (settings::CONCIERGE, "other")
+    );
+    s.concierge = None;
+    let c = Config::from_settings(&s, env).unwrap();
+    assert!(c.caller(&key).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concierge_without_its_key_stops_the_gateway() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.concierge = Some(concierge("main"));
+    let e = Config::from_settings(&s, industry_env).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GATEWAY_KEY_CONCIERGE is not set"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concierge_shares_a_key_with_no_one() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.concierge = Some(concierge("main"));
+    let e = Config::from_settings(&s, |var| match var {
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(KEY_A.into()),
+        v => industry_env(v),
+    })
+    .unwrap_err();
+    assert!(e.contains("another caller's"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

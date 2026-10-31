@@ -330,6 +330,21 @@ fn secrets<R: Runner, P: Prompt>(
         asked.push(settings::CHAT_APP_KEY.to_owned());
         generated.extend(chat.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
+    // The concierge's keys are industry's too: factory create gives each
+    // factory its dashboard key. Filing is optional, and with it a person
+    // gives the App's key, the base64 of its .pem file.
+    if let Some(concierge) = &s.concierge {
+        generated.push(settings::gateway_key_env(settings::CONCIERGE));
+        generated.extend(
+            concierge
+                .factories
+                .keys()
+                .map(|f| settings::concierge_mcp_key_env(f)),
+        );
+        if concierge.app.is_some() {
+            asked.push(settings::CONCIERGE_APP_KEY.to_owned());
+        }
+    }
     // The chat calls the gateway with millwright's key.
     if s.millwright.is_some() || s.chat.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));

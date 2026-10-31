@@ -316,6 +316,88 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// `[concierge]` for acme-web, which is in factories/, and acme-site, which
+/// is not.
+fn with_concierge(l: &Layout, app: &str) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(&format!(
+        "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
+         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+         {app}\n\
+         [concierge.factory.acme-web]\nrepo = \"example-org/acme-web\"\n\
+         dashboard = \"https://acme-web.example.org\"\n\n\
+         [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
+         dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
+    ));
+    std::fs::write(&toml, text).unwrap();
+    let env = dir.join("factories/acme-web/instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_DOMAIN=acme-web.example.org\n");
+    std::fs::write(&env, text).unwrap();
+}
+
+#[test]
+fn init_generates_concierge_keys() {
+    let (root, l) = host();
+    with_concierge(&l, "");
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !needs.secrets.iter().any(|s| s.contains("CONCIERGE")),
+        "keys are generated, not asked: {:?}",
+        needs.secrets
+    );
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    for name in [
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
+    ] {
+        let key = settings::envfile::value_of(&written, name)
+            .unwrap_or_else(|| panic!("no {name} in {written}"));
+        assert!(settings::is_mcp_key(&key), "{key}");
+        assert!(
+            key.len() >= settings::GATEWAY_KEY_MIN,
+            "{name} is too short"
+        );
+        assert!(said.iter().any(|m| *m == format!("generated {name}")));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn init_asks_the_app_key_only_with_app() {
+    let concierge_app = |needs: &[String]| needs.iter().any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY");
+
+    let (root, l) = host();
+    with_concierge(&l, "");
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(!concierge_app(&needs.secrets), "{:?}", needs.secrets);
+    std::fs::remove_dir_all(root).unwrap();
+
+    let (root, l) = host();
+    with_concierge(
+        &l,
+        "app_id = 1\ninstallation = 2\nlogin = \"acme-concierge[bot]\"\n",
+    );
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert!(concierge_app(&needs.secrets), "{:?}", needs.secrets);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn preseed_without_clone_waits() {
     let (root, l) = host();
