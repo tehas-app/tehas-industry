@@ -23,6 +23,7 @@ const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
 const BAD_WORDS: &str = "words must be 2 to 80 letters, digits and spaces";
 const BAD_DRAFT: &str = "a draft needs a title of up to 120 characters and a body of up to 4,000";
 const NO_MORE_DRAFTS: &str = "this chat has all the drafts it may have";
+const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time";
 
 /// Who a call is for, filled by the service and never by the model.
 pub struct Scope<'a> {
@@ -92,6 +93,11 @@ fn said(key: &str, words: &str) -> Value {
 
 fn error(words: &str) -> Value {
     said("error", words)
+}
+
+/// The result of a call past the round's limit, which is not run.
+pub fn past_the_round() -> Value {
+    error(PAST_THE_ROUND)
 }
 
 fn read(got: Result<Value, String>) -> Value {
