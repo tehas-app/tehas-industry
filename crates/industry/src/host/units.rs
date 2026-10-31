@@ -1,5 +1,6 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
-//! and the units inside the chat's container, from `deploy/chat/`.
+//! and the units inside the chat's container, from `deploy/chat/`, and the
+//! concierge's, from `deploy/concierge/`.
 
 use std::path::Path;
 
@@ -97,6 +98,24 @@ pub fn chat_units(settings: &str) -> Vec<(String, String)> {
             .replace("@STATE@", crate::chat::STATE)
     };
     CHAT.iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}
+
+const CONCIERGE: [(&str, &str); 1] = [(
+    "industry-concierge.service",
+    include_str!("../../../../deploy/concierge/industry-concierge.service"),
+)];
+
+/// The units inside the concierge's container, from `deploy/concierge/`, as
+/// (file name, contents).
+pub fn concierge_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", crate::concierge::STATE)
+            .replace("@SECRETS@", crate::concierge::SECRETS)
+    };
+    CONCIERGE
+        .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }

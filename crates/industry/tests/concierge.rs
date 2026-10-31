@@ -1,0 +1,973 @@
+//! `industry concierge create` and `status` against a fake runner, as
+//! `tests/chat.rs` runs `chat create`: what is refused before anything runs,
+//! which commands run, what a second run leaves alone, and that no secret is
+//! on a command line.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use base64::Engine;
+use industry::backend::Output;
+use industry::chat::Stop;
+use industry::concierge::{self, CONTAINER, SECRETS, STATE, USER, public};
+use industry::create::Runner;
+use industry::host::layout::Layout;
+
+const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
+const WEB_KEY: &str = "dash-acme-web-0123456789abcdefghijkl";
+const SITE_KEY: &str = "dash-acme-site-0123456789abcdefghijk";
+const APP_TOKEN: &str = "ghs_minted_for_the_label";
+const PUBLIC: &str = r#"{"private":false,"visibility":"public"}"#;
+const API: &str = r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-web","features":["status","panels","mcp-dashboard-keys"]}"#;
+
+const CONCIERGE: &str = r#"
+[concierge]
+listen = "0.0.0.0:8491"
+url = "https://concierge.example.org"
+address_header = "cf-connecting-ip"
+label = "Ask us"
+model = "qwen3.8-flash-next"
+pool = "main"
+
+[concierge.factory.acme-web]
+repo = "example-org/acme-web"
+dashboard = "https://acme-web.example.org"
+
+[concierge.factory.acme-site]
+repo = "example-org/acme-site"
+dashboard = "https://acme.example.org"
+mcp_url = "https://acme.example.org/mcp"
+"#;
+const APP: &str = "app_id = 123456\ninstallation = 7890123\nlogin = \"acme-concierge[bot]\"\n\n\
+                   [concierge.factory.acme-web]";
+
+/// Answers by the text a command line has, the longest match first; anything
+/// else exits 0. Only what is asked is answered: a step that runs succeeds.
+#[derive(Default)]
+struct Fake {
+    answers: RefCell<BTreeMap<String, (i32, String)>>,
+    asked: RefCell<Vec<String>>,
+    ran: RefCell<Vec<String>>,
+    envs: RefCell<Vec<(String, String)>>,
+    inputs: RefCell<Vec<(String, String)>>,
+    fails: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn answer(&self, has: &str, status: i32, stdout: &str) {
+        self.answers
+            .borrow_mut()
+            .insert(has.to_owned(), (status, stdout.to_owned()));
+    }
+
+    fn reply(&self, line: &str, asked: bool) -> Output {
+        if !asked {
+            let failed = self.fails.borrow().iter().any(|f| line.contains(f));
+            return Output {
+                status: Some(i32::from(failed)),
+                stderr: if failed {
+                    "failed".into()
+                } else {
+                    String::new()
+                },
+                ..Output::default()
+            };
+        }
+        let answers = self.answers.borrow();
+        let best = answers
+            .iter()
+            .filter(|(k, _)| line.contains(k.as_str()))
+            .max_by_key(|(k, _)| k.len());
+        let (status, stdout) = best.map_or((0, String::new()), |(_, v)| v.clone());
+        Output {
+            status: Some(status),
+            stdout: stdout.into_bytes(),
+            stderr: if status == 0 {
+                String::new()
+            } else {
+                "failed".into()
+            },
+        }
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.ran.borrow().clone()
+    }
+
+    fn input_of(&self, contains: &str) -> Option<String> {
+        self.inputs
+            .borrow()
+            .iter()
+            .find(|(l, _)| l.contains(contains))
+            .map(|(_, t)| t.clone())
+    }
+
+    fn every_line(&self) -> Vec<String> {
+        let mut all = self.asked.borrow().clone();
+        all.extend(self.ran.borrow().iter().cloned());
+        all.extend(self.envs.borrow().iter().map(|(k, v)| format!("{k}={v}")));
+        all
+    }
+
+    fn curls(&self) -> Vec<String> {
+        self.asked
+            .borrow()
+            .iter()
+            .filter(|l| l.starts_with("curl"))
+            .cloned()
+            .collect()
+    }
+}
+
+fn line(program: &str, args: &[String]) -> String {
+    format!("{program} {}", args.join(" "))
+}
+
+impl Runner for Fake {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = line(program, args);
+        self.asked.borrow_mut().push(l.clone());
+        Ok(self.reply(&l, true))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let l = line(program, args);
+        self.ran.borrow_mut().push(l.clone());
+        Ok(self.reply(&l, false))
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        self.envs.borrow_mut().extend(env.iter().cloned());
+        self.run(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let l = line(program, args);
+        if program == "curl" {
+            self.asked.borrow_mut().push(l.clone());
+        } else {
+            self.ran.borrow_mut().push(l.clone());
+        }
+        self.inputs
+            .borrow_mut()
+            .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
+        Ok(self.reply(&l, program == "curl"))
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn write_mode(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+struct World {
+    root: PathBuf,
+    l: Layout,
+    repo: PathBuf,
+    secrets: PathBuf,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl World {
+    fn settings(&self) -> settings::Settings {
+        match settings::load(&self.repo) {
+            Ok(s) => s,
+            Err(p) => panic!("{p}"),
+        }
+    }
+
+    fn write_secrets(&self, secrets: &[(&str, &str)]) {
+        let text: String = secrets.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        write_mode(&self.secrets.join("industry.env"), &text, 0o600);
+    }
+}
+
+/// A host under a directory of its own: the example settings, with
+/// `section` in `industry.toml`, and the program.
+fn world(section: &str, secrets: &[(&str, &str)]) -> World {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "industry-concierge-create-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let l = Layout::under(&root);
+    let repo = l.settings();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &repo,
+    );
+    let toml = repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(section);
+    std::fs::write(&toml, text).unwrap();
+    let env = repo.join("factories/acme-web/instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_DOMAIN=acme-web.example.org\n");
+    std::fs::write(&env, text).unwrap();
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-concierge"), "the program").unwrap();
+    let dir = root.join("secrets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = World {
+        root,
+        l,
+        repo,
+        secrets: dir,
+    };
+    w.write_secrets(secrets);
+    w
+}
+
+fn all_secrets() -> Vec<(&'static str, String)> {
+    vec![
+        ("INDUSTRY_GATEWAY_KEY_CONCIERGE", GATEWAY_KEY.to_owned()),
+        ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB", WEB_KEY.to_owned()),
+        ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE", SITE_KEY.to_owned()),
+    ]
+}
+
+fn borrowed<'a>(s: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    s.iter().map(|(k, v)| (*k, v.as_str())).collect()
+}
+
+fn full_world() -> World {
+    world(CONCIERGE, &borrowed(&all_secrets()))
+}
+
+fn app_section() -> String {
+    CONCIERGE.replace("\n[concierge.factory.acme-web]", &format!("\n{APP}"))
+}
+
+fn app_secrets() -> Vec<(&'static str, String)> {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_CONCIERGE_APP_KEY", b64));
+    s
+}
+
+fn app_world() -> World {
+    world(&app_section(), &borrowed(&app_secrets()))
+}
+
+/// What a well host answers, whether or not the container is there.
+fn host_answers(f: &Fake) {
+    f.answer("curl -q -sS --max-time 30 -H", 0, &format!("{PUBLIC}\n200"));
+    f.answer("id -u tehas", 0, "1000\n");
+    f.answer("id -g tehas", 0, "1000\n");
+    f.answer("tehas api --json", 0, API);
+    f.answer(
+        "curl -fsS",
+        0,
+        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"x\"}}"),
+    );
+    f.answer("curl -q -sS --max-time 30 -o", 0, "201");
+}
+
+/// A host with no container yet.
+fn fresh(f: &Fake) {
+    f.answer("incus info concierge", 1, "");
+    f.answer("incus exec concierge --", 1, "");
+    f.answer("incus config device get concierge", 1, "");
+    f.answer("sh -c test", 1, "");
+    host_answers(f);
+}
+
+fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    let mut said = Vec::new();
+    concierge::create(
+        f,
+        &w.l,
+        &w.settings(),
+        &w.repo,
+        &w.secrets,
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
+    .map(|()| said)
+}
+
+fn position(lines: &[String], contains: &str) -> usize {
+    lines
+        .iter()
+        .position(|l| l.contains(contains))
+        .unwrap_or_else(|| panic!("no line with {contains:?} in {lines:#?}"))
+}
+
+fn refused(got: Result<Vec<String>, Stop>) -> String {
+    match got {
+        Err(Stop::Settings(e)) => e,
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+}
+
+// --- Refused before anything runs -------------------------------------------
+
+#[test]
+fn no_concierge_settings_is_78() {
+    let w = world("", &borrowed(&all_secrets()));
+    let f = Fake::default();
+    let got = concierge::create(&f, &w.l, &w.settings(), &w.repo, &w.secrets, &mut |_| {});
+    assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
+    assert!(f.ran().is_empty() && f.asked.borrow().is_empty());
+}
+
+#[test]
+fn private_repository_is_refused_before_anything_runs() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(
+        "https://api.github.com/repos/example-org/acme-site",
+        0,
+        "{\"private\":true,\"visibility\":\"private\"}\n200",
+    );
+    let e = refused(run(&f, &w));
+    assert!(e.contains("example-org/acme-site"), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
+fn a_repository_a_stranger_cannot_see_is_refused() {
+    for (answer, what) in [
+        ("{\"message\":\"Not Found\"}\n404", "a 404"),
+        ("{\"message\":\"rate limit\"}\n403", "a 403"),
+        ("not json\n200", "an answer that does not read"),
+    ] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        f.answer(
+            "https://api.github.com/repos/example-org/acme-web",
+            0,
+            answer,
+        );
+        let e = refused(run(&f, &w));
+        assert!(e.contains("example-org/acme-web"), "{what}: {e}");
+        assert!(f.ran().is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn github_out_of_reach_stops_before_anything_runs() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("curl -q -sS --max-time 30 -H", 6, "");
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn visibility_is_asked_anonymously() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let asks: Vec<String> = f
+        .curls()
+        .into_iter()
+        .filter(|l| l.ends_with("/repos/example-org/acme-web") || l.ends_with("/acme-site"))
+        .collect();
+    assert_eq!(asks.len(), 2, "{asks:#?}");
+    for l in &asks {
+        // -q first: a .curlrc is not read, so nothing can add a credential.
+        assert!(l.starts_with("curl -q "), "{l}");
+        assert!(!l.contains("uthorization") && !l.contains("@-"), "{l}");
+        assert!(l.contains("User-Agent: industry-concierge"), "{l}");
+        assert!(
+            f.input_of(l).is_none(),
+            "nothing on its standard input: {l}"
+        );
+    }
+}
+
+#[test]
+fn feature_missing_is_refused_before_anything_runs() {
+    for features in ["[\"panels\"]", "[\"mcp-dashboard-keys\"]", "[]"] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        f.answer(
+            "tehas api --json",
+            0,
+            &format!("{{\"api\":1,\"repo\":\"example-org/acme-web\",\"features\":{features}}}"),
+        );
+        let e = refused(run(&f, &w));
+        assert!(e.contains("acme-web"), "{e}");
+        assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    }
+}
+
+#[test]
+fn a_factory_that_cannot_answer_stops_before_anything_runs() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("id -u tehas", 1, "");
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(f.ran().is_empty());
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("tehas api --json", 1, "");
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn a_factory_not_managed_is_not_reached() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    assert!(
+        !f.every_line().iter().any(|l| l.contains("exec acme-site")),
+        "it runs on another host"
+    );
+}
+
+#[test]
+fn missing_secret_is_named_never_shown() {
+    for missing in [
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+    ] {
+        let s: Vec<_> = app_secrets()
+            .into_iter()
+            .filter(|(k, _)| *k != missing)
+            .collect();
+        let w = world(&app_section(), &borrowed(&s));
+        let f = Fake::default();
+        fresh(&f);
+        let e = refused(run(&f, &w));
+        assert!(e.contains(missing), "{e}");
+        for (_, v) in &s {
+            assert!(!e.contains(v.as_str()), "{e}");
+        }
+        assert!(f.ran().is_empty(), "{missing}");
+    }
+}
+
+#[test]
+fn a_bad_secret_is_named_never_shown() {
+    let bad = "not a key at all, with spaces in it";
+    for name in [
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+    ] {
+        let mut s = app_secrets();
+        s.iter_mut().find(|(k, _)| *k == name).unwrap().1 = bad.to_owned();
+        let w = world(&app_section(), &borrowed(&s));
+        let f = Fake::default();
+        fresh(&f);
+        let e = refused(run(&f, &w));
+        assert!(e.contains(name) && !e.contains(bad), "{e}");
+        assert!(f.ran().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_missing_program_stops_before_any_step() {
+    let w = full_world();
+    std::fs::remove_file(w.l.bin().join("industry-concierge")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains("industry-concierge"), "{e}");
+            assert!(e.contains("--force --version"), "what puts it there: {e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty());
+}
+
+// --- The container ----------------------------------------------------------
+
+#[test]
+fn container_is_isolated_and_small() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let launch = &ran[position(&ran, "incus launch")];
+    assert!(launch.contains(" concierge "), "{launch}");
+    assert!(
+        launch.contains("-c limits.cpu=1") && launch.contains("-c limits.memory=512MiB"),
+        "{launch}"
+    );
+    assert!(
+        launch.contains("--device eth0,security.port_isolation=true"),
+        "{launch}"
+    );
+    assert!(!ran.iter().any(|l| l.contains("nesting")), "{ran:#?}");
+    position(&ran, "config device set concierge eth0");
+    let user = &ran[position(&ran, "useradd")];
+    assert!(user.contains("--shell /usr/sbin/nologin"), "{user}");
+    assert_eq!((CONTAINER, USER), ("concierge", "concierge"));
+    assert_eq!(
+        (STATE, SECRETS),
+        (
+            "/var/lib/industry-concierge",
+            "/var/lib/industry-concierge/secrets"
+        )
+    );
+}
+
+#[test]
+fn only_its_own_container_is_touched() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let chats = f
+        .every_line()
+        .into_iter()
+        .chain(f.inputs.borrow().iter().map(|(l, _)| l.clone()))
+        .filter(|l| l.contains("millwright") || l.contains("industry-chat"))
+        .collect::<Vec<_>>();
+    assert!(chats.is_empty(), "the chat's container: {chats:#?}");
+    for l in f.ran().iter().filter(|l| l.starts_with("incus")) {
+        assert!(
+            l.contains("concierge") || l.contains("exec acme-web"),
+            "{l}"
+        );
+    }
+}
+
+#[test]
+fn no_package_is_installed() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    for l in f.ran() {
+        for tool in ["apt-get", "apt ", "npm", "dpkg", "curl", "git "] {
+            assert!(!l.contains(tool), "{tool}: {l}");
+        }
+    }
+}
+
+#[test]
+fn steps_in_order() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let order: Vec<usize> = [
+        "incus launch",
+        "useradd",
+        "/var/lib/industry-concierge/config.json",
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "file push",
+        "mv -f /usr/local/bin/.industry-concierge.new /usr/local/bin/industry-concierge",
+        "/etc/systemd/system/industry-concierge.service",
+        "systemctl daemon-reload",
+        "systemctl enable industry-concierge.service",
+        "systemctl restart industry-concierge.service",
+        "tehas panel set",
+        "/var/lib/industry-concierge.applied",
+    ]
+    .iter()
+    .map(|l| position(&ran, l))
+    .collect();
+    assert!(order.is_sorted(), "{order:?}: {ran:#?}");
+    let asked = f.asked.borrow().clone();
+    let label = position(&asked, "/labels");
+    let mint = position(&asked, "/access_tokens");
+    assert!(mint < label);
+}
+
+#[test]
+fn the_program_is_pushed_aside_then_renamed_into_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let bin = w.l.bin().join("industry-concierge").display().to_string();
+    position(
+        &ran,
+        &format!(
+            "incus file push {bin} concierge/usr/local/bin/.industry-concierge.new --uid 0 --gid 0 --mode 0755"
+        ),
+    );
+}
+
+#[test]
+fn secrets_go_by_stdin() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    for line in f.every_line() {
+        for secret in [GATEWAY_KEY, WEB_KEY, SITE_KEY, APP_TOKEN, "PRIVATE KEY"] {
+            assert!(!line.contains(secret), "{line}");
+        }
+    }
+    let file = |name: &str| f.input_of(&format!("{SECRETS}/{name}")).unwrap();
+    assert_eq!(file("INDUSTRY_GATEWAY_KEY_CONCIERGE").trim(), GATEWAY_KEY);
+    assert_eq!(file("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB").trim(), WEB_KEY);
+    assert_eq!(
+        file("INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE").trim(),
+        SITE_KEY
+    );
+    assert_eq!(file("INDUSTRY_CONCIERGE_APP_KEY").trim(), APP_KEY.trim());
+    for (l, _) in f.inputs.borrow().iter() {
+        if l.contains(SECRETS) {
+            assert!(l.contains("concierge:concierge 0600"), "{l}");
+            assert!(l.contains(&format!("exec {CONTAINER} --")), "{l}");
+        }
+    }
+    let auth = f.input_of("/labels").unwrap();
+    assert_eq!(auth, format!("Authorization: Bearer {APP_TOKEN}\n"));
+}
+
+#[test]
+fn nothing_in_the_services_directories_is_written_as_root() {
+    // A hole in the service can write there: a link it planted must not be
+    // followed by root.
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let as_it = format!("exec {CONTAINER} -- runuser -u {USER} -- ");
+    let lines = f
+        .ran()
+        .into_iter()
+        .filter(|l| l.contains("sh -c") || l.contains("-delete"));
+    for l in lines {
+        let path = l.split(" put ").nth(1).unwrap_or(&l);
+        if path.contains("/var/lib/industry-concierge/") {
+            assert!(l.contains(&as_it), "{l}");
+        } else {
+            assert!(
+                path.starts_with("/etc/systemd/")
+                    || path.starts_with("/var/lib/industry-concierge.applied"),
+                "{l}"
+            );
+        }
+    }
+}
+
+#[test]
+fn secrets_are_replaced_as_a_whole() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let cleared = position(&ran, &format!("find {SECRETS} -mindepth 1 -delete"));
+    assert!(
+        cleared < position(&ran, "INDUSTRY_GATEWAY_KEY_CONCIERGE"),
+        "a secret dropped from the settings must not stay: {ran:#?}"
+    );
+}
+
+#[test]
+fn without_an_app_there_is_no_apps_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    assert!(!f.ran().iter().any(|l| l.contains("APP_KEY")));
+}
+
+#[test]
+fn config_json_has_no_secret() {
+    let w = app_world();
+    let text = concierge::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    for secret in [GATEWAY_KEY, WEB_KEY, SITE_KEY, "PRIVATE KEY", "KEY_"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    assert_eq!(f.input_of("config.json").unwrap(), text);
+}
+
+#[test]
+fn the_service_reads_what_config_json_writes() {
+    let w = app_world();
+    let s = w.settings();
+    let text = concierge::config_json(&s).unwrap_or_else(|e| panic!("{e:?}"));
+    let path = w.root.join("config.json");
+    std::fs::write(&path, text).unwrap();
+    let read = concierge_service::config::load(&path).unwrap();
+    assert_eq!(read.concierge, s.concierge.unwrap());
+    assert_eq!(read.gateway_url, s.gateway.unwrap().url);
+}
+
+// --- The panel and the label ------------------------------------------------
+
+#[test]
+fn panel_is_set_for_managed_factories_only() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let panels: Vec<String> = f
+        .ran()
+        .into_iter()
+        .filter(|l| l.contains("panel"))
+        .collect();
+    assert_eq!(panels.len(), 1, "{panels:#?}");
+    assert!(
+        panels[0].starts_with("incus exec acme-web --cwd /home/tehas"),
+        "{}",
+        panels[0]
+    );
+    assert!(
+        panels[0].ends_with(
+            "-- runuser -u tehas -- tehas panel set concierge --label Ask us \
+             --url https://concierge.example.org/f/acme-web"
+        ),
+        "{}",
+        panels[0]
+    );
+}
+
+#[test]
+fn label_is_made_only_with_an_app() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    assert!(f.curls().iter().all(|l| !l.contains("/labels")));
+    assert!(f.curls().iter().all(|l| !l.contains("access_tokens")));
+
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let labels: Vec<String> = f
+        .curls()
+        .into_iter()
+        .filter(|l| l.contains("/labels"))
+        .collect();
+    assert_eq!(labels.len(), 2, "every repository it files on: {labels:#?}");
+    assert!(labels[0].ends_with("/repos/example-org/acme-site/labels"));
+    assert!(labels[1].ends_with("/repos/example-org/acme-web/labels"));
+    assert!(
+        labels[0].contains("\"name\":\"concierge\""),
+        "{}",
+        labels[0]
+    );
+}
+
+#[test]
+fn a_label_that_exists_is_fine() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("curl -q -sS --max-time 30 -o", 0, "422");
+    run(&f, &w).unwrap();
+}
+
+#[test]
+fn a_label_refused_stops_and_is_tried_again() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("curl -q -sS --max-time 30 -o", 0, "403");
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("403"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        f.input_of("/var/lib/industry-concierge.applied").is_none(),
+        "not recorded as applied, so the next run makes it"
+    );
+}
+
+// --- A second run -----------------------------------------------------------
+
+fn again_after(first: &Fake) -> Fake {
+    let applied = first
+        .input_of("/var/lib/industry-concierge.applied")
+        .unwrap();
+    let again = Fake::default();
+    host_answers(&again);
+    again.answer(
+        "incus exec concierge -- cat /var/lib/industry-concierge.applied",
+        0,
+        &applied,
+    );
+    again
+}
+
+#[test]
+fn applied_digest_leaves_it_alone() {
+    let w = app_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    let again = again_after(&first);
+    run(&again, &w).unwrap();
+    let ran: Vec<String> = again
+        .ran()
+        .into_iter()
+        .filter(|l| !l.contains("systemctl is-system-running"))
+        .filter(|l| !l.contains("tehas panel set"))
+        .collect();
+    assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
+    assert!(
+        !again.curls().iter().any(|l| l.contains("access_tokens")),
+        "no token is minted"
+    );
+}
+
+#[test]
+fn the_panel_is_set_again_on_every_run() {
+    // Safe to repeat, and a factory made again has lost it.
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    let again = again_after(&first);
+    run(&again, &w).unwrap();
+    position(&again.ran(), "tehas panel set concierge");
+}
+
+#[test]
+fn a_changed_secret_is_applied_again() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    let mut s = all_secrets();
+    s[1].1 = "dash-acme-web-rotated-0123456789abcd".to_owned();
+    w.write_secrets(&borrowed(&s));
+    let again = again_after(&first);
+    run(&again, &w).unwrap();
+    assert_eq!(
+        again
+            .input_of("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB")
+            .unwrap()
+            .trim(),
+        "dash-acme-web-rotated-0123456789abcd"
+    );
+    position(&again.ran(), "systemctl restart industry-concierge.service");
+}
+
+#[test]
+fn a_new_program_is_applied_again() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    std::fs::write(w.l.bin().join("industry-concierge"), "the next one").unwrap();
+    let again = again_after(&first);
+    run(&again, &w).unwrap();
+    position(&again.ran(), "file push");
+    position(&again.ran(), "systemctl restart industry-concierge.service");
+}
+
+// --- The unit ---------------------------------------------------------------
+
+#[test]
+fn the_unit_runs_serve_as_the_concierge() {
+    let units = industry::host::units::concierge_units();
+    assert_eq!(units.len(), 1);
+    let (name, unit) = &units[0];
+    assert_eq!(name, "industry-concierge.service");
+    assert!(unit.contains("\nUser=concierge\n"), "{unit}");
+    assert!(unit.contains("\nNoNewPrivileges=yes\n"), "{unit}");
+    assert!(unit.contains("\nRestart=always\n"), "{unit}");
+    assert!(unit.contains("\nRestartSec=30\n"), "{unit}");
+    assert!(
+        unit.contains(
+            "\nExecStart=/usr/local/bin/industry-concierge serve \
+             --config /var/lib/industry-concierge/config.json \
+             --secrets /var/lib/industry-concierge/secrets \
+             --state /var/lib/industry-concierge\n"
+        ),
+        "{unit}"
+    );
+    assert!(!unit.contains('@'), "every placeholder is filled: {unit}");
+}
+
+// --- status -----------------------------------------------------------------
+
+#[test]
+fn status_reads_the_store_as_the_concierges_user() {
+    let f = Fake::default();
+    let stats = r#"{"today":[],"yesterday":[],"gates":[]}"#;
+    f.answer("industry-concierge stats", 0, stats);
+    assert_eq!(
+        concierge::status(&f).unwrap_or_else(|e| panic!("{e:?}")),
+        stats
+    );
+    assert_eq!(
+        f.asked.borrow().as_slice(),
+        [
+            "incus exec concierge --cwd /var/lib/industry-concierge -- runuser -u concierge -- \
+          /usr/local/bin/industry-concierge stats --state /var/lib/industry-concierge"
+        ],
+        "as root a stopped service could be left with root's WAL files"
+    );
+    assert!(f.ran().is_empty());
+}
+
+#[test]
+fn status_says_when_it_cannot_read() {
+    let f = Fake::default();
+    f.answer("industry-concierge stats", 78, "");
+    assert!(matches!(concierge::status(&f), Err(Stop::Failed(_))));
+}
+
+// --- What GitHub says -------------------------------------------------------
+
+#[test]
+fn public_takes_only_a_plain_answer() {
+    assert!(public(br#"{"private":false,"visibility":"public"}"#, 200).is_ok());
+    assert!(public(br#"{"private":false}"#, 200).is_ok());
+    for (body, status) in [
+        (r#"{"private":true,"visibility":"private"}"#, 200),
+        (r#"{"private":false,"visibility":"internal"}"#, 200),
+        (r#"{"visibility":"public"}"#, 200),
+        (r#"{"private":"false"}"#, 200),
+        ("not json", 200),
+        (r#"{"private":false}"#, 404),
+        (r#"{"private":false}"#, 301),
+        (r#"{"private":false}"#, 403),
+        (r#"{"private":false}"#, 500),
+    ] {
+        assert!(public(body.as_bytes(), status).is_err(), "{body} {status}");
+    }
+}

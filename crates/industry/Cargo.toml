@@ -28,6 +28,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 base64 = "0.22"
+concierge_service = { package = "concierge", path = "../concierge" }
 
 [lints]
 workspace = true

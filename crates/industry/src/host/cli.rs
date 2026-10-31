@@ -44,8 +44,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
   secrets         set one secret, or list the names of a layer
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, and chat create as root
-  with millwright's";
+  run as industry with that factory's secrets, chat create as root with
+  millwright's, and concierge create as industry with the shared secrets";
 
 fn say(line: &str) {
     eprintln!("industry: {line}");
@@ -138,6 +138,35 @@ pub fn elevate_chat(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<
     a
 }
 
+/// `systemd-run`'s arguments for `concierge create` as the industry user,
+/// with the shared layer, where init puts the concierge's keys. Unlike `chat
+/// create` it changes nothing that is root's on the host.
+pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
+        "--",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    a.push(l.bin().join("industry").display().to_string());
+    a.extend([
+        "concierge".to_owned(),
+        "create".to_owned(),
+        "--repo".to_owned(),
+    ]);
+    a.push(settings.display().to_string());
+    a
+}
+
 /// `chat create` on a host init set up: run as root, without `--repo`.
 fn chat(rest: &[String]) -> Option<ExitCode> {
     if rest != ["create"] {
@@ -156,6 +185,30 @@ fn chat(rest: &[String]) -> Option<ExitCode> {
         .is_file();
     let ran = std::process::Command::new("systemd-run")
         .args(elevate_chat(&l, &dir, layer))
+        .status();
+    Some(match ran {
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            say(&format!("systemd-run: {e}"));
+            ExitCode::from(1)
+        }
+    })
+}
+
+/// `concierge create` on a host init set up: run as root, without `--repo`.
+fn concierge(rest: &[String]) -> Option<ExitCode> {
+    if rest != ["create"] {
+        return None;
+    }
+    let l = Layout::system();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let a = answers::load(&l).ok().flatten()?;
+    if !is_root(&status) {
+        return None;
+    }
+    let dir = settings_phase::settings_dir(&l, &a);
+    let ran = std::process::Command::new("systemd-run")
+        .args(elevate_concierge(&l, &dir))
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
@@ -525,6 +578,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "chat" => return chat(rest),
+        "concierge" => return concierge(rest),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.

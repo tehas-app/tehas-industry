@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::{Host, Script};
 use industry::host::answers::{Answers, save};
 use industry::host::check;
-use industry::host::cli::{elevate, elevate_chat, is_root};
+use industry::host::cli::{elevate, elevate_chat, elevate_concierge, is_root};
 use industry::host::init::{Outcome, Stop, run};
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
@@ -278,6 +278,31 @@ fn elevate_chat_loads_millwrights_layer_when_there() {
     assert!(
         !without.contains("millwright.env"),
         "a layer that is not there would stop the unit: {without}"
+    );
+}
+
+#[test]
+fn elevate_concierge_runs_as_industry_with_the_shared_layer() {
+    let l = Layout::system();
+    let line = elevate_concierge(&l, &l.settings()).join(" ");
+    assert!(
+        line.starts_with("--pipe --wait --collect --quiet --uid=industry -p"),
+        "it writes nothing that is root's: {line}"
+    );
+    assert!(
+        line.contains("-p SupplementaryGroups=incus-admin"),
+        "{line}"
+    );
+    assert!(
+        line.contains("-p LoadCredentialEncrypted=industry.env"),
+        "{line}"
+    );
+    assert!(!line.contains("millwright.env"), "{line}");
+    assert!(
+        line.ends_with(
+            "-- /usr/local/bin/industry concierge create --repo /var/lib/industry/settings"
+        ),
+        "{line}"
     );
 }
 
