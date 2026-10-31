@@ -171,7 +171,23 @@ shipped after 1 requeue: 13 (#41 #408 #518 #170 #542 #532 #541 #578 #647
 #439 #645); abandoned or left to the owner: 4 (#610 #504 #412 #409);
 pending or not recorded: the rest.
 
-## 6. Open questions
+## 6. Stuck pull requests
+
+For `SKILL.md`'s "Stuck pull requests". The issue is in review: never relabel
+it, and never queue it. Taking `needs-human-attention` off is the owner's, and
+that, or the merge, is what ends the `STUCK: ` title. Before you decide, read
+the pull request's checks and whether it conflicts (`gh pr view <n> --json
+mergeable,statusCheckRollup`).
+
+| cap | what the pass does | what the report asks of the owner |
+| --- | --- | --- |
+| `review-incomplete`, one lane missing, the run ended, CI green and a clean merge | Mark it ready, where the factory's notes allow it (`SKILL.md`, "Feed the line") | Merge it, or take the label off |
+| `review-incomplete`, any other way: two lanes, a security lane, `ENOSPC`, an adversarial review cut short | Nothing | Mark it ready or start the cycle again, and which lanes are missing |
+| `lens-review-timeout`, `lens-fix-*`, `step-failed:lens-fix` | Nothing: section 1 has no fix in the body for these. Read the findings the review left, and whether the fix commits reached the branch | Read the review's findings, then mark it ready and merge, or tick `Retry from a clean start` on the park |
+| any cap, and it conflicts | Nothing: a refresh takes neither a draft nor a handed-off pull request (README, "Facts that drive everything") | Resolve it, or say so and the millwright merges the default branch on a new branch over SSH (README, "Refusals seen"); the chat never pushes |
+| any other cap, or none | Find the cause as in `SKILL.md`, "Unstick a stopped run", steps 1 to 3, and `millwright-diagnose` | What the cause leaves to them |
+
+## 7. Open questions
 
 - Is verify-baseline-red ever right when main's CI is green? Every such case
   in the log (#353 #650 #687 #439) was host env, load, or a single host-only

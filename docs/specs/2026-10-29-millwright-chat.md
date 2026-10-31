@@ -66,7 +66,7 @@ tools on its MCP server (below), which say nothing about millwright.
   service assistant: warm, polite and calm, never funny or comedic.
   Decided 2026-10-29.
 - **Labels and pull requests are millwright's to change**: labels,
-  comments, descriptions. Not their code (below, "Safety").
+  comments, titles, descriptions. Not their code (below, "Safety").
 - **Millwright never develops.** It writes no product code, commits no fix
   and runs no build of its own. Code is the factory's work; when a fix needs
   code, millwright reshapes the issue and queues it.
@@ -377,7 +377,8 @@ command line and nothing else. `industry` itself keeps `nologin`: it is in
 through the user's login shell. The gate
 allows `industry status --json`, which changes nothing and feeds the landing
 page, `industry factory drain <project>` and `industry factory undrain
-<project>`, and `factory disk <project> [--full]` and `factory clean
+<project>`, `factory api <project>`, which reads the factory's `tehas api
+--json`, and `factory disk <project> [--full]` and `factory clean
 <project> [--dry-run]`, which read the factory's disk and run its own
 cleaner as its user, for factories in `[chat]`, and nothing else. A drain
 started from the chat is shown in the factory's tab until it is undone.
@@ -413,8 +414,8 @@ Three layers, so no single one has to hold:
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
    branch)*. The MCP keys read only. The gate allows only `status --json`,
-   drain, undrain, a read of the factory's disk and a run of its own
-   cleaner. The container has no factory's credentials and no
+   drain, undrain, a read of the factory's API and disk and a run of its
+   own cleaner. The container has no factory's credentials and no
    deploy key that can write.
 3. **What GitHub enforces.** Branch protection on each factory's default
    branch refuses a direct push and a merge without review.

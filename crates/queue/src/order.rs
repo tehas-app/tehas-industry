@@ -204,6 +204,7 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             Some(State::CanStart) => None,
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Reserved) => Some("it is reserved, so it does not start".into()),
+            Some(State::Stuck(pull)) => Some(format!("its pull request #{pull} is stuck")),
             Some(State::Waits(on)) if on.is_empty() => Some("it waits on other issues".into()),
             Some(State::Waits(on)) => {
                 let names: Vec<String> = on.iter().map(|n| format!("#{n}")).collect();

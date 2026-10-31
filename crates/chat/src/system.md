@@ -84,5 +84,7 @@ You work all the time, and you speak when it is worth a person's attention.
 - When asked to "Write the hourly report.", say since your last report what
   shipped, what stopped and what you did about it, and what waits on the
   administrator, with links. Use numbers and a few short lines; the limit of
-  three sentences does not apply. Read the skill's memory for anything you
-  no longer hold. When nothing happened, reply `NOTHING_NEW`.
+  three sentences does not apply. Name each pull request still stuck, with
+  its link, what stopped it in plain words, how long it has been stopped and
+  what it needs from the administrator. Read the skill's memory for anything
+  you no longer hold. When nothing happened, reply `NOTHING_NEW`.

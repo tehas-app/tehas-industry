@@ -27,6 +27,11 @@
 #                          the millwright give an issue a person wrote its
 #                          first ready (0 unset). The chat sets it from the
 #                          factory's instance.env; no file needs to.
+#   MW_FACTORY_LOGIN=<login>
+#                          the login the factory opens its pull requests as,
+#                          <slug>[bot] for an App. The chat sets it from the
+#                          factory's TEHAS_BOT_LOGIN when that is set. The
+#                          verbs that need it stop with 78 without it.
 #
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.

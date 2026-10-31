@@ -123,7 +123,13 @@ fn reserved_is_never_picked() {
 
 #[test]
 fn only_can_start_is_picked() {
-    for state in [Running, Waits(vec![1]), NeedsApproval, Reserved] {
+    for state in [
+        Running,
+        Waits(vec![1]),
+        NeedsApproval,
+        Reserved,
+        State::Stuck(9),
+    ] {
         let v = view(
             vec![(1, vec![(2, state.clone())])],
             vec![(3, state.clone())],

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::facts::{Comment, Event, EventKind, Issue};
 use crate::overlap::{Line, Pull, Running};
+use crate::pulls::{self, Linked, Note, Titles};
 use crate::tickets::{Ticket, TicketComment};
 
 pub trait GitHub {
@@ -63,6 +64,25 @@ pub fn line_query() -> String {
     pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{ number
       files(first: 100) {{ totalCount nodes {{ path }} }}
       closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}"
+    )
+}
+
+/// The query [`Titles::pulls`] sends: the open pull requests, each with the
+/// issues it closes. Thirty comments reach a handoff, the last things said on
+/// an issue that stopped.
+pub fn pulls_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{
+      number title isDraft headRefName author {{ __typename login }}
+      labels(first: 50) {{ nodes {{ name }} }}
+      closingIssuesReferences(first: 5) {{ nodes {{ number
+        labels(first: 50) {{ nodes {{ name }} }}
+        timelineItems(itemTypes: [LABELED_EVENT], last: 100) {{ nodes {{
+          ... on LabeledEvent {{ createdAt label {{ name }} }} }} }}
+        comments(last: 30) {{ nodes {{ author {{ __typename login }} body }} }}
+      }} }} }} }} }} }}"
     )
 }
 
@@ -227,6 +247,104 @@ fn login_of(v: &Value) -> String {
 
 fn bare(login: &str) -> String {
     login.strip_suffix("[bot]").unwrap_or(login).to_owned()
+}
+
+/// An author as REST names it: GraphQL gives an app its slug, and a person of
+/// that name is someone else.
+fn author_of(v: &Value) -> String {
+    let login = s(v, "login");
+    if v["__typename"].as_str() == Some("Bot") {
+        format!("{login}[bot]")
+    } else {
+        login
+    }
+}
+
+fn names_of(v: &Value) -> Vec<String> {
+    list(&v["labels"])
+        .iter()
+        .filter_map(|l| l["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn list(v: &Value) -> &[Value] {
+    v["nodes"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn linked_of(i: &Value) -> Option<Linked> {
+    Some(Linked {
+        number: i["number"].as_u64()?,
+        labels: names_of(i),
+        // GitHub lists the events oldest first: this is the newest stop.
+        stopped: list(&i["timelineItems"])
+            .iter()
+            .filter(|e| e["label"]["name"].as_str() == Some(pulls::STOP_LABEL))
+            .filter_map(|e| opt(e, "createdAt"))
+            .next_back(),
+        notes: list(&i["comments"])
+            .iter()
+            .map(|c| Note {
+                author: author_of(&c["author"]),
+                body: s(c, "body"),
+            })
+            .collect(),
+    })
+}
+
+impl Titles for Gh {
+    fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
+        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
+        let v = self.json(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("query={}", pulls_query()),
+        ])?;
+        let found = &v["data"]["repository"]["pullRequests"];
+        match found["totalCount"].as_u64() {
+            Some(n) if n <= LINE_MAX => {}
+            Some(n) => {
+                return Err(format!(
+                    "{repo}: {n} open pull requests, more than {LINE_MAX}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{repo}: GitHub did not list the open pull requests"
+                ));
+            }
+        }
+        Ok(list(found)
+            .iter()
+            .filter_map(|p| {
+                Some(pulls::Pull {
+                    number: p["number"].as_u64()?,
+                    title: opt(p, "title")?,
+                    draft: p["isDraft"].as_bool() == Some(true),
+                    head: s(p, "headRefName"),
+                    author: author_of(&p["author"]),
+                    labels: names_of(p),
+                    issues: list(&p["closingIssuesReferences"])
+                        .iter()
+                        .filter_map(linked_of)
+                        .collect(),
+                })
+            })
+            .collect())
+    }
+
+    /// REST, not `gh pr edit`, which asks a GraphQL question a bot's token
+    /// may not answer (tehas#120).
+    fn set_title(&self, repo: &str, number: u64, title: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "title": title }).to_string();
+        let path = format!("repos/{repo}/pulls/{number}");
+        self.run(&["api", "-X", "PATCH", &path, "--input", "-"], Some(&body))
+            .map(|_| ())
+    }
 }
 
 fn since_query(since: Option<&str>) -> String {

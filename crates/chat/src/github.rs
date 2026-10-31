@@ -21,6 +21,7 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use queue::pull::{self, Mark};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 
@@ -69,7 +70,8 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
         comments(last: 100) { nodes { author { login } editor { login } body } }
-        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } }
+        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number headRefName
+          labels(first: 50) { nodes { name } } } }
       } } } }";
 
 /// The nodes of a GraphQL connection, none when it is missing.
@@ -206,6 +208,18 @@ pub fn parts(epic: &Value) -> Vec<u64> {
     unique(list_items(epic["body"].as_str().unwrap_or("")))
 }
 
+/// The pull request of the issue's own cycle, when it is stuck by the title
+/// rule. The labels decide, not the title, which lags until the next pass or
+/// poll has written it.
+fn stuck_pull(issue: &Value) -> Option<u64> {
+    let number = issue["number"].as_u64()?;
+    let labels = labels_of(issue);
+    nodes(&issue["closedByPullRequestsReferences"])
+        .filter(|p| pull::issue_of(p["headRefName"].as_str().unwrap_or("")) == Some(number))
+        .find(|p| pull::mark(&labels, &labels_of(p)) == Mark::Stuck)
+        .and_then(|p| p["number"].as_u64())
+}
+
 /// Where one open issue stands for the queue. `reserved` is `MW_RESERVED`;
 /// `open` the open issues, which a blocker must be among to hold; `markers`
 /// the accounts whose blocked marker tehas counts (its allowed labellers
@@ -221,6 +235,9 @@ pub fn state(
     let in_review = nodes(&issue["closedByPullRequestsReferences"])
         .next()
         .is_some();
+    if let Some(pull) = stuck_pull(issue) {
+        return State::Stuck(pull);
+    }
     if reserved.contains(&number) || in_review {
         return State::Reserved;
     }
@@ -641,7 +658,7 @@ fn names(ns: &[u64]) -> String {
 /// loses it on the next sync, and a reserved one never had a turn.
 fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
     match view.state(n) {
-        Some(State::Running | State::Planning | State::Reserved) => None,
+        Some(State::Running | State::Planning | State::Reserved | State::Stuck(_)) => None,
         Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
         Some(State::CanStart) => Some(format!("the queue puts {} first", names(want))),
         None if view.epics.contains_key(&n) => {

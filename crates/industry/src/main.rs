@@ -601,6 +601,7 @@ fn chat_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
 /// a drain says while it waits, a read of the disk and what the cleaner
 /// removed go to stdout, for the chat to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
+    use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
     let record = |line: &str| eprintln!("industry millwright-gate: {line}");
     let s = match settings(repo) {
@@ -657,6 +658,10 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
         Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
+        Gated::Api(name) => {
+            let args = ["api", "--json"].map(str::to_owned);
+            return pass_through(backend.run(name, &args).await, &asked, record);
+        }
         Gated::Disk { name, full } => {
             return pass_through(backend.disk(name, *full).await, &asked, record);
         }

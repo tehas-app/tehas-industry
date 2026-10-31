@@ -652,6 +652,48 @@ check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=
 grep -v '^MW_SSH_HOST=' "$tmp/other/t1.env" >"$tmp/other/t2.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t2.env "$here/factory" takeover 12 >/dev/null 2>&1
 check "takeover without MW_SSH_HOST exits 78" 78 $?
+# The tehas adapter's stuck and titles, against the same stub: the logic has
+# Rust tests. titles hands over what tehas api printed, and an empty input
+# when it could not be read.
+printf 'MW_FACTORY_LOGIN=f-bot[bot]\n' >>"$tmp/other/t1.env"
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+echo "$* stdin=$(timeout 1 cat)" >>"$MWB_LOG"
+exit "${MWB_RC:-0}"
+SH
+: >"$MWB_LOG"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stuck </dev/null >/dev/null
+check "stuck hands the repository and the login over" "stuck --repo o/r --login f-bot[bot] stdin=" "$(cat "$MWB_LOG")"
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$GATE_LOG"
+[ "${API_RC:-0}" -eq 0 ] && echo '{"api":1}'
+exit "${API_RC:-0}"
+SH
+: >"$MWB_LOG"
+: >"$GATE_LOG"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null
+check "titles reads tehas api on the host" 1 "$(grep -c 'tehas/bin/tehas api --json' "$GATE_LOG")"
+check "titles hands over what it read" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin={"api":1}' "$(cat "$MWB_LOG")"
+: >"$MWB_LOG"
+API_RC=1 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
+check "tehas api unread: an empty input" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin=' "$(cat "$MWB_LOG")"
+MWB_RC=3 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
+check "titles keeps its exit code" 3 $?
+grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t3.env"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t3.env "$here/factory" stuck >/dev/null 2>&1
+check "stuck without MW_FACTORY_LOGIN exits 78" 78 $?
+check "stuck and titles are in the usage" 2 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -cE '^#   (stuck|titles) ')"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_GATE=gate MW_FACTORY_LOGIN='f-bot[bot]'
+: >"$GATE_LOG"
+: >"$MWB_LOG"
+mf titles >/dev/null
+check "mcp reach: titles asks the gate, whole" "gate factory api m1" "$(cat "$GATE_LOG")"
+check "mcp reach: and hands over what it read" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin={"api":1}' "$(cat "$MWB_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_FACTORY_LOGIN='f-bot[bot]'
+: >"$MWB_LOG"
+mf titles >/dev/null
+check "mcp reach without a gate: an empty input" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin=' "$(cat "$MWB_LOG")"
 rm "$tmp/bin/industry-millwright" "$tmp/bin/industry-mcp"
 err=$(PATH="$tmp/bin:/usr/bin:/bin" ov 12 2>&1 >/dev/null)
 check "overlap without industry-millwright exits 78" 78 $?
@@ -659,6 +701,8 @@ check "and says so" 1 "$(grep -c 'needs industry-millwright on PATH' <<<"$err")"
 err=$(PATH="$tmp/bin:/usr/bin:/bin" to 12 2>&1 >/dev/null)
 check "takeover without industry-millwright exits 78" 78 $?
 check "and says so" 1 "$(grep -c 'takeover needs industry-millwright on PATH' <<<"$err")"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
+check "titles without industry-millwright exits 78" 78 $?
 # release, against a gh that keeps the tracker's body in a file and answers
 # each part's state from $REL/<n>.json.
 export REL=$tmp/rel; mkdir -p "$REL"

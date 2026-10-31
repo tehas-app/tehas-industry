@@ -12,7 +12,7 @@ The rest of the tehas half is in files of their own, read when the work needs th
 - `planning.md`: planning a split or a new issue with `tehas:plan`, and the improvement loop's proposals.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
-- `triage.md`: where each verdict of the backlog's triage goes.
+- `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
 - `audits.md`: what to audit when the line has nothing to do, and where the lens texts are.
 
 Where a tehas host's disk goes is in `../../../millwright-disk/cruft/adapter-tehas.md`.
@@ -25,6 +25,7 @@ Beside the common ones (`SKILL.md`, Setup). In the factory's
 ```
 MW_ADAPTER=tehas
 MW_BACKLOG=<owner>/<backlog>   # private; where findings go
+MW_FACTORY_LOGIN=<login>       # who the factory opens pull requests as
 MW_COMPONENTS="tehas=<owner>/tehas pi-rukas=<owner>/pi-rukas host=-"
 ```
 
@@ -83,6 +84,8 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
 | `overlap` | unchanged: `industry-millwright` reads only GitHub |
 | `takeover` | exits 69: the factory would open the pull request itself, tehas-app/tehas#1131 |
+| `stuck` | unchanged: `industry-millwright` reads only GitHub |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3 |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -194,6 +197,7 @@ a stop takes one of three paths:
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
 | refresh | a cycle that rebases a conflicting cycle PR, in its own lane |
+| stuck | a cycle PR with no cycle running whose issue carries `needs-human-attention` |
 
 ## Facts that drive everything
 
@@ -246,6 +250,42 @@ a stop takes one of three paths:
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
+
+## Pull request titles
+
+The rule is tehas's (tehas-app/tehas#1179). A title starts with one prefix or
+none:
+
+- `WIP: ` while the linked issue carries `tehas:running` or the pull request
+  carries `tehas:refreshing`;
+- `STUCK: ` when no cycle runs and the linked issue carries
+  `needs-human-attention`;
+- no prefix otherwise. That is what ok to merge looks like, and a person
+  clearing the label clears the prefix.
+
+It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
+author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
+A cycle's pull request that does not close the issue its branch names is a
+`left` line: its state is not known, so its title stays.
+
+A factory whose `tehas api` lists the feature `pr-title` keeps the prefixes
+itself. `factory titles` then writes nothing and only says where a title
+differs (`differs`), which a poll will mend. Without the feature the verb keeps
+them by the same rule, so the two never fight over a title. When the features
+cannot be read it writes nothing.
+
+The verb writes through REST, `PATCH repos/<repo>/pulls/<n>`, not `gh pr edit`,
+which asks a GraphQL question a bot's token may not answer (#120). It writes
+as `gh` is logged in. In the chat that is the chat's App, whose "Pull requests:
+read and write" allows it and which needs nothing more; the App's Contents
+stay read. In a session of your own it is your account, and the title's
+history shows it. The millwright's grant in tehas is about starts and does not
+come into it.
+
+The prefix follows the state only as often as the verb runs, once a pass. A
+cycle that starts on a `STUCK: ` pull request keeps that title until the next
+pass, or the next poll of a factory with the feature. Read the state from
+`factory stuck`, which goes by the labels and not by the title.
 
 ## Taking over a finished cycle
 

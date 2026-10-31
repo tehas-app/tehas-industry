@@ -14,6 +14,7 @@ pub mod github;
 pub mod marker;
 pub mod model;
 pub mod overlap;
+pub mod pulls;
 pub mod run;
 pub mod takeover;
 pub mod tickets;

@@ -11,6 +11,8 @@ pub enum Gated {
     Status,
     Drain(String),
     Undrain(String),
+    /// What `tehas api --json` prints, for its features.
+    Api(String),
     /// What the factory's disk holds: free and total, and with `full` where
     /// the space went.
     Disk {
@@ -31,7 +33,7 @@ pub enum Gated {
 pub const REFUSED: u8 = 77;
 
 /// The request in `command`: exactly `status --json`, `factory drain <p>`,
-/// `factory undrain <p>`, `factory disk <p> [--full]` or
+/// `factory undrain <p>`, `factory api <p>`, `factory disk <p> [--full]` or
 /// `factory clean <p> [--dry-run]`, words split on single spaces, with `<p>`
 /// one of the chat's factories. Anything else is refused, with what was
 /// refused.
@@ -51,6 +53,7 @@ pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
         ["status", "--json"] => Ok(Gated::Status),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
+        ["factory", "api", p] => factory(p).map(Gated::Api),
         ["factory", "disk", p] => factory(p).map(|name| Gated::Disk { name, full: false }),
         ["factory", "disk", p, "--full"] => factory(p).map(|name| Gated::Disk { name, full: true }),
         ["factory", "clean", p] => factory(p).map(|name| Gated::Clean {
@@ -62,7 +65,7 @@ pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
             dry_run: true,
         }),
         _ => Err(format!(
-            "refused {}: only status --json, and factory drain, undrain, disk [--full] or clean [--dry-run] of a project",
+            "refused {}: only status --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
             shown(command)
         )),
     }

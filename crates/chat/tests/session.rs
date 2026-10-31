@@ -471,6 +471,33 @@ fn pi_env_has_the_reach_and_the_key_from_its_file() {
 }
 
 #[test]
+fn pi_env_names_the_factorys_login_when_instance_env_does() {
+    let d = dir();
+    let key_file = d.0.join("gateway.key");
+    std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
+    let reach = Reach {
+        mcp_url: "https://acme-web.example.com/mcp".into(),
+        mcp_key_file: d.0.join("acme-web.mcp-key"),
+        instance_env: d.0.join("instance.env"),
+        gh_config_dir: d.0.join("gh"),
+        gateway_key_file: key_file,
+        providers: vec!["example".into()],
+    };
+    let login = |env: Vec<(String, String)>| {
+        env.into_iter()
+            .find(|(k, _)| k == "MW_FACTORY_LOGIN")
+            .map(|(_, v)| v)
+    };
+    // Not set here, so the factory's millwright.env may still name it.
+    assert_eq!(login(pi_env(FACTORY, &reach).unwrap()), None);
+    std::fs::write(&reach.instance_env, "TEHAS_BOT_LOGIN=acme-bot[bot]\n").unwrap();
+    assert_eq!(
+        login(pi_env(FACTORY, &reach).unwrap()).as_deref(),
+        Some("acme-bot[bot]")
+    );
+}
+
+#[test]
 fn pi_env_has_the_feed_from_instance_env() {
     let d = dir();
     let key_file = d.0.join("gateway.key");
