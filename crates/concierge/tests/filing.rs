@@ -17,6 +17,7 @@ use concierge::config::Config;
 use concierge::draft::filed_body;
 use concierge::gate::State;
 use concierge::github::{Anonymous, Filer, LABEL, Unfiled};
+use concierge::limits::Refusal;
 use concierge::model::{Answer, Call, Failure, Model};
 use concierge::reach::Live;
 use concierge::store::{self, Secret, Store};
@@ -762,6 +763,21 @@ async fn github_refusal_leaves_the_draft() {
     assert_eq!(s.press(&secret).await.status, 201);
     assert_eq!(s.filed(id, 1).as_deref(), Some(FILED_URL));
     assert_eq!(s.counted(ADDRESS), (1, 1));
+}
+
+#[tokio::test]
+async fn presses_github_keeps_refusing_stop_at_the_address_rate() {
+    let s = start().await;
+    let (secret, _) = s.one_draft(ADDRESS);
+    s.github.set(ISSUES, 403, &json!({"message": "no"}));
+    let mut last = s.press(&secret).await;
+    for _ in 0..12 {
+        if last.status != 502 {
+            break;
+        }
+        last = s.press(&secret).await;
+    }
+    refused(&last, 429, Refusal::AddressRate.word());
 }
 
 #[tokio::test]

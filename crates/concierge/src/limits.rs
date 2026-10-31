@@ -133,6 +133,11 @@ pub fn may_call(l: &Limits, c: &Count) -> Result<(), Refusal> {
 /// this, so it borrows two that say "tomorrow". An address at its limit has
 /// started several chats, as a chat files at most once.
 pub fn may_file(l: &Limits, c: &Count) -> Result<(), Refusal> {
+    // A press GitHub refuses gives its claim back, so only this rate holds a
+    // visitor who keeps pressing, each press spending anonymous allowance.
+    if c.address_window >= ADDRESS_WINDOW_MESSAGES {
+        return Err(Refusal::AddressRate);
+    }
     if c.address_filed >= ADDRESS_FILED {
         return Err(Refusal::AddressConversations);
     }

@@ -796,6 +796,9 @@ where
         let Ok(address) = self.store.address(day, &address) else {
             return self.store_failed(project);
         };
+        if self.store.note_window(&address, now).is_err() {
+            return self.store_failed(project);
+        }
         let press = Press {
             factory: project.to_owned(),
             conversation: conversation.id,
