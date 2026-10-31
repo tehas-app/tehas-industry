@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -157,6 +158,18 @@ impl Drop for TurnEnd {
     }
 }
 
+/// One conversation's wait for a line, given back however the read ends.
+struct Wait {
+    waits: Arc<Mutex<HashSet<i64>>>,
+    conversation: i64,
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        locked(&self.waits).remove(&self.conversation);
+    }
+}
+
 pub struct App<M, F> {
     config: Config,
     store: Arc<Store>,
@@ -170,6 +183,10 @@ pub struct App<M, F> {
     /// The turns let in: those with a place and those waiting for one.
     seats: Arc<Semaphore>,
     running: Arc<Running>,
+    /// The conversations with a read waiting. One each: a secret is free to
+    /// use on many connections, and each wait holds one of the 256. So what
+    /// can be held is bounded by the chats an address may open.
+    waits: Arc<Mutex<HashSet<i64>>>,
     /// `theme.css` with its fonts where this service keeps them.
     theme: String,
 }
@@ -296,6 +313,20 @@ fn policy(dashboard: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
     ))
 }
 
+/// What an address counts as. One person holds a whole IPv6 /64, so that is
+/// the unit, and an IPv4-mapped address is the IPv4 address it names, or one
+/// person would count twice. Text that is no address counts as it is.
+fn counted(address: &str) -> String {
+    match address.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => a.to_string(),
+        Ok(IpAddr::V6(a)) => a.to_ipv4_mapped().map_or_else(
+            || Ipv6Addr::from(a.to_bits() & (u128::MAX << 64)).to_string(),
+            |v4| v4.to_string(),
+        ),
+        Err(_) => address.to_owned(),
+    }
+}
+
 /// The address a request counts under: the last value of the one header that
 /// says, as the proxy in front adds its own at the end.
 fn address_of(headers: &HeaderMap, name: &str) -> String {
@@ -307,8 +338,7 @@ fn address_of(headers: &HeaderMap, name: &str) -> String {
         .and_then(|v| v.rsplit(',').next())
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or(UNKNOWN)
-        .to_owned()
+        .map_or_else(|| UNKNOWN.to_owned(), counted)
 }
 
 fn escaped(text: &str) -> String {
@@ -400,6 +430,7 @@ where
                 set: Mutex::new(HashSet::new()),
                 ended,
             }),
+            waits: Arc::new(Mutex::new(HashSet::new())),
             theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
         })
     }
@@ -724,6 +755,7 @@ where
         // Before the first read, so a turn that ends after it is still heard.
         let mut ended = self.running.ended.subscribe();
         let mut woken = false;
+        let mut wait = None;
         loop {
             if !self.open(project) {
                 return refusal(Refusal::Closed);
@@ -734,6 +766,12 @@ where
             if !lines.is_empty() || woken || Instant::now() >= by {
                 return self.lines_answer(project, factory, id, &lines);
             }
+            if wait.is_none() {
+                wait = self.take_wait(id);
+                if wait.is_none() {
+                    return self.lines_answer(project, factory, id, &lines);
+                }
+            }
             let look = by.min(Instant::now() + self.options.look);
             tokio::select! {
                 () = tokio::time::sleep_until(look) => {}
@@ -743,6 +781,13 @@ where
                 }
             }
         }
+    }
+
+    fn take_wait(&self, conversation: i64) -> Option<Wait> {
+        locked(&self.waits).insert(conversation).then(|| Wait {
+            waits: Arc::clone(&self.waits),
+            conversation,
+        })
     }
 
     /// Read last, so the state goes with the lines. A chat the sweep removed

@@ -355,6 +355,33 @@ test("thinking_shows_while_the_server_says_so", async () => {
   equal(p.send.disabled, false);
 });
 
+test("an_empty_answer_while_thinking_pauses_before_reading_again", async () => {
+  // Another tab may hold this chat's one wait, and then the server answers at
+  // once. Reading straight away would spin.
+  let reads = 0;
+  const p = page(
+    {
+      [LINES]: () => {
+        reads += 1;
+        return reads === 1
+          ? [200, { lines: [line("hello", "visitor")], thinking: true, state: "open" }]
+          : [200, { lines: reads === 2 ? [] : [{ ...line("done"), seq: 2 }], thinking: reads === 2, state: "open" }];
+      },
+    },
+    { seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  await settle();
+  equal(reads, 2, "the second answer was empty, so no third read yet");
+  equal(p.later.length, 1);
+  p.later[0]();
+  await settle();
+  await settle();
+  equal(reads, 3);
+  assert(texts(p).join("|").includes("done"));
+  equal(p.thinking.hidden, true);
+});
+
 test("a_full_page_of_lines_reads_on", async () => {
   const hundred = Array.from({ length: 100 }, (_, i) => ({ ...line("x"), seq: i + 1 }));
   let reads = 0;
