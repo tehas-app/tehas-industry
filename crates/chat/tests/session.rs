@@ -7,7 +7,7 @@ use std::time::Duration;
 use chat::line::{Kind, Line};
 use chat::pacer::{Input, Schedule};
 use chat::session::{Reach, Session, Spec, pi_args, pi_env};
-use chat::shift::{self, Shift};
+use chat::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use chat::store::Store;
 use tokio::sync::broadcast;
 
@@ -704,4 +704,279 @@ async fn a_prompt_answered_before_a_queued_steer_is_not_sent_again() {
     // "strand" was answered before pi stopped; it is in the summary only.
     let first = second.lines().next().unwrap();
     assert!(!first.contains("\\n\\nstrand"), "{first}");
+}
+
+/// When the fake's first pass runs. The ticker is 30 seconds off, so the tests
+/// drive the clock.
+const T0: i64 = 1_000_000;
+const QUIET_FIRST: &str = "reply-quiet, and take over.";
+
+/// A shift whose limit the recorded turn's reading is over, so it ends once it
+/// is past the floor. The new agent's first prompt gives `NOTHING_NEW`.
+fn start_shifting(handover_prompt: &'static str) -> Running {
+    start_shift(
+        fake_pi(),
+        &[],
+        Shift {
+            hours: 8,
+            context_tokens: 1000,
+            handover_prompt,
+            first_prompt: QUIET_FIRST,
+        },
+    )
+}
+
+impl Running {
+    /// Runs the first pass and waits for its reply.
+    async fn pass(&self) -> Vec<Line> {
+        self.session.input(Input::Tick(T0));
+        self.until("the pass's reply", |l| said(l) == 1).await
+    }
+
+    /// As the page does: the line is stored, then handed to the session.
+    fn say(&self, m: &str) {
+        self.store.append(FACTORY, &line(Kind::Admin, m)).unwrap();
+        self.session.input(Input::Admin(m.into()));
+    }
+
+    /// The new pi's first record, once it has one.
+    async fn new_agent_first(&self) -> String {
+        let records = self.log_until("records-2", |t| !t.is_empty()).await;
+        records.lines().next().unwrap().to_string()
+    }
+
+    /// Every line stored once the new pi has answered, so a line that was on
+    /// its way has arrived.
+    async fn settled_lines(&self) -> Vec<Line> {
+        self.new_agent_first().await;
+        let before = said(&self.lines());
+        self.session.input(Input::Admin("ping".into()));
+        self.until("the new agent's answer", |l| said(l) == before + 1)
+            .await
+    }
+
+    fn shift_records(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.state().join("shifts").join(format!("{FACTORY}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_adds_no_line() {
+    let r = start_shifting("hand over");
+    let before = r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let after = r.settled_lines().await;
+    assert_eq!(r.log("starts").trim(), "2");
+    assert_eq!(&after[..before.len()], &before[..]);
+    // All that came after is the answer to the message.
+    assert_eq!(said(&after), 2, "{after:?}");
+    assert!(notes(&after).is_empty(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_handover_reaches_the_new_pi() {
+    let r = start_shifting("hand over");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let first = r.new_agent_first().await;
+    assert_eq!(r.log("records-2").lines().count(), 1, "one first prompt");
+    let opening = first.find(QUIET_FIRST).expect("no first prompt");
+    let handover = first.find(REPLY).expect("no handover");
+    let last_lines = first.find("Where you left off").expect("no last lines");
+    assert!(opening < handover && handover < last_lines, "{first}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = start_shifting("hand over");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.new_agent_first().await;
+    let records = r.shift_records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let v = &records[0];
+    assert_eq!(v["why"], "context");
+    assert_eq!(v["minutes"], 30);
+    assert_eq!(v["peak"], 1748);
+    assert_eq!(v["start_size"], 1748);
+    assert_eq!(v["handover"], REPLY);
+    let path = r.state().join("shifts").join(format!("{FACTORY}.jsonl"));
+    let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_named_in_the_transcript() {
+    let r = start_shifting("hand over");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.new_agent_first().await;
+    let transcript = std::fs::read_to_string(
+        r.state()
+            .join("transcripts")
+            .join(format!("{FACTORY}.jsonl")),
+    )
+    .unwrap();
+    assert!(
+        transcript.contains("shift ended"),
+        "no record of the change"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_new_as_a_handover_is_silent() {
+    let r = start_shifting("reply-quiet");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let lines = r.settled_lines().await;
+    assert!(notes(&lines).is_empty(), "{lines:?}");
+    let first = r.new_agent_first().await;
+    assert!(first.contains(NOTHING_TO_HAND_OVER), "{first}");
+    assert!(first.contains(QUIET_FIRST), "{first}");
+    assert_eq!(r.shift_records()[0]["handover"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_handover_gives_the_note() {
+    let r = start_shifting("empty");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let lines = r.settled_lines().await;
+    let notes = notes(&lines);
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert_eq!(notes[0].text, NO_HANDOVER);
+    let first = r.new_agent_first().await;
+    assert!(first.contains(QUIET_FIRST), "{first}");
+    assert!(first.contains("Where you left off"), "{first}");
+    assert!(first.contains(REPLY), "{first}");
+    assert!(!first.contains(NOTHING_TO_HAND_OVER), "{first}");
+    assert!(
+        !first.contains(NO_HANDOVER),
+        "the note is not news: {first}"
+    );
+    assert_eq!(r.shift_records()[0]["handover"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_handover_gives_only_that_note() {
+    let r = start_shifting("refuse");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let lines = r.settled_lines().await;
+    let notes = notes(&lines);
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert_eq!(notes[0].text, NO_HANDOVER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_in_the_hold_restarts_as_any_stop() {
+    let r = start_shifting("die");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let lines = r
+        .until("the restart note", |l| {
+            notes(l).iter().any(|n| n.text.contains("restarted"))
+        })
+        .await;
+    assert_eq!(notes(&lines).len(), 1, "{lines:?}");
+    let first = r.new_agent_first().await;
+    assert!(first.contains("Where you left off"), "{first}");
+    assert!(!first.contains(QUIET_FIRST), "{first}");
+    assert!(r.shift_records().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_stops_pi_and_gives_the_note() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.session.input(Input::Tick(T0 + 1801 + 599));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    assert_eq!(r.log("starts").trim(), "1");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    let lines = r.settled_lines().await;
+    assert_eq!(r.log("starts").trim(), "2");
+    let notes = notes(&lines);
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert_eq!(notes[0].text, NO_HANDOVER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_typed_in_the_hold_reaches_the_new_agent_once() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("kept for you");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    let first = r.new_agent_first().await;
+    assert_eq!(first.matches("kept for you").count(), 1, "{first}");
+    assert!(!r.log("records-1").contains("kept for you"));
+    let lines = r.settled_lines().await;
+    assert_eq!(notes(&lines).len(), 1, "{lines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_unread_at_the_stop_reaches_the_new_agent() {
+    let r = start_shifting("hand over");
+    r.pass().await;
+    r.session.input(Input::Admin("strand".into()));
+    r.log_until("records-1", |t| t.contains("strand")).await;
+    r.session.input(Input::Tick(T0 + 1801));
+    // The fake settles as this comes, so it is a steer no run has read.
+    r.session.input(Input::Admin("read me".into()));
+    let first = r.new_agent_first().await;
+    assert_eq!(first.matches("read me").count(), 1, "{first}");
+    // "strand" was answered before the hold.
+    assert!(!first.contains("\\n\\nstrand"), "{first}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_pi_that_stops_on_a_kept_message_counts_as_a_second_stop() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("die");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    r.until("the note on the message", |l| {
+        notes(l).iter().any(|n| n.text.contains("not sent again"))
+    })
+    .await;
+    r.log_until("starts", |t| t.trim() == "3").await;
+    assert!(!r.log("records-3").contains("\"die\""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_that_will_not_start_after_a_change_is_as_any_failed_start() {
+    let d = dir();
+    let bin = d.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fixtures = fake_pi().parent().unwrap().to_path_buf();
+    for name in ["fake-pi", "pi-turn.jsonl"] {
+        std::fs::copy(fixtures.join(name), bin.join(name)).unwrap();
+    }
+    let r = start_shift(
+        bin.join("fake-pi"),
+        &[],
+        Shift {
+            hours: 8,
+            context_tokens: 1000,
+            handover_prompt: "hand over",
+            first_prompt: QUIET_FIRST,
+        },
+    );
+    r.pass().await;
+    std::fs::remove_file(bin.join("fake-pi")).unwrap();
+    r.session.input(Input::Tick(T0 + 1801));
+    let lines = r
+        .until("a give-up note", |l| {
+            notes(l).iter().any(|n| n.text.contains("5 times"))
+        })
+        .await;
+    assert_eq!(r.shift_records().len(), 1);
+    assert!(!notes(&lines).iter().any(|n| n.text == NO_HANDOVER));
 }

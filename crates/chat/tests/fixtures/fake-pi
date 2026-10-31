@@ -9,7 +9,8 @@
 # steer is queued and answered as pi 1.3.0 does when idle, and the next
 # prompt reads what is queued first; it exits 1 when that is "die". A prompt
 # "strand" is answered only once the next steer arrives, so the steer comes
-# as the run settles.
+# as the run settles. A prompt holding "reply-quiet" is answered NOTHING_NEW,
+# and a prompt "empty" settles with no text.
 #
 # Each start is numbered in $FAKE_PI_LOG/starts. Start n writes its pid to
 # pid-n, its arguments one a line to args-n, the system prompt file it was
@@ -70,6 +71,12 @@ while IFS= read -r record; do
       echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
       ;;
     *'"message":"strand"'*) strand=1 ;;
+    *'"message":"empty"'*) echo '{"type":"agent_settled","aborted":false}' ;;
+    *reply-quiet*)
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
     *) cat "$here/pi-turn.jsonl" ;;
   esac
 done

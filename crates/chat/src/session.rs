@@ -4,6 +4,9 @@
 //! The session is the only writer to pi's stdin. Every record pi writes is
 //! appended as it came to `<state>/transcripts/<factory>.jsonl`; only the
 //! lines a turn gives (`rpc::Turn`) reach the store and the page.
+//!
+//! The session also carries out a shift change, once the pacer asks for one:
+//! the handover turn gives no lines, and the next pi starts from it.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -23,7 +26,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
-use crate::shift::Shift;
+use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd};
 use crate::store::Store;
 
 /// The rules and the voice pi is given, beside the skill.
@@ -54,7 +57,8 @@ pub struct Spec {
     pub args: Vec<String>,
     /// pi's environment beside `KEPT_ENV`. Secrets go here, never in `args`.
     pub env: Vec<(String, String)>,
-    /// The state directory: `system.md` and `transcripts/` are written here.
+    /// The state directory: `system.md`, `transcripts/` and `shifts/` are
+    /// written here.
     pub state: PathBuf,
 }
 
@@ -176,6 +180,10 @@ impl Session {
             turn: Turn::default(),
             transcript: None,
             pi_tx,
+            first_prompt: shift.first_prompt,
+            handing_over: false,
+            handover: None,
+            first: None,
             unsettled: Vec::new(),
             resent: Vec::new(),
             dropped: Vec::new(),
@@ -231,6 +239,16 @@ struct Keeper {
     turn: Turn,
     transcript: Option<File>,
     pi_tx: mpsc::UnboundedSender<FromChild>,
+    /// What goes first in the first prompt after a shift change.
+    first_prompt: &'static str,
+    /// The turn running is the handover: it gives no lines, and nothing
+    /// settles, since it may have read a steer it will not answer.
+    handing_over: bool,
+    /// The last thing the outgoing agent said in that turn.
+    handover: Option<String>,
+    /// What a new pi is told before the last chat lines, kept until a pi
+    /// takes it.
+    first: Option<String>,
     /// The administrator's messages handed to the current pi since its last
     /// settle. A pi that stops before settling may not have read them, so
     /// they go to the next one (spec: a message is never dropped).
@@ -322,9 +340,10 @@ impl Keeper {
         if restarted {
             self.note("Millwright stopped unexpectedly and was restarted.");
         }
-        match summary {
-            Some(s) => Input::Resumed(s),
-            None => Input::Up,
+        match (self.first.take(), summary) {
+            (Some(f), Some(s)) => Input::Resumed(format!("{f}\n\n{s}")),
+            (Some(t), None) | (None, Some(t)) => Input::Resumed(t),
+            (None, None) => Input::Up,
         }
     }
 
@@ -391,7 +410,7 @@ impl Keeper {
                 Input::Admin(m) if self.child.is_some() => self.unsettled.push(m.clone()),
                 // The run read what it was prompted with; only a steer can
                 // be waiting for the next one.
-                Input::TurnEnd => {
+                Input::TurnEnd if !self.handing_over => {
                     let held = self.held_steers();
                     self.unsettled.retain(|m| held.contains(m));
                     let unsettled = &self.unsettled;
@@ -403,8 +422,12 @@ impl Keeper {
             for action in self.pacer.on(i) {
                 match action {
                     Action::Send(m) => self.send(&m).await,
-                    Action::Handover(p) => self.send(&ToPi::Prompt(p)).await,
-                    Action::EndShift(_) => {}
+                    Action::Handover(p) => {
+                        self.handing_over = true;
+                        self.handover = None;
+                        self.send(&ToPi::Prompt(p)).await;
+                    }
+                    Action::EndShift(end) => inputs.extend(self.end_shift(end).await),
                     Action::Note(text) => self.note(&text),
                     Action::Restart => {
                         let next = self.spawn_input(true);
@@ -418,6 +441,71 @@ impl Keeper {
                     }
                 }
             }
+        }
+    }
+
+    /// Stops the outgoing pi and starts the next one. Says what the pacer
+    /// should hear of it. A handover that failed is a note and less to go on,
+    /// never a stopped chat.
+    async fn end_shift(&mut self, end: ShiftEnd) -> Vec<Input> {
+        self.handing_over = false;
+        self.stop().await;
+        let said = self.handover.take();
+        let kept = said
+            .as_deref()
+            .filter(|t| !rpc::is_quiet(t))
+            .map(shift::cut);
+        self.keep_record(&end, kept);
+        self.record(
+            &serde_json::json!({ "industry-chat": "shift ended", "why": end.why.as_str() }),
+        );
+        self.first = Some(match (&said, kept) {
+            (None, _) => self.first_prompt.to_string(),
+            (Some(_), body) => format!(
+                "{}\n\n{}",
+                self.first_prompt,
+                body.unwrap_or(NOTHING_TO_HAND_OVER)
+            ),
+        });
+        // Nothing settled during the hold, so any of these may be unread or
+        // read in the turn that showed nothing. The new agent gets them all,
+        // and not also in the last lines.
+        let mut inputs = Vec::new();
+        for m in std::mem::take(&mut self.unsettled) {
+            if !self.resent.contains(&m) {
+                self.resent.push(m.clone());
+            }
+            inputs.push(Input::Admin(m));
+        }
+        let next = self.spawn_input(false);
+        // After the last lines were read: the note is not news to pi.
+        if said.is_none() {
+            self.note(NO_HANDOVER);
+        }
+        match next {
+            // As after an exit: the pacer hears the messages once the next
+            // start is decided, so they are kept for that pi.
+            Input::Down(_) => inputs.insert(0, next),
+            // While the pacer counts pi as down, so they join the first prompt.
+            _ => inputs.push(next),
+        }
+        inputs
+    }
+
+    /// Appends to `<state>/shifts/<factory>.jsonl`. It is for watching growth
+    /// over weeks, so a failure changes nothing else.
+    fn keep_record(&self, end: &ShiftEnd, handover: Option<&str>) {
+        let dir = self.spec.state.join("shifts");
+        let written = std::fs::create_dir_all(&dir).and_then(|()| {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(dir.join(format!("{}.jsonl", self.spec.factory)))?;
+            writeln!(f, "{}", shift::record(end, now(), handover))
+        });
+        if let Err(e) = written {
+            eprintln!("industry-chat: {}: shift record: {e}", self.spec.factory);
         }
     }
 
@@ -459,6 +547,8 @@ impl Keeper {
 
     async fn on_pi(&mut self, record: Option<String>) {
         let Some(raw) = record else {
+            self.handing_over = false;
+            self.handover = None;
             let status = self.reap().await;
             self.record(&serde_json::json!({
                 "industry-chat": "pi exited",
@@ -488,7 +578,9 @@ impl Keeper {
         };
         self.raw(&raw);
         if refused(&raw) {
-            self.note(REFUSED);
+            if !self.handing_over {
+                self.note(REFUSED);
+            }
             self.feed(Input::TurnEnd).await;
             return;
         }
@@ -524,8 +616,14 @@ impl Keeper {
         match rpc::parse(&raw) {
             FromPi::TurnEnd => {
                 let turn = std::mem::take(&mut self.turn);
-                for l in turn.lines(now()) {
-                    self.append(&l);
+                if self.handing_over {
+                    if let Some(reply) = turn.reply() {
+                        self.handover = Some(reply.to_string());
+                    }
+                } else {
+                    for l in turn.lines(now()) {
+                        self.append(&l);
+                    }
                 }
                 let mut inputs = vec![Input::TurnEnd];
                 if !self.queue.is_empty() {
