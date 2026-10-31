@@ -1617,7 +1617,9 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
         with_mcp(
             "GH_TOKEN=gh\nTEHAS_MCP=0\nexport TEHAS_MCP_KEYS=\"old\"\n",
             &all,
-            "acme-web"
+            "acme-web",
+            true,
+            false
         )
         .unwrap(),
         format!(
@@ -1630,7 +1632,7 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
 
 #[test]
 fn a_chat_factory_needs_a_good_mcp_key() {
-    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web").unwrap_err();
+    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web", true, false).unwrap_err();
     assert!(
         e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("init"),
         "{e}"
@@ -1641,7 +1643,7 @@ fn a_chat_factory_needs_a_good_mcp_key() {
         "quote\"0123456789abcdefghijklmnopqrstu",
     ] {
         let all = format!("INDUSTRY_MCP_KEY_ACME_WEB={bad}\n");
-        let e = with_mcp("", &all, "acme-web").unwrap_err();
+        let e = with_mcp("", &all, "acme-web", true, false).unwrap_err();
         assert!(
             e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
             "{bad:?}: {e}"
@@ -1751,6 +1753,149 @@ fn a_chat_factory_without_a_good_mcp_key_touches_nothing() {
         assert!(e.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{e}");
         assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
     }
+}
+
+const DASHBOARD_KEY: &str = "dashkey0123456789abcdefghijklmnopqrstuv";
+
+#[test]
+fn with_mcp_concierge_alone() {
+    let all = format!("GH_TOKEN=gh\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n");
+    let env = with_mcp(
+        "GH_TOKEN=gh\nTEHAS_MCP_DASHBOARD_KEYS=old\n",
+        &all,
+        "acme-web",
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        env,
+        format!(
+            "GH_TOKEN=gh\n# Set by industry: the concierge reads this factory through its MCP server.\n\
+             TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
+        )
+    );
+    assert!(!env.contains("TEHAS_MCP_KEYS"), "no full key: {env}");
+}
+
+#[test]
+fn with_mcp_both() {
+    let all = format!(
+        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n"
+    );
+    let env = with_mcp("", &all, "acme-web", true, true).unwrap();
+    assert_eq!(env.matches("TEHAS_MCP=1\n").count(), 1, "{env}");
+    assert!(
+        env.contains(&format!("\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
+        "{env}"
+    );
+    assert!(
+        env.contains(&format!("\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n")),
+        "{env}"
+    );
+}
+
+#[test]
+fn with_mcp_refuses_a_bad_key() {
+    let e = with_mcp("", "GH_TOKEN=gh\n", "acme-web", false, true).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB") && e.contains("init"),
+        "{e}"
+    );
+    let bad = "has a space 0123456789abcdefghijklmnop";
+    let all = format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={bad}\n");
+    let e = with_mcp("", &all, "acme-web", false, true).unwrap_err();
+    assert!(e.contains("at least 32") && !e.contains(bad), "{e}");
+}
+
+#[test]
+fn with_mcp_refuses_one_key_in_both_lists() {
+    // tehas stops its server on it: a key's scope must not be a guess.
+    let all = format!(
+        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={MCP_KEY}\n"
+    );
+    let e = with_mcp("", &all, "acme-web", true, true).unwrap_err();
+    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
+    assert!(!e.contains(MCP_KEY), "{e}");
+}
+
+fn concierge_of(name: &str, managed: bool) -> settings::Concierge {
+    settings::Concierge {
+        listen: "0.0.0.0:8491".parse().unwrap(),
+        url: "https://concierge.example.org".into(),
+        address_header: "cf-connecting-ip".into(),
+        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
+        model: "qwen3.8-flash-next".into(),
+        pool: "main".into(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: [(
+            name.to_owned(),
+            settings::ConciergeFactory {
+                repo: "acme/web".into(),
+                dashboard: "https://acme-web.example.org".into(),
+                mcp_url: "http://acme-web.example.org/mcp".into(),
+                managed,
+            },
+        )]
+        .into(),
+    }
+}
+
+impl Dirs {
+    fn dashboard_key(&self, key: &str) {
+        let shared = self.secrets.join(SHARED);
+        std::fs::write(
+            &shared,
+            format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={key}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn create_turns_the_server_on_for_a_concierge_factory() {
+    let d = Dirs::new();
+    d.dashboard_key(DASHBOARD_KEY);
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", true));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!(
+            "TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
+        )),
+        "{env}"
+    );
+    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
+    assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
+}
+
+#[test]
+fn a_concierge_factory_without_its_key_touches_nothing() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", true));
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_factory_the_concierge_does_not_manage_is_left_alone() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", false));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains("TEHAS_MCP"), "{env}");
+    assert!(!fake.calls().iter().any(|c| c.contains("tehas-mcp")));
 }
 
 #[test]

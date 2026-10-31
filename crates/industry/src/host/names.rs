@@ -15,12 +15,18 @@
 //! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
+//!
+//! With `[concierge]` (spec `2026-10-30-concierge.md`, "The name"),
+//! `concierge.<suffix>` goes to its own container on `[concierge] listen`'s
+//! port, and each managed factory gets the same site of its own, once
+//! whether it is in `[chat]` too or not.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::layout::Layout;
 use crate::chat::CONTAINER;
+use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::create::{Runner, Step, run_steps};
 
 /// What the names need of `[chat]`.
@@ -41,6 +47,30 @@ impl From<&settings::Chat> for ChatNames {
     }
 }
 
+/// What the names need of `[concierge]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConciergeNames {
+    /// The port of `[concierge] listen`, in the concierge's container.
+    pub port: u16,
+    /// The managed factories, whose MCP server the concierge reads here. One
+    /// that is not managed is served on a host of its own.
+    pub factories: Vec<String>,
+}
+
+impl From<&settings::Concierge> for ConciergeNames {
+    fn from(c: &settings::Concierge) -> Self {
+        Self {
+            port: c.listen.port(),
+            factories: c
+                .factories
+                .iter()
+                .filter(|(_, f)| f.managed)
+                .map(|(name, _)| name.clone())
+                .collect(),
+        }
+    }
+}
+
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
 
@@ -54,7 +84,12 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
     )
 }
 
-pub fn caddyfile(domain: &str, ip: Ipv4Addr, chat: Option<&ChatNames>) -> String {
+pub fn caddyfile(
+    domain: &str,
+    ip: Ipv4Addr,
+    chat: Option<&ChatNames>,
+    concierge: Option<&ConciergeNames>,
+) -> String {
     let site = |pattern: &str, port: u16| {
         format!(
             "http://{pattern}.{domain} {{\n{}}}\n",
@@ -74,14 +109,26 @@ pub fn caddyfile(domain: &str, ip: Ipv4Addr, chat: Option<&ChatNames>) -> String
             settings::INDUSTRY_NAME,
             proxy(CONTAINER, c.port, ip, 4)
         ));
-        for f in &c.factories {
-            out.push_str(&format!(
-                "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
-                 max_size 64KB\n        }}\n{}    }}\n    handle {{\n{}    }}\n}}\n",
-                proxy(f, MCP_PORT, ip, 8),
-                proxy(f, 8080, ip, 8)
-            ));
-        }
+    }
+    if let Some(c) = concierge {
+        out.push_str(&format!(
+            "\nhttp://{}.{domain} {{\n{}}}\n",
+            settings::CONCIERGE,
+            proxy(CONCIERGE_CONTAINER, c.port, ip, 4)
+        ));
+    }
+    let chat_factories = chat.map_or(&[][..], |c| &c.factories);
+    let concierge_factories = concierge.map_or(&[][..], |c| &c.factories);
+    let only_concierge = concierge_factories
+        .iter()
+        .filter(|f| !chat_factories.contains(f));
+    for f in chat_factories.iter().chain(only_concierge) {
+        out.push_str(&format!(
+            "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
+             max_size 64KB\n        }}\n{}    }}\n    handle {{\n{}    }}\n}}\n",
+            proxy(f, MCP_PORT, ip, 8),
+            proxy(f, 8080, ip, 8)
+        ));
     }
     out
 }
@@ -109,6 +156,7 @@ pub fn apply<R: Runner>(
     domain: &str,
     ip: Ipv4Addr,
     chat: Option<&ChatNames>,
+    concierge: Option<&ConciergeNames>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let install = Step::new(
@@ -123,7 +171,7 @@ pub fn apply<R: Runner>(
     run_steps(r, &[install], say)?;
     let file = put(
         &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile(domain, ip, chat),
+        &caddyfile(domain, ip, chat, concierge),
     )?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();

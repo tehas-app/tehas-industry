@@ -687,8 +687,8 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// Switch the factory's MCP server on: it is in `[chat]`, and its
-    /// tokens carry the switch and the key.
+    /// Switch the factory's MCP server on: it is in `[chat]` or a managed
+    /// factory of `[concierge]`, and its tokens carry the switch and the keys.
     pub mcp: bool,
 }
 
@@ -1376,22 +1376,47 @@ pub fn factory_tokens(
     Ok(out)
 }
 
-/// The tokens of a factory in `[chat]`: `tokens` with its MCP server
-/// switched on and given the factory's key from industry's secrets
-/// (`all`), the one the chat reads with. tehas reads both from
-/// `~/.config/tehas/env`; a line of the secrets that sets any of
-/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
-/// alone.
-pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
-    let key_env = settings::mcp_key_env(name);
-    let key = value_of(all, &key_env).ok_or_else(|| {
+/// The key `key_env` from industry's secrets (`all`), as tehas takes it.
+fn mcp_key(all: &str, name: &str, section: &str, key_env: &str) -> Result<String, String> {
+    let key = value_of(all, key_env).ok_or_else(|| {
         format!(
-            "{name} is in [chat] and has no MCP key: set {key_env} in industry's secrets (init generates it)"
+            "{name} is in {section} and has no MCP key: set {key_env} in industry's secrets (init generates it)"
         )
     })?;
-    if !settings::is_mcp_key(&key) {
-        return Err(format!(
+    if settings::is_mcp_key(&key) {
+        Ok(key)
+    } else {
+        Err(format!(
             "{key_env}: an MCP key is at least 32 characters of A-Za-z0-9_-"
+        ))
+    }
+}
+
+/// The tokens of a factory that is in `[chat]`, or is a managed factory of
+/// `[concierge]`: `tokens` with its MCP server switched on and given the
+/// factory's keys from industry's secrets (`all`), a full key that the chat
+/// reads with and a dashboard key that the concierge reads with. tehas reads
+/// them from `~/.config/tehas/env`; a line of the secrets that sets any of
+/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's keys
+/// alone.
+pub fn with_mcp(
+    tokens: &str,
+    all: &str,
+    name: &str,
+    chat: bool,
+    concierge: bool,
+) -> Result<String, String> {
+    let full = chat
+        .then(|| mcp_key(all, name, "[chat]", &settings::mcp_key_env(name)))
+        .transpose()?;
+    let dashboard_env = settings::concierge_mcp_key_env(name);
+    let dashboard = concierge
+        .then(|| mcp_key(all, name, "[concierge]", &dashboard_env))
+        .transpose()?;
+    // tehas stops its server on a key in both lists.
+    if dashboard.is_some() && dashboard == full {
+        return Err(format!(
+            "{dashboard_env}: this is the factory's full MCP key too; a key has one scope"
         ));
     }
     let mut out: String = tokens
@@ -1399,10 +1424,21 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
         .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
         .map(|l| format!("{l}\n"))
         .collect();
-    out.push_str(&format!(
-        "# Set by industry: the chat reads this factory through its MCP server.\n\
-         TEHAS_MCP=1\nTEHAS_MCP_KEYS={key}\n"
-    ));
+    if chat {
+        out.push_str("# Set by industry: the chat reads this factory through its MCP server.\n");
+    }
+    if concierge {
+        out.push_str(
+            "# Set by industry: the concierge reads this factory through its MCP server.\n",
+        );
+    }
+    out.push_str("TEHAS_MCP=1\n");
+    if let Some(key) = full {
+        out.push_str(&format!("TEHAS_MCP_KEYS={key}\n"));
+    }
+    if let Some(key) = dashboard {
+        out.push_str(&format!("TEHAS_MCP_DASHBOARD_KEYS={key}\n"));
+    }
     Ok(out)
 }
 
@@ -1579,12 +1615,18 @@ pub fn install<R: Runner>(
     if app.is_some() {
         tokens = without_github_token(&tokens);
     }
-    let mcp = settings
+    let chat = settings
         .chat
         .as_ref()
         .is_some_and(|c| c.factories.iter().any(|f| f == name));
+    let concierge = settings
+        .concierge
+        .as_ref()
+        .and_then(|c| c.factories.get(name))
+        .is_some_and(|f| f.managed);
+    let mcp = chat || concierge;
     if mcp {
-        tokens = with_mcp(&tokens, &all_tokens, name)?;
+        tokens = with_mcp(&tokens, &all_tokens, name, chat, concierge)?;
     }
     let mut instance_files: Vec<String> = settings::FACTORY_FILES
         .into_iter()

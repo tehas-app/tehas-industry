@@ -4,6 +4,7 @@
 pub mod adopt;
 pub mod backend;
 pub mod chat;
+pub mod concierge;
 pub mod create;
 pub mod edit;
 pub mod gate;

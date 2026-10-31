@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::Host;
 use industry::chat::CONTAINER;
 use industry::host::layout::Layout;
-use industry::host::names::{ChatNames, apply, caddyfile};
+use industry::host::names::{ChatNames, ConciergeNames, apply, caddyfile};
 
 fn root() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -26,7 +26,7 @@ fn root() -> PathBuf {
 
 #[test]
 fn the_caddyfile_routes_dashboards_and_edges_by_name() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), None);
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), None, None);
     assert!(c.contains("default_bind 192.0.2.1"), "{c}");
     assert!(c.contains("auto_https off") && c.contains("admin off"));
     let dash = c.find("http://*.tehas {").unwrap();
@@ -60,7 +60,7 @@ fn site<'a>(c: &'a str, head: &str) -> &'a str {
 
 #[test]
 fn with_chat_its_names_go_to_the_container() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()), None);
     let s = site(&c, "http://chat.tehas, http://industry.tehas {");
     assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
     assert_eq!(CONTAINER, "millwright");
@@ -74,7 +74,7 @@ fn with_chat_its_names_go_to_the_container() {
 
 #[test]
 fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()), None);
     for f in ["acme-web", "acme-api"] {
         let s = site(&c, &format!("http://{f}.tehas {{"));
         let mcp = s.find("handle /mcp {").unwrap_or_else(|| panic!("{s}"));
@@ -91,6 +91,113 @@ fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
     }
     // A factory not in [chat] keeps only the wildcard: no /mcp for it.
     assert_eq!(c.matches("handle /mcp {").count(), 2, "{c}");
+}
+
+fn concierge() -> ConciergeNames {
+    ConciergeNames {
+        port: 8491,
+        factories: vec!["acme-web".into(), "acme-site".into()],
+    }
+}
+
+fn ip() -> std::net::Ipv4Addr {
+    "192.0.2.1".parse().unwrap()
+}
+
+#[test]
+fn concierge_has_its_name() {
+    let c = caddyfile("tehas", ip(), None, Some(&concierge()));
+    let s = site(&c, "http://concierge.tehas {");
+    assert!(s.contains("name concierge.incus"), "{s}");
+    assert!(s.contains("port 8491") && s.contains("resolvers 192.0.2.1:53"));
+    assert!(
+        !s.contains("/mcp"),
+        "the service's own name has no /mcp: {s}"
+    );
+    assert_eq!(settings::CONCIERGE, "concierge");
+    assert!(c.contains("http://*.tehas {") && c.contains("http://*.*.tehas {"));
+    assert!(!c.contains("chat.tehas"), "no [chat], no chat's name: {c}");
+}
+
+#[test]
+fn managed_factory_gets_mcp_once() {
+    let chat = ChatNames {
+        port: 8490,
+        factories: vec!["acme-web".into(), "acme-api".into()],
+    };
+    let c = caddyfile("tehas", ip(), Some(&chat), Some(&concierge()));
+    for f in ["acme-web", "acme-api", "acme-site"] {
+        let head = format!("http://{f}.tehas {{");
+        assert_eq!(c.matches(&head).count(), 1, "{f}: {c}");
+        let s = site(&c, &head);
+        assert_eq!(s.matches("handle /mcp {").count(), 1, "{s}");
+        assert!(s.contains(&format!("name {f}.incus")) && s.contains("port 8082"));
+    }
+    assert_eq!(c.matches("handle /mcp {").count(), 3, "{c}");
+}
+
+fn concierge_settings() -> settings::Concierge {
+    let factory = |managed| settings::ConciergeFactory {
+        repo: "acme/web".into(),
+        dashboard: "https://acme.example.org".into(),
+        mcp_url: "https://acme.example.org/mcp".into(),
+        managed,
+    };
+    settings::Concierge {
+        listen: "0.0.0.0:8491".parse().unwrap(),
+        url: "https://concierge.example.org".into(),
+        address_header: "cf-connecting-ip".into(),
+        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
+        model: "qwen3.8-flash-next".into(),
+        pool: "main".into(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: [
+            ("acme-site".to_owned(), factory(false)),
+            ("acme-web".to_owned(), factory(true)),
+        ]
+        .into(),
+    }
+}
+
+#[test]
+fn not_managed_gets_no_site() {
+    let names = ConciergeNames::from(&concierge_settings());
+    assert_eq!(names.port, 8491);
+    assert_eq!(names.factories, ["acme-web"]);
+    let c = caddyfile("tehas", ip(), None, Some(&names));
+    assert!(c.contains("http://acme-web.tehas {"), "{c}");
+    assert!(!c.contains("acme-site"), "it has a host of its own: {c}");
+}
+
+#[test]
+fn no_concierge_no_change() {
+    let c = caddyfile("tehas", ip(), Some(&chat()), None);
+    assert!(!c.contains("concierge"), "{c}");
+    let c = caddyfile("tehas", ip(), None, None);
+    assert_eq!(
+        c,
+        "# Written by industry init: the factories' names on the tailnet.\n\
+         {\n    auto_https off\n    admin off\n    default_bind 192.0.2.1\n}\n\n\
+         http://*.tehas {\n    reverse_proxy {\n        dynamic a {\n            \
+         name {labels.1}.incus\n            port 8080\n            \
+         resolvers 192.0.2.1:53\n        }\n    }\n}\n\n\
+         http://*.*.tehas {\n    reverse_proxy {\n        dynamic a {\n            \
+         name {labels.1}.incus\n            port 8081\n            \
+         resolvers 192.0.2.1:53\n        }\n    }\n}\n"
+    );
+}
+
+#[test]
+fn apply_writes_the_concierges_name() {
+    let r = root();
+    let l = Layout::under(&r);
+    let h = Host::default();
+    assert!(apply(&h, &l, "tehas", ip(), None, Some(&concierge()), &mut |_| {}).unwrap());
+    assert!(h.ran("systemctl restart caddy"));
+    let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(text.contains("http://concierge.tehas {"), "{text}");
+    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -111,7 +218,7 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     h.answer("sh -c command -v caddy", 1, "");
     h.answer("systemctl is-enabled --quiet caddy", 1, "");
     let ip = "192.0.2.1".parse().unwrap();
-    assert!(apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
+    assert!(apply(&h, &l, "tehas", ip, None, None, &mut |_| {}).unwrap());
     assert!(h.ran("apt-get install -y -q caddy"));
     assert!(h.ran("systemctl daemon-reload"));
     assert!(h.ran("systemctl restart caddy"));
@@ -122,12 +229,12 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(dropin.contains("StartLimitIntervalSec=0") && dropin.contains("Restart=on-failure"));
 
     let h = Host::default();
-    assert!(!apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
+    assert!(!apply(&h, &l, "tehas", ip, None, None, &mut |_| {}).unwrap());
     assert!(!h.ran("systemctl restart caddy") && !h.ran("apt-get") && !h.ran("systemctl enable"));
 
     // [chat] added: the file changes and Caddy is restarted for it.
     let h = Host::default();
-    assert!(apply(&h, &l, "tehas", ip, Some(&chat()), &mut |_| {}).unwrap());
+    assert!(apply(&h, &l, "tehas", ip, Some(&chat()), None, &mut |_| {}).unwrap());
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
