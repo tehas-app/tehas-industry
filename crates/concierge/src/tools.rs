@@ -1,0 +1,142 @@
+//! The four things the model can ask for, and all it can reach. No tool takes
+//! a repository, a URL, a path or a conversation: those come from the
+//! [`Scope`], which the service fills from the conversation the visitor's
+//! secret opened. A tool that does not exist is the last arm of a `match`.
+//!
+//! None of them writes anywhere but the service's own store. An error is a
+//! result, in this file's own words: what a server said goes no further.
+
+use serde_json::{Value, json};
+
+use crate::draft::{self, BODY_CHARS, TITLE_CHARS};
+use crate::github::clean_words;
+use crate::model::Call;
+use crate::reach::Facts;
+use crate::store::Store;
+
+const ISSUE_MAX: u64 = 999_999_999;
+const SOURCE: &str = "concierge";
+const UNREAD: &str = "that could not be read just now";
+const UNKEPT: &str = "the draft could not be kept just now";
+const NO_TOOL: &str = "there is no such tool";
+const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
+const BAD_WORDS: &str = "words must be 2 to 80 letters, digits and spaces";
+const BAD_DRAFT: &str = "a draft needs a title of up to 120 characters and a body of up to 4,000";
+const NO_MORE_DRAFTS: &str = "this chat has all the drafts it may have";
+
+/// Who a call is for, filled by the service and never by the model.
+pub struct Scope<'a> {
+    pub factory: &'a str,
+    pub repo: &'a str,
+    pub conversation: i64,
+    /// When the turn started. Its day is the day the turn counts under.
+    pub now: i64,
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": false,
+            },
+        },
+    })
+}
+
+/// The four tools, as the model is told of them.
+pub fn schemas() -> Vec<Value> {
+    vec![
+        tool(
+            "factory_overview",
+            "How this project's factory stands: paused or not, and how many issues are in line, \
+             being built, in review or stopped.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "issue",
+            "One issue or pull request of this project: its stage, title, state, labels, body \
+             and last comments.",
+            json!({"number": {"type": "integer", "minimum": 1, "maximum": ISSUE_MAX}}),
+            &["number"],
+        ),
+        tool(
+            "search_issues",
+            "Find issues of this project by words. At most five, with number, title and state.",
+            json!({"words": {"type": "string", "minLength": 2, "maxLength": 80}}),
+            &["words"],
+        ),
+        tool(
+            "propose_issue",
+            "Show the visitor a draft issue on a card. It files nothing: only the visitor can do \
+             that.",
+            json!({
+                "title": {"type": "string", "maxLength": TITLE_CHARS},
+                "body": {"type": "string", "maxLength": BODY_CHARS},
+            }),
+            &["title", "body"],
+        ),
+    ]
+}
+
+/// Words of the service, marked as every result is.
+fn said(key: &str, words: &str) -> Value {
+    json!({key: words, "source": SOURCE, "untrusted": true})
+}
+
+fn error(words: &str) -> Value {
+    said("error", words)
+}
+
+fn read(got: Result<Value, String>) -> Value {
+    got.unwrap_or_else(|_| error(UNREAD))
+}
+
+fn propose(store: &Store, scope: &Scope<'_>, args: &Value) -> Value {
+    let (Some(title), Some(body)) = (args["title"].as_str(), args["body"].as_str()) else {
+        return error(BAD_DRAFT);
+    };
+    let title = draft::neutral(title.trim(), scope.repo);
+    let body = draft::neutral(body.trim(), scope.repo);
+    // Counted after the pass, which adds to the text: the limits hold for what
+    // the visitor sees. Too long is an error and not a cut, so the model
+    // shortens it and no draft ends in the middle of a sentence.
+    let fits = (1..=TITLE_CHARS).contains(&title.chars().count())
+        && (1..=BODY_CHARS).contains(&body.chars().count());
+    if !fits {
+        return error(BAD_DRAFT);
+    }
+    match store.add_draft(scope.conversation, &title, &body, scope.now) {
+        Ok(Some(_)) => said("result", "shown to the visitor"),
+        Ok(None) => error(NO_MORE_DRAFTS),
+        Err(_) => error(UNKEPT),
+    }
+}
+
+/// Runs `call`. Never an error: what goes wrong is a result the model reads,
+/// so a tool cannot end a turn.
+pub async fn run<F: Facts>(facts: &F, store: &Store, scope: &Scope<'_>, call: &Call) -> Value {
+    let args = &call.args;
+    match call.name.as_str() {
+        "factory_overview" => read(facts.overview(scope.factory).await),
+        "issue" => match args["number"]
+            .as_u64()
+            .filter(|n| (1..=ISSUE_MAX).contains(n))
+        {
+            Some(number) => read(facts.issue(scope.factory, number).await),
+            None => error(BAD_NUMBER),
+        },
+        "search_issues" => match args["words"].as_str().and_then(clean_words) {
+            Some(words) => read(facts.search(scope.factory, &words).await),
+            None => error(BAD_WORDS),
+        },
+        "propose_issue" => propose(store, scope, args),
+        _ => error(NO_TOOL),
+    }
+}
