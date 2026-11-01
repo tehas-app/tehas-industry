@@ -1,7 +1,7 @@
 # A factory's token use on its dashboard
 
-2026-11-01. Status: design, not built. It follows
-`2026-11-01-token-dashboard.md` (epic #240).
+2026-11-01. Status: built, as one pull request. The panel waits for tehas#1145.
+It follows `2026-11-01-token-dashboard.md` (epic #240).
 
 ## Why
 

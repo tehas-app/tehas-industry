@@ -589,3 +589,88 @@ fn tokens_read_short() {
     assert_eq!(usage::compact(2_500_000), "2.5M");
     assert_eq!(usage::compact(3_000_000_000), "3B");
 }
+
+#[test]
+fn narrowing_keeps_one_factorys_rows_and_nothing_of_the_others() {
+    let mut v = fixture();
+    v["first_error"] = json!("line 7: acme-api said something");
+    v["unreadable"] = json!(3);
+    let n = usage::narrow(&v, "acme-web");
+    for key in ["in_flight", "last_5m", "hours", "days"] {
+        let rows = n[key].as_array().unwrap();
+        assert!(!rows.is_empty(), "{key}");
+        assert!(rows.iter().all(|r| r["factory"] == "acme-web"), "{key}");
+    }
+    let all = n.to_string();
+    assert!(!all.contains("acme-api"), "{all}");
+    assert!(!all.contains("millwright"), "{all}");
+    assert!(n.get("first_error").is_none());
+    assert_eq!(n["unreadable"], 3);
+    assert_eq!(n["at"], v["at"]);
+    assert_eq!(n["behind_bytes"], v["behind_bytes"]);
+}
+
+#[test]
+fn narrowing_keeps_not_known_as_not_known() {
+    let mut v = fixture();
+    v["in_flight"] = Value::Null;
+    let n = usage::narrow(&v, "acme-web");
+    assert!(n["in_flight"].is_null());
+    assert!(read(&n).in_flight.is_none());
+}
+
+#[test]
+fn narrowing_to_a_factory_with_no_rows_reads_as_empty_not_unknown() {
+    let u = read(&usage::narrow(&fixture(), "acme-docs"));
+    assert_eq!(u.in_flight.map(|f| f.len()), Some(0));
+    assert!(u.last_5m.is_empty() && u.hours.is_empty() && u.days.is_empty());
+}
+
+#[test]
+fn a_narrowed_answer_draws_the_count_but_not_the_first_error() {
+    let mut v = fixture();
+    v["first_error"] = json!("the text of a line of acme-api");
+    v["unreadable"] = json!(2);
+    let html = draw(&usage::narrow(&v, "acme-web"), 5, false);
+    assert!(!html.contains("the text of a line"), "{html}");
+    assert!(html.contains("2 lines did not read"), "{html}");
+}
+
+#[test]
+fn a_narrowed_model_keeps_its_landing_colour_and_never_goes_to_other() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let mut rows: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut r = row("2026-11-01T11", m, 1000 + 10 * i as u64);
+            r["factory"] = json!(if i < 7 { "big" } else { "small" });
+            r
+        })
+        .collect();
+    // Too small a model to hold a colour on the landing page.
+    let mut one = row("2026-11-01T11", "a", 5);
+    one["factory"] = json!("small");
+    rows.push(one);
+    let mut v = fixture();
+    v["hours"] = json!(rows);
+    v["days"] = json!([]);
+    v["last_5m"] = json!([]);
+    v["in_flight"] = json!([]);
+    let mut book = Book::default();
+    usage::keep_colours(&mut book, &read(&v));
+    assert!(usage::slot_of(&book, "a").is_none(), "{book:?}");
+
+    let n = read(&usage::narrow(&v, "small"));
+    let mut copy = book.clone();
+    usage::keep_colours(&mut copy, &n);
+    assert!(usage::slot_of(&copy, "a").is_some(), "{copy:?}");
+    assert_eq!(usage::slot_of(&copy, "h"), usage::slot_of(&book, "h"));
+    let html = usage::section(&Panel::Read {
+        usage: &n,
+        book: &copy,
+        age: 5,
+        failed: false,
+    });
+    assert!(!html.contains(">other<"), "{html}");
+}

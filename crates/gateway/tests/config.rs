@@ -321,6 +321,7 @@ fn chat_alone_is_a_gateway_caller() {
         login: "acme-chat[bot]".into(),
         model: "m".into(),
         pool: "main".into(),
+        url: None,
     });
     let key = "k".repeat(40);
     let env = |var: &str| match var {

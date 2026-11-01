@@ -1746,7 +1746,117 @@ fn chat_loads() {
             login: "acme-millwright[bot]".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
+            url: None,
         })
+    );
+}
+
+#[test]
+fn chat_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+    );
+    let chat = repo.load().unwrap().chat.unwrap();
+    assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
+}
+
+#[test]
+fn chat_url_refuses_what_is_no_origin_or_not_the_industry_name() {
+    for bad in [
+        "industry.tehas",
+        "http://industry.tehas/",
+        "http://industry.tehas/landing",
+        "ftp://industry.tehas",
+        "http://user@industry.tehas",
+        "http://Industry.tehas",
+        "http://chat.tehas",
+        "http://industry-two.tehas",
+        "http://www.industry.tehas",
+    ] {
+        let repo = chat_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\nurl = \"{bad}\"\n"),
+        );
+        refused(&repo, "industry.toml: chat url");
+    }
+}
+
+#[test]
+fn a_dashboard_origin_is_the_url_with_the_factorys_name_for_its_first_label() {
+    let cases = [
+        ("http://industry.tehas", "http://acme-web.tehas"),
+        ("http://industry.tehas:8490", "http://acme-web.tehas:8490"),
+        ("https://industry.tehas", "https://acme-web.tehas"),
+        // Only the first label, whatever the rest says.
+        (
+            "http://industry.industry.tehas",
+            "http://acme-web.industry.tehas",
+        ),
+    ];
+    for (url, want) in cases {
+        assert_eq!(
+            settings::dashboard_origin(url, "acme-web").as_deref(),
+            Some(want)
+        );
+    }
+    assert_eq!(
+        settings::dashboard_origin("http://chat.tehas", "acme-web"),
+        None
+    );
+}
+
+#[test]
+fn a_factory_has_a_panel_only_on_the_derived_host() {
+    let url = "http://industry.tehas";
+    let panel = |env: &str| settings::panel_origin(url, "acme-web", env);
+    assert_eq!(
+        panel("TEHAS_DOMAIN=acme-web.tehas\n").as_deref(),
+        Some("http://acme-web.tehas")
+    );
+    assert_eq!(
+        settings::panel_origin(
+            "http://industry.tehas:8490",
+            "acme-web",
+            "TEHAS_DOMAIN=acme-web.tehas\n"
+        )
+        .as_deref(),
+        Some("http://acme-web.tehas:8490")
+    );
+    assert_eq!(panel("TEHAS_DOMAIN=acme-web.example.org\n"), None);
+    assert_eq!(panel("TEHAS_DOMAIN=other.tehas\n"), None);
+    assert_eq!(panel("TEHAS_REPO=acme/web\n"), None);
+}
+
+#[test]
+fn panels_lists_every_factory_on_its_derived_host_and_no_other() {
+    let repo = chat_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}TEHAS_DOMAIN=acme-web.tehas\n"),
+    );
+    repo.write(
+        "factories/acme-api/instance.env",
+        &format!("{ENV}TEHAS_DOMAIN=api.example.org\n"),
+    );
+    assert!(settings::panels(&repo.load().unwrap()).is_empty());
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+    );
+    let got = settings::panels(&repo.load().unwrap());
+    assert_eq!(
+        got,
+        std::collections::BTreeMap::from([(
+            "acme-web".to_owned(),
+            "http://acme-web.tehas".to_owned()
+        )])
     );
 }
 

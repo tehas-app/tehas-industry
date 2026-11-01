@@ -13,14 +13,18 @@ use serde_json::Value;
 /// The chat page. Its script draws everything else.
 pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
+const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 
 /// What the settings say of the factories, for the pages: each factory's
-/// tag, and the repository of each factory with a chat, for its GitHub
-/// links. `industry status --json` has neither.
+/// tag, the repository of each factory with a chat, for its GitHub links,
+/// and the dashboard origin of each factory that gets a panel, which alone
+/// may frame its page. `industry status --json` has none of them. `tags`
+/// has every factory, so it says which names are factories.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
     pub tags: BTreeMap<String, String>,
     pub repos: BTreeMap<String, String>,
+    pub panels: BTreeMap<String, String>,
 }
 
 /// A file the pages load, by its path: its type and its bytes.
@@ -125,6 +129,9 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
             let _ = write!(links, "<a href=\"//chat.{d}/#{e}\">chat</a>");
         }
     }
+    if known.tags.contains_key(name) {
+        let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+    }
     format!(
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
          <td data-label=\"Priority\">{}</td><td data-label=\"Running\">{}</td>\
@@ -157,6 +164,16 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
         escape(text(p, "name").unwrap_or("")),
         number(p, "max_wait").unwrap_or(0),
     )
+}
+
+/// One factory's page: its name and `usage`, the token panel, drawn already
+/// from what that factory may see. No link: it opens in a frame on the
+/// factory's own dashboard, where no other page of this site can show.
+pub fn factory(name: &str, usage: &str) -> String {
+    // The body goes in last, so nothing in it is read as a placeholder.
+    FACTORY_HTML
+        .replace("{{name}}", &escape(name))
+        .replace("{{body}}", usage)
 }
 
 /// The landing page: the pools and their ceilings, and each factory with

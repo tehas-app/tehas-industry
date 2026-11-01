@@ -21,6 +21,10 @@
 //!    has applied exactly them (a digest), they are left alone and the chat
 //!    is not restarted.
 //!
+//! Last, with `[chat] url`, each factory on its derived host gets the Tokens
+//! panel through the factory API ([`set_panels`]). That part is a view, not a
+//! duty: it runs every time, and what fails there is said and stops nothing.
+//!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
 //! checked before the first step (rule 2).
@@ -34,6 +38,7 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::backend::Incus;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
@@ -64,6 +69,9 @@ pub const RELAY_HOME: &str = "/var/lib/industry-chat-relay";
 pub const RELAY_KEY: &str = "/var/lib/industry-chat-relay/gateway-key";
 /// Where the relay listens in the container.
 pub const RELAY_LISTEN: &str = "127.0.0.1:47810";
+/// The panel each factory's dashboard gets for its page of token use.
+const PANEL_ID: &str = "tokens";
+const PANEL_LABEL: &str = "Tokens";
 /// The comment that marks the gate's line in `authorized_keys`.
 const GATE_COMMENT: &str = "industry-chat-gate";
 
@@ -230,6 +238,9 @@ pub struct ChatMachine<'a> {
     pub sudoers: PathBuf,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
+    /// `[chat] url`, which is in none of those files: the chat reads it from
+    /// the clone when it starts.
+    pub url: Option<&'a str>,
 }
 
 /// What the container answered once its first part was made.
@@ -833,6 +844,17 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
             "pull the settings every five minutes",
             exec(&["systemctl", "enable", "--now", "industry-chat-pull.timer"]),
         ),
+        // The chat reads the settings from the clone when it starts, and the
+        // timer can be five minutes behind what this run read. A pull that
+        // fails is left to the timer: it is no reason to keep the chat down.
+        incus(
+            "bring the settings clone up to date",
+            exec(&[
+                "sh",
+                "-c",
+                "systemctl start industry-chat-pull.service || true",
+            ]),
+        ),
         incus(
             "start the relay at boot",
             exec(&["systemctl", "enable", "industry-chat-relay.service"]),
@@ -881,6 +903,9 @@ pub fn digest(c: &ChatMachine<'_>) -> Result<String, String> {
         let path = c.bin.join(p);
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         part(p, &bytes);
+    }
+    if let Some(url) = c.url {
+        part("[chat] url", url.as_bytes());
     }
     for s in skill_names() {
         let mut files = Vec::new();
@@ -1284,6 +1309,7 @@ pub fn create<R: Runner>(
             &g.url,
             &chat.factories,
         ),
+        url: chat.url.as_deref(),
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 
@@ -1327,5 +1353,34 @@ pub fn create<R: Runner>(
     if found.applied.as_deref() == Some(found.digest.as_str()) {
         say("the chat's files, programs and skills: already applied");
     }
-    run_steps(r, &chat_steps(&c, &found), say).map_err(Stop::Failed)
+    run_steps(r, &chat_steps(&c, &found), say).map_err(Stop::Failed)?;
+    set_panels(r, s, say);
+    Ok(())
+}
+
+/// Puts the Tokens item on the dashboard of each factory that gets a panel.
+/// Safe to repeat, so it runs every time: a factory added or upgraded since
+/// has it after this. A failure, and a tehas with no `panel` is one, is said
+/// and leaves the exit and the next factory alone.
+fn set_panels<R: Runner>(r: &R, s: &settings::Settings, say: &mut impl FnMut(&str)) {
+    let Some(url) = s.chat.as_ref().and_then(|c| c.url.as_deref()) else {
+        return;
+    };
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let backend = Incus { user: user.clone() };
+    for name in settings::panels(s).keys() {
+        let panel = format!("{url}/factory/{name}");
+        let set = factory_api::panel_set(PANEL_ID, PANEL_LABEL, &panel)
+            .ok_or_else(|| format!("tehas would refuse {panel}"))
+            .and_then(|args| {
+                let out = r
+                    .ask("incus", &backend.args(name, &args))
+                    .map_err(|e| e.to_string())?;
+                if out.ok() { Ok(()) } else { Err(out.failure()) }
+            });
+        match set {
+            Ok(()) => say(&format!("the {PANEL_LABEL} panel on {name}: set")),
+            Err(e) => say(&format!("the {PANEL_LABEL} panel on {name}: not set: {e}")),
+        }
+    }
 }

@@ -184,6 +184,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing .quiet { color: var(--text-faint); }
 .landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }
 .landing .table-wrap { overflow-x: auto; }
+.factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }
 .noscript { padding: 24px; }
 
 /* The token panel. A model's colour is a class, since the page's policy

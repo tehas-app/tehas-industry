@@ -27,6 +27,7 @@ fn chat() -> settings::Chat {
         login: "acme-millwright[bot]".to_owned(),
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
+        url: None,
     }
 }
 
