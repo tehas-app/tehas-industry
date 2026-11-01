@@ -38,6 +38,8 @@ fn dir() -> Dir {
     Dir(d)
 }
 
+const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 fn fake_pi() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi")
 }
@@ -156,6 +158,9 @@ fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) ->
         store.append(FACTORY, l).unwrap();
     }
     let state = dir.0.join("state");
+    let skills = dir.0.join("skills");
+    std::fs::create_dir_all(&skills).unwrap();
+    std::fs::write(skills.join("COMMIT"), format!("{SKILLS_COMMIT}\n")).unwrap();
     let spec = Spec {
         factory: FACTORY.to_string(),
         program,
@@ -166,8 +171,10 @@ fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) ->
                 dir.0.join("log").display().to_string(),
             ),
             ("FAKE_SECRET".to_string(), KEY.to_string()),
+            ("FAKE_SKILLS".to_string(), skills.display().to_string()),
         ],
         state,
+        skills,
         scrub,
     };
     let (notify, _) = broadcast::channel(64);
@@ -232,6 +239,7 @@ async fn new_lines_are_announced() {
             dir.0.join("log").display().to_string(),
         )],
         state,
+        skills: dir.0.join("skills"),
         scrub: Scrub::default(),
     };
     let (notify, mut heard) = broadcast::channel(64);
@@ -702,6 +710,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             args: pi_args(&state, "example-model"),
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
+            skills: d.0.join("skills"),
             scrub: Scrub::default(),
         };
         sessions.push((
@@ -999,6 +1008,52 @@ async fn a_known_secret_the_handovers_limit_would_cut_is_still_found() {
     assert!(!record.contains(start), "{record}");
     let first = r.new_agent_first().await;
     assert!(!first.contains(start), "{first}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shift_records_its_skills_and_what_it_read() {
+    let r = start_shifting("hand over");
+    std::fs::write(r.dir.0.join("log/read-skill"), "").unwrap();
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.settled_lines().await;
+    assert_eq!(r.log("commit-1").trim(), SKILLS_COMMIT);
+    assert_eq!(r.log("commit-2").trim(), SKILLS_COMMIT);
+    assert_eq!(r.shift_records()[0]["skills"], SKILLS_COMMIT);
+    let reads = r.store.skill_reads(1).unwrap();
+    assert_eq!(reads[0].0, "millwright/SKILL.md", "{reads:?}");
+    assert!(reads[0].1 >= 1, "{reads:?}");
+    let db = rusqlite::Connection::open(r.dir.0.join("chat.db")).unwrap();
+    let ended = |id: i64| -> Option<i64> {
+        db.query_row("SELECT ended FROM shifts WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert!(ended(1).is_some());
+    assert_eq!(ended(2), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
+    let r = start_with(fake_pi(), &[]);
+    r.file("commit-1").await;
+    std::fs::remove_file(r.dir.0.join("skills/COMMIT")).unwrap();
+    r.session.input(Input::Admin("die".into()));
+    let second = r.log_until("commit-2", |t| !t.is_empty()).await;
+    assert_eq!(second.trim(), "none");
+    let db = rusqlite::Connection::open(r.dir.0.join("chat.db")).unwrap();
+    let rows: Vec<(Option<i64>, Option<String>)> = db
+        .prepare("SELECT ended, skills FROM shifts ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(None, Some(SKILLS_COMMIT.to_string())), (None, None)],
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

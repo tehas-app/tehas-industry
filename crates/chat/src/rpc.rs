@@ -6,6 +6,8 @@
 //! ("Headless clients" in its README).
 
 use crate::line::{Kind, Line};
+use std::path::{Component, Path};
+
 use serde_json::{Value, json};
 
 /// pi-rukas reports the subagent reports it still owes under this key.
@@ -290,4 +292,24 @@ fn github_links(text: &str) -> Vec<String> {
         }
     }
     links
+}
+
+/// The path under `skills` that this record of pi's stream reads, if it is a
+/// read of a skill's file. Only pi's read tool counts: a shell command can
+/// name a path without reading it, and these counts retire lessons.
+pub fn skill_read(raw: &str, skills: &Path) -> Option<String> {
+    if !raw.contains("tool_execution_start") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(raw).ok()?;
+    if record["type"] != "tool_execution_start" || record["toolName"] != "read" {
+        return None;
+    }
+    let args = &record["args"];
+    let path = Path::new(args["path"].as_str().or(args["file_path"].as_str())?);
+    if path.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let inside = path.strip_prefix(skills).ok()?.to_str()?;
+    (!inside.is_empty()).then(|| inside.to_string())
 }
