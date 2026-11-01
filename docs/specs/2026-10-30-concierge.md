@@ -553,6 +553,10 @@ served, plus 4. Tool reads stop once GitHub's `x-ratelimit-remaining` is at or
 below it, with the same words, so a visitor's lookups cannot close every
 factory by leaving the gate nothing to ask with. The gate ignores the service's
 own wait and always asks. If GitHub then refuses, that answer cannot be read.
+While a factory is closed for want of an answer and GitHub has said when its
+allowance renews, the next round comes just after that time, at least a minute
+on and at most the usual 10 minutes. Time alone opens nothing: only a whole good
+answer does.
 
 ## Visitors
 

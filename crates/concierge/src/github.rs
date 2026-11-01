@@ -110,12 +110,16 @@ fn number(headers: &HeaderMap, name: &str) -> Option<i64> {
         .and_then(|v| v.parse().ok())
 }
 
+/// When GitHub says its allowance renews, if it says.
+fn renewal(headers: &HeaderMap, now: i64) -> Option<i64> {
+    number(headers, "x-ratelimit-reset")
+        .or_else(|| number(headers, "retry-after").map(|secs| now.saturating_add(secs)))
+        .map(|until| until.min(now + WAIT_MAX_SECS))
+}
+
 /// When to ask again after a refusal, or with the reserve reached.
 fn wait_until(headers: &HeaderMap, now: i64) -> i64 {
-    let until = number(headers, "x-ratelimit-reset")
-        .or_else(|| number(headers, "retry-after").map(|secs| now.saturating_add(secs)))
-        .unwrap_or(now + WAIT_SECS);
-    until.min(now + WAIT_MAX_SECS)
+    renewal(headers, now).unwrap_or(now + WAIT_SECS)
 }
 
 pub struct Anonymous {
@@ -125,6 +129,9 @@ pub struct Anonymous {
     wait: Mutex<i64>,
     /// What tool reads leave of the allowance.
     reserve: i64,
+    /// When the allowance renews, if the gate's last question was refused and
+    /// GitHub said.
+    renews: Mutex<Option<i64>>,
 }
 
 impl Default for Anonymous {
@@ -150,6 +157,7 @@ impl Anonymous {
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
             reserve: gate_reserve(1),
+            renews: Mutex::new(None),
         }
     }
 
@@ -157,6 +165,10 @@ impl Anonymous {
     pub fn reserving(mut self, factories: usize) -> Anonymous {
         self.reserve = gate_reserve(factories);
         self
+    }
+
+    pub fn renews(&self) -> Option<i64> {
+        *self.renews.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn waiting(&self) -> bool {
@@ -192,8 +204,13 @@ impl Anonymous {
             let headers = res.headers();
             let at_reserve = ask != Ask::Search
                 && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
-            if matches!(status, 403 | 429) || at_reserve {
+            let refused = matches!(status, 403 | 429);
+            if refused || at_reserve {
                 self.wait_for(wait_until(headers, clock()));
+            }
+            if ask == Ask::Gate {
+                let renews = refused.then(|| renewal(headers, clock())).flatten();
+                *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
             }
             let bytes = Limited::new(res.into_body(), ANSWER_MAX)
                 .collect()
