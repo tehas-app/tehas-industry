@@ -11,6 +11,7 @@ use settings::Limits;
 
 use crate::draft::{self, BODY_CHARS, TITLE_CHARS};
 use crate::github::clean_words;
+use crate::limits::READ_MIN_BYTES;
 use crate::model::Call;
 use crate::reach::Facts;
 use crate::store::{Draft, Store};
@@ -29,6 +30,8 @@ const BAD_DRAFT: &str = "a draft needs a title of up to 120 characters and a bod
 const NO_MORE_DRAFTS: &str = "this chat has all the drafts it may have";
 const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time";
 const TOO_MUCH: &str = "this was not kept: the turn has read all it may. Answer from what you have";
+const CUT_WORDS: &str = "this was cut to fit: a long text that ends in \u{2026} goes on past that. Say so if it matters";
+const CUT_MARK: char = '\u{2026}';
 
 /// Who a call is for, filled by the service and never by the model.
 pub struct Scope<'a> {
@@ -148,9 +151,63 @@ pub fn past_the_round() -> Value {
     error(PAST_THE_ROUND)
 }
 
-/// The result of a call that would pass the turn's total.
+/// The result of a read with no room left in the turn's total.
 pub fn too_much() -> Value {
     error(TOO_MUCH)
+}
+
+/// `value` with every text past `chars` characters cut there. `source` stays
+/// whole, as it says what the result is.
+fn shortened(value: &Value, chars: usize) -> Value {
+    match value {
+        Value::String(text) => match text.char_indices().nth(chars) {
+            Some((at, _)) => json!(format!("{}{CUT_MARK}", &text[..at])),
+            None => value.clone(),
+        },
+        Value::Array(items) => items.iter().map(|v| shortened(v, chars)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, v)| {
+                let kept = if key == "source" {
+                    v.clone()
+                } else {
+                    shortened(v, chars)
+                };
+                (key.clone(), kept)
+            })
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+/// `value` in at most `room` bytes of JSON, or `None` when it cannot be. Past
+/// `room` its long texts are all cut to one length, so short fields stay and
+/// a long body does not eat the last comments. The limits on a read are in
+/// characters and this total is in bytes, so wide text or text full of escapes
+/// passes it alone, and to refuse such a read would leave it unreadable.
+pub fn fit(value: &Value, room: usize) -> Option<Value> {
+    if value.to_string().len() <= room {
+        return Some(value.clone());
+    }
+    if room < READ_MIN_BYTES || !value.is_object() {
+        return None;
+    }
+    let cut_to = |chars| {
+        let mut cut = shortened(value, chars);
+        cut["cut"] = json!(CUT_WORDS);
+        Some(cut).filter(|c| c.to_string().len() <= room)
+    };
+    // The size is not strictly rising, as the mark can outweigh the character
+    // it replaces, so only a length that was measured is ever given back.
+    let (mut best, mut fits, mut over) = (cut_to(0)?, 0, room);
+    while over - fits > 1 {
+        let middle = usize::midpoint(fits, over);
+        match cut_to(middle) {
+            Some(cut) => (best, fits) = (cut, middle),
+            None => over = middle,
+        }
+    }
+    Some(best)
 }
 
 fn read(got: Result<Value, String>) -> Value {
