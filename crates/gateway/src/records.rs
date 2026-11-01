@@ -13,6 +13,8 @@ use crate::usage::Usage;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
+    /// When the answer's headers arrived, or the failure, for a request with
+    /// no answer.
     pub time: DateTime<Utc>,
     /// The factory, or millwright, whose key it was.
     pub caller: String,
@@ -24,6 +26,17 @@ pub struct Record {
     pub stream: bool,
     #[serde(flatten)]
     pub tokens: Tokens,
+    /// When the answer ended or broke off. Absent where it is `time`, and in
+    /// lines an older gateway wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<DateTime<Utc>>,
+}
+
+impl Record {
+    /// The moment the tokens were spent, for a total of use over time.
+    pub fn finished(&self) -> DateTime<Utc> {
+        self.ended.unwrap_or(self.time)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,13 +84,14 @@ pub async fn write(path: &Path, mut records: mpsc::UnboundedReceiver<Record>) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
+    Minute,
     Hour,
     Day,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
-    /// The hour (`2026-10-17T13`) or the day (`2026-10-17`), UTC.
+    /// The minute, the hour or the day, UTC, as `span_at` names it.
     pub at: String,
     pub caller: String,
     pub pool: String,
@@ -94,20 +108,21 @@ pub struct Total {
     pub cached: u64,
 }
 
-/// The span `when` falls in, as `totals` names it: the hour
-/// (`2026-10-17T13`) or the day (`2026-10-17`). The one source of the key
-/// that `Key::at` holds, so a reader that picks out one span asks rather
-/// than slicing the stamp itself.
+/// The span `when` falls in, as `totals` names it: the minute
+/// (`2026-10-17T13:05`), the hour (`2026-10-17T13`) or the day
+/// (`2026-10-17`). The one source of the key that `Key::at` holds, so a
+/// reader that picks out one span asks rather than slicing the stamp itself.
 pub fn span_at(when: &DateTime<Utc>, span: Span) -> String {
     let stamp = when.to_rfc3339_opts(SecondsFormat::Secs, true);
     match span {
+        Span::Minute => &stamp[..16],
         Span::Hour => &stamp[..13],
         Span::Day => &stamp[..10],
     }
     .to_owned()
 }
 
-/// Totals per hour or day, caller, pool and model.
+/// Totals per minute, hour or day, caller, pool and model.
 pub fn totals<'a>(
     records: impl IntoIterator<Item = &'a Record>,
     span: Span,

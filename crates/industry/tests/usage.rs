@@ -44,6 +44,7 @@ fn line(
         status,
         stream: false,
         tokens,
+        ended: None,
     })
     .expect("a record serializes")
 }

@@ -215,6 +215,7 @@ impl Gateway {
                     status: rparts.status.as_u16(),
                     stream: prepared.stream,
                     tokens: Tokens::None,
+                    ended: None,
                 }),
                 records: self.records.clone(),
             }
@@ -242,6 +243,7 @@ impl Gateway {
             status,
             stream: p.stream,
             tokens,
+            ended: None,
         });
     }
 }
@@ -401,6 +403,7 @@ impl Drop for Metered {
         let Some(mut record) = self.record.take() else {
             return;
         };
+        record.ended = Some(chrono::Utc::now());
         let ok = (200..300).contains(&record.status);
         record.tokens = match self.usage {
             Some(u) => Tokens::Counted(u),
