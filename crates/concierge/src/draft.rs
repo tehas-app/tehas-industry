@@ -168,8 +168,9 @@ fn spans(text: &str) -> Option<Vec<Range<usize>>> {
 /// One block: its spans as they are, and all the rest made neutral.
 fn block(text: &str, repo: &str, out: &mut String) {
     let text = &no_tables(&no_drawing(text));
-    // Every `$` counts, in a span too: math can take one before the span does.
-    // One alone in a block forms nothing, so a price stays as it is.
+    // Math is what can hide text past any list: `\phantom`, `\color` and
+    // whatever comes next. GitHub finds it in the text after Markdown is done,
+    // so no escape stops it and only code does. One `$` alone forms nothing.
     let math = text.matches('$').count() >= 2;
     let mut at = 0;
     for span in spans(text).unwrap_or_default() {
@@ -286,15 +287,11 @@ fn no_images(text: &str) -> String {
 /// a definition's `]:` makes it the text it looks like, and it still reads the
 /// same. That goes for every `]:`, as a label can be anything and span lines.
 /// A footnote's label takes a backslash as a letter, so its `[` is the one.
-/// A backslash before each `$`, as what math can draw is more than a list of
-/// commands would keep up with: `\phantom`, `\color` and whatever comes next.
-fn no_hiding(text: &str, math: bool) -> String {
+fn no_hiding(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (at, c) in text.char_indices() {
         let rest = &text[at + c.len_utf8()..];
-        let hides = (math && c == '$')
-            || (c == ']' && rest.starts_with(':'))
-            || (c == '[' && rest.starts_with('^'));
+        let hides = (c == ']' && rest.starts_with(':')) || (c == '[' && rest.starts_with('^'));
         if hides && !escaping(out.as_bytes(), out.len()) {
             out.push('\\');
         }
@@ -367,18 +364,18 @@ struct Hit {
 /// is left of a span here would show `&lt;` and not `<`.
 fn prose(text: &str, repo: &str, math: bool, out: &mut String) {
     let plain = no_images(&no_html(&no_entities(text)));
-    let hits = hits(&plain, repo);
-    if hits.is_empty() && no_hiding(&plain, math) == text {
+    let hits = hits(&plain, repo, math);
+    if hits.is_empty() && no_hiding(&plain) == text {
         out.push_str(text);
         return;
     }
     let mut at = 0;
     for h in &hits {
-        copy(&no_hiding(&plain[at..h.from], math), out);
+        copy(&no_hiding(&plain[at..h.from]), out);
         wrap(&plain[h.start..h.end], out);
         at = h.to;
     }
-    copy(&no_hiding(&plain[at..], math), out);
+    copy(&no_hiding(&plain[at..]), out);
 }
 
 /// Whether what ends at `end` of `b` ends in an unescaped backslash.
@@ -414,9 +411,10 @@ fn live_tick(b: &[u8], i: usize) -> bool {
     b[i] == TICK && !escaping(b, i)
 }
 
-/// The words of `text` to keep in code, in order. Each backtick serves one
+/// The words of `text` to keep in code, in order, with `$` among them when
+/// `math` says so. Each backtick serves one
 /// word: in `` `@a`@b` `` the middle one has closed `@a` and opens nothing.
-fn hits(text: &str, repo: &str) -> Vec<Hit> {
+fn hits(text: &str, repo: &str, math: bool) -> Vec<Hit> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut taken = 0;
@@ -432,7 +430,9 @@ fn hits(text: &str, repo: &str) -> Vec<Hit> {
         } else {
             None
         };
-        let Some(end) = word.or_else(|| mention(b, i, after_word)) else {
+        let dollars =
+            (math && b[i] == b'$').then(|| i + b[i..].iter().take_while(|c| **c == b'$').count());
+        let Some(end) = word.or(dollars).or_else(|| mention(b, i, after_word)) else {
             i += 1;
             continue;
         };

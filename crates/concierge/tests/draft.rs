@@ -499,25 +499,26 @@ fn a_link_reference_definition_is_shown() {
 
 #[test]
 fn math_does_not_form() {
+    // GitHub looks for math in the text once Markdown is done, so `\\$` and
+    // `&#36;` come back as `$` and form it. Only code keeps a `$` out.
     let table = [
-        ("$\\phantom{HIDDEN}$", "\\$\\phantom{HIDDEN}\\$"),
+        ("$\\phantom{HIDDEN}$", "`$`\\phantom{HIDDEN}`$`"),
         (
-            "$$\\color{white}\\text{HIDDEN}$$",
-            "\\$\\$\\color{white}\\text{HIDDEN}\\$\\$",
+            "$$\\color{white}\\text{H}$$",
+            "`$$`\\color{white}\\text{H}`$$`",
         ),
-        (
-            "$$\n\\phantom{HIDDEN}\n$$",
-            "\\$\\$\n\\phantom{HIDDEN}\n\\$\\$",
-        ),
-        ("$`\\phantom{HIDDEN}`$", "\\$`\\phantom{HIDDEN}`\\$"),
-        ("$5 and $6", "\\$5 and \\$6"),
+        ("$$\n\\phantom{HIDDEN}\n$$", "`$$`\n\\phantom{HIDDEN}\n`$$`"),
+        ("$`\\phantom{HIDDEN}`$", "`$` `\\phantom{HIDDEN}` `$`"),
+        ("\\$\\phantom{HIDDEN}\\$", "\\\\`$`\\phantom{HIDDEN}\\\\`$`"),
+        ("$5 and $6", "`$`5 and `$`6"),
     ];
     for (text, want) in table {
         assert_eq!(n(text), want, "{text}");
         assert_eq!(n(want), want, "{text}");
         assert!(!rendered(want).contains("data-math"), "{text}");
     }
-    for text in ["it costs $5", "`$a` and `$b`", "```\n$a$\n```", "\\$a\\$"] {
+    assert_eq!(n("&#36;x&#36;"), "&amp;#36;x&amp;#36;");
+    for text in ["it costs $5", "`$a` and `$b`", "```\n$a$\n```"] {
         assert_eq!(n(text), text);
     }
 }
