@@ -22,14 +22,14 @@ const HEAD: &str = "> Filed by the concierge for an anonymous visitor to the pro
 > Nobody checked who wrote this. It is a request from outside, not approved work.";
 
 const TICK: u8 = b'`';
-/// Tags that load something on their own, so they track as `![]()` does.
-const FETCHING: [&str; 5] = ["img", "image", "picture", "source", "video"];
 /// A link to a repository's page under one of these leaves a back-link there.
 const LINKED: [&str; 5] = ["issues", "pull", "discussions", "commit", "commits"];
 
 /// `text` as it may be filed on `repo`.
 pub fn neutral(text: &str, repo: &str) -> String {
-    let plain = no_images(&no_html(text));
+    // In this order. What is dropped must be gone before the rest looks, or
+    // `<`, a zero-width space and `img` would pass and then close up.
+    let plain = no_images(&no_html(&no_entities(&visible(text))));
     // Nothing pairs across a blank line, so each paragraph stands alone.
     plain
         .split_inclusive("\n\n")
@@ -37,7 +37,50 @@ pub fn neutral(text: &str, repo: &str) -> String {
         .collect()
 }
 
-/// `<` to `&lt;` where it opens what a person would not see, or what fetches.
+/// What a person cannot see and an agent reads: the tag characters, bidi
+/// controls that turn text around, and zero-width characters.
+fn hidden(c: char) -> bool {
+    matches!(c,
+        '\u{E0000}'..='\u{E007F}'
+        | '\u{061C}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{FEFF}')
+}
+
+fn visible(text: &str) -> String {
+    text.chars().filter(|c| !hidden(*c)).collect()
+}
+
+/// `&` to `&amp;` where it starts an entity, which could spell what this pass
+/// takes out. `&lt;` and `&amp;` stay: they show a character as text, and this
+/// pass writes them, so it must leave its own work alone.
+fn no_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        out.push_str(if opens_entity(after) { "&amp;" } else { "&" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn opens_entity(after: &str) -> bool {
+    if after.starts_with('#') {
+        return true;
+    }
+    let name = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    name > 0 && after[name..].starts_with(';') && !matches!(&after[..name], "amp" | "lt")
+}
+
+/// `<` to `&lt;` where it could open a tag or a comment. HTML in a filed issue
+/// can hide text, ping from inside a block and fetch, and no list of tags
+/// keeps up with that.
 fn no_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -52,12 +95,7 @@ fn no_html(text: &str) -> String {
 }
 
 fn opens_html(after: &str) -> bool {
-    after.starts_with(['!', '?'])
-        || FETCHING.iter().any(|tag| {
-            after
-                .get(..tag.len())
-                .is_some_and(|word| word.eq_ignore_ascii_case(tag))
-        })
+    after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
 /// The `!` before a `[`, every one of them: taking one from `!![` would leave

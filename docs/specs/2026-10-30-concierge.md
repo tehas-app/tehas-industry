@@ -549,7 +549,9 @@ the visitor sees exactly what will be sent:
 | --- | --- | --- |
 | `@login` | `` `@login` `` | A bot must not ping people for a stranger |
 | `owner/repo#12` and a link to another repository's issue | in code | No back-links on other projects |
-| `<!--` | `&lt;!--` | No text hidden from a person and shown to an agent, and no forged marker |
+| `<` before an ASCII letter, `/`, `!` or `?` | `&lt;` | No text hidden from a person and shown to an agent, no forged marker, no fetch, and no mention hidden in a block of HTML |
+| `&#` and `&name;`, but not `&amp;` or `&lt;` | `&` becomes `&amp;` | An entity could spell what this table takes out |
+| U+E0000 to U+E007F, bidi controls, zero-width characters | removed first | Text a person cannot see and an agent reads |
 | `![text](url)` | `[text](url)` | No tracking image |
 
 `#12` in the same repository stays: it is useful and harmless.
