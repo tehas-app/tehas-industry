@@ -4,14 +4,17 @@ mod fake_mcp;
 mod fake;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use concierge::config::Config;
 use concierge::gate::{Seen, State};
 use concierge::github::{Anonymous, clean_words, gate_reserve, last_page};
+use concierge::keeper::keep_gate;
 use concierge::reach::{Facts, Kept, Live};
+use concierge::store::Store;
+use concierge::web::Log;
 use fake_mcp::Script;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -338,6 +341,67 @@ async fn recheck_private_closes() {
         State::Closed { .. }
     ));
     assert!(matches!(s.live.state(F), State::Closed { .. }));
+}
+
+type Logs = Arc<Mutex<Vec<String>>>;
+
+/// The keeper of `s.live`, with rounds `every` apart, and what it logs.
+fn kept_gate(s: Setup, every: Duration) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs) {
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("concierge-keeper-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
+    let live = Arc::new(s.live);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let log: Log = {
+        let logs = Arc::clone(&logs);
+        Arc::new(move |line: &str| logs.lock().unwrap().push(line.to_owned()))
+    };
+    let factories = vec![F.to_owned()];
+    tokio::spawn(keep_gate(
+        Arc::clone(&live),
+        Arc::clone(&store),
+        factories,
+        every,
+        log,
+    ));
+    (live, s.github, store, logs)
+}
+
+async fn noted(store: &Store, open: bool) -> Value {
+    for _ in 0..400 {
+        let gates = store.gates().unwrap();
+        if gates[F]["open"] == json!(open) {
+            return gates[F].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!(
+        "the gate was not noted as {open}: {}",
+        store.gates().unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
+    let (live, github, store, logs) = kept_gate(setup(), Duration::from_secs(3600));
+    noted(&store, true).await;
+    github.set(REPO_PATH, 200, &json!({"private": true}));
+    live.recheck(F, now()).await;
+    assert_eq!(noted(&store, false).await["why"], "private");
+    let logged = logs.lock().unwrap().join("|");
+    assert!(logged.contains(&format!("{F} gate private")), "{logged}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_doubt_on_a_recheck_is_not_noted_as_a_close() {
+    let (live, github, store, _logs) = kept_gate(setup(), Duration::from_secs(3600));
+    noted(&store, true).await;
+    github.set(REPO_PATH, 500, &json!({}));
+    live.recheck(F, now()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(store.gates().unwrap()[F]["open"], true);
 }
 
 #[tokio::test]
