@@ -6,6 +6,7 @@ use settings::Settings;
 
 use super::answers::{self, Answers};
 use super::check;
+use super::creds;
 use super::layout::Layout;
 use super::machine;
 use super::names;
@@ -119,6 +120,9 @@ pub fn run<R: Runner, P: Prompt>(
         names::apply(r, l, domain, ip, chat.as_ref(), say).map_err(Stop::Failed)?;
     }
 
+    let stale = l.gateway_stale();
+    let new_keys = stale.exists();
+    let gateway = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
     for u in check::running(&s) {
         start.push(
@@ -142,9 +146,19 @@ pub fn run<R: Runner, P: Prompt>(
                 "systemctl",
                 vec!["try-restart".to_owned(), u.to_owned()],
             ));
+        } else if new_keys && gateway.contains(&u) {
+            start.push(Step::new(
+                &format!("restart {u} for its new keys"),
+                "systemctl",
+                vec!["try-restart".to_owned(), u.to_owned()],
+            ));
         }
     }
     run_steps(r, &start, say).map_err(Stop::Failed)?;
+    if new_keys {
+        std::fs::remove_file(&stale)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    }
     check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {

@@ -60,6 +60,9 @@ struct CallerFile {
     name: String,
     pool: String,
     key_env: String,
+    /// A missing key leaves the caller out instead of stopping the gateway.
+    #[serde(skip)]
+    may_wait: bool,
 }
 
 #[derive(Debug)]
@@ -70,6 +73,9 @@ pub struct Config {
     /// By the SHA-256 of the key, so a lookup takes the same time whatever
     /// part of a wrong key matches.
     callers: HashMap<[u8; 32], Caller>,
+    /// The callers that have no key yet, each with why. Without a key in
+    /// `callers` no request gets in as one of them.
+    pub left_out: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -155,6 +161,12 @@ impl Config {
     /// millwright when industry runs it or the chat, with
     /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and the concierge when industry
     /// runs it, with `INDUSTRY_GATEWAY_KEY_CONCIERGE`.
+    ///
+    /// The concierge alone may wait for its key. `[concierge]` arrives by the
+    /// settings pull, and `init` makes the key after it. Until then no
+    /// concierge can be running, so a restart in between leaves it out and
+    /// does not stop the factories' models. Every other caller's key is
+    /// required, and so is a concierge key that is there being a good one.
     pub fn from_settings(
         settings: &settings::Settings,
         env: impl Fn(&str) -> Option<String>,
@@ -191,6 +203,7 @@ impl Config {
                     name: f.name.clone(),
                     pool: f.pool.clone(),
                     key_env: settings::gateway_key_env(&f.name),
+                    may_wait: false,
                 })
                 // The chat shares millwright's key, and settings refuse a
                 // chat pool unlike millwright's, so either names the pool.
@@ -204,12 +217,14 @@ impl Config {
                             name: settings::MILLWRIGHT.to_owned(),
                             pool: pool.clone(),
                             key_env: settings::gateway_key_env(settings::MILLWRIGHT),
+                            may_wait: false,
                         }),
                 )
                 .chain(settings.concierge.as_ref().map(|c| CallerFile {
                     name: settings::CONCIERGE.to_owned(),
                     pool: c.pool.clone(),
                     key_env: settings::gateway_key_env(settings::CONCIERGE),
+                    may_wait: true,
                 }))
                 .collect(),
         };
@@ -273,6 +288,7 @@ impl Config {
 
         let mut callers = HashMap::new();
         let mut names = std::collections::BTreeSet::new();
+        let mut left_out = Vec::new();
         for c in file.callers {
             if !is_name(&c.name) {
                 return Err(format!("caller {:?}: not a name", c.name));
@@ -282,6 +298,10 @@ impl Config {
             }
             if !pools.contains_key(&c.pool) {
                 return Err(format!("caller {}: no pool {:?}", c.name, c.pool));
+            }
+            if c.may_wait && env(&c.key_env).is_none() {
+                left_out.push(format!("caller {}: {} is not set", c.name, c.key_env));
+                continue;
             }
             let key = secret(&c.key_env, &format!("caller {}", c.name))?;
             if key.len() < KEY_MIN {
@@ -304,6 +324,7 @@ impl Config {
             records: file.records,
             pools,
             callers,
+            left_out,
         })
     }
 
