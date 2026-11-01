@@ -454,16 +454,74 @@ fn gate_usage_takes_the_records_from_the_setting() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     let records = elsewhere.join("records.jsonl");
     std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &records);
+    let (code, out, err) = gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]);
+    assert_eq!(code, 0, "needs no --state: {err}");
+    assert_eq!(answer_of(&out)["last_5m"][0]["input"], 7);
+    assert!(elsewhere.join("usage.db").is_file());
+}
+
+/// `[gateway] records`, as a settings file from before the install has it.
+fn set_records(h: &Host, records: &Path) {
     let text = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
     let with = text.replace(
         "[gateway]\n",
         &format!("[gateway]\nrecords = {:?}\n", records.display().to_string()),
     );
     std::fs::write(h.repo.join("industry.toml"), with).unwrap();
-    let (code, out, err) = gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]);
-    assert_eq!(code, 0, "needs no --state: {err}");
+}
+
+#[test]
+fn gate_usage_stops_when_the_setting_is_not_the_file_the_unit_writes() {
+    let h = host();
+    let old = h.d.0.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("records.jsonl"), record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &old.join("records.jsonl"));
+    let written = h.gateway().join("records.jsonl");
+    std::fs::write(written, record_line(Utc::now(), 10)).unwrap();
+    assert_stopped(h.usage(), "[gateway] records");
+    assert!(!old.join("usage.db").exists(), "nothing made there");
+}
+
+#[test]
+fn gate_usage_stops_when_the_setting_names_no_file_and_the_unit_writes_one() {
+    let h = host();
+    let old = h.d.0.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    set_records(&h, &old.join("records.jsonl"));
+    let written = h.gateway().join("records.jsonl");
+    std::fs::write(written, record_line(Utc::now(), 10)).unwrap();
+    assert_stopped(h.usage(), "[gateway] records");
+}
+
+#[test]
+fn gate_usage_takes_a_setting_that_names_the_units_file() {
+    let h = host();
+    let records = h.gateway().join("records.jsonl");
+    std::fs::write(&records, record_line(Utc::now(), 10)).unwrap();
+    let link = h.d.0.join("link.jsonl");
+    std::os::unix::fs::symlink(&records, &link).unwrap();
+    let bare = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
+    for setting in [records.clone(), link] {
+        set_records(&h, &setting);
+        let (code, _, err) = h.usage();
+        assert_eq!(code, 0, "{}: {err}", setting.display());
+        std::fs::write(h.repo.join("industry.toml"), &bare).unwrap();
+    }
+}
+
+#[test]
+fn gate_usage_takes_a_setting_when_the_unit_has_written_nothing() {
+    let h = host();
+    let elsewhere = h.d.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let records = elsewhere.join("records.jsonl");
+    std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &records);
+    let (code, out, err) = h.usage();
+    assert_eq!(code, 0, "{err}");
     assert_eq!(answer_of(&out)["last_5m"][0]["input"], 7);
-    assert!(elsewhere.join("usage.db").is_file());
 }
 
 #[test]

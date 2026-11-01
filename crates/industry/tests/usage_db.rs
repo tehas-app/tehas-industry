@@ -237,6 +237,22 @@ fn two_calls_at_once_count_each_record_once() {
     assert_eq!(today(&d).requests, lines);
 }
 
+#[test]
+fn first_calls_on_a_new_database_all_open() {
+    for _ in 0..200 {
+        let d = dir();
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    start.wait();
+                    Store::open(&d.db()).unwrap();
+                });
+            }
+        });
+    }
+}
+
 // --- Catching up --------------------------------------------------------------
 
 #[test]
@@ -331,6 +347,47 @@ fn a_shorter_records_file_adds_nothing_and_is_reported() {
     let day = today(&d);
     assert_eq!((day.requests, day.input), (2, 30), "the totals are kept");
     assert!(d.db().exists(), "never deleted");
+}
+
+#[test]
+fn a_shorter_file_that_grows_past_the_offset_stays_replaced() {
+    let d = dir();
+    let (one, two) = (line(10), line(20));
+    append(&d.records(), &format!("{one}{two}"));
+    let read_at_first = (one.len() + two.len()) as u64;
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+
+    std::fs::write(d.records(), line(99)).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    drop(store);
+
+    // The gateway keeps appending to the new file. Each call opens the
+    // database anew, as the gate does.
+    while std::fs::metadata(d.records()).unwrap().len() <= read_at_first {
+        append(&d.records(), &line(1000));
+    }
+    for _ in 0..2 {
+        let mut store = Store::open(&d.db()).unwrap();
+        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        let e = read.first_error.expect("still reported");
+        assert!(e.contains("usage.db"), "{e}");
+        assert_eq!((read.unreadable, read.behind_bytes), (0, 0));
+    }
+    let day = today(&d);
+    assert_eq!(
+        (day.requests, day.input),
+        (2, 30),
+        "the files are not mixed"
+    );
+
+    for name in ["usage.db", "usage.db-wal", "usage.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(name));
+    }
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.first_error, None, "the owner decided");
+    assert!(today(&d).input >= 99 + 1000, "rebuilt from the new file");
 }
 
 #[test]
@@ -521,6 +578,28 @@ fn an_answer_reads_the_live_file_beside_the_records() {
     assert_eq!(a.last_5m[0].input, 10);
     assert_eq!(a.hours[0].at, "2026-11-01T12");
     assert_eq!(a.days[0].at, "2026-11-01");
+}
+
+#[test]
+fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
+    let d = dir();
+    let unknown = serde_json::to_string(&Record {
+        tokens: Tokens::Unknown,
+        ..serde_json::from_str(line(0).trim()).unwrap()
+    })
+    .unwrap();
+    append(&d.records(), &format!("{unknown}\n{}", line(10)));
+    // The second call adds to rows that are already there.
+    for (requests, unknowns) in [(2, 1), (3, 2)] {
+        let a = usage_db::answer_at(&d.records(), now()).unwrap();
+        let flow = &a.last_5m[0];
+        let want = (requests, unknowns, 10);
+        assert_eq!((flow.requests, flow.unknown, flow.input), want);
+        for g in [&a.hours[0], &a.days[0]] {
+            assert_eq!((g.requests, g.unknown, g.input), want, "{}", g.at);
+        }
+        append(&d.records(), &format!("{unknown}\n"));
+    }
 }
 
 #[test]

@@ -759,6 +759,7 @@ fn usage_json(
 ) -> Result<String, String> {
     let gateway = gateway.ok_or("no [gateway] in the settings")?;
     let records = usage::records_path(gateway.records.as_deref(), state)?;
+    industry::usage_db::check_records(&records, state)?;
     let answer = industry::usage_db::answer_at(&records, now)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }

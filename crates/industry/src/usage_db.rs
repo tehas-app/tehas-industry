@@ -6,11 +6,13 @@
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use gateway::records::Total;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use crate::usage::{self, Answer, Group, Stored, Tally};
 
@@ -54,10 +56,12 @@ const ADD: &str = "
 /// Longer than a call takes to read `MAX_READ_BYTES`, shorter than the chat's
 /// 20 seconds. A call that waits this long fails and the next one tries.
 const BUSY: Duration = Duration::from_secs(15);
+const RETRY: Duration = Duration::from_millis(10);
 
 const OFFSET: &str = "offset";
 const UNREADABLE: &str = "unreadable";
 const FIRST_ERROR: &str = "first_error";
+const REPLACED: &str = "replaced";
 
 pub struct Store {
     db: Connection,
@@ -79,26 +83,19 @@ impl Store {
         let name = path.display().to_string();
         let failed = |e: rusqlite::Error| format!("{name}: {e}");
         let mut db = Connection::open(path).map_err(failed)?;
-        // First, so that two first calls wait for each other at the pragma.
         db.busy_timeout(BUSY).map_err(failed)?;
-        db.pragma_update(None, "journal_mode", "WAL")
-            .map_err(failed)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(failed)?;
-        let version: i64 = tx
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(failed)?;
-        match version {
-            VERSION => {}
-            0 => {
-                tx.execute_batch(SCHEMA).map_err(failed)?;
-                tx.pragma_update(None, "user_version", VERSION)
-                    .map_err(failed)?;
+        // Moving a new database to WAL can answer busy at once, past the
+        // timeout, when first calls race, so that wait is made here.
+        let started = Instant::now();
+        let version = loop {
+            match prepare(&mut db) {
+                Err(e) if busy(&e) && started.elapsed() < BUSY => std::thread::sleep(RETRY),
+                other => break other.map_err(failed)?,
             }
-            other => return Err(format!("{name}: schema version {other} is not {VERSION}")),
+        };
+        if version != VERSION {
+            return Err(format!("{name}: schema version {version} is not {VERSION}"));
         }
-        tx.commit().map_err(failed)?;
         Ok(Store { db, name })
     }
 
@@ -125,16 +122,25 @@ impl Store {
         let mut first_error = text(&tx, FIRST_ERROR).map_err(failed)?;
 
         let size = size_of(records)?;
-        let reading = if size < offset {
-            Reading {
-                behind_bytes: 0,
-                unreadable,
-                first_error: Some(format!(
+        // Kept, because a replaced file that grows past the offset no longer
+        // looks replaced, and reading on would add the middle of another file
+        // to these totals. Only deleting usage.db clears it.
+        let replaced = text(&tx, REPLACED).map_err(failed)?.or_else(|| {
+            (size < offset).then(|| {
+                format!(
                     "{}: {size} bytes is less than the {offset} already read, so it was \
                      replaced: nothing is added, and deleting usage.db rebuilds the totals \
                      from the file there is",
                     records.display()
-                )),
+                )
+            })
+        });
+        let reading = if let Some(said) = replaced {
+            put(&tx, REPLACED, &said).map_err(failed)?;
+            Reading {
+                behind_bytes: 0,
+                unreadable,
+                first_error: Some(said),
             }
         } else {
             let piece = read_piece(records, offset, size, cap)?;
@@ -203,6 +209,27 @@ impl Store {
             .collect::<Result<_, _>>()
             .map_err(failed)
     }
+}
+
+/// WAL on, and the tables made if nobody has made them. The version it finds.
+fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version != 0 {
+        return Ok(version);
+    }
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(VERSION)
+}
+
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
 }
 
 /// How big the records file is. None at all reads as 0, which is the empty
@@ -315,6 +342,30 @@ fn put(tx: &Transaction<'_>, key: &str, value: &str) -> rusqlite::Result<()> {
     )?
     .execute([key, value])?;
     Ok(())
+}
+
+/// Stop if the gateway's unit writes a file other than `records`. Its
+/// `--records` beats `[gateway] records`, so a setting left from before the
+/// install would name a file nobody writes, and that reads as an idle mesh.
+/// Nothing there yet says nothing: the unit's gateway has written nothing.
+pub fn check_records(records: &Path, state: Option<&Path>) -> Result<(), String> {
+    let Ok(unit) = usage::records_path(None, state) else {
+        return Ok(());
+    };
+    let written = match std::fs::canonicalize(&unit) {
+        Ok(path) => path,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", unit.display())),
+    };
+    if std::fs::canonicalize(records).is_ok_and(|named| named == written) {
+        return Ok(());
+    }
+    Err(format!(
+        "[gateway] records names {}, but the gateway's unit writes {}: fix the setting or \
+         remove the file nobody writes",
+        records.display(),
+        unit.display()
+    ))
 }
 
 /// The whole of `usage --json` at `now`, for the records file at `records`.
