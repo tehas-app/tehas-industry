@@ -2,10 +2,10 @@
 //! rounds of tools and four model calls (spec, "The loop"). The steps before
 //! this one, the limits and the place in line, are the server's.
 //!
-//! The limits a message passes are the server's. Tokens are read again before
-//! each call here, as all of a turn's results are sent again on each one, so a
-//! turn passes a limit by at most its last call. Tool results stay in this
-//! function, so a hostile issue body leaves the context when the turn ends.
+//! Tokens are read again before each call here, as all of a turn's results are
+//! sent again on each one, so a turn passes a limit by at most its last call.
+//! Tool results stay in this function, so a hostile issue body leaves the
+//! context when the turn ends.
 
 use serde_json::{Value, json};
 
