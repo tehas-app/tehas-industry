@@ -332,6 +332,69 @@ async fn a_last_draft_that_is_refused_says_so() {
     assert_eq!(s.last(), (Kind::Concierge, turn::NOT_SHOWN.to_owned()));
 }
 
+/// Search, search, a card, and a last call: the shape of a plain request.
+fn a_card_then_the_last_call(last: Answer) -> Vec<Result<Answer, Failure>> {
+    let mut answers = three_searches();
+    answers.truncate(2);
+    answers.push(Ok(calling(vec![draft_call("c")])));
+    answers.push(Ok(last));
+    answers
+}
+
+#[tokio::test]
+async fn the_last_call_after_a_card_is_told_to_speak_and_offered_no_tool() {
+    let s = setup();
+    let model = Scripted::saying(a_card_then_the_last_call(text("It asks for a night mode.")));
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(model.asks(), 4);
+    let system = system_of(&model, 3);
+    assert!(system.contains("A card was shown in this turn."));
+    assert!(system.contains("last answer"));
+    assert!(!system.contains("call propose_issue now"), "{system}");
+    assert!(model.tools(3).is_empty());
+    assert_eq!(
+        s.last(),
+        (Kind::Concierge, "It asks for a night mode.".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_last_call_makes_no_second_card() {
+    let s = setup();
+    let model = Scripted::saying(a_card_then_the_last_call(calling(vec![draft_call("d")])));
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last(), (Kind::Concierge, turn::ON_THE_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn a_good_card_is_never_called_not_shown() {
+    let s = setup();
+    let bad = call("d", "propose_issue", json!({"title": "", "body": ""}));
+    let model = Scripted::saying(a_card_then_the_last_call(calling(vec![bad])));
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last(), (Kind::Concierge, turn::ON_THE_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn a_chat_with_a_card_can_still_draft_on_the_last_call() {
+    let s = setup();
+    s.store
+        .add_draft(s.conversation, "A title", "A body.", NOW)
+        .unwrap();
+    s.visitor("make it shorter");
+    let mut answers = three_searches();
+    answers.push(Ok(calling(vec![draft_call("d")])));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(model.tools(3).len(), 1);
+    assert_eq!(s.drafts(), 2);
+}
+
 #[tokio::test]
 async fn only_a_draft_runs_on_the_last_call() {
     let s = setup();

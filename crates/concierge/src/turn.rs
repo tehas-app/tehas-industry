@@ -104,7 +104,12 @@ fn state(last: bool, chat: usize, cards: usize, trouble: Option<Trouble>) -> Str
              If not, answer without saying one is there.",
         ),
     }
-    if last {
+    if last && cards > 0 {
+        facts.push(
+            "This is your last answer in this turn. Answer in words from what you have. The \
+             card stands, and a change to it waits for the visitor's next message.",
+        );
+    } else if last {
         facts.push(
             "This is your last answer in this turn, and you can read nothing more. Answer in \
              words from what you have. If the visitor asked for a draft, call propose_issue now.",
@@ -257,7 +262,14 @@ pub async fn run<M: Model, F: Facts>(
         let last = round >= TOOL_ROUNDS;
         messages[0]["content"] = json!(format!("{prompt}{}", state(last, chat, cards, trouble)));
         trouble = None;
-        let offered = if last { &last_schemas } else { &schemas };
+        // A draft on the last call is for a turn with no card. A second would
+        // spend one of the chat's drafts, and if refused would be reported as
+        // the turn's outcome while a good card stands.
+        let offered: &[Value] = match (last, cards) {
+            (false, _) => &schemas,
+            (true, 0) => &last_schemas,
+            (true, _) => &[],
+        };
         let Ok(answer) = model.ask(&messages, offered).await else {
             return rest(store, scope);
         };
@@ -305,7 +317,8 @@ pub async fn run<M: Model, F: Facts>(
         // The last call has no answer after it, so the service speaks if the
         // model did not. Any other call in that answer is the model's mistake
         // and is not run, whatever it wrote.
-        if last && let Some(call) = answer.calls.iter().find(|c| c.name == PROPOSE) {
+        let last_draft = answer.calls.iter().find(|c| c.name == PROPOSE);
+        if last && cards == 0 && let Some(call) = last_draft {
             if !tools::shown(&tools::run(facts, store, scope, call).await) {
                 return reply(store, scope, NOT_SHOWN);
             }
