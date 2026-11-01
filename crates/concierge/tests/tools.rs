@@ -232,6 +232,15 @@ async fn propose_cuts_title_and_body() {
 }
 
 #[tokio::test]
+async fn too_long_says_the_limit_there_is() {
+    let s = setup();
+    let facts = FakeFacts::default();
+    let args = json!({"title": "t", "body": "b".repeat(BODY_CHARS + 1)});
+    let got = s.run(&facts, "propose_issue", args).await.to_string();
+    assert!(got.contains(&format!("{},{:03}", BODY_CHARS / 1000, BODY_CHARS % 1000)));
+}
+
+#[tokio::test]
 async fn what_is_stored_keeps_to_the_limits() {
     // The neutral pass makes text longer, and the limit is on what is shown.
     let s = setup();

@@ -23,7 +23,10 @@ use crate::limits::USAGE_MISSING;
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 const ANSWER_MAX: usize = 1 << 20;
-const MAX_TOKENS: u32 = 500;
+/// Room for the longest draft and the thinking before it. This model spends
+/// up to 1.3 tokens of its answer per character of a body, thinking included
+/// (spec, "What abuse costs").
+const MAX_TOKENS: u32 = 3000;
 const TEMPERATURE: f64 = 0.2;
 /// Of the calls in one answer, how many are looked at. Each one kept is sent
 /// back with a result, so this holds the next request small. Those past it
