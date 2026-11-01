@@ -444,6 +444,16 @@ settings, restart services or pause anything yourself: write the exact
 command, say what it does and what it checks, and ask the owner to run it.
 Then confirm the factory polls again.
 
+When a factory's MCP URL cannot be reached, name the URL as the setting holds
+it and quote the error as it came, for example
+`cannot reach http://<factory host>/mcp: connect error`, and say no more than
+that: a failed connection says only that this URL did not answer. Do not say
+the host is down, that the factory is down, or that the machine needs
+checking: a URL that did not answer is not that finding, since the host and
+the factory can both be up while the URL is wrong (its scheme, its port, or a
+name that does not resolve). The URL is `MW_MCP_URL`, or the factory's
+dashboard name with `/mcp` on it.
+
 ## Hard rules
 
 - A run sees only what the factory gives it, usually the issue title and
