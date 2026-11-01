@@ -530,6 +530,7 @@ fn what_claims_a_card_and_what_does_not() {
         "I made a new draft for you",
         "Luonnos on kortilla.",
         "I have drafted it as a single outcome.",
+        "I drafted \"A log view\", which asks for a page per factory.",
     ] {
         assert!(turn::claims_card(claim), "{claim}");
     }
