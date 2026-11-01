@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::limits::{ADDRESS_WINDOW_SECS, Count};
+use crate::limits::{ADDRESS_WINDOW_SECS, Count, Refusal};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS conversations (
@@ -295,6 +295,37 @@ fn line(
     .map_err(sqlerr)
 }
 
+/// One message less, on `conversation` and on `day`. Never below zero, so a
+/// count cannot wrap.
+fn take_back(
+    tx: &Transaction<'_>,
+    conversation: i64,
+    factory: &str,
+    day: i64,
+) -> Result<(), String> {
+    tx.execute(
+        "UPDATE conversations SET messages = MAX(messages - 1, 0) WHERE id = ?1",
+        params![conversation],
+    )
+    .map_err(sqlerr)?;
+    tx.execute(
+        "UPDATE days SET messages = MAX(messages - 1, 0) WHERE factory = ?1 AND day = ?2",
+        params![factory, day],
+    )
+    .map(|_| ())
+    .map_err(sqlerr)
+}
+
+fn refused(db: &Connection, factory: &str, day: i64, word: &str) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO refusals (factory, day, word, times) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (factory, day, word) DO UPDATE SET times = times + 1",
+        params![factory, day, word],
+    )
+    .map(|_| ())
+    .map_err(sqlerr)
+}
+
 /// Removes the salts and the counts of days before `day`, and of windows before
 /// `window`, and says how many. Once a salt is gone its hashes link to nothing,
 /// and that holds only if they go as well.
@@ -464,22 +495,49 @@ impl Store {
     /// Takes back the message a visitor's line counted on `day`, when its turn
     /// gave no answer. The line stays, as the visitor wrote it, and so does
     /// what was spent. So does the address's window: the rate holds down model
-    /// calls, and those were made. Never below zero, so a count cannot wrap.
+    /// calls, and those were made.
     pub fn uncount(&self, conversation: i64, day: i64) -> Result<(), String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let factory = factory_of(&tx, conversation)?;
-        tx.execute(
-            "UPDATE conversations SET messages = MAX(messages - 1, 0) WHERE id = ?1",
-            params![conversation],
-        )
-        .map_err(sqlerr)?;
-        tx.execute(
-            "UPDATE days SET messages = MAX(messages - 1, 0) WHERE factory = ?1 AND day = ?2",
-            params![factory, day],
-        )
-        .map_err(sqlerr)?;
+        take_back(&tx, conversation, &factory, day)?;
         tx.commit().map_err(sqlerr)
+    }
+
+    /// Ends the turns a stop cut, as a turn that gives up ends: its Rest note,
+    /// and its message taken back. Only for a start, before any turn runs:
+    /// every turn that ends has a reply or a note as its last line, so any
+    /// other last line belongs to one that was cut. Says how many.
+    pub fn end_cut_turns(&self, now: i64) -> Result<u64, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let cut: Vec<(i64, String, i64)> = tx
+            .prepare(
+                "SELECT c.id, c.factory, l.at FROM conversations c
+                 JOIN lines l ON l.conversation = c.id
+                 WHERE l.kind IN ('visitor', 'draft')
+                   AND l.seq = (SELECT MAX(seq) FROM lines WHERE conversation = c.id)",
+            )
+            .map_err(sqlerr)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?;
+        for (conversation, factory, at) in &cut {
+            let on = day(*at);
+            take_back(&tx, *conversation, factory, on)?;
+            refused(&tx, factory, on, Refusal::Rest.word())?;
+            line(
+                &tx,
+                *conversation,
+                now,
+                Kind::Note,
+                Refusal::Rest.text(),
+                None,
+            )?;
+        }
+        tx.commit().map_err(sqlerr)?;
+        Ok(cut.len() as u64)
     }
 
     /// Up to `limit` lines of `conversation` after number `after`, oldest
@@ -741,14 +799,7 @@ impl Store {
     }
 
     pub fn note_refusal(&self, factory: &str, day: i64, word: &str) -> Result<(), String> {
-        self.db()
-            .execute(
-                "INSERT INTO refusals (factory, day, word, times) VALUES (?1, ?2, ?3, 1)
-                 ON CONFLICT (factory, day, word) DO UPDATE SET times = times + 1",
-                params![factory, day, word],
-            )
-            .map(|_| ())
-            .map_err(sqlerr)
+        refused(&self.db(), factory, day, word)
     }
 
     /// How `factory`'s gate stood at `at`. It lives in the server, and `stats`

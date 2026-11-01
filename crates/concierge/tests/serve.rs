@@ -252,6 +252,52 @@ fn until<T>(what: &str, mut got: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
+fn a_start_ends_a_turn_the_last_stop_cut() {
+    let github = fake::start();
+    github.set("/repos/acme/web", 200, &json!({"private": false}));
+    let script = fake_mcp::Script::default()
+        .tool("factory_status", json!({"repo": "acme/web"}))
+        .tool("factory_issues", json!({}));
+    let mcp = fake_mcp::start(script);
+    let gateway = fake::start();
+
+    let d = dir();
+    let (secret_text, id) = {
+        let s = Store::open(&d.0.join("state").join("concierge.db")).unwrap();
+        let today = now();
+        let hash = s.address(store::day(today), "203.0.113.7").unwrap();
+        let secret_text = "a-kept-secret";
+        let id = s
+            .open_conversation(F, &Secret::hash(secret_text), &hash, today)
+            .unwrap();
+        s.append(id, Kind::Visitor, "a question", today).unwrap();
+        (secret_text, id)
+    };
+    let port = free_port();
+    let c = config(port, &gateway.url, &mcp.url);
+    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
+    secret(&d.0, GATEWAY_FILE, "a-gateway-key", 0o600);
+    secret(&d.0, MCP_FILE, fake_mcp::KEY, 0o600);
+    let mut args = serve_args(&d.0);
+    args.extend(["--github-api".to_owned(), github.url.clone()]);
+    let child = Command::new(PROGRAM)
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+
+    let lines = format!("GET /f/{F}/lines HTTP/1.1\r\nAuthorization: Bearer {secret_text}");
+    let (_, answer) = until("the gate never opened", || {
+        ask(port, &lines, "").filter(|(s, _)| *s == 200)
+    });
+    let v: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(v["lines"][1]["kind"], "note", "chat {id}: {v}");
+    assert_eq!(v["thinking"], false);
+}
+
+#[test]
 fn a_message_goes_through_the_program() {
     let github = fake::start();
     github.set("/repos/acme/web", 200, &json!({"private": false}));
