@@ -468,7 +468,7 @@ sets a cookie or a CORS header.
 | `GET /assets/<file>` | Script, style, fonts | 200 |
 | `GET /health` | For the proxy | 200 `ok`, with no data |
 | `POST /f/<project>/messages` | `{"text": "..."}`. Without a secret, this opens a conversation | 202 `{"seq": n}`, and `{"secret": "..."}` when it opened one. 409 while a turn runs. 403 closed or read only. 429 with `{"refused": "<word>", "text": "<note>"}` |
-| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. Waits up to 25 s for one | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
+| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. While this chat has a turn running, waits up to 25 s for one. With none, or past the bounds on waits, answers at once | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
 | `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed. 429 as above. 502 GitHub refused |
 
 A body over 8 KiB is 413. Every error's body is the service's own words. A
@@ -696,6 +696,15 @@ says so, in the words below.
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
+| Reads waiting | 4 per address, 8 per factory, one per conversation, only with a turn running. Past that a read answers at once | constant |
+
+Every wait belongs to a running turn and a turn has a seat, so the 10 seats
+bound the waits of all factories together. An old secret holds nothing, and
+`/health` and the page always find a connection. The bounds keep one address
+or one factory from taking those waits. A read past them is not refused: the
+page reads again 2 seconds later. Reads that do not wait have no rate here.
+They hold nothing, and a flood of them is the proxy's to stop. A wait knows its
+address in memory, for as long as it lasts, and stores none.
 
 Order of the checks on a message, first refusal wins: gate, read only, a turn
 running, length, address rate, conversations (new ones only), conversation
@@ -806,7 +815,7 @@ A real factory's issues and a real gateway have not been measured.
 | The internet (SSRF) | Hand the service a URL | No tool fetches a URL. The hosts are fixed, and `number` is an integer |
 | Other people | Ping or back-link spam | The neutral pass |
 | The visitor's own trust | A hostile issue tells the model to send visitors to a phishing page | URLs are not made links. The prompt says issue text is data. The notice says it can be wrong. This one is reduced, not closed |
-| Availability | Connections, bodies, slow reads | The limits table, and the proxy in front |
+| Availability | Connections, bodies, slow reads, reads that wait | The limits table, and the proxy in front |
 
 ## Prompt injection
 
