@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chat::line::{Kind, Line};
-use chat::pacer::{Input, Schedule};
+use chat::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use chat::session::{Reach, Session, Spec, pi_args, pi_env};
 use chat::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use chat::store::Store;
@@ -952,6 +952,10 @@ async fn a_message_typed_in_the_hold_reaches_the_new_agent_once() {
     r.session.input(Input::Tick(T0 + 1801 + 600));
     let first = r.new_agent_first().await;
     assert_eq!(first.matches("kept for you").count(), 1, "{first}");
+    assert!(
+        first.contains(&format!("{HELD_LABEL}\\n\\nkept for you")),
+        "{first}"
+    );
     assert!(!r.log("records-1").contains("kept for you"));
     let lines = r.settled_lines().await;
     assert_eq!(notes(&lines).len(), 1, "{lines:?}");
@@ -975,6 +979,54 @@ async fn a_message_typed_while_pi_stops_reaches_the_new_agent_once() {
         "{}",
         r.log("records-2")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_message_answered_with_nothing_is_asked_about_once_more() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("kept for you");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    // The first prompt here is answered NOTHING_NEW, and the second is not.
+    let records = r.log_until("records-2", |t| t.lines().count() == 2).await;
+    let second = records.lines().nth(1).unwrap();
+    assert!(second.contains(UNANSWERED_PROMPT), "{second}");
+    assert!(second.contains("kept for you"), "{second}");
+    r.until("the answer", |l| said(l) == 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_message_is_asked_about_only_once_more() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("reply-quiet to this too");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    r.log_until("records-2", |t| t.lines().count() == 2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(r.log("records-2").lines().count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_message_answered_is_not_asked_about_again() {
+    let r = start_shift(
+        fake_pi(),
+        &[],
+        Shift {
+            hours: 8,
+            context_tokens: 1000,
+            handover_prompt: "strand",
+            first_prompt: "take over",
+        },
+    );
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("kept for you");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    r.until("the answer", |l| said(l) == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(r.log("records-2").lines().count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1053,7 +1105,8 @@ async fn a_message_held_is_not_lost_when_the_new_pi_dies_at_its_start() {
     r.say("kept for you");
     r.session.input(Input::Tick(T0 + 1801 + 600));
     let third = r.log_until("records-3", |t| !t.is_empty()).await;
-    assert_eq!(third.matches("kept for you").count(), 1, "{third}");
+    let first = third.lines().next().unwrap();
+    assert_eq!(first.matches("kept for you").count(), 1, "{first}");
     let lines = r.lines();
     assert!(
         !notes(&lines)
@@ -1074,7 +1127,8 @@ async fn a_pi_that_read_nothing_is_no_stop_on_a_message() {
     r.until_ticking("the fifth pi", |_| r.log("starts").trim() == "5")
         .await;
     let fifth = r.log_until("records-5", |t| !t.is_empty()).await;
-    assert_eq!(fifth.matches("kept for you").count(), 1, "{fifth}");
+    let first = fifth.lines().next().unwrap();
+    assert_eq!(first.matches("kept for you").count(), 1, "{first}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

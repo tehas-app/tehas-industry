@@ -429,6 +429,9 @@ impl Keeper {
                 self.stopped_on.retain(|m| unsettled.contains(m));
                 self.steers.retain(|(m, _)| held.contains(m));
             }
+            if let Input::Unanswered(messages) = &i {
+                self.unsettled.extend(messages.iter().cloned());
+            }
             for action in self.pacer.on(i) {
                 match action {
                     Action::Send(m) => self.send(&m).await,
@@ -634,6 +637,7 @@ impl Keeper {
         match rpc::parse(&raw) {
             FromPi::TurnEnd => {
                 let turn = std::mem::take(&mut self.turn);
+                let mut inputs = vec![Input::TurnEnd];
                 if self.handing_over {
                     if let Some(reply) = turn.reply() {
                         self.handover = Some(reply.to_string());
@@ -642,9 +646,22 @@ impl Keeper {
                     for l in turn.lines(now()) {
                         self.append(&l);
                     }
-                    self.first = None;
+                    // The first prompt may invite `NOTHING_NEW`, so a message
+                    // in it can settle with no answer. It is asked about
+                    // once more, as any turn would answer it.
+                    if self.first.take().is_some() && turn.reply().is_none_or(rpc::is_quiet) {
+                        let steers = &self.steers;
+                        let unanswered: Vec<String> = self
+                            .unsettled
+                            .iter()
+                            .filter(|m| !steers.iter().any(|(s, _)| s == *m))
+                            .cloned()
+                            .collect();
+                        if !unanswered.is_empty() {
+                            inputs.push(Input::Unanswered(unanswered));
+                        }
+                    }
                 }
-                let mut inputs = vec![Input::TurnEnd];
                 if !self.queue.is_empty() {
                     inputs.push(Input::Stranded);
                 }

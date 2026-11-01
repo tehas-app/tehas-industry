@@ -49,7 +49,8 @@ The chat is meant to be autonomous, and speaks only when something is urgent.
   factory's project. Its conversations are short and per visitor, so it may
   not need shifts at all.
 - Changing what an auto restart gives the new agent. A crash still gets the
-  last 30 chat lines.
+  last 30 chat lines. The one addition: a pi that stops before it settles its
+  first prompt leaves that prompt for the next pi.
 - A handover when the service stops. `industry-chat` has no stop hook, and a
   service start gives the last chat lines as it does today.
 - Showing pi's compaction. It comes far above the limit, so a shift is already
@@ -167,8 +168,8 @@ The pacer is pure and decides; the keeper carries it out (AGENTS rule 4).
    `new_session`: a new process also clears pi-rukas and node's heap, and the
    restart path is already tested.
 4. The new pi gets one first prompt: the handover, then the same last chat
-   lines an auto restart gets, then any messages held. This goes the way
-   `Input::Resumed` does.
+   lines an auto restart gets, then any messages held, each under a label of
+   its own. This goes the way `Input::Resumed` does.
 
 `stop()` sends SIGKILL today. That skips pi's shutdown, and with it pi-rukas's
 `session_shutdown` hook, which kills subagents still running. Shifts would
@@ -177,10 +178,19 @@ docs give closing stdin as the orderly way, and pi 1.3.0 exits at once that
 way, during a run too.
 
 Every planned change gives this first prompt, even with no handover to put in
-it. It tells the new agent to reply `NOTHING_NEW` unless something in it is
-urgent or a message from the administrator follows. That turn is
-otherwise a normal one, so an urgent reply is not hidden. Its Working line is
-the same as any pass's and says nothing of a shift.
+it. It tells the new agent that the last lines have been dealt with and are not
+answered again, to give each held message a real answer, and otherwise to reply
+`NOTHING_NEW` unless something it read is urgent. That turn is otherwise a
+normal one, so an urgent reply is not hidden. Its Working line is the same as
+any pass's and says nothing of a shift.
+
+A held message has `HELD_LABEL` before it. Bare text after the last lines reads
+as more of the record, and models answered `NOTHING_NEW` to plain statements
+there. If the first prompt held messages and settles with no text or with
+`NOTHING_NEW`, the keeper asks once more, with the same messages under
+`UNANSWERED_PROMPT`. It asks once, so a model that will not answer cannot hold
+the chat in a loop. It cannot tell whether a real reply covered each message:
+that rests on the prompt.
 
 While the hold lasts, the administrator's messages are not steered to the
 outgoing agent, whose words on them would be lost. The keeper keeps them in
@@ -365,8 +375,10 @@ running it with each review costs almost nothing.
 - Session, with `fake-pi`: a whole change with no line in the store; the
   handover reaches the new pi's first prompt; an empty reply, a refusal, an exit
   and a timeout; `NOTHING_NEW` gives no note; a message typed in the hold
-  reaches the new agent once; a steer unread at the planned stop reaches the new
-  agent; pi is stopped through its stdin, and killed if it does not go; the
+  reaches the new agent once, under its label, and is asked about once more
+  after a quiet reply; a steer unread at the planned stop reaches the new agent;
+  a new pi that dies at its start leaves the handover and the messages for the
+  next; pi is stopped through its stdin, and killed if it does not go; the
   record is written with mode 600.
 - Settings: each range, the limit against the model's window, a missing
   `contextWindow`.

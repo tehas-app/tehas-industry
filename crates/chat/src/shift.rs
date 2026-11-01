@@ -103,9 +103,10 @@ Start no subagents. Your reply is read only by the next agent and never reaches 
 the rules on how you talk do not apply. If there is nothing to hand over, reply `NOTHING_NEW`.";
 
 const FIRST_PROMPT: &str = "A new shift starts. What your predecessor left follows, then the \
-chat's last lines. Take in what is there and carry on from it. Reply `NOTHING_NEW` unless something in it \
-is urgent or a message from the administrator follows. A message from the administrator gets \
-a real answer.";
+chat's last lines. Take in what is there and carry on from it. Those lines have been dealt \
+with: do not answer them again. Any message from the administrator still to answer comes after \
+them, each under a line that says so. Give each such message a real answer, never `NOTHING_NEW`, and answer every one, not only the \
+last. With no such message, reply `NOTHING_NEW` unless something you read is urgent.";
 
 /// The millwright's shifts, with the limits from the settings.
 pub fn millwright(hours: u32, context_tokens: u64) -> Shift {

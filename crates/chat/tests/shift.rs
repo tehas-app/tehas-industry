@@ -90,6 +90,16 @@ fn the_first_prompt_allows_an_urgent_reply() {
 }
 
 #[test]
+fn the_first_prompt_asks_for_an_answer_to_each_held_message() {
+    let p = millwright(8, 56000).first_prompt;
+    assert!(p.contains("each"), "{p}");
+    assert!(p.contains("under a line that says so"), "{p}");
+    assert!(p.contains("do not answer them again"), "{p}");
+    // A message held is never one `NOTHING_NEW` covers.
+    assert!(p.contains("never `NOTHING_NEW`"), "{p}");
+}
+
+#[test]
 fn the_numbers_come_from_the_settings() {
     let s = millwright(6, 72000);
     assert_eq!((s.hours, s.context_tokens), (6, 72000));

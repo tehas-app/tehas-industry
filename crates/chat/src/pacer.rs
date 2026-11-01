@@ -42,6 +42,16 @@ const REPORT_SECONDS: i64 = 3600;
 pub const STRANDED_PROMPT: &str =
     "The administrator's message that follows came as you finished. Answer it.";
 
+/// What goes before each message a new agent gets after its first prompt. On
+/// its own a message there reads as more of the record, and a model told to
+/// say nothing new says nothing.
+pub const HELD_LABEL: &str =
+    "A message from the administrator, not answered yet. It needs a real answer of its own:";
+
+/// What asks again when a new agent gave no answer to the messages it got.
+pub const UNANSWERED_PROMPT: &str = "Your last reply showed the administrator nothing, \
+so the messages below are still unanswered. Answer each of them now.";
+
 /// More stops than this within `STOP_WINDOW` gives up (fail closed): a pi
 /// that keeps stopping is broken in a way a restart will not mend.
 const STOPS_ALLOWED: usize = 4;
@@ -79,6 +89,9 @@ pub enum Input {
     Down(i64),
     /// pi settled: it will not continue on its own.
     TurnEnd,
+    /// A new agent gave no answer to these messages, which it got in its first
+    /// prompt. They go once more as soon as it is idle.
+    Unanswered(Vec<String>),
     /// Subagent reports pi-rukas still owes.
     Jobs(u32),
     /// pi holds a steer that came as its run settled. pi queues a steer
@@ -144,8 +157,12 @@ pub struct Pacer {
     /// The time of the last report, or of the first tick: the first report
     /// has an hour to tell of.
     last_report: Option<i64>,
-    /// The administrator's messages kept while pi was down.
+    /// Where a new pi left off, and the administrator's messages kept while
+    /// pi was down, which follow it.
+    resume: Option<String>,
     admin: Vec<String>,
+    /// Messages a new agent gave no answer to.
+    unanswered: Vec<String>,
     /// `done` events, each a turn of its own.
     done: VecDeque<String>,
     /// Other events and queue notes, in the order they came.
@@ -192,7 +209,9 @@ impl Pacer {
             jobs: 0,
             last_pass: None,
             last_report: None,
+            resume: None,
             admin: Vec::new(),
+            unanswered: Vec::new(),
             done: VecDeque::new(),
             waiting: Vec::new(),
             stops: VecDeque::new(),
@@ -266,7 +285,7 @@ impl Pacer {
             Input::Up => self.up(),
             Input::Resumed(summary) => {
                 self.up();
-                self.admin.insert(0, summary);
+                self.resume = Some(summary);
             }
             Input::Down(now) => {
                 self.up = false;
@@ -304,6 +323,7 @@ impl Pacer {
                     }
                 }
             }
+            Input::Unanswered(messages) => self.unanswered = messages,
             Input::Jobs(n) => self.jobs = n,
             // A run going, or a report owed, reads it at its next step.
             Input::Stranded => {
@@ -332,6 +352,8 @@ impl Pacer {
         self.shift_start = None;
         self.first_pass = false;
         self.start_size = None;
+        // Still unsettled, so the keeper gives them to this pi as messages.
+        self.unanswered.clear();
     }
 
     /// What would end this shift now. The clock is the last tick's.
@@ -442,6 +464,14 @@ impl Pacer {
         if !self.idle() {
             return None;
         }
+        if !self.unanswered.is_empty() {
+            let m = labelled(UNANSWERED_PROMPT.to_string(), self.unanswered.drain(..));
+            return Some(self.prompt(m));
+        }
+        if let Some(first) = self.resume.take() {
+            let m = labelled(first, self.admin.drain(..));
+            return Some(self.prompt(m));
+        }
         if !self.admin.is_empty() {
             let m = std::mem::take(&mut self.admin).join("\n\n");
             return Some(self.prompt(m));
@@ -455,4 +485,13 @@ impl Pacer {
         }
         None
     }
+}
+
+/// `first`, then each message under `HELD_LABEL`.
+fn labelled(first: String, messages: impl Iterator<Item = String>) -> String {
+    let mut out = first;
+    for m in messages {
+        out.push_str(&format!("\n\n{HELD_LABEL}\n\n{m}"));
+    }
+    out
 }

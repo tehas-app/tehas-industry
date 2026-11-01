@@ -1,5 +1,6 @@
 use chat::pacer::{
-    Action, DONE_PROMPT, IMPROVE_PROMPT, Input, Pacer, REPORT_PROMPT, Schedule, TRIAGE_PROMPT,
+    Action, DONE_PROMPT, HELD_LABEL, IMPROVE_PROMPT, Input, Pacer, REPORT_PROMPT, Schedule,
+    TRIAGE_PROMPT, UNANSWERED_PROMPT,
 };
 use chat::rpc::ToPi;
 use chat::shift::{SHORT_NOTE, Shift, ShiftEnd, Why};
@@ -305,7 +306,9 @@ fn resumed_sends_the_summary_before_what_waited() {
     assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
     assert_eq!(
         p.on(Input::Resumed("Where you left off: x".into())),
-        vec![prompt("Where you left off: x\n\nare you there")]
+        vec![prompt(&format!(
+            "Where you left off: x\n\n{HELD_LABEL}\n\nare you there"
+        ))]
     );
     assert_eq!(p.on(Input::TurnEnd), vec![prompt("run 7 parked")]);
 }
@@ -773,7 +776,7 @@ fn a_message_kept_for_the_new_agent_joins_the_first_prompt() {
     assert!(p.on(Input::Admin("m".into())).is_empty());
     assert_eq!(
         p.on(Input::Resumed("first".into())),
-        vec![prompt("first\n\nm")]
+        vec![prompt(&format!("first\n\n{HELD_LABEL}\n\nm"))]
     );
 }
 
@@ -975,4 +978,51 @@ fn an_hours_shift_resets_the_count() {
             ..
         })
     )));
+}
+
+#[test]
+fn each_message_kept_for_a_new_agent_has_its_label() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(100));
+    p.on(Input::Admin("one".into()));
+    p.on(Input::Admin("two".into()));
+    assert_eq!(
+        p.on(Input::Resumed("first".into())),
+        vec![prompt(&format!(
+            "first\n\n{HELD_LABEL}\n\none\n\n{HELD_LABEL}\n\ntwo"
+        ))]
+    );
+}
+
+#[test]
+fn messages_with_no_first_prompt_go_as_they_are() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    p.on(Input::Admin("one".into()));
+    assert_eq!(p.on(Input::Up), vec![prompt("one")]);
+}
+
+#[test]
+fn a_message_left_unanswered_is_asked_about_as_soon_as_pi_is_idle() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("busy".into()));
+    assert!(p.on(Input::Unanswered(vec!["m".into()])).is_empty());
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![prompt(&format!("{UNANSWERED_PROMPT}\n\n{HELD_LABEL}\n\nm"))]
+    );
+}
+
+#[test]
+fn a_new_pi_forgets_what_was_left_unanswered() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("busy".into()));
+    p.on(Input::Unanswered(vec!["m".into()]));
+    p.on(Input::Down(100));
+    // The keeper gives it again as the message it still is.
+    p.on(Input::Admin("m".into()));
+    assert_eq!(
+        p.on(Input::Resumed("first".into())),
+        vec![prompt(&format!("first\n\n{HELD_LABEL}\n\nm"))]
+    );
+    assert!(p.on(Input::TurnEnd).is_empty());
 }
