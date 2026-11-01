@@ -411,7 +411,7 @@ const PLOT_BASE: f64 = 170.0;
 const SVG_HEIGHT: u32 = 196;
 const AXIS_WIDTH: u32 = 46;
 /// How much of its slot a bar fills; the rest is air.
-const BAR_SHARE: f64 = 0.64;
+const BAR_SHARE: f64 = 0.6;
 const CORNER: f64 = 3.0;
 const GAP: f64 = 2.0;
 
@@ -613,7 +613,7 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     }
     let mut total = if any {
         format!(
-            "<b>{}</b> tokens, {}, in {words}",
+            "<b>{}</b> tokens, {}, in {words}.",
             full(sum.tokens()),
             plural(sum.requests, "request")
         )
@@ -623,7 +623,7 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     if sum.unknown > 0 {
         let _ = write!(
             total,
-            " <span class=\"usage-unknown\">{} with unknown usage</span>",
+            " <span class=\"usage-unknown\">{} with unknown usage.</span>",
             plural(sum.unknown, "request")
         );
     }
@@ -803,9 +803,9 @@ pub fn body(v: &Panel<'_>) -> String {
 /// The panel as the first page holds it.
 pub fn section(v: &Panel<'_>) -> String {
     format!(
-        "<section class=\"panel usage\" id=\"usage\"><div id=\"usage-body\">{}</div>\
+        "<section class=\"panel usage\" id=\"usage\">\
          <p class=\"usage-note\" id=\"usage-offline\" hidden>This page cannot reach the server. \
-         These numbers are not updating.</p></section>\n",
+         These numbers are not updating.</p><div id=\"usage-body\">{}</div></section>\n",
         body(v)
     )
 }

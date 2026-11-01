@@ -1,7 +1,7 @@
 //! The token panel, drawn from answers of the shape `usage --json` prints:
 //! every state of the design's table, what is never shown, and colours.
 
-use chat::usage::{self, Book, Usage, Panel};
+use chat::usage::{self, Book, Panel, Usage};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
