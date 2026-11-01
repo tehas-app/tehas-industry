@@ -251,6 +251,15 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Before the listener, so no turn of this run can look cut.
+    match store.end_cut_turns(wall_clock()()) {
+        Ok(0) => {}
+        Ok(cut) => eprintln!("industry-concierge: ended {cut} cut turns"),
+        Err(e) => {
+            eprintln!("industry-concierge: {e}");
+            return ExitCode::from(1);
+        }
+    }
     let listener = match tokio::net::TcpListener::bind(r.config.concierge.listen).await {
         Ok(l) => l,
         Err(e) => {

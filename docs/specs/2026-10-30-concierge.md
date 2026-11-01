@@ -711,6 +711,11 @@ running, length, address rate, conversations (new ones only), conversation
 messages, conversation tokens, factory tokens. Refused messages are not stored
 and cost no model call.
 
+A stop or a restart cuts the turns that are running. The next start ends each
+one as a turn that gives up ends: the Rest note, the message taken back and what
+was spent still counted. A chat whose last line is a visitor's or a card has
+such a turn, because every turn that ends has a reply or a note last.
+
 The words, one sentence each, shown as a note:
 
 | Refusal | Text |
