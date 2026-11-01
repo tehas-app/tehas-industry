@@ -964,6 +964,12 @@ may be missing: a factory's or millwright's missing key still stops the gateway,
 and so does a concierge key that is there but malformed, too short or another
 caller's.
 
+The chat does wait for that order. It loads the settings at each start, from its
+own clone with its own `industry-chat`, and `industry upgrade` changes neither. A
+chat on a program older than `[concierge]` that has pulled the merge exits 78 at
+its next start, and goes on doing so until `chat create`. So on a host with
+`[chat]`, `chat create` runs after the upgrade and before the merge.
+
 To stop it: `incus stop concierge` ends it for every visitor at once, and the
 panel then shows a failed frame until `tehas panel clear concierge`.
 

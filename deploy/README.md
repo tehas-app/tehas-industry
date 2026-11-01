@@ -267,7 +267,9 @@ as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. A program or the
 skills the host did not have before are taken away again. It never touches a
 factory, nor the chat's container: run `sudo industry chat create` after it
-to give the chat the new programs and skills.
+to give the chat the new programs and skills. Do that before you merge a setting
+the chat's old program does not know: it refuses such settings at its next
+start.
 
 ## When something goes wrong
 
@@ -496,8 +498,10 @@ user.
    `features` lists `panels` and `mcp-dashboard-keys`.
 2. `sudo industry upgrade`, to a release that has the concierge. A host on a
    release from before the concierge needs the second run with `--force` that
-   the first run asks for. Do this before step 3: an older program refuses the
-   table `[concierge]`.
+   the first run asks for. On a host with `[chat]`, then run `sudo industry chat
+   create`, and go on only when it has finished. Do both before step 3: an older
+   program refuses the table `[concierge]`, and `upgrade` leaves the chat on the
+   program it had. "The chat and step 3" says why.
 3. Add `[concierge]` to `industry.toml` by a pull request. `example/industry.toml`
    has the block, and `industry settings check` lists every problem. Leave out
    `app_id` until step 8. Put nothing else in this pull request, above all no
@@ -626,6 +630,20 @@ openssl rand -hex 24 | sudo industry secrets set INDUSTRY_GATEWAY_KEY_CONCIERGE
 
 That restarts the gateway. Run `sudo industry concierge create` after it, so the
 container gets the new key.
+
+### The chat and step 3
+
+The chat reads the settings too, from the clone in its container, with its own
+`industry-chat`. `industry upgrade` changes neither, and that clone pulls a merge
+within five minutes.
+
+A chat on a program older than `[concierge]` keeps running after the pull. At its
+next start (a reboot, a crash, a restart) it reads `unknown field concierge`,
+exits 78 and tries again every 30 seconds, and it stays down until it gets the
+new program. So step 2 gives it that program before the merge.
+
+If the merge came first, run `sudo industry chat create`. The settings need no
+change.
 
 ### When `concierge create` stops
 
