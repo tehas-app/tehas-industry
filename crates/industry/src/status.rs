@@ -36,6 +36,11 @@ pub struct Pool {
 pub struct Factory {
     pub name: String,
     pub priority: String,
+    /// The tag its `factory.toml` held when the loop read the settings.
+    pub tag: String,
+    /// What the factory last reported it runs, from `tehas api --json`.
+    /// None when it never answered, or reports no tag.
+    pub installed: Option<String>,
     pub running: u32,
     /// The allowance; none before the factory's first decision.
     pub cycles: Option<u32>,
@@ -73,6 +78,8 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                     Factory {
                         name: f.name.clone(),
                         priority: priority_word(f.priority).to_owned(),
+                        tag: f.tag.clone(),
+                        installed: memory.saved.installed.get(&f.name).cloned(),
                         running: memory.saved.running.get(&f.name).copied().unwrap_or(0),
                         cycles: allowed.map(|a| a.cycles),
                         plan: allowed.map(|a| a.plan),
@@ -139,6 +146,16 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 "  {:width$}  {:6}  {} running  {allowed}{held}",
                 f.name, f.priority, f.running
             ));
+            // The same sentence the loop logs, so a person who read one
+            // knows the other.
+            if let Some(runs) = f.installed.as_deref()
+                && runs != f.tag
+            {
+                out.push(format!(
+                    "  {:width$}  runs {runs}, factory.toml says {}: industry factory upgrade {}",
+                    "", f.tag, f.name
+                ));
+            }
             if let Some(problem) = &f.problem {
                 out.push(format!("  {:width$}  {problem}", ""));
             }

@@ -409,8 +409,8 @@ impl App {
         *lock(&self.status) = Some(status);
     }
 
-    /// What the settings say of the factories: their tags and the chat's
-    /// repositories, which the pages show and link to.
+    /// What the settings say of the factories: the repositories of the ones
+    /// the chat speaks to. Their tags come from the status, not from here.
     pub fn set_known(&self, known: Known) {
         *lock(&self.known) = known;
     }
@@ -558,11 +558,9 @@ impl App {
 
     fn landing(&self, domain: Option<&str>) -> Response<Out> {
         let status = self.status();
-        let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         page(pages::landing(
             status.as_ref(),
-            &known,
             &chat,
             domain,
             now(),

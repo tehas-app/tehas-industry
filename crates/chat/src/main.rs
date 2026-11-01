@@ -337,14 +337,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     secret(GATE_KEY, &mut problems);
     let listen = config::loopback(chat.listen).to_string();
 
-    let mut known = Known {
-        tags: settings
-            .factories
-            .iter()
-            .map(|(n, f)| (n.clone(), f.tag.clone()))
-            .collect(),
-        repos: BTreeMap::new(),
-    };
+    let mut known = Known::default();
     let mut factories = Vec::new();
     for name in &chat.factories {
         let Some(f) = settings.factories.get(name) else {

@@ -10,6 +10,7 @@ use factory_api::{Api, Drain, LimitShow};
 
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
+use crate::edit::{self, FactoryChange};
 
 /// How long one `tehas drain --wait` waits, under the backend's timeout.
 pub const DRAIN_WAIT: u32 = 15;
@@ -174,6 +175,74 @@ pub struct Upgrade<'a> {
     pub secrets: &'a Path,
     pub name: &'a str,
     pub no_drain: bool,
+    /// `--tag`: the tag to move to. It goes into the factory's
+    /// `factory.toml` before anything touches the machine.
+    pub tag: Option<&'a str>,
+}
+
+/// `factories/<name>/factory.toml`, as the settings checkout names it.
+fn factory_file(name: &str) -> String {
+    format!("factories/{name}/factory.toml")
+}
+
+/// Refuse while `file` has a change that is not committed in the settings
+/// checkout. Industry never commits, so it refuses instead: `industry-pull`
+/// runs `git pull --ff-only`, and a checkout it cannot move is left as it
+/// is, so a dirty file blocks every later settings pull.
+fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), String> {
+    let repo_text = repo.display().to_string();
+    let out = runner
+        .ask(
+            "git",
+            &[
+                "-C".to_owned(),
+                repo_text.clone(),
+                "status".to_owned(),
+                "--porcelain".to_owned(),
+                "--".to_owned(),
+                file.to_owned(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(format!(
+            "cannot check {file}: git status in {repo_text} failed: {}",
+            out.failure()
+        ));
+    }
+    if !out.stdout.is_empty() {
+        return Err(format!(
+            "{file} has changes that are not committed in {repo_text}; commit them or put them back first, as industry-pull leaves a checkout it cannot fast-forward as it is"
+        ));
+    }
+    Ok(())
+}
+
+/// `--tag`: write the new tag into the factory's `factory.toml`. `edit::set`
+/// loads the settings again, so a change that leaves them malformed is put
+/// back and the machine is never touched for it.
+fn bump_tag<R: Runner>(
+    runner: &R,
+    repo: &Path,
+    name: &str,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if !settings::is_tag(tag) {
+        return Err(format!("--tag {tag:?} is not a release tag like v0.9.0"));
+    }
+    let file = factory_file(name);
+    checkout_is_clean(runner, repo, &file)?;
+    edit::set(
+        repo,
+        name,
+        &FactoryChange {
+            tag: Some(tag.to_owned()),
+            ..FactoryChange::default()
+        },
+    )?;
+    say(&format!("{file} now says {tag}"));
+    Ok(())
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, move tehas to
@@ -184,6 +253,11 @@ pub struct Upgrade<'a> {
 /// that tag is put in place of the one on the machine. A factory drained
 /// before the upgrade stays drained. Any failure leaves it drained, and
 /// says where it stopped.
+///
+/// With `tag` (`--tag`) the factory's `factory.toml` is bumped to it first,
+/// and the machine then follows the file: factory.toml is the key. A
+/// `factory.toml` with changes that are not committed is refused before
+/// anything is written, and a bump is left for the owner to commit.
 ///
 /// With `no_drain` no drain, undrain or limit call is made and any limit is
 /// left as it is. Only `tehas update --to` runs, then the tag check: tehas's
@@ -199,10 +273,58 @@ pub async fn upgrade<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let Upgrade {
+        repo, name, tag, ..
+    } = target;
+    settings
+        .factories
+        .get(name)
+        .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
+    if let Some(tag) = tag {
+        bump_tag(runner, repo, name, tag, say)?;
+    }
+    // The machine follows factory.toml, so the settings are read again after
+    // a bump: `install` takes the tag from them too.
+    let current = match tag {
+        Some(_) => settings::load(repo).map_err(|p| format!("the settings now say:\n{p}"))?,
+        None => settings.clone(),
+    };
+    let to = match tag {
+        Some(tag) => tag,
+        None => current
+            .factories
+            .get(name)
+            .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?
+            .tag
+            .as_str(),
+    };
+    let done = move_at(runner, backend, &current, target, to, say).await;
+    if done.is_ok()
+        && let Some(tag) = tag
+    {
+        // Nothing here commits a settings change (AGENTS.md rule 6).
+        say(&format!(
+            "{} now says {tag} and is not committed: review it with git diff, commit it and open a pull request",
+            factory_file(name)
+        ));
+    }
+    done
+}
+
+/// The machine part of `upgrade`, to the tag `to`.
+async fn move_at<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    target: Upgrade<'_>,
+    to: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let Upgrade {
         repo,
         secrets,
         name,
         no_drain,
+        ..
     } = target;
     let f = settings
         .factories
@@ -214,8 +336,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         source,
     } = &settings.backend;
     let from = installed_tag(backend, name).await?;
-    if from.as_deref() == Some(f.tag.as_str()) {
-        say(&format!("already at {}", f.tag));
+    if from.as_deref() == Some(to) {
+        say(&format!("already at {to}"));
         return Ok(());
     }
     if no_drain && !matches!(source, settings::Source::Release { .. }) {
@@ -235,9 +357,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         return Err(person(reason));
     }
     say(&format!(
-        "upgrade from {} to {}",
+        "upgrade from {} to {to}",
         from.as_deref().unwrap_or("an untagged checkout"),
-        f.tag
     ));
     if !no_drain {
         drain(backend, name, say).await?;
@@ -264,15 +385,14 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // are checked names.
         let home = m.home();
         let script = format!(
-            ". {home}/tehas/env.sh; exec {}/bin/tehas update --to {}",
+            ". {home}/tehas/env.sh; exec {}/bin/tehas update --to {to}",
             m.current(),
-            f.tag
         );
         let step = as_user(
             &m,
             ids,
             &home,
-            &format!("tehas update --to {}", f.tag),
+            &format!("tehas update --to {to}"),
             &["bash", "-c", &script],
         );
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
@@ -282,11 +402,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
             .map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
-    if now.as_deref() != Some(f.tag.as_str()) {
+    if now.as_deref() != Some(to) {
         return Err(format!(
-            "tehas reports {}, not {}{stays}",
+            "tehas reports {}, not {to}{stays}",
             now.as_deref().unwrap_or("no tag"),
-            f.tag
         ));
     }
     if let settings::Source::Checkout { .. } = source {
@@ -305,17 +424,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
     }
     if no_drain {
-        say(&format!("at {}", f.tag));
+        say(&format!("at {to}"));
         return Ok(());
     }
     if before == Held::Drain {
         say(&format!(
-            "at {}; it was drained before, so it stays drained",
-            f.tag
+            "at {to}; it was drained before, so it stays drained"
         ));
         return Ok(());
     }
-    say(&format!("at {}", f.tag));
+    say(&format!("at {to}"));
     undrain(backend, name, say).await
 }
 

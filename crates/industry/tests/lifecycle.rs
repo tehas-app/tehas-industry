@@ -423,6 +423,22 @@ impl Dirs {
         let dir = repo.join("factories/a");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
+        // The settings as the checkout holds them: `--tag` has a
+        // factory.toml to change, and the command loads them again after it.
+        let from = match &source {
+            settings::Source::Checkout { platform } => format!("platform = {platform:?}"),
+            settings::Source::Release { repo } => format!("release_repo = {repo:?}"),
+        };
+        std::fs::write(
+            repo.join("industry.toml"),
+            format!(
+                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                 [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
+                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("factory.toml"), factory_toml(tag)).unwrap();
         std::fs::write(
             dir.join("instance.env"),
             "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
@@ -490,6 +506,18 @@ impl Drop for Dirs {
     }
 }
 
+/// `factories/a/factory.toml`, as the checkout holds it.
+fn factory_toml(tag: &str) -> String {
+    format!("tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n")
+}
+
+impl Dirs {
+    /// What `factories/a/factory.toml` says now.
+    fn factory(&self) -> String {
+        std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
+    }
+}
+
 fn api(tag: &str) -> Output {
     out(
         0,
@@ -515,6 +543,20 @@ async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), String>, Vec<String>) {
 }
 
 async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), String>, Vec<String>) {
+    run_at(f, d, no_drain, None).await
+}
+
+/// The command with `--tag`.
+async fn run_tag(f: &Fake, d: &Dirs, tag: &str) -> (Result<(), String>, Vec<String>) {
+    run_at(f, d, false, Some(tag)).await
+}
+
+async fn run_at(
+    f: &Fake,
+    d: &Dirs,
+    no_drain: bool,
+    tag: Option<&str>,
+) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
     let r = upgrade(
         f,
@@ -525,6 +567,7 @@ async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), Str
             secrets: &d.secrets,
             name: "a",
             no_drain,
+            tag,
         },
         &mut |l: &str| said.push(l.to_owned()),
     )
@@ -783,4 +826,122 @@ async fn no_drain_upgrade_refuses_a_checkout_source() {
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     assert!(r.unwrap_err().contains("from a release"));
     assert!(f.calls().iter().all(|c| !c.contains("git clone")));
+}
+
+// --- Upgrade with --tag -----------------------------------------------------
+
+/// The command's own check of the settings checkout.
+fn git_status(repo: &str) -> String {
+    format!("git -C {repo} status --porcelain -- factories/a/factory.toml")
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"), "the file is the key");
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "git -C ",
+            "tehas@a api --json",
+            "tehas@a drain --wait",
+            "tehas update --to v0.9.0",
+            "tehas@a api --json",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(
+        said.contains(&"factories/a/factory.toml now says v0.9.0".to_owned()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l.contains("v0.9.0 and is not committed") && l.contains("pull request")),
+        "the owner commits the settings change: {said:?}"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
+    // The machine follows factory.toml: the install clones at the tag the
+    // file holds now, not the one the command started with.
+    let d = Dirs::new("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.contains("git clone --quiet --branch v0.9.0")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &git_status(&d.repo.display().to_string()),
+        &[out(0, " M factories/a/factory.toml\n", "")],
+    );
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let e = r.unwrap_err();
+    assert!(e.contains("not committed"), "{e}");
+    assert!(
+        f.calls()
+            .iter()
+            .all(|c| !c.starts_with("tehas@a") && !c.starts_with("incus")),
+        "nothing touched the machine: {:#?}",
+        f.calls()
+    );
+    assert_eq!(
+        d.factory(),
+        factory_toml("v0.8.0"),
+        "the file is left as it is"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_checkout_it_cannot_read() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &git_status(&d.repo.display().to_string()),
+        &[out(128, "", "fatal: not a git repository")],
+    );
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let e = r.unwrap_err();
+    assert!(e.contains("git status"), "{e}");
+    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+}
+
+#[tokio::test]
+async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_tag(&f, &d, "0.9").await;
+    let e = r.unwrap_err();
+    assert!(e.contains("release tag"), "{e}");
+    assert!(f.calls().is_empty(), "refused before asking anything");
+    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+}
+
+#[tokio::test]
+async fn upgrade_without_a_tag_changes_no_settings() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert!(
+        f.calls().iter().all(|c| !c.starts_with("git -C")),
+        "no settings check, no settings change: {:#?}",
+        f.calls()
+    );
 }

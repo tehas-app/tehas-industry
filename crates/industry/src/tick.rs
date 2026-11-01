@@ -15,6 +15,11 @@ use settings::Settings;
 
 use crate::backend::{Backend, Output};
 
+/// How often the loop asks a factory it already manages what it runs. The
+/// answer is not part of the decision; it is what makes a machine that runs
+/// something other than its `factory.toml` tag visible.
+pub const API_EVERY: Seconds = 300;
+
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
 pub struct Memory {
@@ -28,6 +33,10 @@ pub struct Memory {
     /// The last problem logged for each factory, so a factory that stays
     /// down is logged once.
     pub problem: BTreeMap<String, String>,
+    /// The last drift logged for each factory, so a factory that stays off
+    /// its tag is logged once. Drift keeps its own state: the status phase
+    /// clears `problem` every turn, and a drift outlasts a turn.
+    pub drift: BTreeMap<String, String>,
     /// The last allowance logged for each factory.
     pub allowed: BTreeMap<String, Allowance>,
 }
@@ -40,6 +49,15 @@ pub struct Saved {
     /// Each factory's running cycles from its last answer, so a factory
     /// that does not answer after a restart still counts them.
     pub running: BTreeMap<String, u32>,
+    /// What each factory last reported it runs, from `tehas api --json`.
+    /// A factory that reports no tag is installed from an untagged
+    /// checkout, which is not drift. Default, so a saved file written
+    /// before this existed still loads and the held clocks survive.
+    #[serde(default)]
+    pub installed: BTreeMap<String, String>,
+    /// When each factory was last asked, whether it answered or not.
+    #[serde(default)]
+    pub asked: BTreeMap<String, Seconds>,
 }
 
 /// Run one turn at `now`. Returns the lines to log.
@@ -53,27 +71,65 @@ pub async fn tick<B: Backend + Sync>(
     let names: Vec<&str> = settings.factories.keys().map(String::as_str).collect();
 
     // When industry first meets a factory it asks what the factory speaks,
-    // and manages none that lacks what it needs.
-    let unchecked: Vec<&str> = names
+    // and manages none that lacks what it needs. A factory it manages is
+    // asked again every API_EVERY, so what it runs can be compared with
+    // what its factory.toml says.
+    let due_api: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|n| memory.managed.get(*n) != Some(&true))
+        .filter(|n| {
+            memory.managed.get(*n) != Some(&true)
+                || memory
+                    .saved
+                    .asked
+                    .get(*n)
+                    .is_none_or(|at| now - at >= API_EVERY)
+        })
         .collect();
-    let api = join_all(
-        unchecked
-            .iter()
-            .map(|n| ask(backend, n, &["api", "--json"])),
-    )
-    .await;
-    for (name, answer) in unchecked.iter().zip(api) {
+    let api = join_all(due_api.iter().map(|n| ask(backend, n, &["api", "--json"]))).await;
+    for (name, answer) in due_api.iter().zip(api) {
+        memory.saved.asked.insert((*name).to_owned(), now);
         let checked = answer.and_then(|text| {
             let api = Api::parse(&text).map_err(|e| e.to_string())?;
-            api.check_manageable().map_err(|e| e.to_string())
+            let tag = api.tehas.clone();
+            api.check_manageable().map_err(|e| e.to_string())?;
+            Ok(tag)
         });
+        // Only an answer that names a tag changes what the factory last
+        // reported it runs.
+        if let Ok(Some(tag)) = &checked {
+            memory
+                .saved
+                .installed
+                .insert((*name).to_owned(), tag.clone());
+        }
         if let Err(e) = &checked {
             note(&mut log, memory, name, format!("not managed: {e}"));
         }
         memory.managed.insert((*name).to_owned(), checked.is_ok());
+    }
+
+    // A machine that runs something other than its factory.toml tag is
+    // drift to catch, not a fact to display. Say it once while it lasts.
+    for f in settings.factories.values() {
+        let drift = match memory.saved.installed.get(&f.name) {
+            Some(runs) if runs != &f.tag => Some(format!(
+                "{}: runs {runs}, factory.toml says {}: industry factory upgrade {}",
+                f.name, f.tag, f.name
+            )),
+            _ => None,
+        };
+        match drift {
+            Some(line) => {
+                if memory.drift.get(&f.name) != Some(&line) {
+                    log.push(line.clone());
+                    memory.drift.insert(f.name.clone(), line);
+                }
+            }
+            None => {
+                memory.drift.remove(&f.name);
+            }
+        }
     }
 
     // Only a managed factory's status is read; any other counts as down.
@@ -142,9 +198,12 @@ pub async fn tick<B: Backend + Sync>(
         .saved
         .pools
         .retain(|p, _| settings.pools.contains_key(p));
+    memory.saved.installed.retain(|n, _| known(n));
+    memory.saved.asked.retain(|n, _| known(n));
     memory.managed.retain(|n, _| known(n));
     memory.sent.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));
+    memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
 
     for (name, a) in &allowances {

@@ -14,12 +14,12 @@ use serde_json::Value;
 pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 
-/// What the settings say of the factories, for the pages: each factory's
-/// tag, and the repository of each factory with a chat, for its GitHub
-/// links. `industry status --json` has neither.
+/// What the settings say of the factories, for the pages: the repository of
+/// each factory with a chat, for its links. A factory's tag is not here: it
+/// comes from `industry status --json`, which the loop refreshes every 30
+/// seconds and which holds what factory.toml says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
-    pub tags: BTreeMap<String, String>,
     pub repos: BTreeMap<String, String>,
 }
 
@@ -104,13 +104,23 @@ fn allowance(f: &Value) -> String {
     }
 }
 
-fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+fn factory_row(f: &Value, chat: &[String], domain: Option<&str>) -> String {
     let name = text(f, "name").unwrap_or("");
     let e = escape(name);
-    let tag = known.tags.get(name).map_or_else(
-        || "<span class=\"quiet\">unknown</span>".to_owned(),
-        |t| format!("<span class=\"tag\">{}</span>", escape(t)),
-    );
+    // The tag is what the loop enforces. A machine that reports another one
+    // is drift, and says so beside it.
+    let tag = match text(f, "tag") {
+        None => "<span class=\"quiet\">unknown</span>".to_owned(),
+        Some(t) => {
+            let at = format!("<span class=\"tag\">{}</span>", escape(t));
+            match text(f, "installed") {
+                Some(runs) if runs != t => {
+                    format!("{at}<span class=\"problem\">at {}</span>", escape(runs))
+                }
+                _ => at,
+            }
+        }
+    };
     let problem = text(f, "problem").map_or_else(String::new, |p| {
         format!("<span class=\"problem\">{}</span>", escape(p))
     });
@@ -135,13 +145,13 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
     )
 }
 
-fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+fn pool_panel(p: &Value, chat: &[String], domain: Option<&str>) -> String {
     let factories = p["factories"].as_array().map_or(&[][..], Vec::as_slice);
     let running: u64 = factories.iter().filter_map(|f| number(f, "running")).sum();
     let ceiling = number(p, "ceiling").unwrap_or(0);
     let rows: String = factories
         .iter()
-        .map(|f| factory_row(f, known, chat, domain))
+        .map(|f| factory_row(f, chat, domain))
         .collect();
     let rows = if rows.is_empty() {
         "<tr><td colspan=\"6\" class=\"quiet\">No factory in this pool.</td></tr>\n".to_owned()
@@ -166,7 +176,6 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// `usage` is the token panel, drawn already, above the factories.
 pub fn landing(
     status: Option<&Value>,
-    known: &Known,
     chat: &[String],
     domain: Option<&str>,
     now: i64,
@@ -192,7 +201,7 @@ pub fn landing(
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
-                body.push_str(&pool_panel(p, known, chat, domain));
+                body.push_str(&pool_panel(p, chat, domain));
             }
         }
     }

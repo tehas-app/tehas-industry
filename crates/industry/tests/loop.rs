@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
-use industry::tick::{Memory, Saved, tick};
+use industry::tick::{API_EVERY, Memory, Saved, tick};
 use serde_json::{Value, json};
 use settings::Settings;
 
@@ -513,6 +513,18 @@ fn a_malformed_saved_file_is_refused() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A loop upgraded in place keeps the file its last run wrote, which says
+/// nothing about what the factories run.
+#[test]
+fn a_saved_file_without_the_reports_loads() {
+    let d = dir();
+    std::fs::write(d.join(industry::SAVED), r#"{"pools":{},"running":{"a":1}}"#).unwrap();
+    let saved = industry::load(&d).unwrap();
+    assert_eq!(saved.running["a"], 1, "the held clocks survive");
+    assert!(saved.installed.is_empty() && saved.asked.is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn only_one_loop_holds_the_lock() {
     let d = dir();
@@ -631,4 +643,152 @@ async fn the_snapshot_is_saved_and_read_back() {
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap(), snap);
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+// --- What each factory runs -------------------------------------------------
+
+/// `tehas api --json` reporting it runs `tag`.
+fn api_at(tag: &str) -> Output {
+    let mut v: Value = serde_json::from_str(API).unwrap();
+    v["tehas"] = json!(tag);
+    ok(&v)
+}
+
+/// The same from an untagged checkout install: no tag at all.
+fn api_without_tag() -> Output {
+    let mut v: Value = serde_json::from_str(API).unwrap();
+    v.as_object_mut().unwrap().remove("tehas");
+    ok(&v)
+}
+
+const DRIFT: &str = "a: runs v0.9.9, factory.toml says v0.8.0: industry factory upgrade a";
+
+#[tokio::test]
+async fn a_managed_factory_is_asked_what_it_runs_again_every_api_every() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked when it is first managed"
+    );
+
+    tick(&fake, &s, &mut m, T + API_EVERY - 30).await;
+    let calls = fake.take();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("a: api")),
+        "not before its time: {calls:?}"
+    );
+
+    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked again once its answer is old"
+    );
+    assert_eq!(m.saved.asked["a"], T + API_EVERY);
+}
+
+#[tokio::test]
+async fn a_factory_that_runs_another_tag_is_said_once() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+
+    for at in [T + 30, T + API_EVERY, T + API_EVERY + 30] {
+        let log = tick(&fake, &s, &mut m, at).await;
+        assert!(
+            !log.iter().any(|l| l.contains("runs v0.9.9")),
+            "once: {log:?}"
+        );
+    }
+    assert_eq!(m.saved.installed["a"], "v0.9.9");
+}
+
+#[tokio::test]
+async fn no_drift_is_said_when_the_tags_match() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(!log.iter().any(|l| l.contains("runs")), "{log:?}");
+    assert_eq!(m.saved.installed["a"], "v0.8.0");
+}
+
+#[tokio::test]
+async fn a_factory_that_reports_no_tag_is_not_drift() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_without_tag());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(!log.iter().any(|l| l.contains("runs")), "{log:?}");
+    assert!(m.saved.installed.is_empty(), "nothing reported");
+}
+
+#[tokio::test]
+async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+    industry::save(&d, &m.saved).unwrap();
+    assert_eq!(industry::load(&d).unwrap(), m.saved);
+
+    // A loop that starts again knows what the factory last reported, and
+    // says the drift again because it has not said it before.
+    let mut again = Memory {
+        saved: industry::load(&d).unwrap(),
+        ..Memory::default()
+    };
+    let log = tick(&fake, &s, &mut again, T + 30).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+
+    // A factory that does not answer keeps its last reported tag, and
+    // nothing new is said about it.
+    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
+    let log = tick(&fake, &s, &mut again, T + API_EVERY).await;
+    assert_eq!(again.saved.installed["a"], "v0.9.9", "kept");
+    assert!(!log.iter().any(|l| l.contains("runs v0.9.9")), "{log:?}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
+    let fake = Fake::default()
+        .with("drifty", machine())
+        .with("steady", machine());
+    fake.set("drifty", |m| m.api = api_at("v0.9.9"));
+    let s = settings(
+        2,
+        &[("drifty", Priority::Normal), ("steady", Priority::Normal)],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T);
+    let both = &snap.pools[0].factories;
+    assert_eq!(
+        (both[0].tag.as_str(), both[1].tag.as_str()),
+        ("v0.8.0", "v0.8.0")
+    );
+    assert_eq!(both[0].installed.as_deref(), Some("v0.9.9"));
+    assert_eq!(both[1].installed.as_deref(), Some("v0.8.0"));
+
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains("  runs v0.9.9, factory.toml says v0.8.0: industry factory upgrade drifty"),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().count(),
+        5,
+        "the header, the pool, one line per factory, and the drift: {text}"
+    );
 }
