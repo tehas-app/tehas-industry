@@ -213,6 +213,47 @@ fn a_back_link_is_found_anywhere_in_a_word() {
 }
 
 #[test]
+fn a_backslash_a_reader_drops_does_not_end_a_word() {
+    let table = [
+        ("torvalds/linux\\#1", "`torvalds/linux\\#1`"),
+        ("torvalds\\/linux\\#2", "`torvalds\\/linux\\#2`"),
+        ("\\/torvalds/linux#2", "`\\/torvalds/linux#2`"),
+        ("see torvalds/linux\\#2.", "see `torvalds/linux\\#2`."),
+        ("torvalds/linux\\#2\\.", "`torvalds/linux\\#2`\\."),
+        (
+            "https://github.com\\/torvalds/linux/issues/3",
+            "`https://github.com\\/torvalds/linux/issues/3`",
+        ),
+        (
+            "https://github\\.com/torvalds/linux/issues/3",
+            "`https://github\\.com/torvalds/linux/issues/3`",
+        ),
+        (
+            "[x](https://github.com\\/torvalds/linux/issues/3)",
+            "[x](`https://github.com\\/torvalds/linux/issues/3`)",
+        ),
+        (
+            "https://e.example/torvalds\\/linux#2",
+            "`https://e.example/torvalds\\/linux#2`",
+        ),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+    }
+    for same in [
+        "acme/web\\#1",
+        "acme\\/web\\#1",
+        "\\#1",
+        "\\# not a heading",
+        "torvalds/linux\\\\#1",
+        "https://github.com\\/acme/web/issues/3",
+    ] {
+        assert_eq!(n(same), same);
+    }
+}
+
+#[test]
 fn same_repo_refs_stay() {
     for text in [
         "#12",
@@ -498,6 +539,38 @@ fn a_link_reference_definition_is_shown() {
 }
 
 #[test]
+fn a_backtick_in_a_label_does_not_keep_a_definition() {
+    let table = [
+        (
+            "[a`]: /u \"HIDDEN`\"\n\nvisible",
+            "[a\\`\\]: /u \"HIDDEN\\`\"\n\nvisible",
+        ),
+        (
+            "[b`]: /u`\n\"HIDDEN\"\n\nvisible",
+            "[b\\`\\]: /u\\`\n\"HIDDEN\"\n\nvisible",
+        ),
+        ("[x@a.b`]: /u \"HIDDEN`\"", "[x@a.b\\`\\]: /u \"HIDDEN\\`\""),
+        (
+            "[//`]: # \"HIDDEN`\"\n\nPlease add dark mode.",
+            "[//\\`\\]: # \"HIDDEN\\`\"\n\nPlease add dark mode.",
+        ),
+        ("[a`]: /u 'HIDDEN`'", "[a\\`\\]: /u 'HIDDEN\\`'"),
+        ("[a\nb`]: /u 'HIDDEN`'", "[a\nb\\`\\]: /u 'HIDDEN\\`'"),
+        ("[\"_'``\"---]:``HIDDEN", "[\"_'\\`\\`\"---\\]:\\`\\`HIDDEN"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+        let html = rendered(want);
+        assert!(html.contains("HIDDEN"), "{text} rendered as {html}");
+    }
+    // No label is open, so these are only code.
+    for same in ["`[x]: u`", "see `a[0]: b`", "`a]:` and `b`"] {
+        assert_eq!(n(same), same);
+    }
+}
+
+#[test]
 fn math_does_not_form() {
     // GitHub looks for math in the text once Markdown is done, so `\\$` and
     // `&#36;` come back as `$` and form it. Only code keeps a `$` out.
@@ -764,6 +837,85 @@ fn noise_never_pings_and_settles_at_once() {
         assert_eq!(n(&once), once, "{text:?}");
         assert!(!live_html(&once), "{text:?} became {once:?}");
         assert!(!once.contains(['\u{200B}', '\u{202E}']), "{text:?}");
+    }
+}
+
+/// Whether a reference to another repository would stand in a text once
+/// rendered, or in a link. A target that kept its backticks goes nowhere.
+fn links_out(text: &str) -> bool {
+    let html = outside_code(&rendered(text));
+    html.contains("href=\"https://github.com/o/r/issues")
+        || html.split(['<', '>']).any(|node| node.contains("o/r#1"))
+}
+
+#[test]
+fn noise_hides_nothing_and_links_out_nowhere() {
+    const PARTS: [&str; 34] = [
+        "[",
+        "]",
+        "]:",
+        "[^",
+        "`",
+        "``",
+        "\\",
+        " ",
+        "\n",
+        "\n\n",
+        "\"",
+        "'",
+        "(",
+        ")",
+        "<",
+        ">",
+        "/u",
+        ":",
+        "- ",
+        "> ",
+        "#",
+        "\\#",
+        "\\/",
+        "\\.",
+        "o/r",
+        "o",
+        "/",
+        "r",
+        "1",
+        "*",
+        "_",
+        "---\n",
+        "https://github.com/o/r/issues/1",
+        "github.com/",
+    ];
+    let mut state: u64 = 0x0DDB_1A5E_5BAD_5EED;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..20_000 {
+        let len = (next() % 14) as usize;
+        let mut marks = Vec::new();
+        let mut text = String::new();
+        for k in 0..len {
+            match next() % 6 {
+                0 => {
+                    marks.push(format!("Q{k}Z"));
+                    text.push_str(&format!("Q{k}Z"));
+                }
+                _ => text.push_str(PARTS[(next() % PARTS.len() as u64) as usize]),
+            }
+        }
+        let once = n(&text);
+        let html = rendered(&once);
+        for mark in &marks {
+            assert!(
+                html.contains(mark) || !once.contains(mark),
+                "{text:?} became {once:?}: {html}"
+            );
+        }
+        assert!(!links_out(&once), "{text:?} became {once:?}: {html}");
+        assert_eq!(n(&once), once, "{text:?}");
     }
 }
 

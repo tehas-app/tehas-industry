@@ -564,7 +564,9 @@ in `_@login_` or `_a_@login` a `_` is emphasis that closes, and GitHub then read
 a mention. Only a word, an `@` and a domain with a dot stay, as an email address.
 
 A reference counts anywhere in a word, and the whole word goes in code, so
-`C#:other/repo#2` cannot hide one behind a first `#` that means nothing.
+`C#:other/repo#2` cannot hide one behind a first `#` that means nothing. A word
+is read as on the page: a reader drops the backslash in `other/repo\#2`, so it
+is still the reference, and it goes in code with its backslash.
 
 Code stays as it was written, so `` `Vec<String>` `` is not filed as
 `` `Vec&lt;String>` ``. The table applies outside code, apart from the removal of
@@ -572,8 +574,9 @@ what a person cannot see. The pass has no Markdown parser, and text it wrongly
 called code would go on live. So only two forms count as code: a fence that
 opens at the left margin, while no line so far looked like a fence anywhere else;
 and a span whose backticks all pair on their own lines, in a block with no `|`,
-no `](`, no URL and no `<` left that could open an autolink. Anything else is
-treated as text. An indented code block is treated as text too, since only its
+no `](`, no URL, no `<` left that could open an autolink, and no `]:` in a span
+after a `[`, as a definition is read before any span. Anything else is treated
+as text. An indented code block is treated as text too, since only its
 context makes it code. Where a rewrite happens in such a block, its backticks are
 escaped, so it reads as text and not as code with `&lt;` in it.
 

@@ -14,7 +14,8 @@
 //! - A span counts when every backtick of its block pairs on its own line, as
 //!   then it pairs the same wherever a list, a quote or a heading ends the
 //!   paragraph. A block with something that takes backticks before they can
-//!   pair (a table's cell, a link's target, an autolink) has no spans at all.
+//!   pair (a table's cell, a link's target, an autolink, a definition's label)
+//!   has no spans at all.
 //!
 //! What makes a word code is two backticks that pair. In a block with no spans
 //! to trust, the only live backticks left are the two around each word, so
@@ -148,6 +149,11 @@ fn spans(text: &str) -> Option<Vec<Range<usize>>> {
             b'\\' => i += 2,
             TICK => {
                 let end = span_end(b, i)?;
+                // A definition is read before any span, so a `[` earlier can
+                // make this `]:` its end, and the rest of it is on no page.
+                if text[i..end].contains("]:") && text[..i].contains('[') {
+                    return None;
+                }
                 out.push(i..end);
                 i = end;
             }
@@ -424,7 +430,7 @@ fn hits(text: &str, repo: &str, math: bool) -> Vec<Hit> {
         // What follows a word is at a word's start too, as the backtick that
         // closes the word will make it.
         let after_word = i > 0 && i == last;
-        let starts = !ends_word(b[i]) && (i == 0 || after_word || ends_word(b[i - 1]));
+        let starts = in_word(b, i) && (i == 0 || after_word || !in_word(b, i - 1));
         let word = if starts {
             foreign_ref(&text[i..word_end(b, i)], repo).map(|len| i + len)
         } else {
@@ -459,11 +465,16 @@ fn ends_word(c: u8) -> bool {
     c.is_ascii_whitespace() || b"()[]<>{}\"'`,;|\\$".contains(&c)
 }
 
+/// Whether the byte at `i` is in a word as a reader has it. A backslash before
+/// a punctuation mark is gone from the page, and GitHub looks for references
+/// in what is on the page, so it joins what stands on both sides of it.
+fn in_word(b: &[u8], i: usize) -> bool {
+    let drops = |c: &u8| c.is_ascii_punctuation() && !ends_word(*c);
+    !ends_word(b[i]) || (b[i] == b'\\' && !escaping(b, i) && b.get(i + 1).is_some_and(drops))
+}
+
 fn word_end(b: &[u8], i: usize) -> usize {
-    b[i..]
-        .iter()
-        .position(|c| ends_word(*c))
-        .map_or(b.len(), |n| i + n)
+    (i..b.len()).find(|at| !in_word(b, *at)).unwrap_or(b.len())
 }
 
 fn same_repo(a: &str, b: &str) -> bool {
@@ -472,17 +483,19 @@ fn same_repo(a: &str, b: &str) -> bool {
 
 /// How much of `word` to keep in code, when it refers to another repository
 /// anywhere. Every `#` and `github.com/` of it counts: what a reader takes for
-/// a reference need not be the first one.
+/// a reference need not be the first one. It is read as on the page, without
+/// its backslashes, and a backslash also keeps a word from being a plain link.
 fn foreign_ref(word: &str, repo: &str) -> Option<usize> {
-    let lower = word.to_ascii_lowercase();
+    let read = word.replace('\\', "");
+    let lower = read.to_ascii_lowercase();
     let linked = lower
         .match_indices("github.com/")
-        .any(|(at, found)| foreign_link(&word[at + found.len()..], repo));
-    let named = !plain_url(&lower)
-        && word
+        .any(|(at, found)| foreign_link(&read[at + found.len()..], repo));
+    let named = (read.len() < word.len() || !plain_url(&lower))
+        && read
             .match_indices('#')
-            .any(|(at, _)| foreign_number(&word[..at], &word[at + 1..], repo));
-    (linked || named).then(|| word.trim_end_matches(['.', ':', '!', '?']).len())
+            .any(|(at, _)| foreign_number(&read[..at], &read[at + 1..], repo));
+    (linked || named).then(|| word.trim_end_matches(['.', ':', '!', '?', '\\']).len())
 }
 
 /// Whether `path`, what follows `github.com/`, is a page that leaves a
