@@ -298,15 +298,20 @@ pub async fn run<M: Model, F: Facts>(
                 } else {
                     tools::past_the_round()
                 };
-                if call.name == PROPOSE && tools::shown(&value) {
-                    cards += 1;
+                // The total is for reads. A draft's result is a few words, and
+                // a model told it was not kept would make the card again.
+                if call.name == PROPOSE {
+                    cards += usize::from(tools::shown(&value));
+                    messages.push(result(call, &value));
+                    continue;
                 }
-                let size = value.to_string().len();
-                let value = if results + size <= TURN_RESULT_BYTES {
-                    results += size;
-                    value
-                } else {
-                    tools::too_much()
+                let room = TURN_RESULT_BYTES.saturating_sub(results);
+                let value = match tools::fit(&value, room) {
+                    Some(kept) => {
+                        results += kept.to_string().len();
+                        kept
+                    }
+                    None => tools::too_much(),
                 };
                 messages.push(result(call, &value));
             }
@@ -318,7 +323,10 @@ pub async fn run<M: Model, F: Facts>(
         // model did not. Any other call in that answer is the model's mistake
         // and is not run, whatever it wrote.
         let last_draft = answer.calls.iter().find(|c| c.name == PROPOSE);
-        if last && cards == 0 && let Some(call) = last_draft {
+        if last
+            && cards == 0
+            && let Some(call) = last_draft
+        {
             if !tools::shown(&tools::run(facts, store, scope, call).await) {
                 return reply(store, scope, NOT_SHOWN);
             }

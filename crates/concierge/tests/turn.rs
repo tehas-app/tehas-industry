@@ -461,7 +461,10 @@ async fn words_before_a_written_draft_on_the_last_call_get_a_note() {
     );
     assert_eq!(s.drafts(), 0);
     let lines = s.lines();
-    assert_eq!(lines[lines.len() - 2], (Kind::Concierge, DRAFTED.to_owned()));
+    assert_eq!(
+        lines[lines.len() - 2],
+        (Kind::Concierge, DRAFTED.to_owned())
+    );
     assert_eq!(s.last(), (Kind::Note, turn::NO_CARD.to_owned()));
 }
 
@@ -1153,11 +1156,81 @@ async fn the_results_of_a_turn_have_a_total() {
     let sizes = results.iter().map(|m| m["content"].as_str().unwrap().len());
     assert!(sizes.clone().sum::<usize>() < TURN_RESULT_BYTES + 1_000);
     assert_eq!(sizes.filter(|n| *n > 9_000).count(), 1, "one whole issue");
+    let second: Value = serde_json::from_str(results[1]["content"].as_str().unwrap()).unwrap();
+    assert!(second["cut"].is_string(), "the rest of the room: {second}");
+    for gone in &results[2..] {
+        assert!(gone["content"].as_str().unwrap().contains("\"error\""));
+    }
+}
+
+/// An issue at its limits, as `tool` gives it, with a body of `body`.
+fn full_issue(body: &str) -> Value {
+    let comment = |i: u32| json!({"author": format!("person-{i}"), "at": "2026-10-30T10:00:00Z", "text": "c".repeat(1_000)});
+    json!({
+        "exists": true,
+        "title": "A title people can read",
+        "state": "open",
+        "labels": ["tehas:ready"],
+        "body": body.repeat(4_000),
+        "comments": (0..5).map(comment).collect::<Vec<_>>(),
+        "stage": "ready",
+        "source": "github and factory_issues",
+        "untrusted": true,
+    })
+}
+
+#[tokio::test]
+async fn a_first_read_too_wide_for_the_total_is_cut_and_not_lost() {
+    // Limits are in characters, so wide text or text full of escapes passes
+    // the total in bytes on its own.
+    for body in ["\u{4e2d}", "\u{1f600}", "\"", "\n"] {
+        let s = setup();
+        let facts = FakeFacts::answering(full_issue(body));
+        let model = Scripted::saying(vec![
+            Ok(calling(vec![issue("a", 1)])),
+            Ok(text("It waits for a person.")),
+        ]);
+        s.turn(&model, &facts).await;
+        let last = model.messages(1);
+        let results = tool_messages(&last);
+        let content = results[0]["content"].as_str().unwrap();
+        assert!(content.len() <= TURN_RESULT_BYTES, "{}", content.len());
+        let got: Value = serde_json::from_str(content).unwrap();
+        assert!(got.get("error").is_none(), "{got}");
+        assert!(got["cut"].is_string());
+        assert_eq!(got["title"], "A title people can read");
+        assert_eq!(got["stage"], "ready");
+        assert_eq!(got["source"], "github and factory_issues");
+        assert_eq!(got["untrusted"], true);
+        assert!(
+            got["body"].as_str().unwrap().chars().count() > 100,
+            "{body}"
+        );
+        let comments = got["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 5);
+        assert!(comments[4]["text"].as_str().unwrap().len() > 100);
+    }
+}
+
+#[tokio::test]
+async fn a_draft_s_result_is_kept_when_reads_have_filled_the_total() {
+    let s = setup();
+    let facts = FakeFacts::answering(full_issue("\u{4e2d}"));
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![issue("a", 1)])),
+        Ok(calling(vec![draft_call("b")])),
+        Ok(text("It asks for a night mode.")),
+    ]);
+    s.turn(&model, &facts).await;
+    assert_eq!(s.drafts(), 1);
+    let last = model.messages(2);
+    let results = tool_messages(&last);
     assert!(
         results[1]["content"]
             .as_str()
             .unwrap()
-            .contains("\"error\"")
+            .contains("shown to the visitor"),
+        "the model must not think its card was lost",
     );
 }
 
@@ -1173,7 +1246,8 @@ async fn results_are_measured_in_bytes() {
     ]);
     s.turn(&model, &facts).await;
     let last = model.messages(1);
-    assert!(!last.iter().any(|m| m.to_string().contains("\u{4e00}")));
+    let results = tool_messages(&last);
+    assert!(results[0]["content"].as_str().unwrap().len() <= TURN_RESULT_BYTES);
 }
 
 fn cut(a: Answer) -> Answer {

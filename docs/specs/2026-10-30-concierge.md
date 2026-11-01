@@ -400,9 +400,16 @@ Limits are checked when a message is accepted. The chat's and the factory's toke
 are checked again before each model call, as what a turn reads is sent again on
 each of its calls. Past either, the turn ends with that limit's note, and the
 message is not counted. So a turn goes over a limit by at most its last call. A
-turn's tool results total at most 12,000 bytes of JSON, which is one `issue` at its
-limits and then some, and a result that would pass that is a short error instead.
-Bytes and not characters: the model counts up to one token per byte. A fourth tool
+turn's reads total at most 12,000 bytes of JSON, which is one `issue` at its limits
+in plain English and then some. Bytes and not characters: the model counts up to one
+token per byte. The limits on a read are in characters, so an issue in Chinese, in
+emoji or full of quotes can pass the total alone, at up to about 36,000 bytes. A read
+that would pass the total is cut to what is left: its long texts are all cut to one
+length, each ends in a `…`, and the result says it was cut. So short fields stay, and
+a long body does not eat the last comments. With less than 1,000 bytes left, a read
+that does not fit is a short error instead. The result of `propose_issue` is not a
+read and is always kept: it is a few words, and a model told it was lost would make
+the card again. A fourth tool
 call in a round, an unknown tool or bad arguments get a short error as that call's
 result, and the turn goes on.
 
@@ -677,7 +684,7 @@ says so, in the words below.
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |
-| Tool results per turn | 12,000 bytes | constant |
+| Reads per turn | 12,000 bytes, a read past that is cut to fit | constant |
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
@@ -731,9 +738,12 @@ A real factory's issues and a real gateway have not been measured.
   cap. A chat reaches that cap at about 7 messages, well before the 12 messages it may
   have.
 - **One message** cannot empty a chat by itself on ordinary text. Tokens are read
-  before each call, and a turn's results are at most 12,000 bytes. One message asking
+  before each call, and a turn's reads are at most 12,000 bytes. One message asking
   to read six issues at their limits used 6,000 tokens in English, and 13,500 when
   they were all digits. Before these limits the same message used 23,600 and 88,500.
+  Those figures are from when a read past the total was refused whole. A read is now
+  cut to the room left, so such a message can use somewhat more, and never more than
+  the most below.
   At the most it could be made to cost, each of the last 3 calls holds all 12,000
   bytes: about 14,000 tokens in English, and about 44,000 in digits, where the check
   stops the turn.
