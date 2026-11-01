@@ -2,11 +2,12 @@
 # [chat], the queue's sync and the web server. Its secrets are files of mode
 # 600 in its own state, which industry chat create writes. It stops with 78
 # on a missing or malformed setting and is started again, so a fix that
-# arrives with the settings pull is picked up.
+# arrives with the settings pull is picked up. pi reaches the models through
+# the relay, which holds the gateway key.
 [Unit]
 Description=industry-chat: a millwright per factory, as a chat
-After=network-online.target
-Wants=network-online.target
+After=network-online.target industry-chat-relay.service
+Wants=network-online.target industry-chat-relay.service
 
 [Service]
 User=millwright

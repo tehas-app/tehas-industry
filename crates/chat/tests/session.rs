@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use chat::line::{Kind, Line};
 use chat::pacer::{Input, Schedule};
+use chat::scrub::{REMOVED, Scrub};
 use chat::session::{Reach, Session, Spec, pi_args, pi_env};
 use chat::store::Store;
 use tokio::sync::broadcast;
 
 const FACTORY: &str = "acme-web";
 const REPLY: &str = "It printed `hello-from-shell`.";
-/// Stands in for the gateway key: long enough to be one, and found nowhere
-/// it should not be.
+/// Stands in for a secret: long enough to be a key.
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 
 struct Dir(PathBuf);
@@ -106,6 +106,17 @@ impl Running {
 }
 
 fn start_with(program: PathBuf, seed: &[Line]) -> Running {
+    start_keeping(program, seed, Scrub::default())
+}
+
+/// A session that knows `secret`.
+fn start_scrubbed(program: PathBuf, secret: &str) -> Running {
+    let scrub = Scrub::default();
+    scrub.add(secret);
+    start_keeping(program, &[], scrub)
+}
+
+fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub) -> Running {
     let dir = dir();
     let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
     for l in seed {
@@ -121,9 +132,10 @@ fn start_with(program: PathBuf, seed: &[Line]) -> Running {
                 "FAKE_PI_LOG".to_string(),
                 dir.0.join("log").display().to_string(),
             ),
-            ("TEHAS_MODEL_KEY_EXAMPLE".to_string(), KEY.to_string()),
+            ("FAKE_SECRET".to_string(), KEY.to_string()),
         ],
         state,
+        scrub,
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(spec, store.clone(), Schedule::default(), notify);
@@ -187,6 +199,7 @@ async fn new_lines_are_announced() {
             dir.0.join("log").display().to_string(),
         )],
         state,
+        scrub: Scrub::default(),
     };
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(spec, store.clone(), Schedule::default(), notify);
@@ -344,9 +357,70 @@ async fn secrets_not_in_argv() {
     assert!(cmdline.contains("--mode"), "{cmdline}");
     assert!(!cmdline.contains(KEY), "{cmdline}");
     assert!(!cmdline.contains("FAKE_PI_LOG"), "{cmdline}");
-    // The key does reach the child, in its environment.
+    // What the spec gives does reach the child, in its environment.
     let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
     assert!(String::from_utf8_lossy(&environ).contains(KEY));
+}
+
+/// A pi that reads one prompt and prints `records`, which name the key $KEY.
+fn pi_printing(d: &Dir, records: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = d.0.join("printing-pi");
+    let text = format!(
+        "#!/usr/bin/env bash\nread -r _\ncat <<'RECORDS'\n{}\nRECORDS\nsleep 30\n",
+        records.replace("$KEY", KEY)
+    );
+    std::fs::write(&program, text).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_secret_is_kept_out_of_the_transcript_and_the_lines() {
+    let d = dir();
+    let half = &KEY[..KEY.len() / 2];
+    // Printed with pi's shapes: while it streams each record holds the text
+    // so far, so a key can stand in one cut short, which no match can find.
+    let records = [
+        r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
+            .to_owned(),
+        r#"{"type":"tool_execution_start","toolName":"bash","args":{"command":"env"}}"#.to_owned(),
+        format!(
+            r#"{{"type":"tool_execution_update","toolName":"bash","partialResult":{{"content":[{{"type":"text","text":"T={half}"}}]}}}}"#
+        ),
+        r#"{"type":"tool_execution_end","toolName":"bash","result":{"content":[{"type":"text","text":"T=$KEY"}]}}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"{half}"}},"message":{{"role":"assistant","content":[{{"type":"text","text":"{half}"}}]}}}}"#
+        ),
+        format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"{}"}}}}"#,
+            &KEY[KEY.len() / 2..]
+        ),
+        r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"It is $KEY."}]}}"#
+            .to_owned(),
+        r#"{"type":"agent_settled"}"#.to_owned(),
+    ]
+    .join("\n");
+    let program = pi_printing(&d, &records);
+    let r = start_scrubbed(program, KEY);
+    r.session.input(Input::Admin("run it".into()));
+    let lines = r.until("a reply", |l| said(l) == 1).await;
+    let transcript = std::fs::read_to_string(
+        r.state()
+            .join("transcripts")
+            .join(format!("{FACTORY}.jsonl")),
+    )
+    .unwrap();
+    assert!(!transcript.contains(KEY), "{transcript}");
+    assert!(!transcript.contains(half), "{transcript}");
+    assert!(transcript.contains(REMOVED), "{transcript}");
+    assert!(transcript.contains("agent_settled"), "{transcript}");
+    assert!(!transcript.contains("_update"), "{transcript}");
+    for l in &lines {
+        assert!(!l.text.contains(KEY), "{l:?}");
+    }
+    assert!(lines.iter().any(|l| l.text.contains(REMOVED)), "{lines:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,19 +512,15 @@ async fn missing_program_gives_up_and_says_so() {
 }
 
 #[test]
-fn pi_env_has_the_reach_and_the_key_from_its_file() {
+fn pi_env_has_the_reach_and_no_secret() {
     let d = dir();
-    let key_file = d.0.join("gateway.key");
-    std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.0.join("acme-web.mcp-key"),
         instance_env: d.0.join("instance.env"),
         gh_config_dir: d.0.join("gh"),
-        gateway_key_file: key_file,
-        providers: vec!["example".into(), "other-one".into()],
     };
-    let env = pi_env(FACTORY, &reach).unwrap();
+    let env = pi_env(FACTORY, &reach);
     let get = |k: &str| {
         env.iter()
             .find(|(n, _)| n == k)
@@ -466,22 +536,21 @@ fn pi_env_has_the_reach_and_the_key_from_its_file() {
         d.0.join("acme-web.mcp-key").display().to_string()
     );
     assert_eq!(get("GH_CONFIG_DIR"), d.0.join("gh").display().to_string());
-    assert_eq!(get("TEHAS_MODEL_KEY_EXAMPLE"), KEY);
-    assert_eq!(get("TEHAS_MODEL_KEY_OTHER_ONE"), KEY);
+    // pi's bash tool and its read tool see all of this, and /proc/<pid>/environ
+    // keeps it for pi's whole life: the keys are not here, only where they are.
+    for (name, _) in &env {
+        assert!(!name.contains("KEY") || name == "MW_MCP_KEY_FILE", "{name}");
+    }
 }
 
 #[test]
 fn pi_env_names_the_factorys_login_when_instance_env_does() {
     let d = dir();
-    let key_file = d.0.join("gateway.key");
-    std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.0.join("acme-web.mcp-key"),
         instance_env: d.0.join("instance.env"),
         gh_config_dir: d.0.join("gh"),
-        gateway_key_file: key_file,
-        providers: vec!["example".into()],
     };
     let login = |env: Vec<(String, String)>| {
         env.into_iter()
@@ -489,10 +558,10 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
             .map(|(_, v)| v)
     };
     // Not set here, so the factory's millwright.env may still name it.
-    assert_eq!(login(pi_env(FACTORY, &reach).unwrap()), None);
+    assert_eq!(login(pi_env(FACTORY, &reach)), None);
     std::fs::write(&reach.instance_env, "TEHAS_BOT_LOGIN=acme-bot[bot]\n").unwrap();
     assert_eq!(
-        login(pi_env(FACTORY, &reach).unwrap()).as_deref(),
+        login(pi_env(FACTORY, &reach)).as_deref(),
         Some("acme-bot[bot]")
     );
 }
@@ -500,19 +569,15 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
 #[test]
 fn pi_env_has_the_feed_from_instance_env() {
     let d = dir();
-    let key_file = d.0.join("gateway.key");
-    std::fs::write(&key_file, format!("{KEY}\n")).unwrap();
     let instance_env = d.0.join("instance.env");
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.0.join("acme-web.mcp-key"),
         instance_env: instance_env.clone(),
         gh_config_dir: d.0.join("gh"),
-        gateway_key_file: key_file,
-        providers: vec!["example".into()],
     };
     let feed = || {
-        let env = pi_env(FACTORY, &reach).unwrap();
+        let env = pi_env(FACTORY, &reach);
         env.into_iter()
             .find(|(n, _)| n == "MW_FEED")
             .map(|(_, v)| v)
@@ -536,29 +601,6 @@ fn pi_env_has_the_feed_from_instance_env() {
     ] {
         std::fs::write(&instance_env, text).unwrap();
         assert_eq!(feed(), want, "{text}");
-    }
-}
-
-#[test]
-fn pi_env_refuses_a_missing_or_bad_key() {
-    let d = dir();
-    let mut reach = Reach {
-        mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.0.join("acme-web.mcp-key"),
-        instance_env: d.0.join("instance.env"),
-        gh_config_dir: d.0.join("gh"),
-        gateway_key_file: d.0.join("missing.key"),
-        providers: vec!["example".into()],
-    };
-    assert!(pi_env(FACTORY, &reach).is_err());
-    for bad in ["", "short", "has a space in it 0123456789abcdef0123"] {
-        std::fs::write(d.0.join("bad.key"), bad).unwrap();
-        reach.gateway_key_file = d.0.join("bad.key");
-        let e = pi_env(FACTORY, &reach).unwrap_err();
-        assert!(
-            !e.contains(bad) || bad.is_empty(),
-            "the key is in the error: {e}"
-        );
     }
 }
 
@@ -618,6 +660,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             args: pi_args(&state, "example-model"),
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
+            scrub: Scrub::default(),
         };
         sessions.push((
             log,

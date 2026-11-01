@@ -24,6 +24,9 @@
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
 //! checked before the first step (rule 2).
+//!
+//! The gateway key goes to the relay's user, not the chat's: pi runs as the
+//! chat's user, so anything that user can read, pi's tools can print.
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -52,6 +55,14 @@ pub const GH: &str = "/var/lib/industry-chat/gh";
 const APPLIED: &str = "/var/lib/industry-chat/applied";
 /// The gate's private key, as serve reads it.
 pub const GATE_KEY: &str = "INDUSTRY_CHAT_GATE_KEY";
+/// The user of the relay, which alone holds the gateway key.
+pub const RELAY_USER: &str = "chat-relay";
+/// The relay's own directory, which the chat's user cannot enter.
+pub const RELAY_HOME: &str = "/var/lib/industry-chat-relay";
+/// The gateway key, as the relay reads it.
+pub const RELAY_KEY: &str = "/var/lib/industry-chat-relay/gateway-key";
+/// Where the relay listens in the container.
+pub const RELAY_LISTEN: &str = "127.0.0.1:47810";
 /// The comment that marks the gate's line in `authorized_keys`.
 const GATE_COMMENT: &str = "industry-chat-gate";
 
@@ -281,10 +292,14 @@ fn unless(mut step: Step, args: Vec<String>) -> Step {
 }
 
 fn dir(path: &str, mode: &str) -> Step {
+    dir_of(USER, path, mode)
+}
+
+fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
     unless(
         incus(
             &format!("make {path}"),
-            exec(&["install", "-d", "-m", mode, "-o", USER, "-g", USER, path]),
+            exec(&["install", "-d", "-m", mode, "-o", owner, "-g", owner, path]),
         ),
         exec(&["test", "-d", path]),
     )
@@ -421,6 +436,22 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
         dir(STATE, "0750"),
         dir(SECRETS, "0700"),
         dir(GH, "0700"),
+        unless(
+            incus(
+                "make the relay's user",
+                exec(&[
+                    "useradd",
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    RELAY_USER,
+                ]),
+            ),
+            exec(&["id", "-u", RELAY_USER]),
+        ),
+        dir_of(RELAY_USER, RELAY_HOME, "0700"),
     ];
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
         steps.push(dir(&format!("{HOME}/{d}"), "0700"));
@@ -712,6 +743,19 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
     steps.extend(files.into_iter().map(put));
+    // A run before the relay left the key where pi can read it.
+    steps.push(incus(
+        "take the gateway key out of the chat's secrets",
+        exec(&[
+            "rm",
+            "-f",
+            "--",
+            &format!(
+                "{SECRETS}/{}",
+                settings::gateway_key_env(settings::MILLWRIGHT)
+            ),
+        ]),
+    ));
     // Beside the program, then renamed over it: the chat may be running
     // it, and a rename leaves either the old program or the new one.
     for p in PROGRAMS {
@@ -770,6 +814,14 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
         incus(
             "pull the settings every five minutes",
             exec(&["systemctl", "enable", "--now", "industry-chat-pull.timer"]),
+        ),
+        incus(
+            "start the relay at boot",
+            exec(&["systemctl", "enable", "industry-chat-relay.service"]),
+        ),
+        incus(
+            "start the relay with what was written",
+            exec(&["systemctl", "restart", "industry-chat-relay.service"]),
         ),
         incus(
             "start the chat at boot",
@@ -919,15 +971,24 @@ fn puts(
     host_key: &str,
     models: String,
     settings_dir: &str,
+    gateway_url: &str,
     factories: &[String],
 ) -> Vec<Put> {
+    let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
     let mut out: Vec<Put> = secrets
         .into_iter()
-        .map(|(name, value)| Put {
-            path: format!("{SECRETS}/{name}"),
-            owner: USER,
-            mode: "0600",
-            text: format!("{}\n", value.trim_end()),
+        .map(|(name, value)| {
+            let (path, owner) = if name == gateway_key {
+                (RELAY_KEY.to_owned(), RELAY_USER)
+            } else {
+                (format!("{SECRETS}/{name}"), USER)
+            };
+            Put {
+                path,
+                owner,
+                mode: "0600",
+                text: format!("{}\n", value.trim_end()),
+            }
         })
         .collect();
     out.push(Put {
@@ -948,8 +1009,7 @@ fn puts(
         mode: "0644",
         text: format!("{bridge} {host_key}\n"),
     });
-    // The keys are $TEHAS_MODEL_KEY_<PROVIDER>, which serve puts in pi's
-    // environment from the gateway key's file: no key is in this file.
+    // Every provider is at the relay, and no key is in this file.
     out.push(Put {
         path: format!("{HOME}/.pi/agent/models.json"),
         owner: USER,
@@ -968,7 +1028,7 @@ fn puts(
             ),
         });
     }
-    for (name, text) in chat_units(settings_dir) {
+    for (name, text) in chat_units(settings_dir, gateway_url) {
         out.push(Put {
             path: format!("/etc/systemd/system/{name}"),
             owner: "root",
@@ -1094,7 +1154,8 @@ pub fn create<R: Runner>(
         .find(|(n, _)| n == settings::CHAT_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
-    let models = create::gateway_models(&g.models, &g.url, &chat.pool).map_err(Stop::Settings)?;
+    let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
+        .map_err(Stop::Settings)?;
 
     // An upgrade runs the program already on the host, and one from an
     // older release puts only the programs that release knew in place: the
@@ -1199,6 +1260,7 @@ pub fn create<R: Runner>(
             &host_key,
             models,
             &settings_dir,
+            &g.url,
             &chat.factories,
         ),
     };

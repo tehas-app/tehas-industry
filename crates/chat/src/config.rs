@@ -114,17 +114,6 @@ pub fn factory_config(
     })
 }
 
-/// The providers a `models.json` names.
-pub fn providers(models: &str) -> Result<Vec<String>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
-    let p = v["providers"]
-        .as_object()
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?;
-    Ok(p.keys().cloned().collect())
-}
-
 /// Where a command on this machine reaches a server listening on `listen`.
 pub fn loopback(listen: SocketAddr) -> SocketAddr {
     match listen.ip() {

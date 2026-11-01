@@ -1,9 +1,10 @@
 //! One pi process per factory: started, fed what the pacer says, read, and
 //! started again when it stops.
 //!
-//! The session is the only writer to pi's stdin. Every record pi writes is
-//! appended as it came to `<state>/transcripts/<factory>.jsonl`; only the
-//! lines a turn gives (`rpc::Turn`) reach the store and the page.
+//! The session is the only writer to pi's stdin. The records pi writes go
+//! to `<state>/transcripts/<factory>.jsonl`, with known secrets taken out
+//! (`scrub`) and the streaming ones left out (`streaming`); only the lines a
+//! turn gives (`rpc::Turn`) reach the store and the page.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -23,6 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
+use crate::scrub::Scrub;
 use crate::store::Store;
 
 /// The rules and the voice pi is given, beside the skill.
@@ -46,15 +48,18 @@ const REFUSED: &str =
     "Millwright could not take the last message. If it was yours, please send it again.";
 
 /// How to run one factory's pi.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// pi's environment beside `KEPT_ENV`. Secrets go here, never in `args`.
+    /// pi's environment beside `KEPT_ENV`. No secret goes here or in `args`:
+    /// pi's tools read both.
     pub env: Vec<(String, String)>,
     /// The state directory: `system.md` and `transcripts/` are written here.
     pub state: PathBuf,
+    /// The secrets to keep out of the transcript and the stored lines.
+    pub scrub: Scrub,
 }
 
 /// pi's arguments: RPC mode, the system prompt from `<state>/system.md`,
@@ -72,7 +77,8 @@ pub fn pi_args(state: &Path, model: &str) -> Vec<String> {
     ]
 }
 
-/// Where a factory's pi reaches the factory, GitHub and the models.
+/// Where a factory's pi reaches the factory and GitHub. It reaches the
+/// models through the relay its `models.json` names, with no key.
 #[derive(Debug, Clone)]
 pub struct Reach {
     /// The factory's MCP server.
@@ -84,11 +90,6 @@ pub struct Reach {
     pub instance_env: PathBuf,
     /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
     pub gh_config_dir: PathBuf,
-    /// The chat's key for the model gateway.
-    pub gateway_key_file: PathBuf,
-    /// The providers of the `models.json` pi reads, each pointed at the
-    /// gateway with its key as `$TEHAS_MODEL_KEY_<PROVIDER>`.
-    pub providers: Vec<String>,
 }
 
 /// `MW_FEED` for a factory: 1 only when its `instance.env` can be read and
@@ -108,20 +109,10 @@ fn bot_login(instance_env: &Path) -> Option<String> {
     settings::env_value(&text, "TEHAS_BOT_LOGIN").filter(|l| !l.is_empty())
 }
 
-/// pi's environment for `factory`: the skill's settings for the chat and the
-/// gateway key under each provider's name. The key is read from its file
-/// here, so it reaches pi in its environment and never on a command line.
-pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, String> {
-    let at = reach.gateway_key_file.display();
-    let key = std::fs::read_to_string(&reach.gateway_key_file).map_err(|e| format!("{at}: {e}"))?;
-    let key = key.trim_end_matches(['\n', '\r']);
-    // The error names the file, never what is in it.
-    if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!(
-            "{at}: a gateway key is at least {} characters with no spaces",
-            settings::GATEWAY_KEY_MIN
-        ));
-    }
+/// pi's environment for `factory`: the skill's settings for the chat. It
+/// names the files that hold secrets and holds none: anything here can be
+/// printed by pi's tools.
+pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     let mut env = vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
@@ -140,10 +131,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, Str
     if let Some(login) = bot_login(&reach.instance_env) {
         env.push(("MW_FACTORY_LOGIN".to_string(), login));
     }
-    for p in &reach.providers {
-        env.push((settings::model_key_env(p), key.to_string()));
-    }
-    Ok(env)
+    env
 }
 
 /// A running session. Dropping it stops the session and its pi.
@@ -621,7 +609,11 @@ impl Keeper {
     }
 
     fn append(&self, line: &Line) {
-        match self.store.append(&self.spec.factory, line) {
+        let line = Line {
+            text: self.spec.scrub.clean(&line.text),
+            ..line.clone()
+        };
+        match self.store.append(&self.spec.factory, &line) {
             Ok(seq) => {
                 // No page listening is not an error.
                 let _ = self.notify.send((self.spec.factory.clone(), seq));
@@ -636,6 +628,10 @@ impl Keeper {
     }
 
     fn raw(&mut self, line: &str) {
+        if streaming(line) {
+            return;
+        }
+        let line = self.spec.scrub.clean(line);
         let Some(f) = self.transcript.as_mut() else {
             return;
         };
@@ -673,6 +669,19 @@ fn short(m: &str) -> String {
     } else {
         first.to_string()
     }
+}
+
+/// A record of what pi has so far, which the record at the end holds whole.
+/// While it streams, a secret can stand cut short, which no match can find,
+/// so these are not written down.
+fn streaming(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    matches!(
+        v["type"].as_str(),
+        Some("message_update" | "tool_execution_update")
+    )
 }
 
 /// pi answered a prompt with a failure: no run started for it.

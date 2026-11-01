@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::github::{self, Gh};
 use crate::news::News;
 use crate::pacer::Input;
+use crate::scrub::Scrub;
 use crate::store::Store;
 use crate::web::{App, Sink};
 
@@ -144,15 +145,19 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     }
 }
 
-/// Keeps pi's `gh` configuration in `dir` on a fresh installation token.
-pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf) {
+/// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
+/// and tells `scrub` each one before pi can read it.
+pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
     let mut written = String::new();
     loop {
         match gh.token().await {
-            Ok(t) if t != written => match github::write_gh_config(&dir, &t) {
-                Ok(()) => written = t,
-                Err(e) => eprintln!("industry-chat: {}: {e}", dir.display()),
-            },
+            Ok(t) if t != written => {
+                scrub.rotate(&t);
+                match github::write_gh_config(&dir, &t) {
+                    Ok(()) => written = t,
+                    Err(e) => eprintln!("industry-chat: {}: {e}", dir.display()),
+                }
+            }
             Ok(_) => {}
             Err(e) => eprintln!("industry-chat: the App's token: {e}"),
         }

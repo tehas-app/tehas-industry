@@ -16,6 +16,8 @@ use bytes::Bytes;
 use chat::config::{self, FactoryConfig};
 use chat::github::Gh;
 use chat::pages::Known;
+use chat::relay::{self, Relay};
+use chat::scrub::Scrub;
 use chat::session::{self, Reach, Session, Spec};
 use chat::store::Store;
 use chat::watch::{self, Gate, Watched};
@@ -30,18 +32,24 @@ const USAGE: &str =
     "usage: industry-chat serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
                            [--github-api URL]
        industry-chat queue <factory> [<move json>]
+       industry-chat relay --listen ADDRESS --gateway URL --key-file FILE
   serve   run a millwright per factory of [chat], and the chat's web server
           --repo     the settings repository
           --state    where the chat keeps its lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_CHAT_APP_KEY, the gateway key,
-                     each factory's MCP key and INDUSTRY_CHAT_GATE_KEY
+                     variable: INDUSTRY_CHAT_APP_KEY, each factory's MCP
+                     key and INDUSTRY_CHAT_GATE_KEY. The gateway key must
+                     not be here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
   queue   the factory's queue as JSON; with a move, make it first. The
           server is at INDUSTRY_CHAT_LISTEN, which serve gives pi
+  relay   pi's way to the model gateway, under a user pi cannot read
+          --listen    the loopback address and port to listen on
+          --gateway   the gateway's root URL
+          --key-file  the gateway key, a file of mode 600
 exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
       missing or wrong";
 
@@ -61,8 +69,15 @@ struct Serve {
     github_api: Option<String>,
 }
 
+struct RelayArgs {
+    listen: String,
+    gateway: String,
+    key_file: PathBuf,
+}
+
 enum Command {
     Serve(Serve),
+    Relay(RelayArgs),
     Queue {
         factory: String,
         m: Option<queue::Move>,
@@ -108,6 +123,35 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
             }))
         }
+        [verb, rest @ ..] if verb == "relay" => {
+            let mut listen = None;
+            let mut gateway = None;
+            let mut key_file = None;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let slot = match flag.as_str() {
+                    "--listen" => &mut listen,
+                    "--gateway" => &mut gateway,
+                    "--key-file" => &mut key_file,
+                    _ => return Err(USAGE.into()),
+                };
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("{flag} is given twice"));
+                }
+            }
+            let (Some(listen), Some(gateway), Some(key_file)) = (listen, gateway, key_file) else {
+                return Err("relay needs --listen, --gateway and --key-file".into());
+            };
+            Ok(Command::Relay(RelayArgs {
+                listen,
+                gateway,
+                key_file: key_file.into(),
+            }))
+        }
         [verb, factory, rest @ ..] if verb == "queue" && rest.len() <= 1 => {
             if !settings::is_name(factory) {
                 return Err(format!("not a factory name: {factory:?}"));
@@ -141,7 +185,34 @@ async fn main() -> ExitCode {
     match command {
         Command::Queue { factory, m } => queue_command(&factory, m).await,
         Command::Serve(s) => serve(s).await,
+        Command::Relay(r) => relay_command(r).await,
     }
+}
+
+// --- relay -------------------------------------------------------------------
+
+async fn relay_command(a: RelayArgs) -> ExitCode {
+    let checked = relay::listen_addr(&a.listen).and_then(|at| {
+        let key = relay::key(&a.key_file)?;
+        Ok((at, Relay::new(&a.gateway, &key)?))
+    });
+    let (at, relay) = match checked {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("industry-chat: relay: {e}");
+            return ExitCode::from(78);
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(at).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-chat: relay: listen {at}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    eprintln!("industry-chat: relay listening on {at}");
+    relay.serve(listener).await;
+    ExitCode::SUCCESS
 }
 
 // --- queue -------------------------------------------------------------------
@@ -225,6 +296,7 @@ struct Ready {
     factories: Vec<(FactoryConfig, Spec, settings::Schedule, String)>,
     gh: Gh,
     gate: Gate,
+    scrub: Scrub,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -232,14 +304,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let Some(chat) = settings.chat.clone() else {
         return Err(vec!["industry.toml: no [chat]".to_owned()]);
     };
-    let Some(gateway) = settings.gateway.clone() else {
+    if settings.gateway.is_none() {
         return Err(vec!["industry.toml: [chat] needs a [gateway]".to_owned()]);
-    };
+    }
     let mut problems = Vec::new();
+    let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
-        config::secret(&s.secrets.join(name))
+        let value = config::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
-            .ok()
+            .ok();
+        if let Some(v) = &value {
+            scrub.add(v);
+        }
+        value
     };
     let pem = secret(settings::CHAT_APP_KEY, &mut problems);
     if let Some(pem) = &pem
@@ -247,13 +324,15 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     {
         problems.push(format!("{}: {e}", settings::CHAT_APP_KEY));
     }
+    // Under the chat's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
-    secret(&gateway_key, &mut problems);
+    if std::fs::symlink_metadata(s.secrets.join(&gateway_key)).is_ok() {
+        problems.push(format!(
+            "{gateway_key}: must not be in {}, where pi can read it",
+            s.secrets.display()
+        ));
+    }
     secret(GATE_KEY, &mut problems);
-    let providers = config::providers(&gateway.models).unwrap_or_else(|e| {
-        problems.push(e);
-        Vec::new()
-    });
     let listen = config::loopback(chat.listen).to_string();
 
     let mut known = Known {
@@ -300,16 +379,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_key_file: s.secrets.join(&mcp_key_name),
             instance_env: f.dir.join("instance.env"),
             gh_config_dir: s.state.join("gh"),
-            gateway_key_file: s.secrets.join(&gateway_key),
-            providers: providers.clone(),
         };
-        let mut env = match session::pi_env(name, &reach) {
-            Ok(e) => e,
-            Err(e) => {
-                problems.push(e);
-                continue;
-            }
-        };
+        let mut env = session::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
         let spec = Spec {
             factory: name.clone(),
@@ -317,6 +388,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             args: session::pi_args(&s.state, &chat.model),
             env,
             state: s.state.clone(),
+            scrub: scrub.clone(),
         };
         factories.push((c, spec, schedule, mcp_key));
     }
@@ -345,6 +417,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         known,
         factories,
         gate,
+        scrub,
     })
 }
 
@@ -378,7 +451,11 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     let gh = Arc::new(r.gh);
-    tokio::spawn(watch::keep_token(Arc::clone(&gh), s.state.join("gh")));
+    tokio::spawn(watch::keep_token(
+        Arc::clone(&gh),
+        s.state.join("gh"),
+        r.scrub.clone(),
+    ));
 
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();

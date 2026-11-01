@@ -1463,6 +1463,24 @@ pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
 /// provider. No backup endpoint: failover between a pool's servers is the
 /// gateway's.
 pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |name| {
+        format!("${}", settings::model_key_env(name))
+    })
+}
+
+/// Industry's `models.json` for a program that reaches the gateway through
+/// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
+/// provider at all, and the relay replaces it.
+pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |_| "relay".to_owned())
+}
+
+fn models_at(
+    models: &str,
+    url: &str,
+    pool: &str,
+    key: impl Fn(&str) -> String,
+) -> Result<String, String> {
     let mut v: serde_json::Value =
         serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
     let providers = v
@@ -1474,10 +1492,7 @@ pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, Str
             .as_object_mut()
             .ok_or_else(|| format!("{}: a provider is not an object", settings::MODELS))?;
         p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
-        p.insert(
-            "apiKey".into(),
-            format!("${}", settings::model_key_env(name)).into(),
-        );
+        p.insert("apiKey".into(), key(name).into());
         p.remove("backupBaseUrl");
         p.remove("backupApiKey");
     }

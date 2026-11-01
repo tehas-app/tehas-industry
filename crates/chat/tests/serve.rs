@@ -119,11 +119,6 @@ impl Setup {
         )
         .unwrap();
         write_mode(&s.join("INDUSTRY_CHAT_APP_KEY"), &pem, 0o600);
-        write_mode(
-            &s.join("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"),
-            GATEWAY_KEY,
-            0o600,
-        );
         write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
         write_mode(&s.join("INDUSTRY_CHAT_GATE_KEY"), "not a real key", 0o600);
         s
@@ -250,6 +245,28 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
     assert!(err.contains("INDUSTRY_CHAT_GATE_KEY"), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    // pi runs as the chat's user, so it could read a key left here.
+    write_mode(
+        &secrets.join("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"),
+        GATEWAY_KEY,
+        0o600,
+    );
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"), "{err}");
     assert!(!err.contains(GATEWAY_KEY), "{err}");
     assert!(!s.d.0.join("log/starts").exists(), "pi was started");
 }
