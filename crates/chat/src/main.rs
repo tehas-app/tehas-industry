@@ -384,12 +384,17 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         };
         let mut env = session::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
+        env.push((
+            "MW_CHAT_DB".to_owned(),
+            s.state.join("chat.db").display().to_string(),
+        ));
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
             args: session::pi_args(&s.state, &chat.model),
             env,
             state: s.state.clone(),
+            skills: session::skills_dir(),
             scrub: scrub.clone(),
         };
         factories.push((c, spec, schedule, mcp_key));

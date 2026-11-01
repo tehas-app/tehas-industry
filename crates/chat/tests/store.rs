@@ -3,6 +3,7 @@ use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chat::line::{Kind, Line};
+use chat::shift::{ShiftEnd, Why};
 use chat::store::Store;
 use queue::{Order, Pin};
 
@@ -262,4 +263,71 @@ fn before_last_is_where_the_last_lines_start() {
     // Fewer lines than asked for: all of them.
     assert_eq!(s.before_last("acme", 5).unwrap(), 0);
     assert_eq!(s.before_last("acme", 50).unwrap(), 0);
+}
+
+#[test]
+fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
+    let d = dir();
+    let store = Store::open(&d.db()).unwrap();
+    let first = store.open_shift("alpha", 100, Some("abc")).unwrap();
+    let second = store.open_shift("alpha", 200, None).unwrap();
+    assert_ne!(first, second);
+    store.add_skill_read(first, "millwright/SKILL.md").unwrap();
+    store.add_skill_read(first, "millwright/SKILL.md").unwrap();
+    store
+        .add_skill_read(first, "millwright-shape/SKILL.md")
+        .unwrap();
+    assert_eq!(
+        store.skill_reads(first).unwrap(),
+        vec![
+            ("millwright-shape/SKILL.md".to_string(), 1),
+            ("millwright/SKILL.md".to_string(), 2),
+        ],
+    );
+    assert!(store.skill_reads(second).unwrap().is_empty());
+    let end = ShiftEnd {
+        why: Why::Context,
+        minutes: 40,
+        peak: 56000,
+        start_size: None,
+    };
+    store.close_shift(first, &end, 2500).unwrap();
+    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let row: (i64, String, i64, i64, String) = db
+        .query_row(
+            "SELECT ended, why, minutes, peak, skills FROM shifts WHERE id = ?1",
+            [first],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (2500, "context".to_string(), 40, 56000, "abc".to_string())
+    );
+    let open: Option<i64> = db
+        .query_row("SELECT ended FROM shifts WHERE id = ?1", [second], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(open, None);
+}
+
+#[test]
+fn a_store_from_before_shifts_keeps_its_lines() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.db()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+             line TEXT NOT NULL);
+         INSERT INTO lines (factory, line) VALUES ('alpha', 'kept');",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.db()).unwrap();
+    assert!(store.open_shift("alpha", 1, None).is_ok());
+    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let kept: i64 = db
+        .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
 }

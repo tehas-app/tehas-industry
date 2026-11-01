@@ -28,7 +28,9 @@ tar -xzf "$tarball" -C "$tmp/x"
 [ "$(cat "$tmp/x/industry-chat")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
   [ "$(cat "$tmp/x/industry-millwright")" = e ] || fail "the programs are not where they were given"
 grep -v '^#' "$root/crates/industry/src/chat-skills" | grep . | sort >"$tmp/want"
-(cd "$tmp/x/skills" && printf '%s\n' *) | sort >"$tmp/got"
+(cd "$tmp/x/skills" && printf '%s\n' *) | grep -vx COMMIT | sort >"$tmp/got"
+[ "$(cat "$tmp/x/skills/COMMIT")" = "$(git -C "$root" rev-parse HEAD)" ] ||
+  fail "the skills do not name the commit they came from"
 cmp -s "$tmp/want" "$tmp/got" || fail "the skills packed are not the chat's: $(tr '\n' ' ' <"$tmp/got")"
 while read -r s; do
   diff -r "$root/skills/$s" "$tmp/x/skills/$s" >/dev/null || fail "skills/$s is not packed as it is"

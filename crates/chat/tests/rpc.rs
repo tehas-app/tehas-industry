@@ -411,3 +411,42 @@ fn a_turn_with_a_reading_gives_the_same_lines() {
     let without = turn_of(vec![FromPi::Text("Done.".into())]);
     assert_eq!(with.lines(7), without.lines(7));
 }
+
+#[test]
+fn a_read_of_a_skill_file_is_named_from_the_skills_folder() {
+    let skills = std::path::Path::new("/home/m/.pi/agent/skills");
+    let read = |tool: &str, path: &str| {
+        serde_json::json!({
+            "type": "tool_execution_start", "toolName": tool, "args": {"path": path},
+        })
+        .to_string()
+    };
+    let path = "/home/m/.pi/agent/skills/millwright/SKILL.md";
+    assert_eq!(
+        chat::rpc::skill_read(&read("read", path), skills).as_deref(),
+        Some("millwright/SKILL.md"),
+    );
+    let other_name = r#"{"type":"tool_execution_start","toolName":"read",
+        "args":{"file_path":"/home/m/.pi/agent/skills/a/b.md"}}"#;
+    assert_eq!(
+        chat::rpc::skill_read(other_name, skills).as_deref(),
+        Some("a/b.md"),
+    );
+    assert_eq!(chat::rpc::skill_read(&read("bash", path), skills), None);
+    assert_eq!(
+        chat::rpc::skill_read(&read("read", "/etc/passwd"), skills),
+        None
+    );
+    assert_eq!(
+        chat::rpc::skill_read(&read("read", "/home/m/.pi/agent/skills/../x"), skills),
+        None,
+    );
+    assert_eq!(
+        chat::rpc::skill_read(&read("read", "/home/m/.pi/agent/skills"), skills),
+        None,
+    );
+    assert_eq!(
+        chat::rpc::skill_read("tool_execution_start, not json", skills),
+        None,
+    );
+}
