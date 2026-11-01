@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use settings::{
     Backend, FactoryMachine, GithubApp, Instance, Settings, Source, concurrency_in_env,
-    instance_in_env, is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env,
-    secrets_in_models,
+    credentials_in_models, credentials_in_settings, env_value, instance_in_env, is_name,
+    is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -549,6 +549,111 @@ fn which_variables_look_like_secrets() {
     );
 }
 
+#[test]
+fn the_mcp_key_lists_are_refused_in_any_factory() {
+    for name in ["TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "factories/acme-web/instance.env",
+            &format!("{ENV}{name}=the-value-itself\n"),
+        );
+        refused(
+            &repo,
+            &format!("factories/acme-web/instance.env: {name} is set; industry sets it"),
+        );
+        let problems = repo.load().unwrap_err();
+        assert!(
+            !problems.iter().any(|p| p.contains("the-value-itself")),
+            "{problems:#?}"
+        );
+    }
+}
+
+#[test]
+fn every_way_the_shell_sets_a_variable_is_seen() {
+    for env in [
+        "TEHAS_MCP_KEYS=k",
+        "  TEHAS_MCP_KEYS=k",
+        "export TEHAS_MCP_KEYS=k",
+        "export   TEHAS_MCP_KEYS=k",
+        "export\tTEHAS_MCP_KEYS=k",
+        "\texport\t\tTEHAS_MCP_KEYS=k",
+        "export \\\n  TEHAS_MCP_KEYS=k",
+        "TEHAS_MCP_\\\nKEYS=k",
+        "TEHAS_MCP_KEYS+=k",
+        "A=1 TEHAS_MCP_KEYS=k",
+        "A=\"1 2\" TEHAS_MCP_KEYS=k",
+        "export A=1 TEHAS_MCP_KEYS=k",
+        "A=1; TEHAS_MCP_KEYS=k",
+        "true && TEHAS_MCP_KEYS=k",
+        "(TEHAS_MCP_KEYS=k)",
+        "if true; then TEHAS_MCP_KEYS=k; fi",
+        "declare -x TEHAS_MCP_KEYS=k",
+        "readonly TEHAS_MCP_KEYS=k",
+        "typeset -x TEHAS_MCP_KEYS=k",
+        "eval \"TEHAS_MCP_KEYS=k\"",
+        "eval 'TEHAS_MCP_KEYS=k'",
+        ": ${TEHAS_MCP_KEYS:=k}",
+        "A=\"$(TEHAS_MCP_KEYS=k true)\"",
+        "read TEHAS_MCP_KEYS <<< k",
+        "printf -v TEHAS_MCP_KEYS k",
+        // A quote that opens on one line and closes on the next: the second
+        // line looks like a comment to a reader of lines.
+        "A=\"x\n#\"; TEHAS_MCP_KEYS=k",
+        "A='x\n#'; TEHAS_MCP_KEYS=k",
+        // $'' takes a backslash, so its quote ends later than a plain one.
+        "A=$'\\'' TEHAS_MCP_KEYS=k",
+        // A comment does not continue on the next line.
+        "# note \\\nTEHAS_MCP_KEYS=k",
+    ] {
+        assert_eq!(secrets_in_env(env), ["TEHAS_MCP_KEYS"], "{env:?}");
+    }
+}
+
+#[test]
+fn what_only_looks_like_a_secret_is_left_alone() {
+    for env in [
+        "# TEHAS_MCP_KEYS=k",
+        "   # TEHAS_MCP_KEYS=k",
+        "A=1 # TEHAS_MCP_KEYS=k",
+        "A=1; # TEHAS_MCP_KEYS=k",
+        "A='# x' # TEHAS_MCP_KEYS=k",
+        "TEHAS_ALLOWED_LABELERS=\"alice bob\"",
+        "MW_TRAITS=\"lang=rust ui=no\"",
+        "TEHAS_REPO=acme/private_key_store",
+        "TEHAS_REPO=acme/secret",
+        // The count of tokens a model keeps free, not a list of them.
+        "PI_RESERVE_TOKENS=16384",
+        "PI_RESERVE_TOKENS=\"16384\"",
+        // tehas's own instance reads a file outside the repository this way.
+        "if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
+         . \"$HOME/.config/tehas/private.env\"\nfi\n",
+        "if [ \"$GH_TOKEN\" = x ]; then A=1; fi",
+    ] {
+        assert!(secrets_in_env(env).is_empty(), "{env:?}");
+    }
+    assert_eq!(secrets_in_env("A_TOKENS=abc"), ["A_TOKENS"]);
+}
+
+#[test]
+fn values_are_read_as_the_shell_reads_them() {
+    for (env, want) in [
+        ("TEHAS_REPO=a/b", Some("a/b")),
+        ("export\tTEHAS_REPO=a/b", Some("a/b")),
+        ("A=1 TEHAS_REPO=a/b", Some("a/b")),
+        ("A=1; TEHAS_REPO='a/b'", Some("a/b")),
+        ("TEHAS_REPO=a/b # the product", Some("a/b")),
+        ("TEHAS_REPO=a/b\nTEHAS_REPO=c/d", Some("c/d")),
+        // Inside a quote it is text, not a setting.
+        ("NOTE=\"\nTEHAS_REPO=a/b\n\"", None),
+        ("NOTE=\"TEHAS_REPO=a/b\"", None),
+        ("# TEHAS_REPO=a/b", None),
+    ] {
+        assert_eq!(env_value(env, "TEHAS_REPO").as_deref(), want, "{env:?}");
+    }
+}
+
 // --- The size sets the concurrency -----------------------------------------
 
 #[test]
@@ -622,6 +727,132 @@ fn which_api_keys_are_allowed() {
         ["c.apiKey", "d.apiKey", "e.apiKey", "f.backupApiKey"]
     );
     assert!(secrets_in_models("{}").unwrap().is_empty());
+}
+
+#[test]
+fn a_credential_in_models_json_is_found() {
+    let models = r#"{"providers":{
+        "a":{"baseUrl":"https://user:hunter2@models.example/v1"},
+        "b":{"baseUrl":"https://user@models.example/v1"},
+        "c":{"baseUrl":"https://models.example/v1?api_key=hunter2"},
+        "d":{"baseUrl":"https://models.example/v1#hunter2"},
+        "e":{"backupBaseUrl":"https://user:hunter2@fleet.example/v1"},
+        "f":{"baseUrl":"https://models.example/v1","headers":{"Authorization":"Bearer hunter2"}},
+        "g":{"baseUrl":"https://models.example/v1","headers":{"X-Api-Key":"hunter2"}},
+        "h":{"baseUrl":"https://models.example/v1","models":[{"id":"m","headers":{"X":"y"}}]},
+        "i":{"baseUrl":"https://models.example/v1","models":[{"id":"m","apiKey":"hunter2"}]},
+        "j":{"baseUrl":"https://models.example/v1","token":"hunter2"},
+        "k":{"baseUrl":"https://models.example/v1","note":"Bearer hunter2"}
+    }}"#;
+    assert_eq!(
+        credentials_in_models(models).unwrap(),
+        [
+            "providers.a.baseUrl",
+            "providers.b.baseUrl",
+            "providers.c.baseUrl",
+            "providers.d.baseUrl",
+            "providers.e.backupBaseUrl",
+            "providers.f.headers",
+            "providers.g.headers",
+            "providers.h.models[0].headers",
+            "providers.i.models[0].apiKey",
+            "providers.j.token",
+            "providers.k.note",
+        ]
+    );
+}
+
+#[test]
+fn a_clean_models_json_has_no_credential() {
+    let models = r#"{"providers":{"fleet":{
+        "api":"openai-completions",
+        "baseUrl":"http://models.example:8080/v1",
+        "backupBaseUrl":"https://fleet.example/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_MAIN",
+        "backupApiKey":"unused",
+        "authHeader":true,
+        "headers":{},
+        "models":[{"id":"m","contextWindow":262144,"maxTokens":32768,
+                   "compat":{"maxTokensField":"max_tokens"}}]
+    }}}"#;
+    assert!(credentials_in_models(models).unwrap().is_empty());
+    assert!(credentials_in_models("{}").unwrap().is_empty());
+    assert!(credentials_in_models("{not json").is_err());
+}
+
+#[test]
+fn a_credential_in_settings_json_is_found() {
+    let settings = r#"{
+        "token":"hunter2",
+        "provider":{"clientSecret":"hunter2"},
+        "packages":["git+https://user:hunter2@git.example/pack"],
+        "extra":{"url":"https://models.example/v1?token=hunter2"},
+        "login":{"credentials":{"user":"u"}},
+        "apiKey":"sk-hunter2",
+        "providers":{"x":{"apiKey":"sk-hunter2"}}
+    }"#;
+    assert_eq!(
+        credentials_in_settings(settings).unwrap(),
+        [
+            "apiKey",
+            "extra.url",
+            "login.credentials",
+            "packages[0]",
+            "provider.clientSecret",
+            "providers.x.apiKey",
+            "token",
+        ]
+    );
+}
+
+#[test]
+fn a_clean_settings_json_has_no_credential() {
+    let settings = r#"{
+        "retry":{"maxRetries":10,"provider":{"timeoutMs":600000}},
+        "defaultProvider":"fleet",
+        "defaultModel":"qwen3.8-flash-next",
+        "compaction":{"reserveTokens":16384,"keepRecentTokens":20000},
+        "packages":["git+ssh://git@github.com/acme/pack","https://acme.example/pack?v=1"],
+        "hideThinkingBlock":true
+    }"#;
+    assert!(credentials_in_settings(settings).unwrap().is_empty());
+}
+
+#[test]
+fn a_credential_stops_the_settings_and_is_not_printed() {
+    for (file, text, says) in [
+        (
+            "factories/acme-web/models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://user:hunter2@a.example/v1"}}}"#,
+            "models.json: providers.x.baseUrl",
+        ),
+        (
+            "factories/acme-web/models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://a.example/v1","headers":{"A":"hunter2"}}}}"#,
+            "models.json: providers.x.headers",
+        ),
+        (
+            "factories/acme-web/settings.json",
+            r#"{"token":"hunter2"}"#,
+            "settings.json: token",
+        ),
+        (
+            "models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://user:hunter2@a.example/v1"}}}"#,
+            "models.json: providers.x.baseUrl",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_gateway(&repo);
+        repo.write(file, text);
+        refused(&repo, says);
+        let problems = repo.load().unwrap_err();
+        assert!(
+            !problems.iter().any(|p| p.contains("hunter2")),
+            "{problems:#?}"
+        );
+    }
 }
 
 #[test]
@@ -1472,7 +1703,10 @@ fn chat_factory_leaves_its_mcp_server_to_industry() {
             "factories/acme-web/instance.env",
             &format!("{ENV}{CHAT_ENV_MORE}{line}"),
         );
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the chat then
+        // does not find.
+        problems.retain(|p| !p.contains("is not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
@@ -2230,7 +2464,10 @@ fn concierge_login_is_an_outsider() {
         let repo = concierge_repo();
         with_concierge_app(&repo);
         concierge_env(&repo, line);
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the concierge
+        // then does not find.
+        problems.retain(|p| !p.contains("not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         assert!(
             problems[0].starts_with("factories/acme-web/instance.env:")
@@ -2310,7 +2547,10 @@ fn dashboard_keys_setting_refused_in_instance_env() {
     ] {
         let repo = concierge_repo();
         concierge_env(&repo, line);
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the concierge
+        // then does not find.
+        problems.retain(|p| !p.contains("not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(

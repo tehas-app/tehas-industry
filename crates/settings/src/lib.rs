@@ -60,8 +60,8 @@
 //! there, read by `industry-chat`. Each factory it names needs
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
 //! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
-//! MCP server is industry's to switch on: `TEHAS_MCP` and `TEHAS_MCP_KEYS`
-//! are refused there. A factory's `millwright.env` may set its schedule:
+//! MCP server is industry's to switch on: `TEHAS_MCP` is refused there, and
+//! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` in any factory. A factory's `millwright.env` may set its schedule:
 //! `MW_PASS_MINUTES` (1 to 120, wins over `pass_minutes` for that factory),
 //! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168). Any other value
 //! is refused.
@@ -88,8 +88,8 @@
 //! visitors, read by `concierge create`. Everything in it fails closed. A
 //! factory it names need not be in `factories/`: one that is, called managed,
 //! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
-//! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP`,
-//! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` are refused there. `login`
+//! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP` is
+//! refused there too. `login`
 //! must be none of a managed factory's own accounts, and neither the chat's
 //! nor millwright's: a label from those starts work, and this login files
 //! what strangers wrote.
@@ -803,30 +803,143 @@ fn priority(s: &str) -> Option<Priority> {
 
 /// Words that mark a variable as a secret. Secrets go in the factory's
 /// `~/.config/tehas/env`, which industry writes from its own secrets.
-const SECRET_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE", "KEY"];
+const SECRET_WORDS: [&str; 9] = [
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE",
+    "KEY",
+    "SECRETS",
+    "PASSWORDS",
+    "KEYS",
+];
 
-/// The variables an `instance.env` sets, each with its value as written.
-fn assignments(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    text.lines().filter_map(|line| {
-        let line = line.trim_start();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let (name, value) = line.split_once('=')?;
-        let name = name.trim();
-        let is_var =
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        (is_var && !line.starts_with('#')).then_some((name, value.trim()))
+fn is_variable_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The words of a file the shell sources, as written, quotes kept: comments
+/// dropped, continued lines joined, a quote running over as many lines as it
+/// does in the shell. An `instance.env` is run, not parsed, so it can hold
+/// any shell, and this does not stop at `NAME=value` lines.
+fn shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                None | Some('\n') => {}
+                Some(next) => word.extend([c, next]),
+            },
+            '\'' => {
+                // Only `$'...'` lets a backslash hide a quote.
+                let escapes = word.ends_with('$');
+                word.push(c);
+                while let Some(q) = chars.next() {
+                    word.push(q);
+                    match q {
+                        '\'' => break,
+                        '\\' if escapes => word.extend(chars.next()),
+                        _ => {}
+                    }
+                }
+            }
+            '"' => {
+                word.push(c);
+                while let Some(q) = chars.next() {
+                    match q {
+                        '\\' => match chars.next() {
+                            None | Some('\n') => {}
+                            Some(next) => word.extend([q, next]),
+                        },
+                        '"' => {
+                            word.push(q);
+                            break;
+                        }
+                        _ => word.push(q),
+                    }
+                }
+            }
+            '#' if word.is_empty() => {
+                chars.by_ref().find(|q| *q == '\n');
+            }
+            _ if c.is_whitespace() || ";&|()<>`".contains(c) => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            _ => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// The variable a word sets and the value it gives, as written.
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    let end = word.find(|c| !is_variable_char(c))?;
+    let (name, rest) = word.split_at(end);
+    let value = rest.strip_prefix("+=").or_else(|| rest.strip_prefix('='))?;
+    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then_some((name, value))
+}
+
+/// The variables a file the shell sources sets, each with its value as
+/// written.
+fn assignments(text: &str) -> Vec<(String, String)> {
+    shell_words(text)
+        .iter()
+        .filter_map(|w| assignment(w))
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// Each `NAME=` anywhere in `text`, also inside a quote, with what follows
+/// it. `eval "A=b"` sets a variable no word shows, and `${A:=b}` is written
+/// with a colon.
+fn names_set_in(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.match_indices('=').filter_map(|(at, _)| {
+        let head = text[..at].trim_end_matches(['+', ':']);
+        let start = head.trim_end_matches(is_variable_char).len();
+        let name = &head[start..];
+        (!name.is_empty()).then_some((name, &text[at + 1..]))
     })
 }
 
-/// The secrets an `instance.env` sets, by variable name.
+/// Whether a variable given `value` holds a secret. `TOKENS` is the one word
+/// that is also a count, as in `PI_RESERVE_TOKENS=16384`.
+fn looks_secret(name: &str, value: &str) -> bool {
+    let value = value.trim_matches(['"', '\'']);
+    name.split('_').any(|part| {
+        let part = part.to_ascii_uppercase();
+        SECRET_WORDS.contains(&part.as_str())
+            || (part == "TOKENS" && !value.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// The secrets a file the shell sources sets, by variable name. It errs
+/// towards too many: `read NAME` and `printf -v NAME` set one by a bare word,
+/// so a bare upper case name counts, and a value naming a secret counts.
 pub fn secrets_in_env(text: &str) -> Vec<String> {
-    assignments(text)
-        .filter(|(name, _)| {
-            name.split('_')
-                .any(|part| SECRET_WORDS.contains(&part.to_ascii_uppercase().as_str()))
-        })
-        .map(|(name, _)| name.to_owned())
-        .collect()
+    let mut found: Vec<String> = Vec::new();
+    for word in shell_words(text) {
+        let bare = word.bytes().all(|b| !b.is_ascii_lowercase())
+            && word.chars().all(is_variable_char)
+            && looks_secret(&word, "");
+        let names = names_set_in(&word)
+            .filter(|(name, value)| looks_secret(name, value))
+            .map(|(name, _)| name)
+            .chain(bare.then_some(word.as_str()));
+        for name in names {
+            if !found.iter().any(|f| f == name) {
+                found.push(name.to_owned());
+            }
+        }
+    }
+    found
 }
 
 /// Why an `instance.env` cannot run at a size with `concurrency` cycles, if
@@ -834,7 +947,8 @@ pub fn secrets_in_env(text: &str) -> Vec<String> {
 /// above 1 together with `TEHAS_CONCURRENCY` above 1.
 pub fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
     assignments(text)
-        .filter_map(|(name, value)| match name {
+        .into_iter()
+        .filter_map(|(name, value)| match name.as_str() {
             "TEHAS_TICKET_CONCURRENCY" => Some(
                 "TEHAS_TICKET_CONCURRENCY is set by the factory's size in industry.toml; take it out"
                     .to_owned(),
@@ -849,6 +963,24 @@ pub fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
         .collect()
 }
 
+/// Whether `k` names a key rather than being one: `$TEHAS_MODEL_KEY_<NAME>`
+/// or `${TEHAS_MODEL_KEY_<NAME>}`.
+fn is_model_key(k: &str) -> bool {
+    let Some(k) = k.strip_prefix('$') else {
+        return false;
+    };
+    let k = k.trim_start_matches('$');
+    let k = k
+        .strip_prefix('{')
+        .and_then(|k| k.strip_suffix('}'))
+        .unwrap_or(k);
+    k.strip_prefix("TEHAS_MODEL_KEY_").is_some_and(|n| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
 /// The providers in `models.json` whose `apiKey` or `backupApiKey` could
 /// be a key itself: anything but `$TEHAS_MODEL_KEY_<NAME>` or a short
 /// lowercase word such as `unused`.
@@ -857,31 +989,136 @@ pub fn secrets_in_models(text: &str) -> Result<Vec<String>, String> {
     let Some(providers) = v.get("providers").and_then(|p| p.as_object()) else {
         return Ok(Vec::new());
     };
-    let named = |k: &str| {
-        let k = k.trim_start_matches('$');
-        let k = k
-            .strip_prefix('{')
-            .and_then(|k| k.strip_suffix('}'))
-            .unwrap_or(k);
-        k.strip_prefix("TEHAS_MODEL_KEY_").is_some_and(|n| {
-            !n.is_empty()
-                && n.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        })
-    };
     let word = |k: &str| (1..=16).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_lowercase());
     let mut out = Vec::new();
     for (name, p) in providers {
         for field in ["apiKey", "backupApiKey"] {
             match p.get(field) {
                 None => {}
-                Some(serde_json::Value::String(k))
-                    if (k.starts_with('$') && named(k)) || word(k) => {}
+                Some(serde_json::Value::String(k)) if is_model_key(k) || word(k) => {}
                 Some(_) => out.push(format!("{name}.{field}")),
             }
         }
     }
     Ok(out)
+}
+
+/// The ends of a JSON key whose value is a credential, lower case. A number
+/// or a boolean under one is not: `maxTokens`, `authHeader`.
+const CREDENTIAL_KEYS: [&str; 13] = [
+    "token",
+    "tokens",
+    "secret",
+    "secrets",
+    "password",
+    "passwd",
+    "key",
+    "keys",
+    "auth",
+    "authorization",
+    "credential",
+    "credentials",
+    "headers",
+];
+
+/// Whether a string carries a credential itself, whatever its key: a URL
+/// with a user or with a secret in its query, or an `Authorization` value.
+fn carries_credential(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("bearer ") || lower.starts_with("basic ") {
+        return true;
+    }
+    let Some((_, rest)) = s.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let user = authority.rsplit_once('@').map(|(user, _)| user);
+    // `git@` is how every ssh remote is written, and holds nothing.
+    user.is_some_and(|u| u != "git")
+        || names_set_in(rest).any(|(name, value)| looks_secret(name, value))
+}
+
+/// Each place under `v` that holds a credential, by its path. The path is
+/// all the caller may print: the value is the secret.
+fn credentials(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match v {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let at = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let filled = match value {
+                    Value::String(s) => !s.is_empty() && !is_model_key(s),
+                    Value::Object(o) => !o.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    _ => false,
+                };
+                let key = key.to_ascii_lowercase();
+                if filled && CREDENTIAL_KEYS.iter().any(|end| key.ends_with(end)) {
+                    out.push(at);
+                } else {
+                    credentials(value, &at, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                credentials(item, &format!("{path}[{i}]"), out);
+            }
+        }
+        Value::String(s) if carries_credential(s) => out.push(path.to_owned()),
+        _ => {}
+    }
+}
+
+/// The places in a `settings.json` that hold a credential.
+pub fn credentials_in_settings(text: &str) -> Result<Vec<String>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    credentials(&v, "", &mut out);
+    out.sort();
+    Ok(out)
+}
+
+/// The places in a `models.json` that hold a credential, leaving the
+/// provider's `apiKey` and `backupApiKey` to [`secrets_in_models`]. `create`
+/// puts a `baseUrl` on `tehas setup`'s command line, so a provider's URLs
+/// follow [`is_server_url`].
+pub fn credentials_in_models(text: &str) -> Result<Vec<String>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    credentials(&v, "", &mut out);
+    let Some(providers) = v.get("providers").and_then(|p| p.as_object()) else {
+        return Ok(out);
+    };
+    for (name, p) in providers {
+        out.retain(|at| {
+            at != &format!("providers.{name}.apiKey")
+                && at != &format!("providers.{name}.backupApiKey")
+        });
+        for field in ["baseUrl", "backupBaseUrl"] {
+            let at = format!("providers.{name}.{field}");
+            let bad = p
+                .get(field)
+                .is_some_and(|u| !u.as_str().is_some_and(is_server_url));
+            if bad && !out.contains(&at) {
+                out.push(at);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The problem of a credential at `place` in `file`. It names where, never
+/// what.
+fn credential(file: &str, place: &str) -> String {
+    format!(
+        "{file}: {place} may hold a credential or a URL with a user or a query; secrets go in industry's secrets, never in the repository"
+    )
 }
 
 /// Read the settings under `root`, the repository's top.
@@ -1161,9 +1398,15 @@ fn factory(
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
         for name in secrets_in_env(env) {
-            problems.push(format!(
-                "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
-            ));
+            problems.push(if MCP_SETTINGS.contains(&name.as_str()) {
+                format!(
+                    "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env, take it out"
+                )
+            } else {
+                format!(
+                    "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
+                )
+            });
         }
         if let Err(p) = instance_in_env(env) {
             problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
@@ -1192,12 +1435,25 @@ fn factory(
             }
             Err(e) => problems.push(format!("{at}/models.json: {e}")),
         }
+        if let Ok(found) = credentials_in_models(&models) {
+            problems.extend(
+                found
+                    .iter()
+                    .map(|k| credential(&format!("{at}/{MODELS}"), k)),
+            );
+        }
     }
     if present.iter().any(|p| p == "settings.json")
         && let Some(s) = text("settings.json", &mut problems)
-        && let Err(e) = serde_json::from_str::<serde_json::Value>(&s)
     {
-        problems.push(format!("{at}/settings.json: {e}"));
+        match credentials_in_settings(&s) {
+            Ok(found) => problems.extend(
+                found
+                    .iter()
+                    .map(|k| credential(&format!("{at}/settings.json"), k)),
+            ),
+            Err(e) => problems.push(format!("{at}/settings.json: {e}")),
+        }
     }
 
     let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
@@ -1345,6 +1601,9 @@ fn gateway(
                     }
                 }
                 Err(e) => problems.push(format!("{MODELS}: {e}")),
+            }
+            if let Ok(found) = credentials_in_models(&text) {
+                problems.extend(found.iter().map(|k| credential(MODELS, k)));
             }
             let providers = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
@@ -1752,7 +2011,7 @@ fn chat(
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),
             Ok(text) => {
                 for name in MCP_SETTINGS {
-                    if assignments(&text).any(|(n, _)| n == name) {
+                    if assignments(&text).iter().any(|(n, _)| n == name) {
                         problems.push(format!(
                             "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the chat, take it out"
                         ));
@@ -1982,7 +2241,7 @@ fn concierge_managed(
         ));
     }
     for var in MCP_SETTINGS {
-        if assignments(env).any(|(n, _)| n == var) {
+        if assignments(env).iter().any(|(n, _)| n == var) {
             problems.push(format!(
                 "{at}: {var} is set; industry sets it in the factory's ~/.config/tehas/env for the concierge, take it out"
             ));
@@ -2252,8 +2511,8 @@ fn front_problems(f: &FrontFile) -> Vec<String> {
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.
 pub fn env_value(text: &str, name: &str) -> Option<String> {
     assignments(text)
-        .filter(|(n, _)| *n == name)
-        .last()
+        .into_iter()
+        .rfind(|(n, _)| n == name)
         .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
 }
 

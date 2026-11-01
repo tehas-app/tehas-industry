@@ -731,7 +731,8 @@ For one that is not, a person does both on that host, with the same commands.
 - a managed factory whose `repo` is not its `TEHAS_REPO`;
 - `login` when it is the factory's `TEHAS_BOT_LOGIN` or `TEHAS_MILLWRIGHT_LOGIN`
   or in its `TEHAS_ALLOWED_LABELERS`;
-- `TEHAS_MCP_DASHBOARD_KEYS` in an `instance.env`, as `TEHAS_MCP` is;
+- `TEHAS_MCP_DASHBOARD_KEYS` in any factory's `instance.env`, and `TEHAS_MCP`
+  in a managed factory's;
 - a factory called `concierge`, the service's name under the domain and at the
   gateway.
 
