@@ -101,6 +101,15 @@ would compact before the shift ever came. A `chat.model` with no
 `contextWindow` in `models.json` refuses too, so an upgrade may need that field
 added.
 
+So does a `contextWindow` below 49491. That is pi's defaults added up: a
+compaction leaves `keepRecentTokens`, 20000, and a summary of up to 0.8 of
+`reserveTokens`, 13107, and that must fit under pi's threshold, the window less
+16384. Below it compaction frees nothing, and pi sends `max_tokens` of 1 until
+the shift ends, with no reply and no note. In real runs on an idle stand-in
+factory a window of 32768 and one of 36400 stuck that way, and 49152 compacted
+normally. The sum comes from reading pi 1.3.0's code, so a pi upgrade should
+check it.
+
 The settings apply to every chat factory. Per-factory overrides are not part
 of this change.
 
@@ -383,7 +392,7 @@ running it with each review costs almost nothing.
   next; pi is stopped through its stdin, and killed if it does not go; the
   record is written with mode 600.
 - Settings: each range, the limit against the model's window, a missing
-  `contextWindow`.
+  `contextWindow`, a window pi cannot compact in.
 - `mw-mem lesson stale` and `lesson keep`: other scopes left out, age, retired
   left out, the cap, a kept lesson not listed again until it ages, an older
   memory migrated.
