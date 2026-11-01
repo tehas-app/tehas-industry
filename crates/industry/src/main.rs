@@ -100,10 +100,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its
-                  config.json, the secrets as files of mode 600 and its unit,
-                  then its label on each repository when [concierge] has an
-                  App, and its panel on each managed factory, by tehas panel
-                  set as the factory's user. Settings without [concierge], a
+                  config.json, the secrets as root's files of mode 640 that
+                  it reads through its group, and its unit, then its label on
+                  each repository when [concierge] has an App, and its panel
+                  on each managed factory, by tehas panel set as the factory's
+                  user. Settings without [concierge], a
                   secret it needs missing, a repository a stranger cannot see,
                   or a managed factory's tehas without the features panels and
                   mcp-dashboard-keys exit 78 before anything runs, a missing

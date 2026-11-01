@@ -220,11 +220,9 @@ fn secret_name(path: &str) -> Option<&str> {
     path.strip_prefix(SECRETS)?.strip_prefix('/')
 }
 
-/// The secrets, the config, the program and the unit, a restart, and only
-/// then the secrets that are no longer wanted: a run that fails on the way
-/// leaves the service what it runs on. Each file is put by a rename, the
-/// secrets before the config that names them, so a restart at any moment
-/// finds a whole set.
+/// The secrets, the config, the program and the unit, up to systemd reading
+/// it. Each file is put by a rename, the secrets before the config that names
+/// them, so a restart at any moment finds a whole set.
 pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
     // A run stopped halfway must be done again, even if the settings then go
     // back to what the old digest says.
@@ -240,11 +238,19 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
     steps.extend(push_program(CONTAINER, c.bin, PROGRAM));
     steps.push(root_dir(DROP_INS, "root", "0755"));
     steps.extend(units.into_iter().map(|p| put_in(CONTAINER, p)));
-    steps.extend([
-        incus(
-            "systemd: read the unit",
-            exec_in(CONTAINER, &["systemctl", "daemon-reload"]),
-        ),
+    steps.push(incus(
+        "systemd: read the unit",
+        exec_in(CONTAINER, &["systemctl", "daemon-reload"]),
+    ));
+    steps
+}
+
+/// The unit on, a restart, and only then the secrets that are no longer
+/// wanted: a run that fails on the way leaves the service what it runs on.
+/// From the first of these the unit starts itself, so `create` asks after the
+/// sandbox whether or not they succeed.
+pub fn start_steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
+    vec![
         incus(
             "start the concierge at boot",
             exec_in(
@@ -274,8 +280,7 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
             ]),
         ),
         drop_old_secrets(&c.puts),
-    ]);
-    steps
+    ]
 }
 
 /// `tehas panel set` as each managed factory's user. Its failure quotes what
@@ -580,9 +585,10 @@ fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
 
 /// Refused unless the running service has the sandbox the unit asks for. The
 /// image can undo a line of the unit with no word to anyone, so the process is
-/// asked. One that does not hold is stopped and taken off the boot, or the next
-/// boot would start it with no create to ask: rule 2, it is left off.
-fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
+/// asked. One that does not hold, or that has no process left to ask, is
+/// stopped and taken off the boot, or the next boot would start it with no
+/// create to ask: rule 2, it is left off.
+fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
     if status.as_deref().is_some_and(sandbox_holds) {
         return Ok(());
@@ -599,12 +605,12 @@ fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), Sto
             ],
         ),
     );
-    run_steps(r, &[off], say).map_err(Stop::Failed)?;
-    Err(Stop::Failed(
+    run_steps(r, &[off], say)?;
+    Err(
         "the concierge did not run under its sandbox (NoNewPrivs and no capabilities), \
          so it is stopped, will not start at boot, and nothing is recorded as applied"
             .to_owned(),
-    ))
+    )
 }
 
 /// Make the concierge's container or bring it up to date. `repo` is the
@@ -677,7 +683,17 @@ pub fn create<R: Runner>(
     let changed = applied.as_deref() != Some(digest.as_str());
     if changed {
         run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
-        check_sandbox(r, say)?;
+        // A unit that did not answer is one `Restart=always` keeps starting,
+        // so its sandbox is asked after all the same.
+        let started = run_steps(r, &start_steps(&machine), say);
+        let sandbox = check_sandbox(r, say);
+        let failed: Vec<String> = [started, sandbox]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if !failed.is_empty() {
+            return Err(Stop::Failed(failed.join("; ")));
+        }
         if let (Some(app), Some(pem)) = (&c.app, &pem) {
             let token =
                 crate::github_app::mint(r, app.id, app.installation, pem, github_app::now())

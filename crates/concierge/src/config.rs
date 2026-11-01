@@ -126,8 +126,10 @@ pub fn secret_mode_ok(mode: u32, uid: u32) -> bool {
     mode & 0o077 == 0 || (uid == 0 && mode & 0o037 == 0)
 }
 
-/// A secret from its file: readable by its owner only, and not empty. The
-/// error names the file, never what is in it.
+/// A secret from its file, which `secret_mode_ok` lets it use, and not empty:
+/// `concierge create` writes them root's and of mode 640, and the service
+/// reads them through its group. The error names the file, never what is in
+/// it.
 pub fn secret(path: &Path) -> Result<String, String> {
     let at = path.display();
     let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
