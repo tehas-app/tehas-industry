@@ -31,6 +31,8 @@ pub struct Script {
     pub session: Option<String>,
     /// Answer as an event stream instead of JSON.
     pub sse: bool,
+    /// Say that `tools/list` has another page.
+    pub next_cursor: Option<String>,
 }
 
 impl Script {
@@ -169,7 +171,11 @@ async fn answer(
                 .iter()
                 .map(|n| json!({"name": n, "inputSchema": {"type": "object"}}))
                 .collect();
-            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
+            let mut result = json!({"tools": tools});
+            if let Some(cursor) = &script.next_cursor {
+                result["nextCursor"] = json!(cursor);
+            }
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
         }
         "tools/call" => {
             let name = body["params"]["name"].as_str().unwrap_or("");

@@ -496,9 +496,10 @@ or chosen, and a copy of the database does not open any chat.)*
 **An address is a hash.** The rates need something a visitor cannot mint. The
 address comes from the one header `[concierge] address_header` names, because
 what the service sees directly is a proxy. It is stored only as the sha256 of
-a random salt made each UTC day and the address, and the old salts are
-deleted, so counts work within a day and addresses cannot be read back or
-linked across days. Of a header with several values, the last is read. A request
+a random salt made each UTC day and the address. The old salts and the hashes
+made with them are deleted by the first message of a new day, or by the hourly
+sweep if none comes, so counts work within a day and addresses cannot be read
+back or linked across days. Of a header with several values, the last is read. A request
 without the header counts against one shared bucket, `unknown` (rule 2). The 10
 minute rate is a fixed window, the current time divided by 600, not a sliding one.
 
@@ -549,8 +550,35 @@ the visitor sees exactly what will be sent:
 | --- | --- | --- |
 | `@login` | `` `@login` `` | A bot must not ping people for a stranger |
 | `owner/repo#12` and a link to another repository's issue | in code | No back-links on other projects |
-| `<!--` | `&lt;!--` | No text hidden from a person and shown to an agent, and no forged marker |
+| `<` before an ASCII letter, `/`, `!` or `?` | `&lt;` | No text hidden from a person and shown to an agent, no forged marker, no fetch, and no mention hidden in a block of HTML |
+| `&#` and `&name;`, but not `&amp;` or `&lt;` | `&` becomes `&amp;` | An entity could spell what this table takes out |
+| Control characters, Unicode's default ignorable characters (bidi controls, zero-width characters, variation selectors, tag characters and the like), and characters that draw nothing, such as U+00AD, U+2800, U+3164 and U+FFF9 to U+FFFC | removed first, in code too; a line end becomes one LF | Text a person cannot see and an agent reads |
 | `![text](url)` | `[text](url)` | No tracking image |
+| `]:` and `[^`, so a link reference definition or a footnote, `[//]: # (text)` among them | `\]:` and `\[^` | Text a person does not see. It still reads the same, and is shown |
+| `$`, when a block has two or more | `` `$` `` | No math: `\phantom`, `\color` and the like can hide text, and no list keeps up. GitHub finds math after Markdown is done, so `\$` and `&#36;` do not stop it. One `$` alone stays |
+| The row under a table's header | a `\` in it, so no table forms | Cells past the header's count are on no page |
+| What follows a fence, unless it is one word of up to 20 letters, digits or `+#._-` and not `math`, `mermaid`, `geojson`, `topojson` or `stl` | removed | GitHub draws those five, and shows the rest of that line nowhere. As code, what is in the fence is shown |
+
+`@login` means any `@` before a login or a team, whatever stands in front of it:
+in `_@login_` or `_a_@login` a `_` is emphasis that closes, and GitHub then reads
+a mention. Only a word, an `@` and a domain with a dot stay, as an email address.
+
+A reference counts anywhere in a word, and the whole word goes in code, so
+`C#:other/repo#2` cannot hide one behind a first `#` that means nothing. A word
+is read as on the page: a reader drops the backslash in `other/repo\#2`, so it
+is still the reference, and it goes in code with its backslash.
+
+Code stays as it was written, so `` `Vec<String>` `` is not filed as
+`` `Vec&lt;String>` ``. The table applies outside code, apart from the removal of
+what a person cannot see. The pass has no Markdown parser, and text it wrongly
+called code would go on live. So only two forms count as code: a fence that
+opens at the left margin, while no line so far looked like a fence anywhere else;
+and a span whose backticks all pair on their own lines, in a block with no `|`,
+no `](`, no URL, no `<` left that could open an autolink, and no `]:` in a span
+after a `[`, as a definition is read before any span. Anything else is treated
+as text. An indented code block is treated as text too, since only its
+context makes it code. Where a rewrite happens in such a block, its backticks are
+escaped, so it reads as text and not as code with `&lt;` in it.
 
 `#12` in the same repository stays: it is useful and harmless.
 
@@ -595,7 +623,7 @@ says so, in the words below.
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |
-| Store size | 256 MiB, then no new conversations | constant |
+| Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
 
