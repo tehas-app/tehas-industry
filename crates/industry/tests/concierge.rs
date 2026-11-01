@@ -592,8 +592,8 @@ fn steps_in_order() {
     let order: Vec<usize> = [
         "incus launch",
         "useradd",
-        "/var/lib/industry-concierge/config.json",
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "/var/lib/industry-concierge/config.json",
         "file push",
         "mv -f /usr/local/bin/.industry-concierge.new /usr/local/bin/industry-concierge",
         "/etc/systemd/system/industry-concierge.service",
@@ -666,7 +666,7 @@ fn nothing_in_the_services_directories_is_written_as_root() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let as_it = format!("exec {CONTAINER} -- runuser -u {USER} -- ");
+    let as_it = format!("exec {CONTAINER} --cwd {STATE} -- runuser -u {USER} -- ");
     let lines = f
         .ran()
         .into_iter()
@@ -686,17 +686,71 @@ fn nothing_in_the_services_directories_is_written_as_root() {
 }
 
 #[test]
-fn secrets_are_replaced_as_a_whole() {
+fn every_command_as_the_service_starts_in_its_own_directory() {
+    // In root's home, which the service's user cannot read, GNU find exits 1
+    // after it has done its work. Only a real container shows that.
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let as_it: Vec<String> = f
+        .ran()
+        .into_iter()
+        .filter(|l| l.contains(&format!("runuser -u {USER}")))
+        .collect();
+    assert!(!as_it.is_empty());
+    for l in as_it {
+        assert!(l.contains(&format!("--cwd {STATE} --")), "{l}");
+    }
+}
+
+#[test]
+fn old_secrets_go_last_and_only_those_the_settings_dropped() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
     let ran = f.ran();
-    let cleared = position(&ran, &format!("find {SECRETS} -mindepth 1 -delete"));
-    assert!(
-        cleared < position(&ran, "INDUSTRY_GATEWAY_KEY_CONCIERGE"),
-        "a secret dropped from the settings must not stay: {ran:#?}"
-    );
+    let cleared = position(&ran, &format!("find {SECRETS}"));
+    for written in [
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
+        "systemctl restart industry-concierge.service",
+    ] {
+        assert!(position(&ran, written) < cleared, "{ran:#?}");
+    }
+    let line = &ran[cleared];
+    assert!(line.contains("-mindepth 1 -maxdepth 1"), "{line}");
+    assert!(line.contains("-delete"), "{line}");
+    for kept in [
+        "INDUSTRY_GATEWAY_KEY_CONCIERGE",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
+    ] {
+        assert!(line.contains(&format!("! -name {kept}")), "{line}");
+    }
+}
+
+#[test]
+fn a_run_that_fails_leaves_the_old_secrets_where_they_are() {
+    let w = full_world();
+    for failing in [
+        "file push",
+        "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
+        "systemctl restart industry-concierge.service",
+    ] {
+        let f = Fake::default();
+        fresh(&f);
+        f.fails.borrow_mut().push(failing.to_owned());
+        assert!(run(&f, &w).is_err(), "{failing}");
+        assert!(
+            !f.ran()
+                .iter()
+                .any(|l| l.contains(&format!("find {SECRETS}"))),
+            "{failing}: {:#?}",
+            f.ran()
+        );
+    }
 }
 
 #[test]

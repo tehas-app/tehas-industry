@@ -96,9 +96,14 @@ pub fn container_steps(image: &str) -> Vec<Step> {
     steps
 }
 
-/// `incus exec` in the container as the service's user.
+/// `incus exec` in the container as the service's user, in its own directory:
+/// `incus exec` starts in root's home, which that user cannot read, and GNU
+/// `find` then exits 1 after it has done its work.
 fn as_service(args: &[&str]) -> Vec<String> {
-    exec_in(CONTAINER, &[&["runuser", "-u", USER, "--"], args].concat())
+    let mut out = strings(&["exec", CONTAINER, "--cwd", STATE, "--"]);
+    out.extend(strings(&["runuser", "-u", USER, "--"]));
+    out.extend(strings(args));
+    out
 }
 
 /// `p`, in a directory of the service's user, written as that user. As root
@@ -113,14 +118,28 @@ fn put_own(p: &Put) -> Step {
     .input(p.text.clone())
 }
 
-/// The config, the secrets, the program and the unit, and a restart. The
-/// secrets are cleared first, so a key the settings dropped does not stay
-/// where a hole in the service would find it.
+/// `find` over the secrets, leaving those in `puts`: a key the settings
+/// dropped must not stay where a hole in the service would find it.
+fn drop_old_secrets(puts: &[Put]) -> Step {
+    let mut cmd = vec!["find", SECRETS, "-mindepth", "1", "-maxdepth", "1"];
+    for name in puts.iter().filter_map(|p| secret_name(&p.path)) {
+        cmd.extend(["!", "-name", name]);
+    }
+    cmd.push("-delete");
+    incus("remove the secrets the settings dropped", as_service(&cmd))
+}
+
+fn secret_name(path: &str) -> Option<&str> {
+    path.strip_prefix(SECRETS)?.strip_prefix('/')
+}
+
+/// The secrets, the config, the program and the unit, a restart, and only
+/// then the secrets that are no longer wanted: a run that fails on the way
+/// leaves the service what it runs on. Each file is put by a rename, the
+/// secrets before the config that names them, so a restart at any moment
+/// finds a whole set.
 pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
-    let mut steps = vec![incus(
-        "clear the secrets of the last run",
-        as_service(&["find", SECRETS, "-mindepth", "1", "-delete"]),
-    )];
+    let mut steps = Vec::new();
     let (units, files): (Vec<&Put>, Vec<&Put>) = c
         .puts
         .iter()
@@ -149,6 +168,7 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
                 &["systemctl", "restart", "industry-concierge.service"],
             ),
         ),
+        drop_old_secrets(&c.puts),
     ]);
     steps
 }
@@ -242,20 +262,24 @@ fn service_secrets(tokens: &str, c: &settings::Concierge) -> Result<Vec<(String,
     }
 }
 
-/// The files the container gets: the config, the secrets and the unit.
+/// The files the container gets, in the order they are written: the secrets,
+/// the config and the unit.
 fn puts(config: String, secrets: Vec<(String, String)>) -> Vec<Put> {
-    let mut out = vec![Put {
+    let mut out: Vec<Put> = secrets
+        .into_iter()
+        .map(|(name, value)| Put {
+            path: format!("{SECRETS}/{name}"),
+            owner: USER,
+            mode: "0600",
+            text: format!("{}\n", value.trim_end()),
+        })
+        .collect();
+    out.push(Put {
         path: format!("{STATE}/config.json"),
         owner: USER,
         mode: "0600",
         text: config,
-    }];
-    out.extend(secrets.into_iter().map(|(name, value)| Put {
-        path: format!("{SECRETS}/{name}"),
-        owner: USER,
-        mode: "0600",
-        text: format!("{}\n", value.trim_end()),
-    }));
+    });
     out.extend(concierge_units().into_iter().map(|(name, text)| Put {
         path: format!("/etc/systemd/system/{name}"),
         owner: "root",
@@ -511,16 +535,7 @@ pub fn create<R: Runner>(
 /// service prints them. As its user: `stats` opens the store read and write,
 /// and as root it could leave root's WAL files for a stopped service.
 pub fn status<R: Runner>(r: &R) -> Result<String, Stop> {
-    let args = strings(&[
-        "exec",
-        CONTAINER,
-        "--cwd",
-        STATE,
-        "--",
-        "runuser",
-        "-u",
-        USER,
-        "--",
+    let args = as_service(&[
         "/usr/local/bin/industry-concierge",
         "stats",
         "--state",
