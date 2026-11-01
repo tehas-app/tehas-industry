@@ -662,6 +662,55 @@ fn a_sandbox_that_does_not_hold_turns_the_service_off_and_is_not_applied() {
     assert!(!ran.iter().any(|l| l.contains("tehas panel set")));
 }
 
+/// `/proc/<pid>/status` of a service with no sandbox.
+const NO_SANDBOX: &str = "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n";
+const STATUS: &str = "incus exec concierge -- sh -c cat /proc/";
+
+#[test]
+fn a_service_that_does_not_answer_still_has_its_sandbox_checked() {
+    let w = app_world();
+    for failing in ["industry-concierge answers", "systemctl restart"] {
+        let f = Fake::default();
+        fresh(&f);
+        f.answer(STATUS, 0, NO_SANDBOX);
+        f.fails.borrow_mut().push(failing.to_owned());
+        let Err(Stop::Failed(why)) = run(&f, &w) else {
+            panic!("the run went on");
+        };
+        // Both are said: the failure, and that the unit is off.
+        assert!(why.contains("failed"), "{why}");
+        assert!(why.contains("NoNewPrivs"), "{why}");
+        let ran = f.ran();
+        position(&ran, "systemctl disable --now industry-concierge.service");
+        assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+        assert!(!ran.iter().any(|l| l.contains("tehas panel set")));
+    }
+}
+
+#[test]
+fn a_service_that_does_not_answer_under_its_sandbox_stays_on() {
+    // Its sandbox is known, so the unit may go on trying.
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.fails
+        .borrow_mut()
+        .push("industry-concierge answers".to_owned());
+    let Err(Stop::Failed(why)) = run(&f, &w) else {
+        panic!("the run went on");
+    };
+    assert!(why.contains("see the concierge answer"), "{why}");
+    assert!(!why.contains("NoNewPrivs"), "{why}");
+    let ran = f.ran();
+    assert!(
+        !ran.iter().any(|l| l.contains("systemctl disable")),
+        "{ran:#?}"
+    );
+    // What it may still run on stays, and nothing is recorded as applied.
+    assert!(!ran.iter().any(|l| l.contains("-delete")), "{ran:#?}");
+    assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+}
+
 #[test]
 fn a_status_that_cannot_be_read_does_not_hold() {
     let w = full_world();
