@@ -19,6 +19,7 @@ mod fake_github;
 mod fake_mcp;
 
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
+const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
 
 struct Dir(PathBuf);
@@ -62,6 +63,10 @@ fn append(path: &Path, text: &str) {
 fn write_mode(path: &Path, text: &str, mode: u32) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
 fn free_port() -> u16 {
@@ -127,8 +132,29 @@ impl Setup {
     /// fake-pi, with its log folder, which the session's clean environment
     /// would not pass; and a fake `ssh` that answers the gate's status.
     fn fakes(&self) {
+        self.fakes_with(&fixtures().join("fake-pi"));
+    }
+
+    /// `fakes` with a copy of fake-pi, which answers a prompt with the
+    /// `pi-turn.jsonl` beside it, so a test can change what pi prints.
+    fn fakes_with_own_turn(&self) {
         let bin = self.d.0.join("bin");
-        let fake_pi = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi");
+        std::fs::copy(fixtures().join("fake-pi"), bin.join("fake-pi")).unwrap();
+        std::fs::copy(fixtures().join("pi-turn.jsonl"), bin.join("pi-turn.jsonl")).unwrap();
+        self.fakes_with(&bin.join("fake-pi"));
+    }
+
+    /// From now on pi answers a prompt with `records`. Moved into place, so
+    /// pi never reads half of them.
+    fn set_turn(&self, records: &[Value]) {
+        let bin = self.d.0.join("bin");
+        let text: Vec<String> = records.iter().map(Value::to_string).collect();
+        std::fs::write(bin.join("turn.new"), text.join("\n") + "\n").unwrap();
+        std::fs::rename(bin.join("turn.new"), bin.join("pi-turn.jsonl")).unwrap();
+    }
+
+    fn fakes_with(&self, fake_pi: &Path) {
+        let bin = self.d.0.join("bin");
         write_mode(
             &bin.join("pi"),
             &format!(
@@ -342,4 +368,69 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
     let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN));
+}
+
+/// `Scrub` has tests of its own. This one is of the wiring: that what serve
+/// reads and what it mints reach the session's `Scrub`.
+#[tokio::test]
+async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes_with_own_turn();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_MCP_KEY_ACME_WEB"), MCP_KEY, 0o600);
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+
+    // pi cannot read a token before it is written, so neither does this.
+    let hosts = s.d.0.join("state/gh/hosts.yml");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake_github::TOKEN)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pem = std::fs::read_to_string(secrets.join("INDUSTRY_CHAT_APP_KEY")).unwrap();
+    let gate = std::fs::read_to_string(secrets.join("INDUSTRY_CHAT_GATE_KEY")).unwrap();
+    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake_github::TOKEN);
+    let content = json!([{"type": "text", "text": printed}]);
+    s.set_turn(&[
+        json!({"type": "response", "command": "prompt", "success": true,
+               "data": {"disposition": "started"}}),
+        json!({"type": "tool_execution_start", "toolName": "bash",
+               "args": {"command": "cat secrets"}}),
+        json!({"type": "tool_execution_end", "toolName": "bash",
+               "result": {"content": content}}),
+        json!({"type": "message_update",
+               "assistantMessageEvent": {"type": "text_delta", "delta": printed}}),
+        json!({"type": "message_end", "message": {"role": "assistant",
+               "stopReason": "stop", "content": content}}),
+        json!({"type": "agent_settled"}),
+    ]);
+
+    let (status, _) = s
+        .ask("POST", "/api/acme-web/say", Some(json!({"text": "hello"})))
+        .await;
+    assert_eq!(status, 200);
+    let mut lines = String::new();
+    for _ in 0..200 {
+        lines = s.ask("GET", "/api/acme-web/lines?after=0", None).await.1;
+        if lines.contains("printed:") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(lines.contains("printed:"), "{lines}");
+    let transcript =
+        std::fs::read_to_string(s.d.0.join("state/transcripts/acme-web.jsonl")).unwrap();
+    assert!(transcript.contains("printed:"), "{transcript}");
+
+    // A shorter line of a key is not looked for alone: see `scrub`.
+    let mut held = vec![MCP_KEY, fake_github::TOKEN, gate.as_str()];
+    held.extend(pem.lines().filter(|l| l.len() >= 16));
+    assert!(held.len() > 3, "the key has no line to look for");
+    for secret in held {
+        assert!(!transcript.contains(secret), "{secret}: {transcript}");
+        assert!(!lines.contains(secret), "{secret}: {lines}");
+    }
 }
