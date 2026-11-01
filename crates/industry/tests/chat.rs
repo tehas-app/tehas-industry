@@ -1218,6 +1218,41 @@ fn programs_are_pushed_aside_then_renamed_into_place() {
     }
 }
 
+#[test]
+fn the_skills_commit_goes_in_when_the_release_has_one() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    assert!(!ran.iter().any(|l| l.contains("push the skills commit")));
+    assert!(!ran.iter().any(|l| l.contains("skills/COMMIT millwright/")));
+    let clear = position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT");
+
+    std::fs::write(w.skills.join("COMMIT"), "abc\n").unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let push = position(
+        &ran,
+        "skills/COMMIT millwright/home/millwright/.pi/agent/skills/COMMIT",
+    );
+    assert_eq!(
+        position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/COMMIT"),
+        clear
+    );
+    assert!(clear < push);
+    assert!(
+        push < position(
+            &ran,
+            "chown millwright:millwright /home/millwright/.pi/agent/skills/COMMIT"
+        )
+    );
+}
+
 /// What the first run wrote on the host, as the host would have it: the
 /// fake runs nothing, so a second run would find nothing.
 fn written_on_the_host(first: &Fake, w: &World) {
