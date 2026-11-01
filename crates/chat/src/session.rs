@@ -185,7 +185,8 @@ impl Session {
             handover: None,
             first: None,
             unsettled: Vec::new(),
-            resent: Vec::new(),
+            stopped_on: Vec::new(),
+            heard: false,
             dropped: Vec::new(),
             steers: Vec::new(),
             queue: Vec::new(),
@@ -247,17 +248,20 @@ struct Keeper {
     /// The last thing the outgoing agent said in that turn.
     handover: Option<String>,
     /// What a new pi is told before the last chat lines, kept until a pi
-    /// takes it.
+    /// settles it: one that dies before that leaves it for the next.
     first: Option<String>,
-    /// The administrator's messages handed to the current pi since its last
-    /// settle. A pi that stops before settling may not have read them, so
-    /// they go to the next one (spec: a message is never dropped).
+    /// The administrator's messages no pi has settled, whether a pi has them
+    /// yet or not. A pi that stops before settling may not have read them,
+    /// so they go to the next one (spec: a message is never dropped). The
+    /// summary leaves these out: the message itself follows it.
     unsettled: Vec<String>,
-    /// Those already handed to a new pi after a stop. One that is unsettled
-    /// at a second stop may be what stops pi, so it is not sent a third
-    /// time, and the chat says so. The summary leaves these out: the
-    /// message itself follows it.
-    resent: Vec<String>,
+    /// Those a pi stopped on, having taken what it was last given. One that
+    /// stops a second pi may be what stops pi, so it is not sent a third
+    /// time, and the chat says so.
+    stopped_on: Vec<String>,
+    /// pi took a prompt or a steer since it last settled. A pi that stops
+    /// with this unset read nothing, so no message stopped it.
+    heard: bool,
     /// Those not sent again. Their stored lines are left out of every
     /// summary while they are among the recent lines, so no later pi reads
     /// them either.
@@ -296,7 +300,12 @@ impl Keeper {
         loop {
             tokio::select! {
                 i = rx.recv() => match i {
-                    Some(i) => self.feed(i).await,
+                    Some(i) => {
+                        if let Input::Admin(m) = &i {
+                            self.unsettled.push(m.clone());
+                        }
+                        self.feed(i).await;
+                    }
                     None => break,
                 },
                 Some((generation, record)) = pi_rx.recv() => {
@@ -344,7 +353,7 @@ impl Keeper {
         if restarted {
             self.note("Millwright stopped unexpectedly and was restarted.");
         }
-        match (self.first.take(), summary) {
+        match (self.first.clone(), summary) {
             (Some(f), Some(s)) => Input::Resumed(format!("{f}\n\n{s}")),
             (Some(t), None) | (None, Some(t)) => Input::Resumed(t),
             (None, None) => Input::Up,
@@ -395,6 +404,7 @@ impl Keeper {
         self.turn = Turn::default();
         self.steers.clear();
         self.queue.clear();
+        self.heard = false;
         Ok(())
     }
 
@@ -409,19 +419,15 @@ impl Keeper {
     async fn feed_all(&mut self, first: Vec<Input>) {
         let mut inputs = VecDeque::from(first);
         while let Some(i) = inputs.pop_front() {
-            match &i {
-                // While no pi runs the pacer keeps them itself.
-                Input::Admin(m) if self.child.is_some() => self.unsettled.push(m.clone()),
-                // The run read what it was prompted with; only a steer can
-                // be waiting for the next one.
-                Input::TurnEnd if !self.handing_over => {
-                    let held = self.held_steers();
-                    self.unsettled.retain(|m| held.contains(m));
-                    let unsettled = &self.unsettled;
-                    self.resent.retain(|m| unsettled.contains(m));
-                    self.steers.retain(|(m, _)| held.contains(m));
-                }
-                _ => {}
+            // The run read what it was prompted with; only a steer can be
+            // waiting for the next one.
+            if i == Input::TurnEnd && !self.handing_over {
+                self.heard = false;
+                let held = self.held_steers();
+                self.unsettled.retain(|m| held.contains(m));
+                let unsettled = &self.unsettled;
+                self.stopped_on.retain(|m| unsettled.contains(m));
+                self.steers.retain(|(m, _)| held.contains(m));
             }
             for action in self.pacer.on(i) {
                 match action {
@@ -455,14 +461,8 @@ impl Keeper {
         self.handing_over = false;
         // Nothing settled during the hold, so any of these may be unread or
         // read in the turn that showed nothing. The new agent gets them all,
-        // and not also in the last lines.
-        let mut inputs = Vec::new();
-        for m in std::mem::take(&mut self.unsettled) {
-            if !self.resent.contains(&m) {
-                self.resent.push(m.clone());
-            }
-            inputs.push(Input::Admin(m));
-        }
+        // and not also in the last lines. A planned stop is no stop on them.
+        let mut inputs: Vec<Input> = self.unsettled.iter().cloned().map(Input::Admin).collect();
         // Read before the stop: its wait can take seconds, and a message
         // typed in it arrives as an input of its own, so it must not also be
         // in these lines.
@@ -555,6 +555,8 @@ impl Keeper {
 
     async fn on_pi(&mut self, record: Option<String>) {
         let Some(raw) = record else {
+            // A message typed in a hold never reached this pi.
+            let read = std::mem::take(&mut self.heard) && !self.handing_over;
             self.handing_over = false;
             self.handover = None;
             let status = self.reap().await;
@@ -566,25 +568,33 @@ impl Keeper {
             // not shown.
             self.turn = Turn::default();
             let mut inputs = vec![Input::Down(now())];
+            let mut kept = Vec::new();
             for m in std::mem::take(&mut self.unsettled) {
-                if let Some(at) = self.resent.iter().position(|r| *r == m) {
-                    self.resent.remove(at);
-                    self.note(&format!(
-                        "{NOT_SENT_AGAIN} \"{}\", so it was not sent again.",
-                        short(&m)
-                    ));
-                    self.dropped.push(m);
-                } else {
-                    self.resent.push(m.clone());
-                    // After the stop, so the pacer keeps them for the next
-                    // pi, which hears them after where it left off.
-                    inputs.push(Input::Admin(m));
+                if read {
+                    if let Some(at) = self.stopped_on.iter().position(|r| *r == m) {
+                        self.stopped_on.remove(at);
+                        self.note(&format!(
+                            "{NOT_SENT_AGAIN} \"{}\", so it was not sent again.",
+                            short(&m)
+                        ));
+                        self.dropped.push(m);
+                        continue;
+                    }
+                    self.stopped_on.push(m.clone());
                 }
+                // After the stop, so the pacer keeps them for the next pi,
+                // which hears them after where it left off.
+                inputs.push(Input::Admin(m.clone()));
+                kept.push(m);
             }
+            self.unsettled = kept;
             self.feed_all(inputs).await;
             return;
         };
         self.raw(&raw);
+        if took(&raw) {
+            self.heard = true;
+        }
         if refused(&raw) {
             if !self.handing_over {
                 self.note(REFUSED);
@@ -604,7 +614,7 @@ impl Keeper {
                         self.unsettled.remove(u);
                     }
                     if !self.unsettled.contains(&m) {
-                        self.resent.retain(|r| *r != m);
+                        self.stopped_on.retain(|r| *r != m);
                     }
                 }
                 self.note(REFUSED);
@@ -632,6 +642,7 @@ impl Keeper {
                     for l in turn.lines(now()) {
                         self.append(&l);
                     }
+                    self.first = None;
                 }
                 let mut inputs = vec![Input::TurnEnd];
                 if !self.queue.is_empty() {
@@ -678,8 +689,8 @@ impl Keeper {
     }
 
     /// The factory's last lines as plain text, for a new pi. The stored
-    /// lines of messages resent or dropped are left out, the newest of each
-    /// text, so a message reaches a new pi once at most.
+    /// lines of messages unsettled or dropped are left out, the newest of
+    /// each text, so a message reaches a new pi once at most.
     fn summary(&mut self) -> Option<String> {
         let lines = match self.store.recent(&self.spec.factory, RECENT) {
             Ok(l) => l,
@@ -690,13 +701,13 @@ impl Keeper {
         };
         // Newest first: a message waiting is the latest line of its text,
         // and an older one with the same text was answered.
-        let mut resent = self.resent.clone();
+        let mut unsettled = self.unsettled.clone();
         let mut dropped = std::mem::take(&mut self.dropped);
         let mut kept = Vec::new();
         for l in lines.into_iter().rev() {
             if l.kind == Kind::Admin {
-                if let Some(at) = resent.iter().position(|m| *m == l.text) {
-                    resent.remove(at);
+                if let Some(at) = unsettled.iter().position(|m| *m == l.text) {
+                    unsettled.remove(at);
                     continue;
                 }
                 if let Some(at) = dropped.iter().position(|m| *m == l.text) {
@@ -794,6 +805,16 @@ fn short(m: &str) -> String {
     } else {
         first.to_string()
     }
+}
+
+/// pi took a prompt or a steer: its preflight passed, or it queued the steer.
+fn took(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    v["type"] == "response"
+        && matches!(v["command"].as_str(), Some("prompt" | "steer"))
+        && v["success"] == true
 }
 
 /// pi answered a prompt with a failure: no run started for it.

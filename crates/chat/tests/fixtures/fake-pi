@@ -12,7 +12,13 @@
 # as the run settles. A prompt holding "reply-quiet" is answered NOTHING_NEW,
 # and a prompt "empty" settles with no text. A prompt "stubborn" is answered
 # with the recorded turn, and the fake then does not exit when its stdin
-# closes.
+# closes. A prompt "in words" gives WORDS as its reply, which no chat line
+# holds.
+#
+# A prompt that is taken is acknowledged first, as pi does once its preflight
+# passed. A start numbered in $FAKE_PI_LOG/die-at exits at once, before it reads
+# anything. One numbered in $FAKE_PI_LOG/die-reading exits on its first record,
+# having acknowledged it.
 #
 # Each start is numbered in $FAKE_PI_LOG/starts. Start n writes its pid to
 # pid-n, its arguments one a line to args-n, the system prompt file it was
@@ -27,6 +33,7 @@ n=$(($(cat "$log/starts" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$log/starts"
 echo "$$" >"$log/pid-$n"
 printf '%s\n' "$@" >"$log/args-$n"
+grep -qx "$n" "$log/die-at" 2>/dev/null && exit 1
 
 # The prompt file is read once, as pi reads it at its start. It is moved
 # into place so a test never reads half of it.
@@ -62,6 +69,9 @@ while IFS= read -r record; do
   fi
   # The key order of a record is not fixed, so each part is matched alone.
   [[ $record == *'"type":"prompt"'* ]] || continue
+  [[ $record == *'"message":"refuse"'* ]] ||
+    echo '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+  grep -qx "$n" "$log/die-reading" 2>/dev/null && exit 1
   if ((${#queued[@]})); then
     for q in "${queued[@]}"; do
       [[ $q == '"die"' ]] && exit 1
@@ -80,6 +90,11 @@ while IFS= read -r record; do
       cat "$here/pi-turn.jsonl"
       ;;
     *'"message":"empty"'*) echo '{"type":"agent_settled","aborted":false}' ;;
+    *'"message":"in words"'*)
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"WORDS"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
     *reply-quiet*)
       echo '{"type":"message_start","message":{"role":"assistant"}}'
       echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
