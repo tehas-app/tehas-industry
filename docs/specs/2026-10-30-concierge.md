@@ -530,7 +530,7 @@ own tests.
 
 Every factory starts closed. The gate is checked at start and every 10 minutes,
 and condition 1 again just before a filing. A 404 or `"private": true` closes at
-once. An answer that cannot be read
+once, and a close found before a filing reaches the log and `stats` at once too. An answer that cannot be read
 leaves the last state for 30 minutes and then closes (rule 2). While closed, the
 page still loads and says the chat is not available, and every API call answers
 403 with the Closed words, reading a conversation's lines included. `concierge create`

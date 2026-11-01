@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use concierge::config::{self, Config};
-use concierge::gate::State;
 use concierge::github::Anonymous;
+use concierge::keeper::keep_gate;
 use concierge::model::Gateway;
 use concierge::reach::Live;
 use concierge::store::{self, Store};
-use concierge::web::{App, wall_clock};
+use concierge::web::{App, Options, wall_clock};
 use serde_json::json;
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -187,38 +187,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     })
 }
 
-/// What a gate's state is called in the store and the log.
-fn gate_word(state: &State) -> (bool, &str) {
-    match state {
-        State::Open { .. } => (true, "open"),
-        State::Closed { why, .. } => (false, why),
-    }
-}
-
-/// The gate, at start and every 10 minutes. Passes real times: `Live::state`
-/// holds them against the wall clock.
-async fn keep_gate(live: Arc<Live>, store: Arc<Store>, factories: Vec<String>) {
-    let mut last: BTreeMap<String, String> = BTreeMap::new();
-    let mut tick = interval(GATE_EVERY);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        let now = wall_clock()();
-        live.check(now).await;
-        for factory in &factories {
-            let state = live.state(factory);
-            let (open, word) = gate_word(&state);
-            if last.get(factory).is_none_or(|w| w != word) {
-                eprintln!("industry-concierge: {factory} gate {word}");
-                last.insert(factory.clone(), word.to_owned());
-            }
-            if store.note_gate(factory, open, word, now).is_err() {
-                eprintln!("industry-concierge: {factory} store-failed");
-            }
-        }
-    }
-}
-
 async fn keep_swept(store: Arc<Store>) {
     let mut tick = interval(SWEEP_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -269,7 +237,13 @@ async fn serve(s: Serve) -> ExitCode {
     };
     let live = Arc::new(r.live);
     let factories = r.config.concierge.factories.keys().cloned().collect();
-    tokio::spawn(keep_gate(Arc::clone(&live), Arc::clone(&store), factories));
+    tokio::spawn(keep_gate(
+        Arc::clone(&live),
+        Arc::clone(&store),
+        factories,
+        GATE_EVERY,
+        Options::default().log,
+    ));
     tokio::spawn(keep_swept(Arc::clone(&store)));
     let app = App::new(r.config, store, Arc::new(r.gateway), live, wall_clock());
     eprintln!("industry-concierge: listening");
