@@ -217,8 +217,9 @@ message may rarely be acted on twice. It is never lost. A planned stop is not a
 stop on a message. Nor is a stop of a pi that took nothing since it last
 settled: pi acknowledges each prompt and steer it takes, so a pi that dies
 before that read none of it. Only a message that two pis stopped on after
-taking it is not sent a third time, as today, and the chat says so. A pi that
-keeps dying before it reads is bounded by the five stops.
+taking it is not sent a third time, as today, and the chat says so. Two
+messages with the same words count apart, so one stop is a first stop on each.
+A pi that keeps dying before it reads is bounded by the five stops.
 
 The prompts tell the agent to start no subagents. If reports are owed at a
 settle anyway, the hold goes on until `jobs` reads zero, and the last non-empty
@@ -399,8 +400,9 @@ running it with each review costs almost nothing.
   and a timeout; `NOTHING_NEW` gives no note; a message typed in the hold
   reaches the new agent once, under its label, and is asked about once more
   after a quiet reply, before what waited; such a message survives a stop or a
-  shift change before the ask has settled; a steer unread at the planned stop
-  reaches the new agent;
+  shift change before the ask has settled; two messages with the same words on
+  one stop both reach the next pi; a steer unread at the planned stop reaches
+  the new agent;
   a new pi that dies at its start leaves the handover and the messages for the
   next; pi is stopped through its stdin, and killed if it does not go; the
   record is written with mode 600.

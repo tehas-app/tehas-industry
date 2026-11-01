@@ -1272,6 +1272,50 @@ async fn a_message_typed_twice_in_the_hold_reaches_the_new_agent_twice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_same_messages_on_one_stop_are_no_second_stop() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.die_reading("2");
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("the same words");
+    r.say("the same words");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    let records = r.log_until("records-3", |t| !t.is_empty()).await;
+    let first = records.lines().next().unwrap();
+    assert_eq!(first.matches("the same words").count(), 2, "{first}");
+    let lines = r.lines();
+    assert!(
+        !notes(&lines)
+            .iter()
+            .any(|n| n.text.contains("not sent again")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_same_messages_that_stop_two_pis_are_each_noted_and_not_sent_again() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.die_reading("2\n3");
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("the same words");
+    r.say("the same words");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    let lines = r
+        .until_ticking("both notes", |l| {
+            notes(l)
+                .iter()
+                .filter(|n| n.text.contains("not sent again"))
+                .count()
+                == 2
+        })
+        .await;
+    r.session.input(Input::Tick(later(2)));
+    let records = r.log_until("records-4", |t| !t.is_empty()).await;
+    assert!(!records.contains("the same words"), "{records}\n{lines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_typed_while_a_restart_waits_reaches_the_next_pi_once() {
     let r = start();
     r.file("pid-1").await;

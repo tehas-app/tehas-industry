@@ -578,17 +578,24 @@ impl Keeper {
             self.turn = Turn::default();
             let mut inputs = vec![Input::Down(now())];
             let mut kept = Vec::new();
+            // Taken apart from what this stop adds: two messages with the
+            // same words are one stop each, and each is sent again.
+            let mut stopped_before = if read {
+                std::mem::take(&mut self.stopped_on)
+            } else {
+                Vec::new()
+            };
             for m in std::mem::take(&mut self.unsettled) {
+                if let Some(at) = stopped_before.iter().position(|r| *r == m) {
+                    stopped_before.remove(at);
+                    self.note(&format!(
+                        "{NOT_SENT_AGAIN} \"{}\", so it was not sent again.",
+                        short(&m)
+                    ));
+                    self.dropped.push(m);
+                    continue;
+                }
                 if read {
-                    if let Some(at) = self.stopped_on.iter().position(|r| *r == m) {
-                        self.stopped_on.remove(at);
-                        self.note(&format!(
-                            "{NOT_SENT_AGAIN} \"{}\", so it was not sent again.",
-                            short(&m)
-                        ));
-                        self.dropped.push(m);
-                        continue;
-                    }
                     self.stopped_on.push(m.clone());
                 }
                 // After the stop, so the pacer keeps them for the next pi,
