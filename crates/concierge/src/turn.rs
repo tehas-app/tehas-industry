@@ -150,7 +150,7 @@ pub enum Outcome {
 
 fn opening(store: &Store, scope: &Scope<'_>, prompt: &str) -> Result<Vec<Value>, String> {
     let lines = store.lines(scope.conversation, 0, u32::MAX)?;
-    let latest = lines.iter().filter_map(|l| l.draft.as_ref()).last();
+    let latest = lines.iter().rev().find_map(|l| l.draft.as_ref());
     let latest = latest.map(|d| d.id);
     let mut messages = vec![json!({"role": "system", "content": prompt})];
     for line in &lines {
