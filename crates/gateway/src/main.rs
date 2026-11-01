@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gateway::config::Config;
+use gateway::live::InFlight;
 use gateway::proxy::Gateway;
 
 const USAGE: &str =
@@ -122,6 +123,8 @@ async fn main() -> ExitCode {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let records = config.records.clone();
     tokio::spawn(async move { gateway::records::write(&records, rx).await });
-    Gateway::new(config, tx).serve(listener).await;
+    Gateway::new(config, tx, InFlight::default())
+        .serve(listener)
+        .await;
     ExitCode::SUCCESS
 }

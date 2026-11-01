@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::config::{Caller, Config};
+use crate::live::{InFlight, Open};
 use crate::records::{Record, Tokens};
 use crate::usage::{self, Events, Usage};
 
@@ -38,10 +39,15 @@ pub struct Gateway {
     config: Config,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
+    live: InFlight,
 }
 
 impl Gateway {
-    pub fn new(config: Config, records: mpsc::UnboundedSender<Record>) -> Arc<Self> {
+    pub fn new(
+        config: Config,
+        records: mpsc::UnboundedSender<Record>,
+        live: InFlight,
+    ) -> Arc<Self> {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
@@ -52,6 +58,7 @@ impl Gateway {
             config,
             client,
             records,
+            live,
         })
     }
 
@@ -124,6 +131,12 @@ impl Gateway {
             usage::prepare(&body)
         };
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
+        // From here, once the model is known. A body that never arrives is
+        // not recorded either.
+        let open = (!cluster).then(|| {
+            self.live
+                .open(&caller.name, &caller.pool, prepared.model.as_deref())
+        });
 
         let query = parts
             .uri
@@ -197,10 +210,9 @@ impl Gateway {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body: Out = if cluster {
-            rbody.boxed()
-        } else {
-            Metered {
+        let body: Out = match open {
+            None => rbody.boxed(),
+            Some(open) => Metered {
                 inner: rbody,
                 events: events.then(Events::default),
                 strip_usage: prepared.strip_usage,
@@ -217,8 +229,9 @@ impl Gateway {
                     tokens: Tokens::None,
                 }),
                 records: self.records.clone(),
+                _open: open,
             }
-            .boxed()
+            .boxed(),
         };
         Ok(builder.body(body).expect("parts from a response"))
     }
@@ -313,6 +326,8 @@ struct Metered {
     finished: bool,
     record: Option<Record>,
     records: mpsc::UnboundedSender<Record>,
+    /// Let go with the body, when the record is sent.
+    _open: Open,
 }
 
 impl Metered {

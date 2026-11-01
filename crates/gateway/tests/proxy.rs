@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use gateway::config::Config;
+use gateway::live::{InFlight, Row};
 use gateway::proxy::Gateway;
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
@@ -24,7 +25,8 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::Value;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::timeout;
 
@@ -46,7 +48,8 @@ struct Seen {
 struct Upstream {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
-    /// The `slow` stream waits on this between its first and second chunk.
+    /// The `slow` stream waits on this between its first and second chunk,
+    /// `stall` before its headers, and `cluster?stall` before answering.
     gate: Arc<Notify>,
     /// A front proxy whose model server is down: 502 to everything.
     down: Arc<std::sync::atomic::AtomicBool>,
@@ -122,6 +125,9 @@ async fn answer(
         return full(502, "Bad Gateway", &[]);
     }
     if parts.uri.path().ends_with("/cluster") {
+        if parts.uri.query() == Some("stall") {
+            up.gate.notified().await;
+        }
         return full(200, CLUSTER, &[]);
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -135,6 +141,7 @@ async fn answer(
             );
         }
         "busy503" => return full(503, BUSY_503, &[("retry-after", "3")]),
+        "stall" => up.gate.notified().await,
         _ => {}
     }
     if req["stream"] != Value::Bool(true) {
@@ -201,11 +208,32 @@ async fn closed() -> SocketAddr {
     addr
 }
 
+/// A server that takes one request, says `reply` and closes the connection.
+async fn goes_away(reply: &'static str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        // All of it, or closing would reset the connection and lose `reply`.
+        let mut seen = Vec::new();
+        let mut buf = [0; 4096];
+        while !seen.ends_with(b"}") {
+            match s.read(&mut buf).await.unwrap() {
+                0 => return,
+                n => seen.extend_from_slice(&buf[..n]),
+            }
+        }
+        s.write_all(reply.as_bytes()).await.unwrap();
+    });
+    addr
+}
+
 // --- The gateway --------------------------------------------------------------
 
 struct Gw {
     addr: SocketAddr,
     records: mpsc::UnboundedReceiver<Record>,
+    live: InFlight,
 }
 
 impl Gw {
@@ -223,6 +251,32 @@ impl Gw {
                 .is_err(),
             "no record"
         );
+    }
+
+    /// Wait for what is in flight to be `rows`: the count may end just after
+    /// the answer does.
+    async fn in_flight(&self, rows: Vec<Row>) {
+        let settled = timeout(Duration::from_secs(5), async {
+            while self.live.rows() != rows {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        assert!(
+            settled.await.is_ok(),
+            "in flight {:?}, wanted {rows:?}",
+            self.live.rows()
+        );
+    }
+
+    /// A caller's bare connection, having sent `sent` of a `length` byte body.
+    async fn socket(&self, length: usize, sent: &str) -> TcpStream {
+        let mut s = TcpStream::connect(self.addr).await.unwrap();
+        let head = format!(
+            "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+             authorization: Bearer {KEY}\r\ncontent-length: {length}\r\n\r\n{sent}"
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        s
     }
 }
 
@@ -273,8 +327,13 @@ key_env = "OTHER"
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(Gateway::new(config, tx).serve(listener));
-    Gw { addr, records: rx }
+    let live = InFlight::default();
+    tokio::spawn(Gateway::new(config, tx, live.clone()).serve(listener));
+    Gw {
+        addr,
+        records: rx,
+        live,
+    }
 }
 
 async fn send(
@@ -605,6 +664,189 @@ async fn the_query_string_goes_on() {
     let gw = gateway(&[up.addr]).await;
     send(&gw, "GET", "/main/v1/models?limit=2", Some(KEY), "").await;
     assert_eq!(up.seen()[0].path, "/v1/models?limit=2");
+}
+
+// --- What is in flight ----------------------------------------------------------
+
+fn open(model: &str, requests: u64) -> Vec<Row> {
+    vec![Row {
+        caller: "factory-a".into(),
+        pool: "main".into(),
+        model: model.into(),
+        requests,
+    }]
+}
+
+const NOTHING: Vec<Row> = Vec::new();
+
+#[tokio::test]
+async fn a_request_counts_while_the_server_has_not_answered() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let (resp, ()) = tokio::join!(chat(&gw, r#"{"model":"stall"}"#), async {
+        gw.in_flight(open("stall", 1)).await;
+        up.gate.notify_one();
+    });
+    assert_eq!(text(resp).await, ANSWER);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_finished_stream_counts_until_it_ends() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    assert_eq!(gw.live.rows(), open("slow", 1));
+    up.gate.notify_one();
+    while let Some(f) = body.frame().await {
+        f.unwrap();
+    }
+    gw.record().await;
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn requests_at_once_are_added_up() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"slow","stream":true}"#;
+    let (a, b) = tokio::join!(chat(&gw, body), chat(&gw, body));
+    gw.in_flight(open("slow", 2)).await;
+    drop((a, b));
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_finished_answer_or_a_busy_one_ends_the_count() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    for model in ["chat", "busy429", "busy503"] {
+        let resp = chat(&gw, &format!(r#"{{"model":"{model}"}}"#)).await;
+        text(resp).await;
+        gw.in_flight(NOTHING).await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_nobody_reads_still_ends_the_count_when_it_is_let_go() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    drop(chat(&gw, r#"{"model":"chat"}"#).await);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_stream_the_server_ends_early_ends_the_count() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    text(chat(&gw, r#"{"model":"cut","stream":true}"#).await).await;
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_caller_that_hangs_up_mid_stream_ends_the_count() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    gw.in_flight(open("slow", 1)).await;
+    drop(body);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_caller_that_hangs_up_before_the_headers_ends_the_count() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"stall"}"#;
+    let socket = gw.socket(body.len(), body).await;
+    gw.in_flight(open("stall", 1)).await;
+    drop(socket);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_request_whose_body_never_arrives_is_not_counted() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    let socket = gw.socket(100, r#"{"model":"m""#).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(gw.live.rows(), NOTHING);
+    drop(socket);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(gw.live.rows(), NOTHING);
+    assert!(up.seen().is_empty());
+}
+
+#[tokio::test]
+async fn no_server_reached_ends_the_count() {
+    let mut gw = gateway(&[closed().await, closed().await]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    assert_eq!(resp.status(), 502);
+    gw.record().await;
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_server_that_goes_away_before_answering_ends_the_count() {
+    let server = goes_away("").await;
+    let mut gw = gateway(&[server]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    assert_eq!(resp.status(), 502);
+    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(v["error"]["message"], "the model server's answer broke off");
+    assert_eq!(gw.record().await.status, 502);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn a_server_that_breaks_off_mid_answer_ends_the_count() {
+    let server = goes_away(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+         transfer-encoding: chunked\r\n\r\n5\r\ndata:\r\n",
+    )
+    .await;
+    let mut gw = gateway(&[server]).await;
+    let resp = chat(&gw, r#"{"model":"chat","stream":true}"#).await;
+    assert_eq!(resp.status(), 200);
+    assert!(resp.into_body().collect().await.is_err());
+    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    gw.in_flight(NOTHING).await;
+}
+
+#[tokio::test]
+async fn refused_requests_are_not_counted() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    for (method, path, key, status) in [
+        ("POST", "/main/v1/chat/completions", None, 401),
+        ("POST", "/nowhere/v1/chat/completions", Some(KEY), 404),
+        ("POST", "/main/v1/cluster", Some(KEY), 405),
+    ] {
+        let resp = send(&gw, method, path, key, "{}").await;
+        assert_eq!(resp.status(), status);
+        assert_eq!(gw.live.rows(), NOTHING);
+    }
+}
+
+#[tokio::test]
+async fn a_read_of_the_cluster_is_not_counted_even_while_it_is_open() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let path = "/main/v1/cluster?stall";
+    let (resp, ()) = tokio::join!(send(&gw, "GET", path, Some(KEY), ""), async {
+        while up.seen().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(gw.live.rows(), NOTHING);
+        up.gate.notify_one();
+    });
+    assert_eq!(text(resp).await, CLUSTER);
+    assert_eq!(gw.live.rows(), NOTHING);
+    gw.no_record().await;
 }
 
 #[tokio::test]
