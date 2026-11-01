@@ -242,7 +242,7 @@ async fn tool_then_reply() {
 }
 
 #[tokio::test]
-async fn fourth_round_has_no_tools() {
+async fn the_fourth_call_can_only_draft() {
     let s = setup();
     let facts = FakeFacts::default();
     let mut model = Scripted::always(calling(vec![issue("a", 12)]));
@@ -257,13 +257,162 @@ async fn fourth_round_has_no_tools() {
     );
     assert_eq!(s.turn(&model, &facts).await, Outcome::Replied);
     assert_eq!(model.asks(), 4);
-    assert!(!model.tools(2).is_empty());
-    assert!(model.tools(3).is_empty());
+    assert_eq!(model.tools(2), concierge::tools::schemas());
+    let last = model.tools(3);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["function"]["name"], "propose_issue");
+    assert!(system_of(&model, 3).contains("last answer"));
+    assert!(!system_of(&model, 2).contains("last answer"));
     assert_eq!(
         s.last(),
         (Kind::Concierge, "Here is what I found.".to_owned())
     );
     assert_eq!(facts.asked().len(), 3);
+}
+
+fn draft_call(id: &str) -> Call {
+    let args = json!({"title": "A night mode", "body": "Add a night mode."});
+    call(id, "propose_issue", args)
+}
+
+fn three_searches() -> Vec<Result<Answer, Failure>> {
+    ["a", "b", "c"]
+        .map(|id| {
+            Ok(calling(vec![call(
+                id,
+                "search_issues",
+                json!({"words": "night mode"}),
+            )]))
+        })
+        .into()
+}
+
+#[tokio::test]
+async fn a_draft_can_be_made_after_three_rounds_of_reading() {
+    let s = setup();
+    let mut answers = three_searches();
+    answers.push(Ok(calling(vec![draft_call("d")])));
+    let model = Scripted::saying(answers);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.asks(), 4, "four calls, and no fifth for the reply");
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last(), (Kind::Concierge, turn::ON_THE_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn words_beside_the_last_draft_are_the_reply() {
+    let s = setup();
+    let mut answers = three_searches();
+    let mut last = calling(vec![draft_call("d")]);
+    last.text = Some("It asks for a night mode.".to_owned());
+    answers.push(Ok(last));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last().1, "It asks for a night mode.");
+}
+
+#[tokio::test]
+async fn a_last_draft_that_is_refused_says_so() {
+    let s = setup();
+    let mut answers = three_searches();
+    let bad = call("d", "propose_issue", json!({"title": "", "body": ""}));
+    let mut last = calling(vec![bad]);
+    last.text = Some("The draft is ready.".to_owned());
+    answers.push(Ok(last));
+    let model = Scripted::saying(answers);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(s.drafts(), 0);
+    assert_eq!(s.last(), (Kind::Concierge, turn::NOT_SHOWN.to_owned()));
+}
+
+#[tokio::test]
+async fn only_a_draft_runs_on_the_last_call() {
+    let s = setup();
+    let facts = FakeFacts::default();
+    let mut answers = three_searches();
+    answers.push(Ok(calling(vec![
+        issue("d", 4),
+        draft_call("e"),
+        draft_call("f"),
+    ])));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &facts).await;
+    assert_eq!(facts.asked().len(), 3, "the last call reads nothing");
+    assert_eq!(s.drafts(), 1, "and makes one card");
+}
+
+const WRITTEN_CALL: &str = "<tool_call>\n<function=propose_issue>\n<parameter=body>\nAdd it.\n</parameter>\n</function>\n</tool_call>";
+
+#[tokio::test]
+async fn a_call_written_as_text_is_never_shown() {
+    for written in [
+        WRITTEN_CALL,
+        "<function=read_issue>\n<parameter=number>\n948\n</parameter>\n</function>",
+        "</tool_call>",
+        "<|tool_call|>{}",
+        "[TOOL_CALLS] []",
+    ] {
+        let s = setup();
+        let mut answers = three_searches();
+        answers.push(Ok(text(written)));
+        let model = Scripted::saying(answers);
+        assert_eq!(s.turn(&model, &FakeFacts::default()).await, Outcome::Rest);
+        assert_rest(&s);
+    }
+}
+
+#[tokio::test]
+async fn words_before_a_written_call_are_the_reply() {
+    let s = setup();
+    let mut answers = three_searches();
+    answers.push(Ok(text(&format!(
+        "I found nothing like it.\n{WRITTEN_CALL}"
+    ))));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(s.last().1, "I found nothing like it.");
+}
+
+#[tokio::test]
+async fn a_call_written_as_text_with_rounds_left_gets_another_go() {
+    let s = setup();
+    let model = Scripted::saying(vec![
+        Ok(text(WRITTEN_CALL)),
+        Ok(calling(vec![draft_call("a")])),
+        Ok(text("It asks for a night mode.")),
+    ]);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert!(system_of(&model, 1).contains("as text"));
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last().1, "It asks for a night mode.");
+}
+
+#[tokio::test]
+async fn a_card_made_is_not_undone_by_a_bad_last_answer() {
+    for last in [cut(text("thinking")), text(WRITTEN_CALL), text("  ")] {
+        let s = setup();
+        let model = Scripted::saying(vec![
+            Ok(calling(vec![draft_call("a")])),
+            Ok(calling(vec![issue("b", 1)])),
+            Ok(calling(vec![issue("c", 2)])),
+            Ok(last),
+        ]);
+        assert_eq!(
+            s.turn(&model, &FakeFacts::default()).await,
+            Outcome::Replied
+        );
+        assert_eq!(s.last(), (Kind::Concierge, turn::ON_THE_CARD.to_owned()));
+    }
 }
 
 #[tokio::test]
@@ -273,7 +422,6 @@ async fn a_model_that_never_stops_is_stopped_at_four_calls() {
     let model = Scripted::always(calling(vec![issue("a", 12)]));
     assert_eq!(s.turn(&model, &facts).await, Outcome::Rest);
     assert_eq!(model.asks(), 4);
-    assert!(model.tools(3).is_empty());
     assert_eq!(
         facts.asked().len(),
         3,

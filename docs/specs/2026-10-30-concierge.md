@@ -338,8 +338,13 @@ One visitor message is one turn:
    counts. An answer without usage counts as 4,000 tokens *(my call: a count
    that cannot be read is never zero)*.
 5. If the answer has tool calls, run at most 3 of them, add the results, and go
-   back to 4. After 3 such rounds the next call is made with no tools, so it
-   must answer in text.
+   back to 4. After 3 such rounds the fourth and last call offers `propose_issue`
+   alone, and is told it is the last. It can answer in text or make a draft, so a
+   draft is possible after three rounds of reading. A draft on that call runs,
+   once, and nothing else in the answer does. No call follows it, so its words
+   are the reply, or the service's own words when it has none: "The draft is on
+   the card. Tell me if anything should change.", or "I could not show that
+   draft. Please ask me again, more briefly." if the service refused it.
 6. Store the reply. Past 2,000 characters it is cut, and ends in a `…` that
    shows it was.
 
@@ -348,10 +353,16 @@ else, a missing reason included, is a cut answer. It is never stored and never
 shown, as this model thinks before it answers, so a cut answer can be its
 reasoning. Its calls are not run, as the last may be half written. It takes a
 round, and the next call is told at the end of the system prompt that the answer
-was thrown away. If it was the last call, the turn ends with the Rest note.
+was thrown away. If it was the last call, the turn ends with the Rest note, or
+the service's words about the card if this turn made one.
+
+Tool syntax in the text, such as `<tool_call>`, is never shown: a model with no
+way to call can write the call out. The words before it are the reply. With
+none, it is treated as a cut answer. Text in that form is not run, whatever it
+says: only a call in the API's own field is.
 
 A 429, 503 or failure from the gateway, or an answer with neither text nor tool
-calls, ends the turn with the Rest note. The message is not counted, and there is
+calls and no card made in the turn, ends the turn with the Rest note. The message is not counted, and there is
 no retry *(my call: a busy model server is serving factories, and the visitor can
 send again)*.
 

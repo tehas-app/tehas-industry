@@ -13,11 +13,25 @@ use crate::limits::{self, REPLY_CHARS, Refusal, TOOL_ROUNDS, TOOLS_PER_ROUND, TU
 use crate::model::{Answer, Call, Model};
 use crate::reach::Facts;
 use crate::store::{self, Kind, Store};
-use crate::tools::{self, Scope};
+use crate::tools::{self, PROPOSE, Scope};
 
 const SYSTEM: &str = include_str!("system.md");
 
 const CUT_MARK: char = '\u{2026}';
+/// What only tool syntax holds, in the forms models write it.
+const WRITTEN_CALL: [&str; 7] = [
+    "<tool_call",
+    "</tool_call",
+    "<function=",
+    "</function",
+    "<parameter=",
+    "<|tool",
+    "[TOOL_CALLS]",
+];
+/// The reply to a draft made with no call left for the model to speak.
+pub const ON_THE_CARD: &str = "The draft is on the card. Tell me if anything should change.";
+/// The reply to a last draft the service would not take.
+pub const NOT_SHOWN: &str = "I could not show that draft. Please ask me again, more briefly.";
 
 /// The system prompt of `project`. It holds no secret, so a model that shows
 /// it gives nothing away.
@@ -30,16 +44,43 @@ pub fn prompt(project: &str, repo: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trouble {
     Cut,
+    WroteCall,
 }
 
 /// Facts of this turn, at the end of the system prompt: a visitor cannot write
 /// there, and no role but the first takes a system message on every model.
-fn state(trouble: Option<Trouble>) -> String {
+fn state(last: bool, trouble: Option<Trouble>) -> String {
+    let mut facts = Vec::new();
     match trouble {
-        None => String::new(),
-        Some(Trouble::Cut) => "\n\n## This turn\n\nYour last answer ran out of room and was \
-                               thrown away. Think less and say it in fewer words."
-            .to_owned(),
+        None => {}
+        Some(Trouble::Cut) => facts.push(
+            "Your last answer ran out of room and was thrown away. Think less and say it in \
+             fewer words.",
+        ),
+        Some(Trouble::WroteCall) => facts.push(
+            "Your last answer wrote a tool call as text, which does nothing, and it was thrown \
+             away. Make a real call, or answer in words.",
+        ),
+    }
+    if last {
+        facts.push(
+            "This is your last answer in this turn, and you can read nothing more. Answer in \
+             words from what you have. If the visitor asked for a draft, call propose_issue now.",
+        );
+    }
+    if facts.is_empty() {
+        return String::new();
+    }
+    format!("\n\n## This turn\n\n{}", facts.join("\n\n"))
+}
+
+/// The words of `text` before any tool syntax, and whether there was some.
+/// A model with no way to call can write the call out, and that is not a reply.
+fn spoken(text: &str) -> (&str, bool) {
+    let found = WRITTEN_CALL.iter().filter_map(|mark| text.find(mark)).min();
+    match found {
+        Some(at) => (text[..at].trim(), true),
+        None => (text.trim(), false),
     }
 }
 
@@ -108,6 +149,23 @@ fn rest(store: &Store, scope: &Scope<'_>) -> Outcome {
     stop(store, scope, Refusal::Rest)
 }
 
+fn reply(store: &Store, scope: &Scope<'_>, text: &str) -> Outcome {
+    match store.append(scope.conversation, Kind::Concierge, &kept(text), scope.now) {
+        Ok(_) => Outcome::Replied,
+        Err(_) => rest(store, scope),
+    }
+}
+
+/// Ends a turn whose last answer can be used for nothing. A card it made
+/// stands, and the visitor is told of it.
+fn nothing_to_say(store: &Store, scope: &Scope<'_>, cards: u32) -> Outcome {
+    if cards > 0 {
+        reply(store, scope, ON_THE_CARD)
+    } else {
+        rest(store, scope)
+    }
+}
+
 /// Answers the last line of `scope.conversation`, which the server stored at
 /// `scope.now`, so a message taken back comes off the day it was counted on.
 /// Stores the reply, or the Rest note, itself.
@@ -122,9 +180,11 @@ pub async fn run<M: Model, F: Facts>(
         return rest(store, scope);
     };
     let schemas = tools::schemas();
+    let last_schemas = tools::last_schemas();
     let mut round = 0;
     let mut trouble = None;
     let mut results = 0;
+    let mut cards = 0;
     loop {
         // The address is not read here, so it does not matter which is given.
         let Ok(count) = store.count(scope.factory, Some(scope.conversation), "", scope.now) else {
@@ -133,10 +193,10 @@ pub async fn run<M: Model, F: Facts>(
         if let Err(why) = limits::may_call(scope.limits, &count) {
             return stop(store, scope, why);
         }
-        let more_rounds = round < TOOL_ROUNDS;
-        messages[0]["content"] = json!(format!("{prompt}{}", state(trouble)));
+        let last = round >= TOOL_ROUNDS;
+        messages[0]["content"] = json!(format!("{prompt}{}", state(last, trouble)));
         trouble = None;
-        let offered: &[Value] = if more_rounds { &schemas } else { &[] };
+        let offered = if last { &last_schemas } else { &schemas };
         let Ok(answer) = model.ask(&messages, offered).await else {
             return rest(store, scope);
         };
@@ -150,16 +210,14 @@ pub async fn run<M: Model, F: Facts>(
         // A cut answer is no answer: not a reply, and its calls may be half
         // written. It takes a round, so there is no way round the four calls.
         if answer.cut {
-            if !more_rounds {
-                return rest(store, scope);
+            if last {
+                return nothing_to_say(store, scope, cards);
             }
             trouble = Some(Trouble::Cut);
             round += 1;
             continue;
         }
-        // With no tools offered, calls in an answer are the model's mistake.
-        // They are not run, whatever it wrote.
-        if more_rounds && !answer.calls.is_empty() {
+        if !last && !answer.calls.is_empty() {
             messages.push(asked(&answer));
             for (i, call) in answer.calls.iter().enumerate() {
                 let value = if i < TOOLS_PER_ROUND {
@@ -167,6 +225,9 @@ pub async fn run<M: Model, F: Facts>(
                 } else {
                     tools::past_the_round()
                 };
+                if call.name == PROPOSE && tools::shown(&value) {
+                    cards += 1;
+                }
                 let size = value.to_string().len();
                 let value = if results + size <= TURN_RESULT_BYTES {
                     results += size;
@@ -179,13 +240,28 @@ pub async fn run<M: Model, F: Facts>(
             round += 1;
             continue;
         }
-        let text = answer.text.as_deref().map_or("", str::trim);
-        if text.is_empty() {
-            return rest(store, scope);
+        let (words, wrote_a_call) = spoken(answer.text.as_deref().unwrap_or_default());
+        // The last call has no answer after it, so the service speaks if the
+        // model did not. Any other call in that answer is the model's mistake
+        // and is not run, whatever it wrote.
+        if last && let Some(call) = answer.calls.iter().find(|c| c.name == PROPOSE) {
+            if !tools::shown(&tools::run(facts, store, scope, call).await) {
+                return reply(store, scope, NOT_SHOWN);
+            }
+            return reply(
+                store,
+                scope,
+                if words.is_empty() { ON_THE_CARD } else { words },
+            );
         }
-        return match store.append(scope.conversation, Kind::Concierge, &kept(text), scope.now) {
-            Ok(_) => Outcome::Replied,
-            Err(_) => rest(store, scope),
-        };
+        if wrote_a_call && !last {
+            trouble = Some(Trouble::WroteCall);
+            round += 1;
+            continue;
+        }
+        if words.is_empty() {
+            return nothing_to_say(store, scope, cards);
+        }
+        return reply(store, scope, words);
     }
 }
