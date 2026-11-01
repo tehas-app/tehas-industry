@@ -858,6 +858,29 @@ impl Running {
         std::fs::remove_file(self.dir.0.join("log/refuse-quiet")).unwrap();
     }
 
+    /// Waits until the transcript holds `count` refused prompts. The keeper
+    /// finishes with a record before it takes an input, so a tick sent after
+    /// this finds the refusal.
+    async fn until_refusals(&self, count: usize) {
+        let path = self
+            .state()
+            .join("transcripts")
+            .join(format!("{FACTORY}.jsonl"));
+        for _ in 0..200 {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let refused = text
+                .lines()
+                .filter(|l| l.contains(r#""command":"prompt""#))
+                .filter(|l| l.contains(r#""success":false"#))
+                .count();
+            if refused >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {count} refused prompts");
+    }
+
     /// Ends the shift, and waits until the new pi has refused its first prompt.
     async fn refused_change(&self) {
         self.pass().await;
@@ -892,6 +915,9 @@ async fn a_first_prompt_refused_twice_is_noted_once_and_settled_once() {
     r.refused_change().await;
     r.session.input(Input::Tick(T0 + 1831));
     r.log_until("records-2", |t| t.lines().count() == 2).await;
+    // The fake logs a prompt before it refuses it, and a tick before the
+    // keeper hears the refusal has nothing to send again.
+    r.until_refusals(2).await;
     r.accept_first();
     r.session.input(Input::Tick(T0 + 1861));
     r.log_until("records-2", |t| t.lines().count() == 3).await;
