@@ -43,6 +43,8 @@ repo = "example-org/acme-site"
 dashboard = "https://acme.example.org"
 mcp_url = "https://acme.example.org/mcp"
 "#;
+/// The last address of the example's bridge.
+const ADDRESS: &str = "192.0.2.254";
 /// `/proc/<pid>/status` of a service under its sandbox, as far as it counts.
 const SANDBOXED: &str = "Name:\tindustry-concier\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
@@ -289,6 +291,7 @@ fn host_answers(f: &Fake) {
     f.answer("id -g tehas", 0, "1000\n");
     f.answer("tehas api --json", 0, API);
     f.answer("incus exec concierge -- sh -c cat /proc/", 0, SANDBOXED);
+    f.answer("incus exec concierge -- hostname -I", 0, ADDRESS);
     f.answer(
         "curl -fsS",
         0,
@@ -535,7 +538,10 @@ fn container_is_isolated_and_small() {
         "{launch}"
     );
     assert!(
-        launch.contains("--device eth0,security.port_isolation=true"),
+        launch.contains(
+            "--device eth0,security.port_isolation=true --device eth0,ipv4.address=192.0.2.254 \
+             --device eth0,security.ipv4_filtering=true"
+        ),
         "{launch}"
     );
     assert!(!ran.iter().any(|l| l.contains("nesting")), "{ran:#?}");
@@ -569,6 +575,38 @@ fn the_container_is_let_boot_without_nesting() {
         "{launch}"
     );
     assert!(!launch.contains("nesting"), "{launch}");
+}
+
+#[test]
+fn a_container_made_by_hand_gets_its_address_too() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let line = &ran[position(&ran, "config device set concierge eth0 ipv4.address")];
+    assert!(line.contains("ipv4.address=192.0.2.254"), "{line}");
+    assert!(line.contains("security.ipv4_filtering=true"), "{line}");
+}
+
+#[test]
+fn a_container_not_at_its_address_stops_the_run() {
+    // Caddy shuts the chat by this address: elsewhere, nothing would.
+    let w = full_world();
+    for (status, said) in [(0, "192.0.2.17"), (1, "")] {
+        let f = Fake::default();
+        fresh(&f);
+        f.answer("incus exec concierge -- hostname -I", status, said);
+        let Err(Stop::Failed(why)) = run(&f, &w) else {
+            panic!("the run went on");
+        };
+        assert!(why.contains(ADDRESS), "{why}");
+        assert!(
+            !f.ran().iter().any(|l| l.contains("file push")),
+            "{:#?}",
+            f.ran()
+        );
+    }
 }
 
 #[test]

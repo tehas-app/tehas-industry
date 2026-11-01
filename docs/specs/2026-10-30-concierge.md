@@ -845,7 +845,7 @@ A real factory's issues and a real gateway have not been measured.
 | | Ask the model | Its context is this conversation alone, and no tool reads the store |
 | | Script on the page | No HTML from anyone is rendered. CSP `default-src 'self'`, no inline script. One origin per service, so an XSS would be read across factories: rendering as text is what holds |
 | | A preview on a sibling name | Another origin. No cookie to set. Cannot frame the page |
-| The millwright | Network | Separate containers, both port isolated, no route, no shared store, no shared key |
+| The millwright | Network | Separate containers, both port isolated, no shared store, no shared key. Port isolation stops only the way between containers. The concierge must reach Caddy on the bridge for `/mcp`, and the chat and the dashboards have no login, so Caddy answers 403 to the concierge's fixed address on every site but its own factories' `/mcp`. The address is pinned and filtered on the container's device, and `concierge create` stops if the container is not at it |
 | | A filed issue the millwright reads | The same path any stranger has on a public repository. The concierge adds no trust: its login is an outsider's. The label says where it came from, and the head says it was not checked |
 | A write | Injection, in the visitor's words or an issue's | The model has no write. `propose_issue` only makes a card |
 | | Trick a visitor into filing | The card shows the exact text and warns. `frame-ancestors` stops other pages framing it |
@@ -960,7 +960,14 @@ write:
 
 `host/names.rs` adds a site `concierge.<suffix>`, to the container on the port of
 `listen`, and a `/mcp` route for each managed factory, as it does for `[chat]`. That makes it work on the tailnet, which is how it is
-tried first.
+tried first. The site sets `address_header` from the peer, overwriting what a client
+sent, as the contract below asks of the public way in.
+
+The container's address is the last of the bridge's prefix (`.254`, or `.253` if the
+bridge has that). The settings fix it, so `init` can name it to Caddy before the
+container exists. Every other site, the chat's included, answers it with 403, and
+factories and the operator reach them as before. A running instance that holds that
+address by DHCP stops `concierge create`, and is moved by hand.
 
 The public way in is **not** built here. The contract is: something public ends
 TLS at `url`'s name, forwards to the container's port, and sets `address_header`

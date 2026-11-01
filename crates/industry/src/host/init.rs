@@ -116,7 +116,10 @@ pub fn run<R: Runner, P: Prompt>(
     if let Some(domain) = &a.names {
         let (ip, _) = settings_phase::bridge(&s).map_err(Stop::Settings)?;
         let chat = s.chat.as_ref().map(names::ChatNames::from);
-        let concierge = s.concierge.as_ref().map(names::ConciergeNames::from);
+        let concierge = s
+            .concierge
+            .as_ref()
+            .map(|c| names::ConciergeNames::new(c, ip));
         names::apply(r, l, domain, ip, chat.as_ref(), concierge.as_ref(), say)
             .map_err(Stop::Failed)?;
     }

@@ -8,7 +8,9 @@
 //! create` are:
 //!
 //! 1. [`container_steps`]: the container, one CPU and 512 MiB, port isolated,
-//!    no nesting, no setuid file left in it, its user and directories. No
+//!    no nesting, at its fixed address on the bridge, which Caddy shuts the
+//!    chat and the dashboards to, no setuid file left in it, its user and
+//!    directories. No
 //!    package goes in: the program is static and holds SQLite and its trusted
 //!    roots itself.
 //! 2. [`steps`], unless the container says it has applied exactly them (a
@@ -24,6 +26,7 @@
 //! input, never on its command line (AGENTS.md rule 5). A factory is reached
 //! only by `tehas` commands as its user (rule 1).
 
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 use serde_json::json;
@@ -37,6 +40,7 @@ use crate::chat::{
 };
 use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
 use crate::host::layout::Layout;
+use crate::host::settings_phase::{self, concierge_address};
 use crate::host::units::concierge_units;
 
 /// The container, and the user that runs the service in it.
@@ -55,6 +59,8 @@ pub const SECRETS: &str = "/etc/industry-concierge/secrets";
 const APPLIED: &str = "/var/lib/industry-concierge.applied";
 /// The program pushed in from the host.
 pub const PROGRAM: &str = "industry-concierge";
+/// The filter that keeps the container at its address: Caddy trusts it.
+const FILTERED: &str = "security.ipv4_filtering=true";
 /// The unit's drop-in directory, under `/etc/systemd/system`.
 const DROP_INS: &str = "/etc/systemd/system/industry-concierge.service.d";
 /// A host with `kernel.apparmor_restrict_unprivileged_userns` gives systemd's
@@ -113,13 +119,25 @@ fn root_dir(path: &str, group: &str, mode: &str) -> Step {
 /// systemd, `status` and the look at its answer start anything as it. No file
 /// stays setuid: the unit's `NoNewPrivileges` is what holds, and this leaves
 /// nothing to win if a change in the image ever undoes it.
-pub fn container_steps(image: &str) -> Vec<Step> {
+pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
+    let pinned = format!("ipv4.address={address}");
     let mut steps = isolated_steps(
         CONTAINER,
         image,
         &["limits.cpu=1", "limits.memory=512MiB", BOOTS],
+        &[pinned.clone(), FILTERED.to_owned()],
     );
+    let at_address =
+        format!("test \"$(incus config device get {CONTAINER} eth0 ipv4.address)\" = {address}");
     steps.extend([
+        // A container made by hand gets them too, and takes them at a restart.
+        incus(
+            "fix its address on the bridge",
+            strings(&[
+                "config", "device", "set", CONTAINER, "eth0", &pinned, FILTERED,
+            ]),
+        )
+        .unless_cmd("sh", &["-c", &at_address]),
         incus(
             "wait for the boot to end",
             exec_in(CONTAINER, &["timeout", BOOT_WAIT, "sh", "-c", BOOTED_SH]),
@@ -542,6 +560,24 @@ fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
     }
 }
 
+/// Refused unless the container is at `address`: Caddy shuts the chat and the
+/// dashboards to that one, so anywhere else they would be open to it.
+fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
+    let has = asked(r, "incus", &exec_in(CONTAINER, &["hostname", "-I"]));
+    let want = address.to_string();
+    if has
+        .as_deref()
+        .is_some_and(|h| h.split_whitespace().any(|a| a == want))
+    {
+        return Ok(());
+    }
+    Err(Stop::Failed(format!(
+        "the concierge's container is not at {want}, the address Caddy knows it by. \
+         Nothing else on the bridge may hold it: then restart it with incus restart \
+         {CONTAINER} and run this again"
+    )))
+}
+
 /// Refused unless the running service has the sandbox the unit asks for. The
 /// image can undo a line of the unit with no word to anyone, so the process is
 /// asked. One that does not hold is stopped: rule 2, it is left off.
@@ -583,6 +619,8 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { user, image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::CONCIERGE).map_err(Stop::Settings)?;
     let secret_files = service_secrets(&tokens, c)?;
+    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let address = concierge_address(bridge);
     let bin = l.bin();
     if !bin.join(PROGRAM).is_file() {
         return Err(Stop::Failed(format!(
@@ -627,7 +665,8 @@ pub fn create<R: Runner>(
         puts: puts(config, secret_files),
     };
     let digest = digest(&machine).map_err(Stop::Failed)?;
-    run_steps(r, &container_steps(image), say).map_err(Stop::Failed)?;
+    run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
+    check_address(r, address)?;
     let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
     let changed = applied.as_deref() != Some(digest.as_str());
     if changed {

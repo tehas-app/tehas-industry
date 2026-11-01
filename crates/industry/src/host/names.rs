@@ -20,11 +20,20 @@
 //! `concierge.<suffix>` goes to its own container on `[concierge] listen`'s
 //! port, and each managed factory gets the same site of its own, once
 //! whether it is in `[chat]` too or not.
+//!
+//! The concierge must reach Caddy for `/mcp`, and the chat and the dashboards
+//! have no login: on the bridge, the name is all that picks them. So every
+//! other site answers its one fixed address, pinned on its container and
+//! filtered there, with 403. Port isolation does not help here, as it stops
+//! only the way between containers. Its own site takes `address_header` from
+//! the peer, as the proxy in front does on the public way in: a client's own
+//! value would let it pick the address its rates count under.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::layout::Layout;
+use super::settings_phase::concierge_address;
 use crate::chat::CONTAINER;
 use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::create::{Runner, Step, run_steps};
@@ -50,6 +59,10 @@ impl From<&settings::Chat> for ChatNames {
 /// What the names need of `[concierge]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConciergeNames {
+    /// The container's fixed address on the bridge.
+    pub address: Ipv4Addr,
+    /// The header the service reads a visitor's address from.
+    pub address_header: String,
     /// The port of `[concierge] listen`, in the concierge's container.
     pub port: u16,
     /// The managed factories, whose MCP server the concierge reads here. One
@@ -57,9 +70,12 @@ pub struct ConciergeNames {
     pub factories: Vec<String>,
 }
 
-impl From<&settings::Concierge> for ConciergeNames {
-    fn from(c: &settings::Concierge) -> Self {
+impl ConciergeNames {
+    /// `c`'s names on the bridge at `bridge`.
+    pub fn new(c: &settings::Concierge, bridge: Ipv4Addr) -> Self {
         Self {
+            address: concierge_address(bridge),
+            address_header: c.address_header.clone(),
             port: c.listen.port(),
             factories: c
                 .factories
@@ -74,14 +90,23 @@ impl From<&settings::Concierge> for ConciergeNames {
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
 
+/// The snippet that shuts a site to the concierge.
+const GUARD: &str = "not_the_concierge";
+
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
-/// `port`, found by the bridge's dnsmasq, indented by `pad` spaces.
-fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
+/// `port`, found by the bridge's dnsmasq, indented by `pad` spaces, with
+/// `extra` lines inside it.
+fn proxy_with(machine: &str, port: u16, ip: Ipv4Addr, pad: usize, extra: &[String]) -> String {
     let p = " ".repeat(pad);
+    let extra: String = extra.iter().map(|l| format!("{p}    {l}\n")).collect();
     format!(
         "{p}reverse_proxy {{\n{p}    dynamic a {{\n{p}        name {machine}.incus\n{p}        \
-         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{p}}}\n"
+         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{extra}{p}}}\n"
     )
+}
+
+fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
+    proxy_with(machine, port, ip, pad, &[])
 }
 
 pub fn caddyfile(
@@ -90,31 +115,44 @@ pub fn caddyfile(
     chat: Option<&ChatNames>,
     concierge: Option<&ConciergeNames>,
 ) -> String {
+    let guard = |pad: usize| match concierge {
+        Some(_) => format!("{}import {GUARD}\n", " ".repeat(pad)),
+        None => String::new(),
+    };
     let site = |pattern: &str, port: u16| {
         format!(
-            "http://{pattern}.{domain} {{\n{}}}\n",
+            "http://{pattern}.{domain} {{\n{}{}}}\n",
+            guard(4),
             proxy("{labels.1}", port, ip, 4)
         )
     };
+    let snippet = concierge.map_or_else(String::new, |c| {
+        format!(
+            "({GUARD}) {{\n    @concierge remote_ip {}\n    respond @concierge 403\n}}\n\n",
+            c.address
+        )
+    });
     let mut out = format!(
         "# Written by industry init: the factories' names on the tailnet.\n\
-         {{\n    auto_https off\n    admin off\n    default_bind {ip}\n}}\n\n{}\n{}",
+         {{\n    auto_https off\n    admin off\n    default_bind {ip}\n}}\n\n{snippet}{}\n{}",
         site("*", 8080),
         site("*.*", 8081)
     );
     if let Some(c) = chat {
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
+            guard(4),
             proxy(CONTAINER, c.port, ip, 4)
         ));
     }
     if let Some(c) = concierge {
+        let peer = [format!("header_up {} {{remote_host}}", c.address_header)];
         out.push_str(&format!(
             "\nhttp://{}.{domain} {{\n{}}}\n",
             settings::CONCIERGE,
-            proxy(CONCIERGE_CONTAINER, c.port, ip, 4)
+            proxy_with(CONCIERGE_CONTAINER, c.port, ip, 4, &peer)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
@@ -123,10 +161,16 @@ pub fn caddyfile(
         .iter()
         .filter(|f| !chat_factories.contains(f));
     for f in chat_factories.iter().chain(only_concierge) {
+        let mcp_guard = if concierge_factories.contains(f) {
+            String::new()
+        } else {
+            guard(8)
+        };
         out.push_str(&format!(
             "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
-             max_size 64KB\n        }}\n{}    }}\n    handle {{\n{}    }}\n}}\n",
+             max_size 64KB\n        }}\n{mcp_guard}{}    }}\n    handle {{\n{}{}    }}\n}}\n",
             proxy(f, MCP_PORT, ip, 8),
+            guard(8),
             proxy(f, 8080, ip, 8)
         ));
     }

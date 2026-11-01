@@ -188,6 +188,20 @@ pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
     }
 }
 
+/// The concierge's address on the bridge: the last one of the prefix, or the
+/// one before it if the bridge has that. Fixed by the settings, so `init`
+/// names it to Caddy before its container exists, and `concierge create` pins
+/// it on the container's network device.
+pub fn concierge_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    let host = u32::MAX >> PREFIX;
+    let last = (u32::from(bridge) | host) - 1;
+    Ipv4Addr::from(if last == u32::from(bridge) {
+        last - 1
+    } else {
+        last
+    })
+}
+
 fn network<R: Runner>(
     r: &R,
     b: (Ipv4Addr, u8),

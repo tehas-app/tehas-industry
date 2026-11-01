@@ -344,9 +344,14 @@ fn put(p: &Put) -> Step {
 
 /// `container` from `image`, port isolated, running, systemd up as far as
 /// asking can tell: the wait is bounded, and it can end at once, before the
-/// bus is up. `limits` are its `-c` settings. No nesting: nothing in it runs
-/// a container.
-pub(crate) fn isolated_steps(container: &str, image: &str, limits: &[&str]) -> Vec<Step> {
+/// bus is up. `limits` are its `-c` settings, `nic` more settings of its
+/// network device. No nesting: nothing in it runs a container.
+pub(crate) fn isolated_steps(
+    container: &str,
+    image: &str,
+    limits: &[&str],
+    nic: &[String],
+) -> Vec<Step> {
     let isolation_on = format!(
         "test \"$(incus config device get {container} eth0 security.port_isolation)\" = true"
     );
@@ -355,6 +360,10 @@ pub(crate) fn isolated_steps(container: &str, image: &str, limits: &[&str]) -> V
         launch.extend(strings(&["-c", l]));
     }
     launch.extend(strings(&["--device", ISOLATED]));
+    // incus takes one setting to a --device.
+    for setting in nic {
+        launch.extend(strings(&["--device", &format!("eth0,{setting}")]));
+    }
     vec![
         unless(
             incus(&format!("make the container {container}"), launch),
@@ -472,7 +481,12 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
     apt_install.extend(strings(&PACKAGES));
     // No Docker runs here, so pi-rukas has no sandbox image and nothing in
     // the container can start one.
-    let mut steps = isolated_steps(CONTAINER, c.image, &["limits.cpu=2", "limits.memory=4GiB"]);
+    let mut steps = isolated_steps(
+        CONTAINER,
+        c.image,
+        &["limits.cpu=2", "limits.memory=4GiB"],
+        &[],
+    );
     steps.extend([
         unless(
             incus(
