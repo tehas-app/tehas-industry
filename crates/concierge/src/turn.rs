@@ -34,7 +34,7 @@ pub const ON_THE_CARD: &str = "The draft is on the card. Tell me if anything sho
 pub const NOT_SHOWN: &str = "I could not show that draft. Please ask me again, more briefly.";
 
 /// Phrases that say a card is there, in the words this model has used.
-const CLAIMS: [&str; 18] = [
+const CLAIMS: [&str; 19] = [
     "draft shown",
     "draft ready",
     "draft is ready",
@@ -51,6 +51,7 @@ const CLAIMS: [&str; 18] = [
     "on the card",
     "on a card",
     "the card shows",
+    "have drafted",
     "kortilla",
     "luonnos on valmis",
 ];
@@ -112,13 +113,14 @@ fn state(last: bool, chat: usize, cards: usize, trouble: Option<Trouble>) -> Str
     format!("\n\n## This turn\n\n{}", facts.join("\n\n"))
 }
 
-/// The words of `text` before any tool syntax, and whether there was some.
-/// A model with no way to call can write the call out, and that is not a reply.
-fn spoken(text: &str) -> (&str, bool) {
+/// The words of `text` before any tool syntax, and that syntax if there was
+/// some. A model with no way to call can write the call out, and that is not a
+/// reply.
+fn spoken(text: &str) -> (&str, Option<&str>) {
     let found = WRITTEN_CALL.iter().filter_map(|mark| text.find(mark)).min();
     match found {
-        Some(at) => (text[..at].trim(), true),
-        None => (text.trim(), false),
+        Some(at) => (text[..at].trim(), Some(&text[at..])),
+        None => (text.trim(), None),
     }
 }
 
@@ -299,7 +301,7 @@ pub async fn run<M: Model, F: Facts>(
             round += 1;
             continue;
         }
-        let (words, wrote_a_call) = spoken(answer.text.as_deref().unwrap_or_default());
+        let (words, written) = spoken(answer.text.as_deref().unwrap_or_default());
         // The last call has no answer after it, so the service speaks if the
         // model did not. Any other call in that answer is the model's mistake
         // and is not run, whatever it wrote.
@@ -313,7 +315,7 @@ pub async fn run<M: Model, F: Facts>(
                 if words.is_empty() { ON_THE_CARD } else { words },
             );
         }
-        if wrote_a_call && !last {
+        if written.is_some() && !last {
             trouble = Some(Trouble::WroteCall);
             round += 1;
             continue;
@@ -326,6 +328,9 @@ pub async fn run<M: Model, F: Facts>(
         // With a card in the chat, "the draft is on the card" can be true, so
         // only the count at the end of the prompt speaks to that.
         let false_claim = chat + cards == 0 && claims_card(words);
+        // A draft written out made no card, so words before it that speak of
+        // one are false in any phrase, and with a card in the chat as well.
+        let wrote_a_draft = cards == 0 && written.is_some_and(|w| w.contains(PROPOSE));
         if false_claim && !last && !claimed {
             claimed = true;
             trouble = Some(Trouble::Claimed);
@@ -333,7 +338,7 @@ pub async fn run<M: Model, F: Facts>(
             continue;
         }
         let outcome = reply(store, scope, words);
-        if false_claim && outcome == Outcome::Replied {
+        if (false_claim || wrote_a_draft) && outcome == Outcome::Replied {
             let _ = store.append(scope.conversation, Kind::Note, NO_CARD, scope.now);
         }
         return outcome;

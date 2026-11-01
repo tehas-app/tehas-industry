@@ -372,12 +372,67 @@ async fn a_call_written_as_text_is_never_shown() {
 async fn words_before_a_written_call_are_the_reply() {
     let s = setup();
     let mut answers = three_searches();
-    answers.push(Ok(text(&format!(
-        "I found nothing like it.\n{WRITTEN_CALL}"
-    ))));
+    answers.push(Ok(text(
+        "I found nothing like it.\n<function=search_issues>\n</function>",
+    )));
     let model = Scripted::saying(answers);
     s.turn(&model, &FakeFacts::default()).await;
-    assert_eq!(s.last().1, "I found nothing like it.");
+    assert_eq!(
+        s.last(),
+        (Kind::Concierge, "I found nothing like it.".to_owned())
+    );
+}
+
+/// Seen on the real model, straight before a written call.
+const DRAFTED: &str = "I have drafted it as a single outcome: a log view per factory.";
+
+#[tokio::test]
+async fn words_before_a_written_draft_on_the_last_call_get_a_note() {
+    let s = setup();
+    let mut answers = three_searches();
+    answers.push(Ok(text(&format!("{DRAFTED}\n\n{WRITTEN_CALL}"))));
+    let model = Scripted::saying(answers);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(s.drafts(), 0);
+    let lines = s.lines();
+    assert_eq!(lines[lines.len() - 2], (Kind::Concierge, DRAFTED.to_owned()));
+    assert_eq!(s.last(), (Kind::Note, turn::NO_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn a_written_draft_gets_the_note_in_a_chat_that_has_a_card() {
+    // The earlier card is not the change this reply speaks of.
+    let s = setup();
+    s.store
+        .add_draft(s.conversation, "A title", "A body.", NOW)
+        .unwrap();
+    s.visitor("make it shorter");
+    let mut answers = three_searches();
+    answers.push(Ok(text(&format!("I have changed it.\n{WRITTEN_CALL}"))));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(s.last(), (Kind::Note, turn::NO_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn a_written_draft_after_a_card_of_this_turn_needs_no_note() {
+    let s = setup();
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![draft_call("a")])),
+        Ok(calling(vec![issue("b", 1)])),
+        Ok(calling(vec![issue("c", 2)])),
+        Ok(text(&format!("It asks for a night mode.\n{WRITTEN_CALL}"))),
+    ]);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(s.drafts(), 1);
+    assert_eq!(
+        s.last(),
+        (Kind::Concierge, "It asks for a night mode.".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -408,6 +463,7 @@ fn what_claims_a_card_and_what_does_not() {
         "It is on the card above.",
         "I made a new draft for you",
         "Luonnos on kortilla.",
+        "I have drafted it as a single outcome.",
     ] {
         assert!(turn::claims_card(claim), "{claim}");
     }
@@ -415,6 +471,7 @@ fn what_claims_a_card_and_what_does_not() {
         "Shall I draft an issue for this?",
         "What should the issue say?",
         "The draft asks for a night mode.",
+        "I have not drafted anything yet.",
         "I can discard that.",
         "#12 waits for a person.",
     ] {
