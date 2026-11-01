@@ -335,6 +335,10 @@ const Concierge = (() => {
           if (!stored((s) => s.setItem(key, secret)).ok) notKept();
         }
         thinking = true;
+        // The service answered, so an outage before this one no longer counts.
+        // Thinking is only ever set with the tries back at zero, so the next
+        // outage reaches the point that clears it.
+        tries = 0;
         paint();
         follow();
       } else if (r.status === 409) {
