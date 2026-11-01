@@ -11,13 +11,14 @@
 //!    no nesting, its user and directories. No package goes in: the program
 //!    is static and holds SQLite and its trusted roots itself.
 //! 2. [`steps`], unless the container says it has applied exactly them (a
-//!    digest): the config, the secrets, the program, the unit, a restart.
+//!    digest): the secrets, the config, the program, the unit, a restart, and
+//!    the service's own answer on its port.
 //! 3. The label on each repository when `[concierge]` has an App.
 //! 4. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
 //!    factory made again has lost it.
 //!
-//! The digest is written last of all, so a run that stopped halfway does its
-//! work again. Every secret reaches the container on a command's standard
+//! The digest is removed first and written last of all, so a run that stopped
+//! halfway does its work again, whatever the settings say by then. Every secret reaches the container on a command's standard
 //! input, never on its command line (AGENTS.md rule 5). A factory is reached
 //! only by `tehas` commands as its user (rule 1).
 
@@ -48,6 +49,10 @@ pub const SECRETS: &str = "/var/lib/industry-concierge/secrets";
 const APPLIED: &str = "/var/lib/industry-concierge.applied";
 /// The program pushed in from the host.
 pub const PROGRAM: &str = "industry-concierge";
+/// Seconds the service has to answer after a restart. It answers within one
+/// when it is well, and systemd starts a refused one again only after
+/// `RestartSec`, so this ends with no answer from it.
+const ANSWER_WAIT: &str = "30";
 /// What a managed factory's `tehas api --json` must list.
 pub const FEATURES: [&str; 2] = ["panels", "mcp-dashboard-keys"];
 
@@ -139,7 +144,12 @@ fn secret_name(path: &str) -> Option<&str> {
 /// secrets before the config that names them, so a restart at any moment
 /// finds a whole set.
 pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
-    let mut steps = Vec::new();
+    // A run stopped halfway must be done again, even if the settings then go
+    // back to what the old digest says.
+    let mut steps = vec![incus(
+        "forget what the last run applied",
+        exec_in(CONTAINER, &["rm", "-f", APPLIED]),
+    )];
     let (units, files): (Vec<&Put>, Vec<&Put>) = c
         .puts
         .iter()
@@ -167,6 +177,18 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
                 CONTAINER,
                 &["systemctl", "restart", "industry-concierge.service"],
             ),
+        ),
+        // The restart says 0 for a service that then refuses its settings.
+        incus(
+            "see the concierge answer",
+            as_service(&[
+                "/usr/local/bin/industry-concierge",
+                "answers",
+                "--config",
+                &format!("{STATE}/config.json"),
+                "--wait",
+                ANSWER_WAIT,
+            ]),
         ),
         drop_old_secrets(&c.puts),
     ]);

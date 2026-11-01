@@ -251,6 +251,76 @@ fn until<T>(what: &str, mut got: impl FnMut() -> Option<T>) -> T {
     panic!("{what}");
 }
 
+fn answers(config: &Path, wait: &str) -> Output {
+    run(&[
+        "answers".to_owned(),
+        "--config".to_owned(),
+        config.display().to_string(),
+        "--wait".to_owned(),
+        wait.to_owned(),
+    ])
+}
+
+#[test]
+fn answers_is_0_once_the_service_answers() {
+    let d = good_dir();
+    let child = Command::new(PROGRAM)
+        .args(serve_args(&d.0))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+    let out = answers(&d.0.join("config.json"), "20");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[test]
+fn answers_is_1_when_nothing_listens() {
+    let d = good_dir();
+    let out = answers(&d.0.join("config.json"), "1");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no answer"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn answers_is_1_when_what_listens_is_not_the_service() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let d = dir();
+    fs::write(
+        d.0.join("config.json"),
+        config(port, "http://127.0.0.1:1", "http://127.0.0.1:1").to_string(),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.write_all(b"HTTP/1.1 500 Nope\r\nContent-Length: 2\r\n\r\nok");
+        }
+    });
+    let out = answers(&d.0.join("config.json"), "1");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn answers_with_a_bad_config_exits_78() {
+    let d = dir();
+    let path = d.0.join("config.json");
+    fs::write(&path, "{bad").unwrap();
+    assert_eq!(answers(&path, "1").status.code(), Some(78));
+}
+
+#[test]
+fn answers_needs_a_whole_number_of_seconds() {
+    let d = good_dir();
+    let out = answers(&d.0.join("config.json"), "soon");
+    assert_eq!(out.status.code(), Some(64), "{out:?}");
+}
+
 #[test]
 fn a_start_ends_a_turn_the_last_stop_cut() {
     let github = fake::start();

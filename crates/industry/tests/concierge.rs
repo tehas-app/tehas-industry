@@ -600,8 +600,9 @@ fn steps_in_order() {
         "systemctl daemon-reload",
         "systemctl enable industry-concierge.service",
         "systemctl restart industry-concierge.service",
+        "industry-concierge answers",
         "tehas panel set",
-        "/var/lib/industry-concierge.applied",
+        "put /var/lib/industry-concierge.applied",
     ]
     .iter()
     .map(|l| position(&ran, l))
@@ -870,6 +871,87 @@ fn a_label_refused_stops_and_is_tried_again() {
 }
 
 // --- A second run -----------------------------------------------------------
+
+#[test]
+fn a_service_that_does_not_answer_is_not_recorded_as_applied() {
+    // systemctl restart says 0 for a service that exits 78 at once.
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.fails
+        .borrow_mut()
+        .push("industry-concierge answers".to_owned());
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+    assert!(
+        !f.curls().iter().any(|l| l.contains("/labels")),
+        "no label for a service that is not up"
+    );
+    assert!(!f.ran().iter().any(|l| l.contains("tehas panel set")));
+}
+
+#[test]
+fn the_service_is_asked_as_its_own_user_about_its_own_config() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let line = &ran[position(&ran, "industry-concierge answers")];
+    assert!(line.contains(&format!("runuser -u {USER} --")), "{line}");
+    assert!(line.contains("--config "), "{line}");
+    assert!(line.contains("--wait 30"), "{line}");
+}
+
+#[test]
+fn the_digest_goes_before_anything_is_changed() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let removed = position(&ran, "rm -f /var/lib/industry-concierge.applied");
+    assert!(removed < position(&ran, "INDUSTRY_GATEWAY_KEY_CONCIERGE"));
+}
+
+#[test]
+fn a_run_stopped_halfway_is_done_again_when_the_settings_go_back() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    // The settings change, and that run stops at the program.
+    let again = again_after(&first);
+    again.answer(
+        "incus exec concierge -- cat /var/lib/industry-concierge.applied",
+        1,
+        "",
+    );
+    again.fails.borrow_mut().push("file push".to_owned());
+    assert!(run(&again, &w).is_err());
+    let ran = again.ran();
+    assert!(
+        position(&ran, "rm -f /var/lib/industry-concierge.applied")
+            < position(&ran, "INDUSTRY_GATEWAY_KEY_CONCIERGE"),
+        "the old digest would call a half-written container applied: {ran:#?}"
+    );
+}
+
+#[test]
+fn nothing_changed_leaves_the_digest_alone() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    run(&first, &w).unwrap();
+    let again = again_after(&first);
+    run(&again, &w).unwrap();
+    assert!(
+        !again
+            .ran()
+            .iter()
+            .any(|l| l.contains("rm -f /var/lib/industry-concierge.applied"))
+    );
+}
 
 fn again_after(first: &Fake) -> Fake {
     let applied = first

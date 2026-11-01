@@ -6,10 +6,12 @@
 //! round of the gate has looked at it.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use concierge::config::{self, Config};
 use concierge::gate::Rounds;
@@ -25,6 +27,7 @@ use tokio::time::{MissedTickBehavior, interval};
 const USAGE: &str = "usage: industry-concierge serve --config FILE --secrets DIR --state DIR
                           [--github-api URL]
        industry-concierge stats --state DIR
+       industry-concierge answers --config FILE --wait SECONDS
   serve   answer visitors on the address the config names
           --config   the config.json of `industry concierge create`
           --secrets  the secrets as files of mode 600, each named by its
@@ -33,6 +36,8 @@ const USAGE: &str = "usage: industry-concierge serve --config FILE --secrets DIR
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
   stats   each factory's counts for today and yesterday and its gate, as JSON
+  answers whether the service on the config's address answers /health, asked
+          until it does or SECONDS have gone
 exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or
       wrong";
 
@@ -43,6 +48,8 @@ const GATE_ROUNDS: Rounds = Rounds {
     soonest: 60,
 };
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+const HEALTH_EVERY: Duration = Duration::from_millis(250);
 
 struct Serve {
     config: PathBuf,
@@ -54,6 +61,7 @@ struct Serve {
 enum Command {
     Serve(Serve),
     Stats { state: PathBuf },
+    Answers { config: PathBuf, wait: Duration },
 }
 
 fn flags<'a>(rest: &'a [String], allowed: &[&str]) -> Result<BTreeMap<&'a str, &'a str>, String> {
@@ -104,6 +112,18 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 state: need(&flags, "--state")?,
             })
         }
+        [verb, rest @ ..] if verb == "answers" => {
+            let flags = flags(rest, &["--config", "--wait"])?;
+            let wait = flags
+                .get("--wait")
+                .and_then(|w| w.parse().ok())
+                .map(Duration::from_secs)
+                .ok_or_else(|| "--wait needs a whole number of seconds".to_owned())?;
+            Ok(Command::Answers {
+                config: need(&flags, "--config")?,
+                wait,
+            })
+        }
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -121,6 +141,62 @@ async fn main() -> ExitCode {
     match command {
         Command::Serve(s) => serve(s).await,
         Command::Stats { state } => stats(&state),
+        Command::Answers { config, wait } => answers(&config, wait),
+    }
+}
+
+/// What listens on `listen` from inside the same machine.
+fn local(listen: SocketAddr) -> SocketAddr {
+    let ip = match listen.ip() {
+        IpAddr::V4(a) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(a) if a.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listen.port())
+}
+
+/// One `GET /health`. Only the service's own 200 and `ok` count: anything
+/// else on the port is not it.
+fn health(at: SocketAddr) -> bool {
+    let ask = || -> std::io::Result<String> {
+        let mut c = TcpStream::connect_timeout(&at, HEALTH_TIMEOUT)?;
+        c.set_read_timeout(Some(HEALTH_TIMEOUT))?;
+        c.set_write_timeout(Some(HEALTH_TIMEOUT))?;
+        c.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut text = String::new();
+        c.read_to_string(&mut text)?;
+        Ok(text)
+    };
+    ask().is_ok_and(|text| {
+        let status = text.lines().next().unwrap_or("");
+        status.split(' ').nth(1) == Some("200") && text.ends_with("\r\n\r\nok")
+    })
+}
+
+/// `concierge create`'s last look. `systemctl restart` says 0 for a service
+/// that goes on to refuse its settings, which only its answer tells apart.
+fn answers(path: &Path, wait: Duration) -> ExitCode {
+    let config = match config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("industry-concierge: {e}");
+            return ExitCode::from(78);
+        }
+    };
+    let at = local(config.concierge.listen);
+    let end = Instant::now() + wait;
+    loop {
+        if health(at) {
+            return ExitCode::SUCCESS;
+        }
+        if Instant::now() >= end {
+            eprintln!(
+                "industry-concierge: no answer on {at} in {}s",
+                wait.as_secs()
+            );
+            return ExitCode::from(1);
+        }
+        std::thread::sleep(HEALTH_EVERY);
     }
 }
 
