@@ -617,6 +617,9 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
             full(sum.tokens()),
             plural(sum.requests, "request")
         )
+    } else if u.behind_bytes > 0 {
+        // The gate reads oldest first, so the unread records can be these.
+        format!("Nothing read yet for {words}.")
     } else {
         format!("No requests through the gateway in {words}.")
     };
@@ -712,11 +715,18 @@ fn now_block(u: &Usage, book: &Book) -> String {
     } else {
         String::new()
     };
+    let rate = if u.last_5m.is_empty() && u.behind_bytes > 0 {
+        "<p class=\"usage-none\">Nothing read yet</p>".to_owned()
+    } else {
+        format!(
+            "<p class=\"usage-figure\">{}</p>{}{unknown}",
+            full(per_minute(all)),
+            split(&rates, book)
+        )
+    };
     format!(
         "<div class=\"usage-nows\">{flying}<div class=\"usage-now\"><h3>Tokens per minute, last 5 \
-         minutes</h3><p class=\"usage-figure\">{}</p>{}{unknown}</div></div>\n",
-        full(per_minute(all)),
-        split(&rates, book)
+         minutes</h3>{rate}</div></div>\n"
     )
 }
 

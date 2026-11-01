@@ -3,6 +3,10 @@
 // so with no script it still shows and the switch still works.
 
 const EVERY_MS = 30000;
+// The server answers from memory, so no answer by now means none is coming.
+// A host that dropped off the network sends no reset, and without this limit
+// the old numbers would stay up with no note for as long as the browser waits.
+const WAIT_MS = 10000;
 const panel = document.getElementById("usage");
 const body = document.getElementById("usage-body");
 const offline = document.getElementById("usage-offline");
@@ -109,7 +113,10 @@ function restore(seen) {
 async function redraw() {
   let answer;
   try {
-    const response = await fetch("/usage.json", { cache: "no-store" });
+    const response = await fetch("/usage.json", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(WAIT_MS),
+    });
     answer = response.ok ? await response.json() : undefined;
   } catch {
     answer = undefined;

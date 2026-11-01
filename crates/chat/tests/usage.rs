@@ -30,6 +30,60 @@ fn row(at: &str, model: &str, input: u64) -> Value {
            "unknown": 0, "input": input, "output": 0, "cached": 0})
 }
 
+/// The value of `name` in one drawn tag.
+fn attr<'a>(tag: &'a str, name: &str) -> &'a str {
+    let key = format!("{name}=\"");
+    let start = tag
+        .find(&key)
+        .unwrap_or_else(|| panic!("no {name} in {tag}"))
+        + key.len();
+    let rest = &tag[start..];
+    &rest[..rest.find('"').unwrap()]
+}
+
+/// One `<rect>` of a bar, as the page gets it.
+#[derive(Debug)]
+struct Mark {
+    class: String,
+    x: f64,
+    y: f64,
+    height: f64,
+}
+
+/// The rects of bar `key` in `span`, the hit area first.
+fn marks(html: &str, span: &str, key: &str) -> Vec<Mark> {
+    let block = &html[html.find(&format!("data-span=\"{span}\"")).unwrap()..];
+    let bar = &block[block
+        .find(&format!("data-bar=\"{key}\""))
+        .unwrap_or_else(|| panic!("no bar {key} in {span}"))..];
+    bar[..bar.find("</g>").unwrap()]
+        .split("<rect ")
+        .skip(1)
+        .map(|tag| Mark {
+            class: attr(tag, "class").to_owned(),
+            x: attr(tag, "x").trim_end_matches('%').parse().unwrap(),
+            y: attr(tag, "y").parse().unwrap(),
+            height: attr(tag, "height").parse().unwrap(),
+        })
+        .collect()
+}
+
+/// Where bar `key` of `span` stands: the left of its slot, in percent.
+fn slot_x(html: &str, span: &str, key: &str) -> f64 {
+    let all = marks(html, span, key);
+    assert_eq!(all[0].class, "hit", "{all:?}");
+    all[0].x
+}
+
+/// The `(y, height)` of each rect of hour `key` that shows tokens.
+fn heights(html: &str, key: &str) -> Vec<(f64, f64)> {
+    marks(html, "hours", key)
+        .into_iter()
+        .filter(|m| m.class != "hit")
+        .map(|m| (m.y, m.height))
+        .collect()
+}
+
 /// The swatch class the legend of `span` gives `model`.
 fn legend_class(html: &str, span: &str, model: &str) -> String {
     let start = html.find(&format!("data-span=\"{span}\"")).unwrap();
@@ -178,6 +232,12 @@ fn every_slot_of_a_short_history_stays_and_empty_ones_stay_empty() {
     let days = &html[html.find("data-span=\"days\"").unwrap()..];
     assert_eq!(days.matches("<g class=\"bar\"").count(), 2, "{days}");
     assert!(days.contains("data-bar=\"2026-10-31\""), "{days}");
+    // Each bar keeps its place in time, so the slots between them stay empty.
+    assert_eq!(slot_x(&html, "hours", "2026-10-31T18"), 20.833);
+    assert_eq!(slot_x(&html, "hours", "2026-11-01T11"), 91.667);
+    assert_eq!(slot_x(&html, "hours", "2026-11-01T12"), 95.833);
+    assert_eq!(slot_x(&html, "days", "2026-10-31"), 93.333);
+    assert_eq!(slot_x(&html, "days", "2026-11-01"), 96.667);
 }
 
 #[test]
@@ -191,6 +251,57 @@ fn nothing_at_all_is_said_in_words() {
 }
 
 #[test]
+fn an_empty_span_while_catching_up_says_nothing_is_read_yet() {
+    let mut v = fixture();
+    v["behind_bytes"] = json!(4096);
+    v["hours"] = json!([]);
+    v["days"] = json!([]);
+    let html = draw(&v, 3, false);
+    assert!(
+        !html.contains("No requests through the gateway"),
+        "the unread records may hold some: {html}"
+    );
+    assert!(
+        html.contains("Nothing read yet for these 24 hours."),
+        "{html}"
+    );
+    assert!(
+        html.contains("Nothing read yet for these 30 days."),
+        "{html}"
+    );
+}
+
+#[test]
+fn an_empty_rate_while_catching_up_is_not_zero() {
+    let mut v = fixture();
+    v["behind_bytes"] = json!(4096);
+    v["last_5m"] = json!([]);
+    v["in_flight"] = json!([{"factory": "f", "pool": "main", "model": "m", "requests": 2}]);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("usage-figure\">0<"), "{html}");
+    assert!(
+        html.contains("<p class=\"usage-none\">Nothing read yet</p>"),
+        "{html}"
+    );
+
+    v["behind_bytes"] = json!(0);
+    let html = draw(&v, 3, false);
+    assert!(html.contains("usage-figure\">0<"), "a real zero: {html}");
+    assert!(!html.contains("Nothing read yet"), "{html}");
+}
+
+#[test]
+fn what_was_read_still_shows_while_catching_up() {
+    let mut v = fixture();
+    v["behind_bytes"] = json!(4096);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("Nothing read yet"), "{html}");
+    assert!(html.contains("<b>2,220</b> tokens"), "{html}");
+    // 1,600 tokens over five minutes and seven seconds.
+    assert!(html.contains("usage-figure\">313<"), "{html}");
+}
+
+#[test]
 fn height_is_input_plus_output_with_cached_not_added_again() {
     let html = draw(&fixture(), 3, false);
     let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
@@ -200,6 +311,24 @@ fn height_is_input_plus_output_with_cached_not_added_again() {
         hours.contains("1,200 input (800 cached), 300 output, 9 requests"),
         "{hours}"
     );
+
+    let with = |at: &str, input: u64, output: u64, cached: u64| {
+        json!({"at": at, "factory": "f", "pool": "main", "model": "m", "requests": 1,
+               "unknown": 0, "input": input, "output": output, "cached": cached})
+    };
+    let mut v = fixture();
+    v["hours"] = json!([
+        with("2026-11-01T10", 900, 100, 800),
+        with("2026-11-01T11", 900, 100, 0),
+        with("2026-11-01T12", 450, 50, 0),
+    ]);
+    let html = draw(&v, 3, false);
+    let cached = heights(&html, "2026-11-01T10");
+    let plain = heights(&html, "2026-11-01T11");
+    let half = heights(&html, "2026-11-01T12");
+    assert_eq!(cached, plain, "cached is part of input");
+    let tallest = |bar: &[(f64, f64)]| bar.iter().map(|m| m.1).fold(0.0, f64::max);
+    assert_eq!(tallest(&plain), 2.0 * tallest(&half));
 }
 
 #[test]

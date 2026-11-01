@@ -398,6 +398,26 @@ async fn the_landing_script_is_served() {
     assert!(a.text().contains("/usage.json"));
 }
 
+/// The number a line `const name = 123;` of the script holds.
+fn script_const(script: &str, name: &str) -> u64 {
+    let start = script
+        .find(&format!("const {name} = "))
+        .unwrap_or_else(|| panic!("no {name} in the script"));
+    let rest = &script[start + "const  = ".len() + name.len()..];
+    rest[..rest.find(';').unwrap()].parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
+    let s = server().await;
+    let script = s.get("/landing.js", "industry.example.org").await.text();
+    assert!(
+        script.contains("signal: AbortSignal.timeout(WAIT_MS)"),
+        "an unanswered read must reach the offline note"
+    );
+    assert!(script_const(&script, "WAIT_MS") < script_const(&script, "EVERY_MS"));
+}
+
 #[test]
 fn colours_survive_a_restart() {
     let d = dir();
