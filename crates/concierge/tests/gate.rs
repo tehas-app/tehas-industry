@@ -1,4 +1,4 @@
-use concierge::gate::{ALLOWED, Look, Seen, State, next};
+use concierge::gate::{ALLOWED, Look, Rounds, Seen, State, next};
 
 const REPO: &str = "acme/web";
 const NOW: i64 = 100_000;
@@ -254,4 +254,49 @@ fn why_is_a_word_of_the_service() {
     assert_eq!(word(&private), "private");
     assert_eq!(word(&full), "scope");
     assert_eq!(word(&wrong), "repository");
+}
+
+const ROUNDS: Rounds = Rounds {
+    every: 600,
+    soonest: 60,
+};
+
+fn closed_for(why: &str) -> State {
+    State::Closed {
+        why: why.to_owned(),
+        since: NOW - 1,
+    }
+}
+
+#[test]
+fn an_unanswered_gate_asks_just_after_the_allowance_renews() {
+    for why in ["unchecked", "unknown"] {
+        let states = [open_at(NOW), closed_for(why)];
+        assert_eq!(ROUNDS.after(&states, Some(NOW + 200), NOW), 201, "{why}");
+    }
+}
+
+#[test]
+fn a_round_comes_no_sooner_and_no_later_than_its_bounds() {
+    let states = [closed_for("unchecked")];
+    assert_eq!(ROUNDS.after(&states, Some(NOW + 1), NOW), 60);
+    assert_eq!(ROUNDS.after(&states, Some(NOW + 3000), NOW), 600);
+}
+
+#[test]
+fn no_time_to_go_by_is_a_full_round() {
+    let states = [closed_for("unchecked")];
+    assert_eq!(ROUNDS.after(&states, None, NOW), 600);
+    assert_eq!(ROUNDS.after(&states, Some(NOW), NOW), 600, "it has renewed");
+    assert_eq!(ROUNDS.after(&states, Some(NOW - 5), NOW), 600);
+}
+
+#[test]
+fn a_gate_closed_on_an_answer_waits_a_full_round() {
+    for why in ["private", "scope", "repository"] {
+        let states = [closed_for(why)];
+        assert_eq!(ROUNDS.after(&states, Some(NOW + 200), NOW), 600, "{why}");
+    }
+    assert_eq!(ROUNDS.after(&[open_at(NOW)], Some(NOW + 200), NOW), 600);
+    assert_eq!(ROUNDS.after(&[], Some(NOW + 200), NOW), 600);
 }

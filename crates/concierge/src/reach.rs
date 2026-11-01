@@ -270,6 +270,11 @@ impl Live {
         }
     }
 
+    /// When GitHub's allowance renews, if the gate was refused and told.
+    pub fn renews(&self) -> Option<i64> {
+        self.github.renews()
+    }
+
     /// Ends when a recheck has found a gate closed.
     pub async fn closed_outside_a_round(&self) {
         self.closed.notified().await;
