@@ -355,10 +355,15 @@ calls, ends the turn with the Rest note. The message is not counted, and there i
 no retry *(my call: a busy model server is serving factories, and the visitor can
 send again)*.
 
-Limits are checked when a message is accepted, not between the calls of a turn. A
-turn may go over a limit by what its last calls use, at most four calls. A fourth
-tool call in a round, an unknown tool or bad arguments get a short error as that
-call's result, and the turn goes on.
+Limits are checked when a message is accepted. The chat's and the factory's tokens
+are checked again before each model call, as what a turn reads is sent again on
+each of its calls. Past either, the turn ends with that limit's note, and the
+message is not counted. So a turn goes over a limit by at most its last call. A
+turn's tool results total at most 12,000 bytes of JSON, which is one `issue` at its
+limits and then some, and a result that would pass that is a short error instead.
+Bytes and not characters: the model counts up to one token per byte. A fourth tool
+call in a round, an unknown tool or bad arguments get a short error as that call's
+result, and the turn goes on.
 
 **If the pool's model cannot call tools.** Tool calls through a plain, non-streaming
 chat completion through the gateway have not been tried: pi uses this API, but
@@ -631,6 +636,7 @@ says so, in the words below.
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |
+| Tool results per turn | 12,000 bytes | constant |
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
@@ -672,8 +678,17 @@ The model's speed on the first pool is not known.
   about 1,200 for the prompt and tools on every call, a growing history, and
   about 1,500 per issue read. So 500,000 tokens is about 25 chats a day, and at
   least 16 chats that hit the 30,000 cap.
-- **One address** cannot spend it all: 5 chats times 30,000 is 150,000 tokens a
-  day. It takes **four addresses**.
+- **One message** cannot empty a chat by itself on ordinary text. Tokens are read
+  before each call, and a turn's results are at most 12,000 bytes. In English that
+  is about 2,500 tokens on each of its last 3 calls, so a turn at its limits is
+  about 17,000 tokens. The model was measured at 5 bytes a token in English and at
+  1 byte a token at worst, in digits. So text made to be dear, in a public issue,
+  reaches about 50,000 for one message and stops at the check.
+- **One address** cannot spend it all. A chat stops at the first call past 30,000,
+  so it ends over that by its last call: about 4,000 tokens in English, and about
+  22,000 at worst, which is the prompt, a history, 12,000 of results and a full
+  answer. That is 170,000 to 260,000 a day for 5 chats. It takes **four addresses**
+  on ordinary text, and two on text made to be dear.
 - With several addresses, 2 calls at once at about 10,000 tokens and 10 seconds
   each spends a factory's day in about four minutes. Then that factory's
   concierge stops until 00:00 UTC. **So muting the concierge for a day is cheap

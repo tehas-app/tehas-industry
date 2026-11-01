@@ -7,6 +7,7 @@
 //! result, in this file's own words: what a server said goes no further.
 
 use serde_json::{Value, json};
+use settings::Limits;
 
 use crate::draft::{self, BODY_CHARS, TITLE_CHARS};
 use crate::github::clean_words;
@@ -24,6 +25,7 @@ const BAD_WORDS: &str = "words must be 2 to 80 letters, digits and spaces";
 const BAD_DRAFT: &str = "a draft needs a title of up to 120 characters and a body of up to 2,000";
 const NO_MORE_DRAFTS: &str = "this chat has all the drafts it may have";
 const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time";
+const TOO_MUCH: &str = "this was not kept: the turn has read all it may. Answer from what you have";
 
 /// Who a call is for, filled by the service and never by the model.
 pub struct Scope<'a> {
@@ -32,6 +34,7 @@ pub struct Scope<'a> {
     pub conversation: i64,
     /// When the turn started. Its day is the day the turn counts under.
     pub now: i64,
+    pub limits: &'a Limits,
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -98,6 +101,11 @@ fn error(words: &str) -> Value {
 /// The result of a call past the round's limit, which is not run.
 pub fn past_the_round() -> Value {
     error(PAST_THE_ROUND)
+}
+
+/// The result of a call that would pass the turn's total.
+pub fn too_much() -> Value {
+    error(TOO_MUCH)
 }
 
 fn read(got: Result<Value, String>) -> Value {

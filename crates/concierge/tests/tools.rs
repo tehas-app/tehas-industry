@@ -15,6 +15,7 @@ const NOW: i64 = 20_000 * 86_400 + 100;
 const F: &str = "acme-web";
 
 struct Setup {
+    limits: settings::Limits,
     store: Store,
     conversation: i64,
     _dir: PathBuf,
@@ -30,6 +31,7 @@ fn setup() -> Setup {
         .open_conversation(F, &Secret::hash("one"), &address, NOW)
         .unwrap();
     Setup {
+        limits: settings::Limits::default(),
         store,
         conversation,
         _dir: dir,
@@ -43,6 +45,7 @@ impl Setup {
             repo: "acme/web",
             conversation: self.conversation,
             now: NOW,
+            limits: &self.limits,
         }
     }
 

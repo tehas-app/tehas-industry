@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use concierge::limits::{REPLY_CHARS, Refusal};
+use concierge::limits::{CONVERSATION_TOKENS, REPLY_CHARS, Refusal, TURN_RESULT_BYTES};
 use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::tools::Scope;
@@ -102,6 +102,7 @@ fn issue(id: &str, n: u64) -> Call {
 }
 
 struct Setup {
+    limits: settings::Limits,
     store: Store,
     conversation: i64,
     address: String,
@@ -118,6 +119,7 @@ fn setup() -> Setup {
         .open_conversation(F, &Secret::hash("one"), &address, NOW)
         .unwrap();
     let s = Setup {
+        limits: settings::Limits::default(),
         store,
         conversation,
         address,
@@ -134,6 +136,7 @@ impl Setup {
             repo: "acme/web",
             conversation: self.conversation,
             now: NOW,
+            limits: &self.limits,
         }
     }
 
@@ -575,6 +578,98 @@ async fn reply_is_cut_to_2000_chars() {
     assert_eq!(REPLY_CHARS, 2000);
     assert_eq!(s.last().1.chars().count(), REPLY_CHARS);
     assert!(s.last().1.ends_with('\u{2026}'), "a cut shows as one");
+}
+
+fn costing(tokens: u64, a: Answer) -> Result<Answer, Failure> {
+    Ok(Answer { tokens, ..a })
+}
+
+#[tokio::test]
+async fn a_turn_stops_when_its_calls_fill_the_chat() {
+    let s = setup();
+    let facts = FakeFacts::default();
+    let model = Scripted::saying(vec![
+        costing(20_000, calling(vec![issue("a", 1)])),
+        costing(20_000, calling(vec![issue("b", 2)])),
+        Ok(text("never asked")),
+    ]);
+    assert_eq!(s.turn(&model, &facts).await, Outcome::Rest);
+    assert_eq!(model.asks(), 2, "the third call would pass the cap");
+    assert_eq!(
+        s.last(),
+        (Kind::Note, Refusal::ConversationFull.text().to_owned())
+    );
+    assert_eq!(s.count().tokens, 40_000);
+    assert_eq!(s.count().messages, 0, "no reply, so it does not count");
+    assert_eq!(s.stats()["refusals"][Refusal::ConversationFull.word()], 1);
+}
+
+#[tokio::test]
+async fn a_turn_stops_when_its_calls_fill_the_factory_s_day() {
+    let mut s = setup();
+    s.limits.tokens_per_day = 1_000;
+    let model = Scripted::saying(vec![
+        costing(1_000, calling(vec![issue("a", 1)])),
+        Ok(text("never asked")),
+    ]);
+    assert_eq!(s.turn(&model, &FakeFacts::default()).await, Outcome::Rest);
+    assert_eq!(model.asks(), 1);
+    assert_eq!(
+        s.last(),
+        (Kind::Note, Refusal::FactoryDay.text().to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_full_chat_makes_no_call_at_all() {
+    let s = setup();
+    let day = store::day(NOW);
+    s.store
+        .add_tokens(s.conversation, F, day, CONVERSATION_TOKENS)
+        .unwrap();
+    let model = Scripted::saying(vec![Ok(text("never asked"))]);
+    assert_eq!(s.turn(&model, &FakeFacts::default()).await, Outcome::Rest);
+    assert_eq!(model.asks(), 0);
+}
+
+#[tokio::test]
+async fn the_results_of_a_turn_have_a_total() {
+    let s = setup();
+    let body = "x".repeat(9_000);
+    let facts = FakeFacts::answering(json!({"body": body, "untrusted": true}));
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![issue("a", 1), issue("b", 2), issue("c", 3)])),
+        Ok(calling(vec![issue("d", 4)])),
+        Ok(text("I read what I could.")),
+    ]);
+    assert_eq!(s.turn(&model, &facts).await, Outcome::Replied);
+    let last = model.messages(2);
+    let results = tool_messages(&last);
+    assert_eq!(results.len(), 4, "the API wants a result for every call");
+    let sizes = results.iter().map(|m| m["content"].as_str().unwrap().len());
+    assert!(sizes.clone().sum::<usize>() < TURN_RESULT_BYTES + 1_000);
+    assert_eq!(sizes.filter(|n| *n > 9_000).count(), 1, "one whole issue");
+    assert!(
+        results[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"error\"")
+    );
+}
+
+#[tokio::test]
+async fn results_are_measured_in_bytes() {
+    let s = setup();
+    // 3 bytes each: under the total in characters, over it in bytes.
+    let body = "\u{4e00}".repeat(TURN_RESULT_BYTES / 2);
+    let facts = FakeFacts::answering(json!({"body": body}));
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![issue("a", 1)])),
+        Ok(text("Too long to read.")),
+    ]);
+    s.turn(&model, &facts).await;
+    let last = model.messages(1);
+    assert!(!last.iter().any(|m| m.to_string().contains("\u{4e00}")));
 }
 
 fn cut(a: Answer) -> Answer {
