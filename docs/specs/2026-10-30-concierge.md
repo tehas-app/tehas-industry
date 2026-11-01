@@ -554,6 +554,10 @@ the visitor sees exactly what will be sent:
 | U+E0000 to U+E007F, bidi controls, zero-width characters | removed first | Text a person cannot see and an agent reads |
 | `![text](url)` | `[text](url)` | No tracking image |
 
+`@login` means any `@` before a login or a team, whatever stands in front of it:
+in `_@login_` or `_a_@login` a `_` is emphasis that closes, and GitHub then reads
+a mention. Only a word, an `@` and a domain with a dot stay, as an email address.
+
 `#12` in the same repository stays: it is useful and harmless.
 
 **What the factory does with it**: nothing. `tehas:ready` from anyone but an

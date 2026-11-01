@@ -113,6 +113,38 @@ fn other_mentions_and_links_are_in_code_too() {
 }
 
 #[test]
+fn a_mention_is_dead_whatever_the_emphasis() {
+    let table = [
+        ("_@login_", "_`@login_`"),
+        ("__@login__", "__`@login__`"),
+        ("_a_@bob", "_a_`@bob`"),
+        ("__a__@bob", "__a__`@bob`"),
+        ("x _@octocat_ y @other", "x _`@octocat_` y `@other`"),
+        ("_@acme/team_", "_`@acme/team_`"),
+        ("_a_@acme/team", "_a_`@acme/team`"),
+        ("*@login*", "*`@login`*"),
+        ("~~@login~~", "~~`@login`~~"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+    }
+}
+
+#[test]
+fn a_word_glued_to_a_mention_does_not_hide_it() {
+    // What is before the `@` may turn into a link of its own, and then the
+    // mention starts a text. Only something that reads as an address stays.
+    assert_eq!(n("#1@bob"), "#1`@bob`");
+    assert_eq!(n("abcdef1@bob"), "abcdef1`@bob`");
+    assert_eq!(n("a@acme/team"), "a`@acme/team`");
+    assert_eq!(n("a@bob."), "a`@bob`.");
+    for text in ["me@example.org", "first.last@mail.example.org"] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
 fn same_repo_refs_stay() {
     for text in [
         "#12",

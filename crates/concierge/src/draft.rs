@@ -250,14 +250,14 @@ fn login_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
 }
 
-/// Where the mention at `i` ends, if one is there. A word character before
-/// the `@` makes it an email address, unless that character is about to end a
-/// span (`after_word`). GitHub reads that as ASCII, so `ä@a` is a mention.
+/// Where the mention at `i` ends, if one is there. Only what reads as an
+/// address, a word and a domain with a dot, is not one. A `_` before the `@`
+/// can be emphasis that closes, and a word before it can turn into a link, a
+/// commit or an issue: either way the mention then starts a text, and GitHub
+/// takes it. `after_word` is the case of a word about to end a span. GitHub
+/// reads word characters as ASCII, so `ä@a` is a mention.
 fn mention(b: &[u8], i: usize, after_word: bool) -> Option<usize> {
     if b[i] != b'@' {
-        return None;
-    }
-    if i > 0 && !after_word && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') {
         return None;
     }
     let first = *b.get(i + 1)?;
@@ -266,6 +266,11 @@ fn mention(b: &[u8], i: usize, after_word: bool) -> Option<usize> {
     }
     let run = |at: usize| b[at..].iter().take_while(|c| login_char(**c)).count();
     let end = i + 1 + run(i + 1);
+    let glued = i > 0 && !after_word && b[i - 1].is_ascii_alphanumeric();
+    let domain = b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_alphanumeric);
+    if glued && domain {
+        return None;
+    }
     match b.get(end) {
         // A team: @org/name.
         Some(b'/') if run(end + 1) > 0 => Some(end + 1 + run(end + 1)),
