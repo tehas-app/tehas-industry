@@ -55,7 +55,22 @@ fn host() -> (PathBuf, Layout) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    with_servers(&l.settings());
     (root, l)
+}
+
+/// The example's main and backup endpoints, each with a token to ask for.
+fn with_servers(settings: &Path) {
+    let toml = settings.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [\n  \
+         { url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" },\n  \
+         { url = \"https://backup.models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_BACKUP\" },\n]\n",
+    );
+    std::fs::write(toml, text).unwrap();
 }
 
 fn answers() -> Answers {
@@ -201,6 +216,25 @@ fn with_industrys_own_app_its_key_is_asked_not_a_token() {
     let mut p = Script::default();
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
     assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_pool_with_no_servers_asks_for_no_model_token() {
+    let (root, l) = host();
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let start = text.find("\nservers = [\n").unwrap() + 1;
+    let end = start + text[start..].find("\n]\n").unwrap() + 3;
+    std::fs::write(
+        &toml,
+        format!("{}servers = []\n{}", &text[..start], &text[end..]),
+    )
+    .unwrap();
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    assert_eq!(needs.secrets, ["GH_TOKEN"]);
     std::fs::remove_dir_all(root).unwrap();
 }
 

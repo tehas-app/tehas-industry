@@ -23,6 +23,24 @@ nothing: it finishes what needs no person and says what it waits for.
 
 `industry doctor` runs the same checks and changes nothing.
 
+A new industry has no model endpoints. `[pool.main]` in the example ships with
+`servers = []`, and the gateway starts with a pool like that and answers 503
+to every call. `industry factory create` stops on a factory that uses
+industry's models until its pool has a server, so fill them in first:
+
+1. In a pull request on the settings repository, set `servers` under
+   `[pool.main]` to the two entries the comment there shows: the main endpoint,
+   then the backup. The gateway tries them in that order. A factory calls the
+   gateway, never the endpoints.
+2. Once the merge has reached the host, `sudo industry init` asks for each
+   token the servers name.
+3. `sudo systemctl restart industry-gateway`. The gateway reads its servers
+   only when it starts.
+4. `sudo industry factory create <project>`.
+
+The chat, millwright and the concierge are refused by the settings while their
+pool has no servers.
+
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
 edge router (previews, prototypes). The bridge's dnsmasq answers the suffix
@@ -297,6 +315,10 @@ call of the pool. Set the key right with `industry secrets set`.
 
 **A change to `[pool.*] servers` has no effect.** The gateway reads its
 servers only when it starts. Run `sudo systemctl restart industry-gateway`.
+
+**Every call fails with 503 and says the pool has no model server
+configured.** The pool's `servers` are empty, or the gateway has not been
+restarted since they were filled in. See the steps at the top.
 
 **Token use reports that the records file was replaced.** The records file
 was shorter than what `usage.db` had read from it, so adding to the totals could

@@ -221,6 +221,17 @@ fn append(path: &Path, text: &str) {
     std::fs::write(path, format!("{old}{text}")).unwrap();
 }
 
+/// The example's pool, which ships with no servers, with one: `[chat]` needs it.
+fn with_a_server(toml: &Path) {
+    let text = std::fs::read_to_string(toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    std::fs::write(toml, text).unwrap();
+}
+
 /// The example settings, in `d/repo`, with `[chat]` for acme-web when
 /// `with_chat`.
 fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
@@ -228,6 +239,7 @@ fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
     let repo = d.0.join("repo");
     copy_tree(&example, &repo);
     if with_chat {
+        with_a_server(&repo.join("industry.toml"));
         append(
             &repo.join("industry.toml"),
             "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
