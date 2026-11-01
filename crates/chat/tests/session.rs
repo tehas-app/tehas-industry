@@ -500,6 +500,7 @@ fn pi_env_has_the_reach_and_the_key_from_its_file() {
     assert_eq!(get("MW_FACTORY"), FACTORY);
     assert_eq!(get("MW_REACH"), "mcp");
     assert_eq!(get("MW_GRANT"), "millwright");
+    assert_eq!(get("MW_WATCHED"), "1");
     assert_eq!(get("MW_MCP_URL"), "https://acme-web.example.com/mcp");
     assert_eq!(
         get("MW_MCP_KEY_FILE"),

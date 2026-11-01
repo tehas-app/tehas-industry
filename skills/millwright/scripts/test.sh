@@ -595,6 +595,11 @@ for v in decisions "park-evidence 12" eras; do
 done
 mf follow >/dev/null 2>&1
 check "mcp reach: follow exits 69 until tehas has factory_events" 69 $?
+MCP_LOG_BEFORE=$(wc -l <"$MCP_LOG")
+MW_WATCHED=1 mf follow >/dev/null 2>"$tmp/follow.err"
+check "in the chat follow exits 69" 69 $?
+check "in the chat follow says why" 1 "$(grep -c 'the chat watches' "$tmp/follow.err")"
+check "in the chat follow reads nothing" "$MCP_LOG_BEFORE" "$(wc -l <"$MCP_LOG")"
 check "follow asked for events with a mark" 1 "$(grep -c '^events --mark .*m1.follow-mcp$' "$MCP_LOG")"
 MCP_EVENTS_RC=78 mf follow >/dev/null 2>&1
 check "mcp reach: a setting error mid-watch is 78, not the stream ending" 78 $?

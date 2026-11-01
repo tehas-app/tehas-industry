@@ -106,6 +106,11 @@ fn the_numbers_come_from_the_settings() {
 }
 
 #[test]
+fn system_says_the_chat_keeps_the_watch() {
+    assert!(SYSTEM.contains("Never start `factory follow`"), "{SYSTEM}");
+}
+
+#[test]
 fn system_says_how_to_regain_the_skill() {
     assert!(SYSTEM.contains("read the skill again"), "{SYSTEM}");
     assert!(SYSTEM.contains("handover"), "{SYSTEM}");

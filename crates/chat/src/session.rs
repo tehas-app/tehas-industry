@@ -133,6 +133,8 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Result<Vec<(String, String)>, Str
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
         ("MW_FEED".to_string(), feed(&reach.instance_env).to_string()),
+        // The chat keeps the watch, so the skill's `factory follow` stops.
+        ("MW_WATCHED".to_string(), "1".to_string()),
         ("MW_MCP_URL".to_string(), reach.mcp_url.clone()),
         (
             "MW_MCP_KEY_FILE".to_string(),
