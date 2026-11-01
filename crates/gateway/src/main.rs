@@ -6,7 +6,8 @@
 //! models. `--config` reads a gateway file of its own. The secrets it names
 //! come from `<secrets>/industry.env` with `--secrets`, which is how a system
 //! unit gives them, and from the environment without it. `--records` names
-//! the records file in place of `[gateway] records`.
+//! the records file in place of `[gateway] records`. What is in flight goes
+//! to `live.json` beside the records file.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on.
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gateway::config::Config;
+use gateway::live::InFlight;
 use gateway::proxy::Gateway;
 
 const USAGE: &str =
@@ -102,6 +104,13 @@ async fn main() -> ExitCode {
     for why in &config.left_out {
         eprintln!("{why}: its model calls are refused until industry init makes the key");
     }
+    let live_path = match gateway::live::path(&config.records) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("records: {e}");
+            return ExitCode::from(78);
+        }
+    };
     // Open the records before listening, so a gateway that cannot count
     // never answers.
     if let Err(e) = std::fs::OpenOptions::new()
@@ -122,6 +131,12 @@ async fn main() -> ExitCode {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let records = config.records.clone();
     tokio::spawn(async move { gateway::records::write(&records, rx).await });
-    Gateway::new(config, tx).serve(listener).await;
+    let live = InFlight::default();
+    tokio::spawn(gateway::live::write(
+        live_path,
+        live.clone(),
+        gateway::live::EVERY,
+    ));
+    Gateway::new(config, tx, live).serve(listener).await;
     ExitCode::SUCCESS
 }

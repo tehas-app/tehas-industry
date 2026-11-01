@@ -21,7 +21,8 @@ pub struct Record {
     pub pool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The model server's status, or the gateway's when no server answered.
+    /// The model server's status, or the gateway's when no server answered:
+    /// 502, or 499 when the caller hung up first.
     pub status: u16,
     pub stream: bool,
     #[serde(flatten)]

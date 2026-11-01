@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::config::{Caller, Config};
+use crate::live::{InFlight, Open};
 use crate::records::{Record, Tokens};
 use crate::usage::{self, Events, Usage};
 
@@ -31,6 +32,9 @@ use crate::usage::{self, Events, Usage};
 pub const BODY_MAX: usize = 64 << 20;
 /// The most of a JSON answer kept on the side to read its usage.
 const ANSWER_MAX: usize = 8 << 20;
+/// The status of a record whose caller hung up before any server answered,
+/// the number nginx uses for it. It goes in the record only.
+const CALLER_GONE: u16 = 499;
 
 type Out = BoxBody<Bytes, hyper::Error>;
 
@@ -38,10 +42,15 @@ pub struct Gateway {
     config: Config,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
+    live: InFlight,
 }
 
 impl Gateway {
-    pub fn new(config: Config, records: mpsc::UnboundedSender<Record>) -> Arc<Self> {
+    pub fn new(
+        config: Config,
+        records: mpsc::UnboundedSender<Record>,
+        live: InFlight,
+    ) -> Arc<Self> {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
@@ -52,6 +61,7 @@ impl Gateway {
             config,
             client,
             records,
+            live,
         })
     }
 
@@ -124,6 +134,12 @@ impl Gateway {
             usage::prepare(&body)
         };
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
+        // From here, once the model is known. A body that never arrives is
+        // not recorded either: it reached no model.
+        let open = (!cluster).then(|| {
+            self.live
+                .open(&caller.name, &caller.pool, prepared.model.as_deref())
+        });
 
         let query = parts
             .uri
@@ -156,7 +172,15 @@ impl Gateway {
                     ));
                 }
             };
-            match self.client.request(out).await {
+            let waiting = Waiting {
+                gateway: &self,
+                caller: &caller,
+                prepared: &prepared,
+                cluster,
+            };
+            let result = self.client.request(out).await;
+            waiting.answered();
+            match result {
                 // A proxy in front of a server that is down: the request
                 // never reached a model, so the next server may serve it.
                 // Busy answers (429, 503) and a timeout (504), which may
@@ -197,10 +221,9 @@ impl Gateway {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body: Out = if cluster {
-            rbody.boxed()
-        } else {
-            Metered {
+        let body: Out = match open {
+            None => rbody.boxed(),
+            Some(open) => Metered {
                 inner: rbody,
                 events: events.then(Events::default),
                 strip_usage: prepared.strip_usage,
@@ -218,8 +241,9 @@ impl Gateway {
                     ended: None,
                 }),
                 records: self.records.clone(),
+                _open: open,
             }
-            .boxed()
+            .boxed(),
         };
         Ok(builder.body(body).expect("parts from a response"))
     }
@@ -245,6 +269,36 @@ impl Gateway {
             tokens,
             ended: None,
         });
+    }
+}
+
+/// A wait for a server's answer. hyper drops the wait when the caller hangs up,
+/// and nothing after it runs, so the record is sent from here. The request may
+/// have reached a model, so its usage is unknown, not absent.
+struct Waiting<'a> {
+    gateway: &'a Gateway,
+    caller: &'a Caller,
+    prepared: &'a usage::Prepared,
+    cluster: bool,
+}
+
+impl Waiting<'_> {
+    /// The wait ended with the caller still there. It holds only references,
+    /// so nothing is leaked.
+    fn answered(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.gateway.record(
+            self.caller,
+            self.prepared,
+            CALLER_GONE,
+            Tokens::Unknown,
+            self.cluster,
+        );
     }
 }
 
@@ -315,6 +369,8 @@ struct Metered {
     finished: bool,
     record: Option<Record>,
     records: mpsc::UnboundedSender<Record>,
+    /// Let go with the body, when the record is sent.
+    _open: Open,
 }
 
 impl Metered {
