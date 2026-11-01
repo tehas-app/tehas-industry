@@ -823,82 +823,408 @@ fn is_variable_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The words of a file the shell sources, as written, quotes kept: comments
-/// dropped, continued lines joined, a quote running over as many lines as it
-/// does in the shell. An `instance.env` is run, not parsed, so it can hold
-/// any shell, and this does not stop at `NAME=value` lines.
-fn shell_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                None | Some('\n') => {}
-                Some(next) => word.extend([c, next]),
-            },
-            '\'' => {
-                // Only `$'...'` lets a backslash hide a quote.
-                let escapes = word.ends_with('$');
-                word.push(c);
-                while let Some(q) = chars.next() {
-                    word.push(q);
-                    match q {
-                        '\'' => break,
-                        '\\' if escapes => word.extend(chars.next()),
+fn is_variable_name(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(is_variable_char)
+}
+
+/// What a file the shell sources reads as.
+enum Token {
+    /// A word as written, quotes kept. A `$(...)` stays in its word, and its
+    /// own words come as tokens too.
+    Word(String),
+    /// The text of a here document. No word of it is a setting, but a
+    /// command in it can make one.
+    Document(String),
+    /// The end of a command.
+    End,
+}
+
+const UNREADABLE: &str = "cannot be read: a quote, an expansion or a here document does not end";
+
+/// How deep quotes and expansions may nest before the reader gives up.
+const NESTING: usize = 64;
+
+/// Reads a file the shell sources. An `instance.env` is run, not parsed, so
+/// it can hold any shell, and this does not stop at `NAME=value` lines. It
+/// follows the shell's words and nothing of what they do.
+struct ShellReader {
+    chars: Vec<char>,
+    at: usize,
+    tokens: Vec<Token>,
+    /// Here documents opened on this line: the end line and whether tabs
+    /// before a line are dropped.
+    documents: Vec<(String, bool)>,
+    nesting: usize,
+    /// Cleared when something does not end, as then the rest of the file is
+    /// not known to be what it was read as.
+    whole: bool,
+}
+
+impl ShellReader {
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.peek(0)?;
+        self.at += 1;
+        Some(c)
+    }
+
+    fn raw(&self, from: usize) -> String {
+        self.chars[from..self.at].iter().collect()
+    }
+
+    /// The text since `from` with continued lines joined.
+    fn joined(&self, from: usize) -> String {
+        self.raw(from).replace("\\\n", "")
+    }
+
+    fn word(&mut self, word: &mut String) {
+        if !word.is_empty() {
+            self.tokens.push(Token::Word(std::mem::take(word)));
+        }
+    }
+
+    fn end(&mut self, word: &mut String) {
+        self.word(word);
+        self.tokens.push(Token::End);
+    }
+
+    /// The commands up to the end of the file or, `nested`, of a `$(`.
+    fn commands(&mut self, nested: bool) {
+        let mut word = String::new();
+        let mut parens = 0;
+        let mut backticks = false;
+        while let Some(c) = self.next() {
+            let from = self.at - 1;
+            match c {
+                '\\' => match self.next() {
+                    None | Some('\n') => {}
+                    Some(next) => word.extend([c, next]),
+                },
+                '\'' => {
+                    self.single(word.ends_with('$'));
+                    word.push_str(&self.raw(from));
+                }
+                '"' => {
+                    self.double();
+                    word.push_str(&self.joined(from));
+                }
+                '$' if matches!(self.peek(0), Some('(' | '{' | '[')) => {
+                    self.dollar(false);
+                    word.push_str(&self.joined(from));
+                }
+                '[' if is_variable_name(&word) && self.subscript() => {
+                    word.push_str(&self.joined(from));
+                }
+                '(' if word.is_empty() && self.arithmetic() => {
+                    word.push_str(&self.joined(from));
+                }
+                '#' if word.is_empty() => {
+                    while self
+                        .peek(0)
+                        .is_some_and(|q| q != '\n' && !(backticks && q == '`'))
+                    {
+                        self.at += 1;
+                    }
+                }
+                '\n' => {
+                    self.end(&mut word);
+                    self.document_bodies();
+                }
+                // Not `is_whitespace`: the shell parts words on these and
+                // nothing else, so a no-break space is part of a word.
+                ' ' | '\t' | '>' => self.word(&mut word),
+                '<' => {
+                    self.word(&mut word);
+                    match (self.peek(0), self.peek(1)) {
+                        (Some('<'), Some('<')) => self.at += 2,
+                        (Some('<'), _) => {
+                            self.at += 1;
+                            self.document_opens();
+                        }
                         _ => {}
                     }
                 }
-            }
-            '"' => {
-                word.push(c);
-                while let Some(q) = chars.next() {
-                    match q {
-                        '\\' => match chars.next() {
-                            None | Some('\n') => {}
-                            Some(next) => word.extend([q, next]),
-                        },
-                        '"' => {
-                            word.push(q);
-                            break;
-                        }
-                        _ => word.push(q),
+                ';' | '&' | '|' => self.end(&mut word),
+                '`' => {
+                    self.end(&mut word);
+                    backticks = !backticks;
+                }
+                '(' => {
+                    self.end(&mut word);
+                    parens += 1;
+                }
+                ')' => {
+                    self.end(&mut word);
+                    if parens == 0 && nested {
+                        return;
                     }
+                    parens = (parens - 1).max(0);
                 }
+                _ => word.push(c),
             }
-            '#' if word.is_empty() => {
-                chars.by_ref().find(|q| *q == '\n');
-            }
-            _ if c.is_whitespace() || ";&|()<>`".contains(c) => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-            }
-            _ => word.push(c),
+        }
+        self.word(&mut word);
+        self.document_bodies();
+        if nested || backticks {
+            self.whole = false;
         }
     }
-    if !word.is_empty() {
-        words.push(word);
+
+    /// Past the end of a quote already opened. Only `$'...'` lets a
+    /// backslash hide a quote.
+    fn single(&mut self, escapes: bool) {
+        while let Some(q) = self.next() {
+            match q {
+                '\'' => return,
+                '\\' if escapes => self.at += 1,
+                _ => {}
+            }
+        }
+        self.whole = false;
     }
-    words
+
+    fn double(&mut self) {
+        while let Some(q) = self.next() {
+            match q {
+                '"' => return,
+                '\\' => self.at += 1,
+                '`' => self.backticks(),
+                '$' if matches!(self.peek(0), Some('(' | '{' | '[')) => self.dollar(true),
+                _ => {}
+            }
+        }
+        self.whole = false;
+    }
+
+    fn backticks(&mut self) {
+        while let Some(q) = self.next() {
+            match q {
+                '`' => return,
+                '\\' => self.at += 1,
+                _ => {}
+            }
+        }
+        self.whole = false;
+    }
+
+    /// Past the end of the `$(`, `$((`, `${` or `$[` that is next. Every
+    /// nesting comes through here.
+    fn dollar(&mut self, quoted: bool) {
+        if self.nesting == NESTING {
+            self.at = self.chars.len();
+            self.whole = false;
+            return;
+        }
+        self.nesting += 1;
+        match self.next() {
+            Some('{') => self.expansion(quoted),
+            Some('[') => {
+                if self.chars[self.at..].contains(&']') {
+                    self.at += self.chars[self.at..]
+                        .iter()
+                        .take_while(|c| **c != ']')
+                        .count()
+                        + 1;
+                } else {
+                    self.at = self.chars.len();
+                    self.whole = false;
+                }
+            }
+            _ => {
+                if !self.arithmetic() {
+                    self.commands(true);
+                }
+            }
+        }
+        self.nesting -= 1;
+    }
+
+    /// Past the `}` of a `${`. Inside double quotes an apostrophe is a letter.
+    fn expansion(&mut self, quoted: bool) {
+        while let Some(q) = self.next() {
+            match q {
+                '}' => return,
+                '\\' => self.at += 1,
+                '\'' if !quoted => self.single(false),
+                '"' => self.double(),
+                '`' => self.backticks(),
+                '$' if matches!(self.peek(0), Some('(' | '{' | '[')) => self.dollar(quoted),
+                _ => {}
+            }
+        }
+        self.whole = false;
+    }
+
+    /// With the first `(` read: past a `((...))`, if that is what is next. In
+    /// one a `#` opens no comment and `<<` no here document.
+    fn arithmetic(&mut self) -> bool {
+        if self.peek(0) != Some('(') {
+            return false;
+        }
+        let mut parens = 0;
+        for at in self.at + 1..self.chars.len() {
+            match self.chars[at] {
+                '(' => parens += 1,
+                ')' if parens > 0 => parens -= 1,
+                ')' if self.chars.get(at + 1) == Some(&')') => {
+                    self.at = at + 2;
+                    return true;
+                }
+                ')' => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// With the `[` after a name read: past `[...]`, if an assignment comes
+    /// after it. A space in a subscript does not end the word.
+    fn subscript(&mut self) -> bool {
+        for at in self.at..self.chars.len() {
+            match self.chars[at] {
+                '\n' => return false,
+                ']' if self.chars.get(at + 1) == Some(&'=')
+                    || self.chars[at + 1..].starts_with(&['+', '=']) =>
+                {
+                    self.at = at + 1;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// With `<<` read: the end line of a here document, to read on the next
+    /// line. Quotes in it say how the text is read, and are not part of it.
+    fn document_opens(&mut self) {
+        let tabs = self.peek(0) == Some('-');
+        if tabs {
+            self.at += 1;
+        }
+        while matches!(self.peek(0), Some(' ' | '\t')) {
+            self.at += 1;
+        }
+        let mut end = String::new();
+        while let Some(c) = self.peek(0) {
+            if " \t\n;&|()<>".contains(c) {
+                break;
+            }
+            self.at += 1;
+            match c {
+                '\\' => end.extend(self.next()),
+                '\'' | '"' => {
+                    while let Some(q) = self.next().filter(|q| *q != c) {
+                        end.push(q);
+                    }
+                }
+                _ => end.push(c),
+            }
+        }
+        self.documents.push((end, tabs));
+    }
+
+    fn document_bodies(&mut self) {
+        for (end, tabs) in std::mem::take(&mut self.documents) {
+            let mut body = String::new();
+            loop {
+                if self.at >= self.chars.len() {
+                    self.whole = false;
+                    break;
+                }
+                let from = self.at;
+                while self.next().is_some_and(|c| c != '\n') {}
+                let line = self.raw(from);
+                let line = line.strip_suffix('\n').unwrap_or(&line);
+                let seen = if tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                if seen == end {
+                    break;
+                }
+                body.push_str(line);
+                body.push('\n');
+            }
+            self.tokens.push(Token::Document(body));
+        }
+    }
 }
 
-/// The variable a word sets and the value it gives, as written.
+/// The tokens of a file the shell sources, and whether every quote,
+/// expansion and here document in it ended.
+fn shell_tokens(text: &str) -> (Vec<Token>, bool) {
+    let mut reader = ShellReader {
+        chars: text.chars().collect(),
+        at: 0,
+        tokens: Vec::new(),
+        documents: Vec::new(),
+        nesting: 0,
+        whole: true,
+    };
+    reader.commands(false);
+    (reader.tokens, reader.whole)
+}
+
+/// Whether a file the shell sources could be followed to its end. If it
+/// could not, what the other checks saw in it says nothing.
+pub fn env_is_readable(text: &str) -> bool {
+    shell_tokens(text).1
+}
+
+/// The variable a word sets and the value it gives, as written. An element
+/// of an array sets its variable.
 fn assignment(word: &str) -> Option<(&str, &str)> {
     let end = word.find(|c| !is_variable_char(c))?;
     let (name, rest) = word.split_at(end);
+    let rest = match rest.strip_prefix('[') {
+        Some(inner) => inner
+            .match_indices(']')
+            .map(|(at, _)| &inner[at + 1..])
+            .find(|r| r.starts_with('=') || r.starts_with("+="))?,
+        None => rest,
+    };
     let value = rest.strip_prefix("+=").or_else(|| rest.strip_prefix('='))?;
-    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then_some((name, value))
+    is_variable_name(name).then_some((name, value))
 }
 
 /// The variables a file the shell sources sets, each with its value as
 /// written.
 fn assignments(text: &str) -> Vec<(String, String)> {
-    shell_words(text)
+    shell_tokens(text)
+        .0
         .iter()
-        .filter_map(|w| assignment(w))
+        .filter_map(|t| match t {
+            Token::Word(word) => assignment(word),
+            _ => None,
+        })
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect()
+}
+
+/// `head` without a `[...]` at its end.
+fn without_subscript(head: &str) -> &str {
+    if !head.ends_with(']') {
+        return head;
+    }
+    let mut depth = 0;
+    for (at, c) in head.char_indices().rev() {
+        match c {
+            ']' => depth += 1,
+            '[' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &head[..at];
+                }
+            }
+            _ => {}
+        }
+    }
+    head
 }
 
 /// Each `NAME=` anywhere in `text`, also inside a quote, with what follows
@@ -906,7 +1232,7 @@ fn assignments(text: &str) -> Vec<(String, String)> {
 /// with a colon.
 fn names_set_in(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.match_indices('=').filter_map(|(at, _)| {
-        let head = text[..at].trim_end_matches(['+', ':']);
+        let head = without_subscript(text[..at].trim_end_matches(['+', ':']));
         let start = head.trim_end_matches(is_variable_char).len();
         let name = &head[start..];
         (!name.is_empty()).then_some((name, &text[at + 1..]))
@@ -924,25 +1250,101 @@ fn looks_secret(name: &str, value: &str) -> bool {
     })
 }
 
-/// The secrets a file the shell sources sets, by variable name. It errs
-/// towards too many: `read NAME` and `printf -v NAME` set one by a bare word,
-/// so a bare upper case name counts, and a value naming a secret counts.
-pub fn secrets_in_env(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for word in shell_words(text) {
-        let bare = word.bytes().all(|b| !b.is_ascii_lowercase())
-            && word.chars().all(is_variable_char)
-            && looks_secret(&word, "");
-        let names = names_set_in(&word)
+/// A word with its quotes gone, as the command it reaches gets it. In
+/// `$'...'` a line end or a tab is two letters as written.
+fn unquoted(word: &str) -> String {
+    let ansi = word.contains("$'");
+    let mut out = String::new();
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {}
+            '$' if matches!(chars.peek(), Some('\'' | '"')) => {}
+            '\\' => match chars.next() {
+                Some('n') if ansi => out.push('\n'),
+                Some('t') if ansi => out.push('\t'),
+                Some(next) => out.push(next),
+                None => {}
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// What a word without its quotes may name, for a command that takes a name:
+/// `NAME`, `NAME[0]`, `R=NAME` for a reference, or `-vNAME`, as `-a`, `-p` and
+/// `-v` are the options that take one.
+fn name_given(word: &str) -> &str {
+    let word = assignment(word).map_or(word, |(_, value)| value);
+    let name = match word.strip_prefix('-') {
+        Some(options) => options.split_once(['a', 'p', 'v']).map_or("", |(_, n)| n),
+        None => word,
+    };
+    name.split('[').next().unwrap_or("")
+}
+
+/// The commands that set a variable they name without a `=`, and those that
+/// take `R=NAME`.
+const NAMING_COMMANDS: [&str; 11] = [
+    "read",
+    "printf",
+    "mapfile",
+    "readarray",
+    "getopts",
+    "wait",
+    "for",
+    "select",
+    "declare",
+    "typeset",
+    "local",
+];
+
+fn secrets_in(text: &str, depth: usize, found: &mut Vec<String>) {
+    let mut naming = false;
+    for token in shell_tokens(text).0 {
+        let (word, read_again) = match &token {
+            Token::End => {
+                naming = false;
+                continue;
+            }
+            Token::Word(word) => (word, false),
+            Token::Document(body) => (body, true),
+        };
+        let plain = unquoted(word);
+        naming = (naming && plain != "in") || NAMING_COMMANDS.contains(&plain.as_str());
+        let set = names_set_in(&plain)
             .filter(|(name, value)| looks_secret(name, value))
-            .map(|(name, _)| name)
-            .chain(bare.then_some(word.as_str()));
-        for name in names {
+            .map(|(name, _)| name);
+        // `TOKENS` under a command that takes a name is no count.
+        let name = name_given(&plain);
+        let given = is_variable_name(name)
+            && if naming {
+                looks_secret(name, "x")
+            } else {
+                name.bytes().all(|b| !b.is_ascii_lowercase()) && looks_secret(name, "")
+            };
+        for name in set.chain(given.then_some(name)) {
             if !found.iter().any(|f| f == name) {
                 found.push(name.to_owned());
             }
         }
+        // A string can be `eval`'s, so a command in it counts. Without its
+        // quotes it is shorter, so this ends.
+        if (read_again || plain != *word) && depth < NESTING {
+            secrets_in(&plain, depth + 1, found);
+        }
     }
+}
+
+/// The secrets a file the shell sources sets, by variable name. It errs
+/// towards too many: `read NAME` and `printf -v NAME` set one by a bare word,
+/// so a bare upper case name counts, in a string too, and so does a value
+/// that is one. In lower case it takes a command that sets a name. A name
+/// put together when the file runs cannot be read here.
+pub fn secrets_in_env(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    secrets_in(text, 0, &mut found);
     found
 }
 
@@ -1401,6 +1803,9 @@ fn factory(
 
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
+        if !env_is_readable(env) {
+            problems.push(format!("{at}/instance.env: {UNREADABLE}"));
+        }
         for name in secrets_in_env(env) {
             problems.push(if MCP_SETTINGS.contains(&name.as_str()) {
                 format!(
@@ -1421,6 +1826,9 @@ fn factory(
     if present.iter().any(|p| p == "millwright.env")
         && let Some(mw) = text("millwright.env", &mut problems)
     {
+        if !env_is_readable(&mw) {
+            problems.push(format!("{at}/millwright.env: {UNREADABLE}"));
+        }
         for name in secrets_in_env(&mw) {
             problems.push(format!(
                 "{at}/millwright.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"

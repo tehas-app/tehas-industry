@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use settings::{
     Backend, FactoryMachine, GithubApp, Instance, Settings, Source, concurrency_in_env,
-    credentials_in_models, credentials_in_settings, env_value, instance_in_env, is_name,
-    is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
+    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -606,9 +606,192 @@ fn every_way_the_shell_sets_a_variable_is_seen() {
         "A=$'\\'' TEHAS_MCP_KEYS=k",
         // A comment does not continue on the next line.
         "# note \\\nTEHAS_MCP_KEYS=k",
+        // An element of an array named like a secret.
+        "TEHAS_MCP_KEYS[0]=k",
+        "TEHAS_MCP_KEYS[1+1]+=k",
+        "TEHAS_MCP_KEYS[1 + 1]=k",
+        // A name in quotes, whole or in part.
+        "export TEHAS_MCP_KEY\"S\"=k",
+        "printf -v 'TEHAS_MCP_KEYS' k",
+        "read \"TEHAS_MCP_KEYS\" <<< k",
+        "read TEHAS'_MCP_KEYS' <<< k",
+        "read \\TEHAS_MCP_KEYS <<< k",
+        "read $'TEHAS_MCP_KEYS' <<< k",
+        // A name stuck to its option.
+        "printf -vTEHAS_MCP_KEYS k",
+        "read -aTEHAS_MCP_KEYS <<< k",
+        "read -raTEHAS_MCP_KEYS <<< k",
+        // A name a reference points at.
+        "declare -n R=TEHAS_MCP_KEYS; R=k",
+        // A command in a quoted string.
+        "eval 'read TEHAS_MCP_KEYS <<< k'",
+        "eval 'printf -v TEHAS_MCP_KEYS k'",
+        "eval $'A=1\\nTEHAS_MCP_KEYS=k'",
+        // Commands that take a name without a `=`.
+        "for TEHAS_MCP_KEYS in k; do :; done",
+        "mapfile -t TEHAS_MCP_KEYS <<< k",
+        // A `#` that opens no comment: a reader that takes it for one stops
+        // reading the line.
+        ": ${X:-a #}; TEHAS_MCP_KEYS=k",
+        "X=a\u{a0}#;TEHAS_MCP_KEYS=k",
+        "X=a\u{c}#;TEHAS_MCP_KEYS=k",
+        "X=a\u{b}#;TEHAS_MCP_KEYS=k",
+        "(( # )); TEHAS_MCP_KEYS=k",
+        ": `echo #`; TEHAS_MCP_KEYS=k",
+        // A quote nested in a command in a quote is not the end of either.
+        ": \"$(echo \"a'b\")\"; TEHAS_MCP_KEYS=k",
+        // After a here document, and from inside one.
+        "cat <<EOF\nit's\nEOF\nTEHAS_MCP_KEYS=k",
+        ": <<EOF\n${TEHAS_MCP_KEYS:=k}\nEOF",
+        "eval \"$(cat <<'EOF'\nTEHAS_MCP_KEYS=k\nEOF\n)\"",
+        "eval \"$(cat <<'EOF'\nread TEHAS_MCP_KEYS\nEOF\n)\"",
     ] {
         assert_eq!(secrets_in_env(env), ["TEHAS_MCP_KEYS"], "{env:?}");
     }
+}
+
+#[test]
+fn a_lower_case_name_counts_where_a_command_takes_a_name() {
+    for env in [
+        "read api_token <<< k",
+        "read -r \"api_token\" <<< k",
+        "printf -v api_token k",
+        "printf -vapi_token k",
+        "read -akey <<< k",
+        "mapfile api_token <<< k",
+        "for api_token in k; do :; done",
+        "declare -n r=api_token",
+        "eval 'read api_token <<< k'",
+    ] {
+        assert_eq!(secrets_in_env(env).len(), 1, "{env:?}");
+    }
+    assert_eq!(secrets_in_env("read API_TOKENS <<< k"), ["API_TOKENS"]);
+    for env in [
+        // The name ends with its command.
+        "read a; echo the key",
+        "read a\necho secret",
+        "read a && echo private",
+        // Lower case with no such command is a word, not a name.
+        "echo the key",
+        "echo -n secret",
+    ] {
+        assert!(secrets_in_env(env).is_empty(), "{env:?}");
+    }
+}
+
+#[test]
+fn an_array_element_names_its_variable_in_every_check() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}API_TOKEN[0]=the-value-itself\n"),
+    );
+    refused(&repo, "API_TOKEN looks like a secret");
+    assert_eq!(
+        concurrency_in_env("TEHAS_TICKET_CONCURRENCY[0]=2", 1).len(),
+        1
+    );
+    assert_eq!(
+        env_value("TEHAS_REPO[0]=a/b", "TEHAS_REPO").as_deref(),
+        Some("a/b")
+    );
+    assert_eq!(
+        env_value("TEHAS_REPO[1 + 1]=a/b", "TEHAS_REPO").as_deref(),
+        Some("a/b")
+    );
+
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}TEHAS_MCP[0]=1\n"),
+    );
+    refused(&repo, "TEHAS_MCP is set");
+}
+
+#[test]
+fn every_setting_after_a_here_document_is_read() {
+    for doc in [
+        "cat <<EOF\nit's\nEOF\n",
+        "cat <<\"EOF\"\nit's\nEOF\n",
+        "cat <<'EOF'\nit's\nEOF\n",
+        "cat <<'E F'\nit's\nE F\n",
+        "cat <<\\EOF\nit's\nEOF\n",
+        "cat <<-EOF\n\tit's\n\tEOF\n",
+        "cat <<EOF >/dev/null\nit's\nEOF\n",
+        "cat <<A <<B\nit's\nA\nit's\nB\n",
+        "A=\"$(cat <<EOF\nit's\nEOF\n)\"\n",
+        // `<<` that opens nothing.
+        "cat <<< it\n",
+        "A=$((1<<2))\n",
+        "A=\"$((1<<2))\"\n",
+        "A=$[1<<2]\n",
+        "((1<<2))\n",
+        ": ${X:-<<EOF}\n",
+    ] {
+        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_TICKET_CONCURRENCY=2\nTEHAS_CONCURRENCY=8\n");
+        assert_eq!(
+            env_value(&env, "TEHAS_REPO").as_deref(),
+            Some("a/b"),
+            "{env:?}"
+        );
+        assert_eq!(concurrency_in_env(&env, 2).len(), 2, "{env:?}");
+        assert!(env_is_readable(&env), "{env:?}");
+    }
+
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
+    );
+    refused(&repo, "TEHAS_MCP is set");
+}
+
+#[test]
+fn a_here_document_is_text_and_not_settings() {
+    let env = "cat <<EOF\nTEHAS_REPO=a/b\nEOF\nTEHAS_DOMAIN=example.org\n";
+    assert_eq!(env_value(env, "TEHAS_REPO"), None);
+    assert_eq!(
+        env_value(env, "TEHAS_DOMAIN").as_deref(),
+        Some("example.org")
+    );
+}
+
+#[test]
+fn a_file_the_reader_cannot_follow_is_refused() {
+    for env in [
+        "A='x\nTEHAS_REPO=a/b\n",
+        "A=\"x\nTEHAS_REPO=a/b\n",
+        "A=$(x\nTEHAS_REPO=a/b\n",
+        "A=${x\nTEHAS_REPO=a/b\n",
+        "A=`x\nTEHAS_REPO=a/b\n",
+        // A here document that never ends: the shell warns and takes the
+        // rest of the file as text.
+        "cat <<EOF\nTEHAS_REPO=a/b\n",
+    ] {
+        assert!(!env_is_readable(env), "{env:?}");
+    }
+    assert!(env_is_readable("A='x'\n# it's\nTEHAS_REPO=a/b\n"));
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}NOTE='never closed\n"),
+    );
+    refused(&repo, "factories/acme-web/instance.env: cannot be read");
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/millwright.env", "NOTE='never closed\n");
+    refused(&repo, "factories/acme-web/millwright.env: cannot be read");
+}
+
+#[test]
+fn nesting_without_end_stops_the_reader_and_not_the_process() {
+    let deep = "$(".repeat(20_000);
+    assert!(!env_is_readable(&deep));
+    assert!(!env_is_readable(&"\"${".repeat(20_000)));
+    assert!(secrets_in_env(&deep).is_empty());
 }
 
 #[test]
@@ -630,6 +813,8 @@ fn what_only_looks_like_a_secret_is_left_alone() {
         "if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
          . \"$HOME/.config/tehas/private.env\"\nfi\n",
         "if [ \"$GH_TOKEN\" = x ]; then A=1; fi",
+        "PI_RESERVE_TOKENS=16384\nexport PI_RESERVE_TOKENS",
+        "A=\"$GH_TOKEN\"",
     ] {
         assert!(secrets_in_env(env).is_empty(), "{env:?}");
     }
@@ -649,6 +834,11 @@ fn values_are_read_as_the_shell_reads_them() {
         ("NOTE=\"\nTEHAS_REPO=a/b\n\"", None),
         ("NOTE=\"TEHAS_REPO=a/b\"", None),
         ("# TEHAS_REPO=a/b", None),
+        // Only a space, a tab and a line end part words.
+        ("A=b\u{a0}TEHAS_REPO=a/b", None),
+        ("A=${B:-x y} TEHAS_REPO=a/b", Some("a/b")),
+        ("TEHAS_REPO=${B:-x #y}", Some("${B:-x #y}")),
+        ("TEHAS_REPO=\"$(echo \"a b\")\"", Some("$(echo \"a b\")")),
     ] {
         assert_eq!(env_value(env, "TEHAS_REPO").as_deref(), want, "{env:?}");
     }
