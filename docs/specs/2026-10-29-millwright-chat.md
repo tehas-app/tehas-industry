@@ -108,7 +108,8 @@ When a turn that used tools ends, one quiet line says what millwright
 looked at ("Millwright read #943"). It is kept with the turn, so it says what
 was done, not what is being done. Tool calls, their arguments and output,
 thinking, and the pass's prompt are not shown. They stay in the transcript on
-disk for whoever debugs it.
+disk for whoever debugs it, with the secrets the chat knows taken out
+("What it holds").
 
 While a person's message has no answer yet, "Millwright is thinking" shows
 under the conversation. The page works it out from the lines alone: a
@@ -262,6 +263,8 @@ create` does for a factory). It holds:
 - `industry-mcp`, the adapter's client of each factory's MCP server, and
   `industry-millwright`, the skill's verbs that hold logic (`factory
   overlap`), pushed in with `industry-chat`;
+- `industry-chat relay`, a service of its own under the user `chat-relay`,
+  which alone holds the gateway key ("Models");
 - `gh`, `jq` 1.7 or later, `sqlite3`, and the skills' scripts;
 - a persistent state directory: transcripts, the shift records
   (`shifts/<factory>.jsonl`), the skill's memory (`mw-mem`), the tickets
@@ -328,8 +331,10 @@ table, and a pass that falls due goes between them. A quiet pass is one turn: it
 in the chat, and nothing follows it until the next job or event.
 
 A turn's events from pi (`message_update`, tool starts and ends, the
-`pi-rukas-jobs` status) are written to the transcript and turned into the
-lines above. A turn that dispatched subagents is not over until
+`pi-rukas-jobs` status) are turned into the lines above and written to the
+transcript, all but the streaming records `message_update` and
+`tool_execution_update`: the records at their end hold the same text whole,
+and a secret cut short by streaming cannot be found. A turn that dispatched subagents is not over until
 `pi-rukas-jobs` reads `"0"` and the report has been read.
 
 A pi process that exits is started again with the transcript's recent
@@ -405,6 +410,29 @@ pi uses industry's gateway with a key of its own, the gateway key that PR #50
 named for millwright. The model is set in industry's settings, with
 industry's defaults (memory: industry owns tokens and models).
 
+pi never holds that key. Anything in pi's environment can be printed by its
+bash tool, read by its read tool, and stays in `/proc/<pid>/environ` for as
+long as pi runs, whatever pi does to its environment afterwards. Runs on real
+models printed it with `env` on their first pass, so a rule in the prompt does
+not hold it either. Anything pi's user can read, pi's tools can read too.
+
+So `industry-chat relay` runs in the container as `chat-relay`, a user with
+no shell, with the key in `/var/lib/industry-chat-relay/gateway-key`, in a
+directory of mode 700. It listens on loopback only. pi's `models.json` points
+every provider at it, with the word `relay` as `apiKey`, which pi needs to
+call a provider at all. The relay replaces the `Authorization` header with the
+key and streams the rest both ways, to the one gateway its unit names. pi can
+still spend tokens through the relay, as it could with the key. It cannot take
+the key anywhere else, and it cannot read the file or the relay's process.
+
+The relay stops with 78 on a key that is missing, malformed or open to others,
+on a gateway that is not an http(s) URL without a user or a query, and on an
+address that is not loopback. `industry-chat serve` stops with 78 if the
+gateway key is in its secrets directory, where pi could read it. `industry
+chat create` deletes the file an earlier release left there. Transcripts
+written before the relay can hold the key, so an install upgrading to it
+rotates the key.
+
 ## Safety
 
 Three layers, so no single one has to hold:
@@ -423,7 +451,15 @@ Three layers, so no single one has to hold:
    branch)*. The MCP keys read only. The gate allows only `status --json`,
    drain, undrain, a read of the factory's API and disk and a run of its
    own cleaner. The container has no factory's credentials and no
-   deploy key that can write.
+   deploy key that can write. pi holds no gateway key ("Models"), and its
+   environment holds no secret at all. The MCP key, the App's token and the
+   gate's key are files its user can read, because its tools need them, and
+   the App's private key sits beside them. The first three are limited as
+   above. The second layer for all of them is that `industry-chat` takes every
+   secret it knows out of the transcript, the stored lines, the shift records
+   and the handover, as they stand and as JSON writes them, each line of a private key alone. That catches a
+   command that prints one. It does not keep the value from the model, and a
+   value that was encoded or cut is not found.
 3. **What GitHub enforces.** Branch protection on each factory's default
    branch refuses a direct push and a merge without review.
 
@@ -444,7 +480,8 @@ In industry's settings repository:
   refuses a value that is not a whole number in range, and so does
   `industry-chat` before it starts any session (exit 78).
 - The App's key, the gateway key and each factory's MCP key are industry
-  secrets on the host, handed to the container's state as files of mode 600.
+  secrets on the host, handed to the container as files of mode 600: the
+  gateway key to the relay's directory, the others to the chat's state.
 - Industry switches on the MCP server of each factory in `[chat]`.
   `industry init` generates the factory's key, `INDUSTRY_MCP_KEY_<PROJECT>`,
   in industry's secrets, as it generates the gateway keys. `industry

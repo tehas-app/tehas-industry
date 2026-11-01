@@ -366,10 +366,13 @@ fn steps_in_order() {
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
         "/home/millwright/.config/millwright/acme-web.env",
+        "rm -f -- /var/lib/industry-chat/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
         "incus file push",
         "/etc/systemd/system/industry-chat.service",
         "systemctl daemon-reload",
         "systemctl enable --now industry-chat-pull.timer",
+        "systemctl enable industry-chat-relay.service",
+        "systemctl restart industry-chat-relay.service",
         "systemctl enable industry-chat.service",
         "systemctl restart industry-chat.service",
         "/var/lib/industry-chat/applied",
@@ -492,12 +495,6 @@ fn secrets_travel_on_stdin() {
         "the app's key arrives as its .pem file, as serve reads it"
     );
     assert_eq!(
-        f.input_of("/var/lib/industry-chat/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT")
-            .unwrap()
-            .trim(),
-        GATEWAY_KEY
-    );
-    assert_eq!(
         f.input_of("/var/lib/industry-chat/secrets/INDUSTRY_MCP_KEY_ACME_WEB")
             .unwrap()
             .trim(),
@@ -522,9 +519,48 @@ fn secrets_travel_on_stdin() {
     let models = f
         .input_of("/home/millwright/.pi/agent/models.json")
         .unwrap();
+    assert!(!models.contains(GATEWAY_KEY), "pi holds no key");
+}
+
+#[test]
+fn only_the_relays_user_gets_the_gateway_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    // pi runs as the chat's user, so nothing of that user's may hold it.
+    assert_eq!(
+        f.input_of("/var/lib/industry-chat-relay/gateway-key")
+            .unwrap()
+            .trim(),
+        GATEWAY_KEY
+    );
     assert!(
-        !models.contains(GATEWAY_KEY),
-        "pi reads the key from its env"
+        f.input_of("/var/lib/industry-chat/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT")
+            .is_none(),
+        "the chat's user can read this directory"
+    );
+    let ran = f.ran();
+    let key = ran
+        .iter()
+        .find(|l| l.contains("/var/lib/industry-chat-relay/gateway-key"))
+        .unwrap();
+    assert!(
+        key.ends_with("put /var/lib/industry-chat-relay/gateway-key chat-relay:chat-relay 0600"),
+        "{key}"
+    );
+    assert!(
+        ran.iter().any(|l| l.contains(
+            "useradd --system --user-group --no-create-home --shell /usr/sbin/nologin chat-relay"
+        )),
+        "{ran:?}"
+    );
+    assert!(
+        ran.iter().any(|l| l.contains(
+            "install -d -m 0700 -o chat-relay -g chat-relay /var/lib/industry-chat-relay"
+        )),
+        "{ran:?}"
     );
 }
 
@@ -770,9 +806,21 @@ fn pi_reaches_the_gateway_with_the_chats_pool() {
     let v: serde_json::Value = serde_json::from_str(&models).unwrap();
     assert_eq!(
         v["providers"]["fleet"]["baseUrl"],
-        "http://192.0.2.1:8480/main/v1"
+        "http://127.0.0.1:47810/main/v1"
     );
-    assert_eq!(v["providers"]["fleet"]["apiKey"], "$TEHAS_MODEL_KEY_FLEET");
+    assert_eq!(v["providers"]["fleet"]["apiKey"], "relay");
+    let unit = f
+        .input_of("/etc/systemd/system/industry-chat-relay.service")
+        .unwrap();
+    assert!(unit.contains("User=chat-relay\n"), "{unit}");
+    assert!(
+        unit.contains(
+            "relay --listen 127.0.0.1:47810 --gateway http://192.0.2.1:8480 \
+             --key-file /var/lib/industry-chat-relay/gateway-key\n"
+        ),
+        "{unit}"
+    );
+    assert!(!unit.contains('@'), "{unit}");
 }
 
 #[test]
@@ -967,7 +1015,10 @@ fn settings_not_on_github_are_78() {
 
 #[test]
 fn the_unit_runs_serve_as_millwright() {
-    let units = industry::host::units::chat_units("/var/lib/industry-chat/settings");
+    let units = industry::host::units::chat_units(
+        "/var/lib/industry-chat/settings",
+        "http://192.0.2.1:8480",
+    );
     let (_, serve) = units
         .iter()
         .find(|(n, _)| n == "industry-chat.service")

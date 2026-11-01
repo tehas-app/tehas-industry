@@ -316,7 +316,8 @@ Each planned change appends one JSON record to
 ```
 
 `why` is `hours` or `context`. `handover` is the text kept, or `null` when there
-was none. `peak` is the highest reading of the shift. A `peak` of 0 means the
+was none, with the secrets the chat knows taken out before it is cut to its
+limit, so the next pi gets no secret from it either. `peak` is the highest reading of the shift. A `peak` of 0 means the
 model sends no usage, so only the hours can end a shift.
 
 `start_size` is the reading when that agent's first pass settles, not its first

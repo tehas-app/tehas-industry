@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::process;
 
-use chat::config::{factory_config, loopback, providers, reserved, secret};
+use chat::config::{factory_config, loopback, reserved, secret};
 
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
@@ -73,15 +73,6 @@ fn factory_config_fails_closed() {
     assert!(all.contains("MW_RESERVED"), "{all}");
     assert!(all.contains("MCP"), "{all}");
     assert!(all.contains("concurrency"), "{all}");
-}
-
-#[test]
-fn providers_are_listed() {
-    let mut p = providers(r#"{"providers": {"main": {}, "fleet": {}}}"#).unwrap();
-    p.sort();
-    assert_eq!(p, vec!["fleet".to_string(), "main".to_string()]);
-    assert!(providers("{}").is_err());
-    assert!(providers("not json").is_err());
 }
 
 #[test]

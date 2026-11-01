@@ -409,11 +409,15 @@ container gets a new industry release or a changed secret:
   (or `--skills DIR`), all but release, which stays in the owner's own
   sessions; improve's review runs on the chat's schedule;
 - the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
-  each given on standard input, never on a command line;
+  each given on standard input, never on a command line, all but the gateway
+  key, which goes to `/var/lib/industry-chat-relay`, readable only by the
+  relay's user `chat-relay`. A key an earlier release left in the chat's
+  secrets is deleted;
 - a read-only clone of the settings, pulled every five minutes by
   `industry-chat-pull.timer` in the container;
-- pi's `models.json`, pointed at the gateway's `[chat] pool`, with the key
-  in pi's environment, not in the file;
+- pi's `models.json`, pointed at the relay for the gateway's `[chat] pool`.
+  pi holds no key: `industry-chat-relay.service` adds it (spec
+  `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
   `MW_REACH=mcp` and `MW_GRANT=millwright`;
@@ -429,8 +433,13 @@ container gets a new industry release or a changed secret:
   address on the bridge, `[gateway] listen`, with the host's key pinned.
   A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
   is taken out;
-- `industry-chat.service` in the container, restarted when any of the
-  above changed. A run that changed nothing restarts nothing.
+- `industry-chat-relay.service` and `industry-chat.service` in the
+  container, restarted when any of the above changed. A run that changed
+  nothing restarts nothing.
+
+On an install that ran an older release, an agent may have printed the
+gateway key, and it then stays in the old transcripts in
+`/var/lib/industry-chat/transcripts`. Rotate it after the upgrade.
 
 `incus exec millwright -- journalctl -u industry-chat` shows the chat, and
 `journalctl _COMM=sshd` on the host the gate's logins.

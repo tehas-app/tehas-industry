@@ -18,7 +18,8 @@
 # says CUT OFF, starts a tool and never settles, and the fake writes a TAIL
 # record when its stdin closes. A prompt holding "wait-for-go" settles with
 # NOTHING_NEW only once $FAKE_PI_LOG/go exists. While $FAKE_PI_LOG/refuse-quiet
-# exists, a prompt holding "reply-quiet" is refused.
+# exists, a prompt holding "reply-quiet" is refused. A prompt "say-key" says
+# $FAKE_SECRET, after as many characters as $FAKE_PI_LOG/pad holds a number.
 #
 # A prompt that is taken is acknowledged first, as pi does once its preflight
 # passed. A start numbered in $FAKE_PI_LOG/die-at exits at once, before it reads
@@ -105,6 +106,12 @@ while IFS= read -r record; do
     *'"message":"in words"'*)
       echo '{"type":"message_start","message":{"role":"assistant"}}'
       echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"WORDS"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
+    *'"message":"say-key"'*)
+      pad=$(printf '%*s' "$(cat "$log/pad" 2>/dev/null || echo 0)" '')
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"${pad// /x}$FAKE_SECRET\"}}"
       echo '{"type":"agent_settled","aborted":false}'
       ;;
     *'"message":"with a report"'*)
