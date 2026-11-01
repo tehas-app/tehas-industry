@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcp::Client;
 use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, ALLOWED, Look, Seen, State};
@@ -99,6 +100,8 @@ pub struct Live {
     github: Anonymous,
     gates: Mutex<BTreeMap<String, State>>,
     kept: Mutex<Kept>,
+    /// Told when a gate closes outside a round, which nobody else would note.
+    closed: Notify,
 }
 
 fn clock() -> i64 {
@@ -178,6 +181,7 @@ impl Live {
             sites,
             gates: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kept::default()),
+            closed: Notify::new(),
         })
     }
 
@@ -253,6 +257,9 @@ impl Live {
             repo_said: None,
         };
         let state = self.take(factory, &site.repo, &look, now);
+        if matches!(state, State::Closed { .. }) {
+            self.closed.notify_one();
+        }
         match (seen, state) {
             (Seen::Public, state) => state,
             (_, State::Open { .. }) => State::Closed {
@@ -261,6 +268,11 @@ impl Live {
             },
             (_, state) => state,
         }
+    }
+
+    /// Ends when a recheck has found a gate closed.
+    pub async fn closed_outside_a_round(&self) {
+        self.closed.notified().await;
     }
 
     fn open(&self, factory: &str) -> Result<&Site, String> {

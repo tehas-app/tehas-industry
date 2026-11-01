@@ -10,6 +10,7 @@ pub mod config;
 pub mod draft;
 pub mod gate;
 pub mod github;
+pub mod keeper;
 pub mod limits;
 pub mod model;
 pub mod reach;
