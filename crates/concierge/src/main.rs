@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use concierge::config::{self, Config};
+use concierge::gate::Rounds;
 use concierge::github::Anonymous;
 use concierge::keeper::keep_gate;
 use concierge::model::Gateway;
@@ -37,7 +38,10 @@ exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or
 
 /// The name of the store under `--state`.
 const STORE: &str = "concierge.db";
-const GATE_EVERY: Duration = Duration::from_secs(600);
+const GATE_ROUNDS: Rounds = Rounds {
+    every: 600,
+    soonest: 60,
+};
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
 struct Serve {
@@ -241,7 +245,7 @@ async fn serve(s: Serve) -> ExitCode {
         Arc::clone(&live),
         Arc::clone(&store),
         factories,
-        GATE_EVERY,
+        GATE_ROUNDS,
         Options::default().log,
     ));
     tokio::spawn(keep_swept(Arc::clone(&store)));
