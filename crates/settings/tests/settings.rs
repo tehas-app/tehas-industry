@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use decision::Priority;
 use settings::{
     Backend, FactoryMachine, GithubApp, Instance, Settings, Source, concurrency_in_env,
-    instance_in_env, is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env,
-    secrets_in_models,
+    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
+    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -549,6 +549,301 @@ fn which_variables_look_like_secrets() {
     );
 }
 
+#[test]
+fn the_mcp_key_lists_are_refused_in_any_factory() {
+    for name in ["TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "factories/acme-web/instance.env",
+            &format!("{ENV}{name}=the-value-itself\n"),
+        );
+        refused(
+            &repo,
+            &format!("factories/acme-web/instance.env: {name} is set; industry sets it"),
+        );
+        let problems = repo.load().unwrap_err();
+        assert!(
+            !problems.iter().any(|p| p.contains("the-value-itself")),
+            "{problems:#?}"
+        );
+    }
+}
+
+#[test]
+fn every_way_the_shell_sets_a_variable_is_seen() {
+    for env in [
+        "TEHAS_MCP_KEYS=k",
+        "  TEHAS_MCP_KEYS=k",
+        "export TEHAS_MCP_KEYS=k",
+        "export   TEHAS_MCP_KEYS=k",
+        "export\tTEHAS_MCP_KEYS=k",
+        "\texport\t\tTEHAS_MCP_KEYS=k",
+        "export \\\n  TEHAS_MCP_KEYS=k",
+        "TEHAS_MCP_\\\nKEYS=k",
+        "TEHAS_MCP_KEYS+=k",
+        "A=1 TEHAS_MCP_KEYS=k",
+        "A=\"1 2\" TEHAS_MCP_KEYS=k",
+        "export A=1 TEHAS_MCP_KEYS=k",
+        "A=1; TEHAS_MCP_KEYS=k",
+        "true && TEHAS_MCP_KEYS=k",
+        "(TEHAS_MCP_KEYS=k)",
+        "if true; then TEHAS_MCP_KEYS=k; fi",
+        "declare -x TEHAS_MCP_KEYS=k",
+        "readonly TEHAS_MCP_KEYS=k",
+        "typeset -x TEHAS_MCP_KEYS=k",
+        "eval \"TEHAS_MCP_KEYS=k\"",
+        "eval 'TEHAS_MCP_KEYS=k'",
+        ": ${TEHAS_MCP_KEYS:=k}",
+        "A=\"$(TEHAS_MCP_KEYS=k true)\"",
+        "read TEHAS_MCP_KEYS <<< k",
+        "printf -v TEHAS_MCP_KEYS k",
+        // A quote that opens on one line and closes on the next: the second
+        // line looks like a comment to a reader of lines.
+        "A=\"x\n#\"; TEHAS_MCP_KEYS=k",
+        "A='x\n#'; TEHAS_MCP_KEYS=k",
+        // $'' takes a backslash, so its quote ends later than a plain one.
+        "A=$'\\'' TEHAS_MCP_KEYS=k",
+        // A comment does not continue on the next line.
+        "# note \\\nTEHAS_MCP_KEYS=k",
+        // An element of an array named like a secret.
+        "TEHAS_MCP_KEYS[0]=k",
+        "TEHAS_MCP_KEYS[1+1]+=k",
+        "TEHAS_MCP_KEYS[1 + 1]=k",
+        // A name in quotes, whole or in part.
+        "export TEHAS_MCP_KEY\"S\"=k",
+        "printf -v 'TEHAS_MCP_KEYS' k",
+        "read \"TEHAS_MCP_KEYS\" <<< k",
+        "read TEHAS'_MCP_KEYS' <<< k",
+        "read \\TEHAS_MCP_KEYS <<< k",
+        "read $'TEHAS_MCP_KEYS' <<< k",
+        // A name stuck to its option.
+        "printf -vTEHAS_MCP_KEYS k",
+        "read -aTEHAS_MCP_KEYS <<< k",
+        "read -raTEHAS_MCP_KEYS <<< k",
+        // A name a reference points at.
+        "declare -n R=TEHAS_MCP_KEYS; R=k",
+        // A command in a quoted string.
+        "eval 'read TEHAS_MCP_KEYS <<< k'",
+        "eval 'printf -v TEHAS_MCP_KEYS k'",
+        "eval $'A=1\\nTEHAS_MCP_KEYS=k'",
+        // Commands that take a name without a `=`.
+        "for TEHAS_MCP_KEYS in k; do :; done",
+        "mapfile -t TEHAS_MCP_KEYS <<< k",
+        // A `#` that opens no comment: a reader that takes it for one stops
+        // reading the line.
+        ": ${X:-a #}; TEHAS_MCP_KEYS=k",
+        "X=a\u{a0}#;TEHAS_MCP_KEYS=k",
+        "X=a\u{c}#;TEHAS_MCP_KEYS=k",
+        "X=a\u{b}#;TEHAS_MCP_KEYS=k",
+        "(( # )); TEHAS_MCP_KEYS=k",
+        ": `echo #`; TEHAS_MCP_KEYS=k",
+        // A quote nested in a command in a quote is not the end of either.
+        ": \"$(echo \"a'b\")\"; TEHAS_MCP_KEYS=k",
+        // After a here document, and from inside one.
+        "cat <<EOF\nit's\nEOF\nTEHAS_MCP_KEYS=k",
+        ": <<EOF\n${TEHAS_MCP_KEYS:=k}\nEOF",
+        "eval \"$(cat <<'EOF'\nTEHAS_MCP_KEYS=k\nEOF\n)\"",
+        "eval \"$(cat <<'EOF'\nread TEHAS_MCP_KEYS\nEOF\n)\"",
+    ] {
+        assert_eq!(secrets_in_env(env), ["TEHAS_MCP_KEYS"], "{env:?}");
+    }
+}
+
+#[test]
+fn a_lower_case_name_counts_where_a_command_takes_a_name() {
+    for env in [
+        "read api_token <<< k",
+        "read -r \"api_token\" <<< k",
+        "printf -v api_token k",
+        "printf -vapi_token k",
+        "read -akey <<< k",
+        "mapfile api_token <<< k",
+        "for api_token in k; do :; done",
+        "declare -n r=api_token",
+        "eval 'read api_token <<< k'",
+    ] {
+        assert_eq!(secrets_in_env(env).len(), 1, "{env:?}");
+    }
+    assert_eq!(secrets_in_env("read API_TOKENS <<< k"), ["API_TOKENS"]);
+    for env in [
+        // The name ends with its command.
+        "read a; echo the key",
+        "read a\necho secret",
+        "read a && echo private",
+        // Lower case with no such command is a word, not a name.
+        "echo the key",
+        "echo -n secret",
+    ] {
+        assert!(secrets_in_env(env).is_empty(), "{env:?}");
+    }
+}
+
+#[test]
+fn an_array_element_names_its_variable_in_every_check() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}API_TOKEN[0]=the-value-itself\n"),
+    );
+    refused(&repo, "API_TOKEN looks like a secret");
+    assert_eq!(
+        concurrency_in_env("TEHAS_TICKET_CONCURRENCY[0]=2", 1).len(),
+        1
+    );
+    assert_eq!(
+        env_value("TEHAS_REPO[0]=a/b", "TEHAS_REPO").as_deref(),
+        Some("a/b")
+    );
+    assert_eq!(
+        env_value("TEHAS_REPO[1 + 1]=a/b", "TEHAS_REPO").as_deref(),
+        Some("a/b")
+    );
+
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}TEHAS_MCP[0]=1\n"),
+    );
+    refused(&repo, "TEHAS_MCP is set");
+}
+
+#[test]
+fn every_setting_after_a_here_document_is_read() {
+    for doc in [
+        "cat <<EOF\nit's\nEOF\n",
+        "cat <<\"EOF\"\nit's\nEOF\n",
+        "cat <<'EOF'\nit's\nEOF\n",
+        "cat <<'E F'\nit's\nE F\n",
+        "cat <<\\EOF\nit's\nEOF\n",
+        "cat <<-EOF\n\tit's\n\tEOF\n",
+        "cat <<EOF >/dev/null\nit's\nEOF\n",
+        "cat <<A <<B\nit's\nA\nit's\nB\n",
+        "A=\"$(cat <<EOF\nit's\nEOF\n)\"\n",
+        // `<<` that opens nothing.
+        "cat <<< it\n",
+        "A=$((1<<2))\n",
+        "A=\"$((1<<2))\"\n",
+        "A=$[1<<2]\n",
+        "((1<<2))\n",
+        ": ${X:-<<EOF}\n",
+    ] {
+        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_TICKET_CONCURRENCY=2\nTEHAS_CONCURRENCY=8\n");
+        assert_eq!(
+            env_value(&env, "TEHAS_REPO").as_deref(),
+            Some("a/b"),
+            "{env:?}"
+        );
+        assert_eq!(concurrency_in_env(&env, 2).len(), 2, "{env:?}");
+        assert!(env_is_readable(&env), "{env:?}");
+    }
+
+    let repo = chat_repo();
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}{CHAT_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
+    );
+    refused(&repo, "TEHAS_MCP is set");
+}
+
+#[test]
+fn a_here_document_is_text_and_not_settings() {
+    let env = "cat <<EOF\nTEHAS_REPO=a/b\nEOF\nTEHAS_DOMAIN=example.org\n";
+    assert_eq!(env_value(env, "TEHAS_REPO"), None);
+    assert_eq!(
+        env_value(env, "TEHAS_DOMAIN").as_deref(),
+        Some("example.org")
+    );
+}
+
+#[test]
+fn a_file_the_reader_cannot_follow_is_refused() {
+    for env in [
+        "A='x\nTEHAS_REPO=a/b\n",
+        "A=\"x\nTEHAS_REPO=a/b\n",
+        "A=$(x\nTEHAS_REPO=a/b\n",
+        "A=${x\nTEHAS_REPO=a/b\n",
+        "A=`x\nTEHAS_REPO=a/b\n",
+        // A here document that never ends: the shell warns and takes the
+        // rest of the file as text.
+        "cat <<EOF\nTEHAS_REPO=a/b\n",
+    ] {
+        assert!(!env_is_readable(env), "{env:?}");
+    }
+    assert!(env_is_readable("A='x'\n# it's\nTEHAS_REPO=a/b\n"));
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}NOTE='never closed\n"),
+    );
+    refused(&repo, "factories/acme-web/instance.env: cannot be read");
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/millwright.env", "NOTE='never closed\n");
+    refused(&repo, "factories/acme-web/millwright.env: cannot be read");
+}
+
+#[test]
+fn nesting_without_end_stops_the_reader_and_not_the_process() {
+    let deep = "$(".repeat(20_000);
+    assert!(!env_is_readable(&deep));
+    assert!(!env_is_readable(&"\"${".repeat(20_000)));
+    assert!(secrets_in_env(&deep).is_empty());
+}
+
+#[test]
+fn what_only_looks_like_a_secret_is_left_alone() {
+    for env in [
+        "# TEHAS_MCP_KEYS=k",
+        "   # TEHAS_MCP_KEYS=k",
+        "A=1 # TEHAS_MCP_KEYS=k",
+        "A=1; # TEHAS_MCP_KEYS=k",
+        "A='# x' # TEHAS_MCP_KEYS=k",
+        "TEHAS_ALLOWED_LABELERS=\"alice bob\"",
+        "MW_TRAITS=\"lang=rust ui=no\"",
+        "TEHAS_REPO=acme/private_key_store",
+        "TEHAS_REPO=acme/secret",
+        // The count of tokens a model keeps free, not a list of them.
+        "PI_RESERVE_TOKENS=16384",
+        "PI_RESERVE_TOKENS=\"16384\"",
+        // tehas's own instance reads a file outside the repository this way.
+        "if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
+         . \"$HOME/.config/tehas/private.env\"\nfi\n",
+        "if [ \"$GH_TOKEN\" = x ]; then A=1; fi",
+        "PI_RESERVE_TOKENS=16384\nexport PI_RESERVE_TOKENS",
+        "A=\"$GH_TOKEN\"",
+    ] {
+        assert!(secrets_in_env(env).is_empty(), "{env:?}");
+    }
+    assert_eq!(secrets_in_env("A_TOKENS=abc"), ["A_TOKENS"]);
+}
+
+#[test]
+fn values_are_read_as_the_shell_reads_them() {
+    for (env, want) in [
+        ("TEHAS_REPO=a/b", Some("a/b")),
+        ("export\tTEHAS_REPO=a/b", Some("a/b")),
+        ("A=1 TEHAS_REPO=a/b", Some("a/b")),
+        ("A=1; TEHAS_REPO='a/b'", Some("a/b")),
+        ("TEHAS_REPO=a/b # the product", Some("a/b")),
+        ("TEHAS_REPO=a/b\nTEHAS_REPO=c/d", Some("c/d")),
+        // Inside a quote it is text, not a setting.
+        ("NOTE=\"\nTEHAS_REPO=a/b\n\"", None),
+        ("NOTE=\"TEHAS_REPO=a/b\"", None),
+        ("# TEHAS_REPO=a/b", None),
+        // Only a space, a tab and a line end part words.
+        ("A=b\u{a0}TEHAS_REPO=a/b", None),
+        ("A=${B:-x y} TEHAS_REPO=a/b", Some("a/b")),
+        ("TEHAS_REPO=${B:-x #y}", Some("${B:-x #y}")),
+        ("TEHAS_REPO=\"$(echo \"a b\")\"", Some("$(echo \"a b\")")),
+    ] {
+        assert_eq!(env_value(env, "TEHAS_REPO").as_deref(), want, "{env:?}");
+    }
+}
+
 // --- The size sets the concurrency -----------------------------------------
 
 #[test]
@@ -622,6 +917,132 @@ fn which_api_keys_are_allowed() {
         ["c.apiKey", "d.apiKey", "e.apiKey", "f.backupApiKey"]
     );
     assert!(secrets_in_models("{}").unwrap().is_empty());
+}
+
+#[test]
+fn a_credential_in_models_json_is_found() {
+    let models = r#"{"providers":{
+        "a":{"baseUrl":"https://user:hunter2@models.example/v1"},
+        "b":{"baseUrl":"https://user@models.example/v1"},
+        "c":{"baseUrl":"https://models.example/v1?api_key=hunter2"},
+        "d":{"baseUrl":"https://models.example/v1#hunter2"},
+        "e":{"backupBaseUrl":"https://user:hunter2@fleet.example/v1"},
+        "f":{"baseUrl":"https://models.example/v1","headers":{"Authorization":"Bearer hunter2"}},
+        "g":{"baseUrl":"https://models.example/v1","headers":{"X-Api-Key":"hunter2"}},
+        "h":{"baseUrl":"https://models.example/v1","models":[{"id":"m","headers":{"X":"y"}}]},
+        "i":{"baseUrl":"https://models.example/v1","models":[{"id":"m","apiKey":"hunter2"}]},
+        "j":{"baseUrl":"https://models.example/v1","token":"hunter2"},
+        "k":{"baseUrl":"https://models.example/v1","note":"Bearer hunter2"}
+    }}"#;
+    assert_eq!(
+        credentials_in_models(models).unwrap(),
+        [
+            "providers.a.baseUrl",
+            "providers.b.baseUrl",
+            "providers.c.baseUrl",
+            "providers.d.baseUrl",
+            "providers.e.backupBaseUrl",
+            "providers.f.headers",
+            "providers.g.headers",
+            "providers.h.models[0].headers",
+            "providers.i.models[0].apiKey",
+            "providers.j.token",
+            "providers.k.note",
+        ]
+    );
+}
+
+#[test]
+fn a_clean_models_json_has_no_credential() {
+    let models = r#"{"providers":{"fleet":{
+        "api":"openai-completions",
+        "baseUrl":"http://models.example:8080/v1",
+        "backupBaseUrl":"https://fleet.example/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_MAIN",
+        "backupApiKey":"unused",
+        "authHeader":true,
+        "headers":{},
+        "models":[{"id":"m","contextWindow":262144,"maxTokens":32768,
+                   "compat":{"maxTokensField":"max_tokens"}}]
+    }}}"#;
+    assert!(credentials_in_models(models).unwrap().is_empty());
+    assert!(credentials_in_models("{}").unwrap().is_empty());
+    assert!(credentials_in_models("{not json").is_err());
+}
+
+#[test]
+fn a_credential_in_settings_json_is_found() {
+    let settings = r#"{
+        "token":"hunter2",
+        "provider":{"clientSecret":"hunter2"},
+        "packages":["git+https://user:hunter2@git.example/pack"],
+        "extra":{"url":"https://models.example/v1?token=hunter2"},
+        "login":{"credentials":{"user":"u"}},
+        "apiKey":"sk-hunter2",
+        "providers":{"x":{"apiKey":"sk-hunter2"}}
+    }"#;
+    assert_eq!(
+        credentials_in_settings(settings).unwrap(),
+        [
+            "apiKey",
+            "extra.url",
+            "login.credentials",
+            "packages[0]",
+            "provider.clientSecret",
+            "providers.x.apiKey",
+            "token",
+        ]
+    );
+}
+
+#[test]
+fn a_clean_settings_json_has_no_credential() {
+    let settings = r#"{
+        "retry":{"maxRetries":10,"provider":{"timeoutMs":600000}},
+        "defaultProvider":"fleet",
+        "defaultModel":"qwen3.8-flash-next",
+        "compaction":{"reserveTokens":16384,"keepRecentTokens":20000},
+        "packages":["git+ssh://git@github.com/acme/pack","https://acme.example/pack?v=1"],
+        "hideThinkingBlock":true
+    }"#;
+    assert!(credentials_in_settings(settings).unwrap().is_empty());
+}
+
+#[test]
+fn a_credential_stops_the_settings_and_is_not_printed() {
+    for (file, text, says) in [
+        (
+            "factories/acme-web/models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://user:hunter2@a.example/v1"}}}"#,
+            "models.json: providers.x.baseUrl",
+        ),
+        (
+            "factories/acme-web/models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://a.example/v1","headers":{"A":"hunter2"}}}}"#,
+            "models.json: providers.x.headers",
+        ),
+        (
+            "factories/acme-web/settings.json",
+            r#"{"token":"hunter2"}"#,
+            "settings.json: token",
+        ),
+        (
+            "models.json",
+            r#"{"providers":{"x":{"baseUrl":"https://user:hunter2@a.example/v1"}}}"#,
+            "models.json: providers.x.baseUrl",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_gateway(&repo);
+        repo.write(file, text);
+        refused(&repo, says);
+        let problems = repo.load().unwrap_err();
+        assert!(
+            !problems.iter().any(|p| p.contains("hunter2")),
+            "{problems:#?}"
+        );
+    }
 }
 
 #[test]
@@ -1319,6 +1740,24 @@ fn chat_shift_limit_must_sit_below_the_window() {
 }
 
 #[test]
+fn chat_model_needs_a_window_pi_can_compact_in() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_context_tokens = 16000\n",
+    );
+    let at = |window: u64| CHAT_MODELS.replace("262144", &window.to_string());
+    // Accepted before: below pi's keepRecentTokens, and just above them.
+    for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
+        repo.write("models.json", &at(small));
+        refused(&repo, "pi could not make room");
+    }
+    repo.write("models.json", &at(settings::PI_COMPACT_WINDOW_MIN));
+    repo.load().unwrap();
+}
+
+#[test]
 fn chat_model_needs_a_context_window() {
     let repo = chat_repo();
     repo.write(
@@ -1472,7 +1911,10 @@ fn chat_factory_leaves_its_mcp_server_to_industry() {
             "factories/acme-web/instance.env",
             &format!("{ENV}{CHAT_ENV_MORE}{line}"),
         );
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the chat then
+        // does not find.
+        problems.retain(|p| !p.contains("is not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
@@ -2230,7 +2672,10 @@ fn concierge_login_is_an_outsider() {
         let repo = concierge_repo();
         with_concierge_app(&repo);
         concierge_env(&repo, line);
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the concierge
+        // then does not find.
+        problems.retain(|p| !p.contains("not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         assert!(
             problems[0].starts_with("factories/acme-web/instance.env:")
@@ -2310,7 +2755,10 @@ fn dashboard_keys_setting_refused_in_instance_env() {
     ] {
         let repo = concierge_repo();
         concierge_env(&repo, line);
-        let problems = repo.load().unwrap_err();
+        let mut problems = repo.load().unwrap_err();
+        // A key list is refused for the factory itself, which the concierge
+        // then does not find.
+        problems.retain(|p| !p.contains("not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(

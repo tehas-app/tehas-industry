@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Runner, Step, run_steps};
+use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
 use crate::host::units::chat_units;
@@ -43,7 +43,8 @@ use crate::host::units::chat_units;
 pub const CONTAINER: &str = "millwright";
 pub const USER: &str = "millwright";
 pub const HOME: &str = "/home/millwright";
-/// The chat's state: transcripts, its database, gh's files and the clone.
+/// The chat's state: transcripts, shift records, its database, gh's files and
+/// the clone.
 pub const STATE: &str = "/var/lib/industry-chat";
 /// The read-only clone of the settings repository.
 pub const CLONE: &str = "/var/lib/industry-chat/settings";
@@ -399,13 +400,7 @@ pub fn container_steps(c: &ChatMachine<'_>) -> Vec<Step> {
             incus("start it", strings(&["start", CONTAINER])),
             exec(&["true"]),
         ),
-        Step {
-            wait_only: true,
-            ..incus(
-                "wait for systemd",
-                exec(&["systemctl", "is-system-running", "--wait"]),
-            )
-        },
+        boot_step(CONTAINER),
         // A container made by hand, or before isolation, gets it too.
         unless(
             incus(

@@ -48,6 +48,8 @@ pub enum FromPi {
     Jobs(u32),
     /// The steers pi holds that no step has read yet, as pi has them.
     Steering(Vec<String>),
+    /// The size of the context, in tokens, as of the model's last reply.
+    Context(u64),
     Other,
 }
 
@@ -65,6 +67,9 @@ pub fn parse(line: &str) -> FromPi {
             }
         }
         Some("message_start") if record["message"]["role"] == "assistant" => FromPi::MessageStart,
+        Some("message_end") if record["message"]["role"] == "assistant" => {
+            reading(&record["message"]).map_or(FromPi::Other, FromPi::Context)
+        }
         Some("tool_execution_start") => FromPi::ToolStart(record["args"].to_string()),
         // Not agent_end: retries, compaction and steering can follow it.
         Some("agent_settled") => FromPi::TurnEnd,
@@ -94,9 +99,34 @@ pub fn parse(line: &str) -> FromPi {
     }
 }
 
+/// The size of the context by pi's own rule: the total, else the sum of the
+/// parts. pi 1.3.0 reports a total of zero on a failed reply and from a server
+/// that sends no usage, so those leave the last reading standing.
+fn reading(message: &Value) -> Option<u64> {
+    if matches!(message["stopReason"].as_str(), Some("error" | "aborted")) {
+        return None;
+    }
+    let usage = &message["usage"];
+    let total = usage["totalTokens"].as_u64().unwrap_or(0);
+    let total = if total > 0 {
+        total
+    } else {
+        ["input", "output", "cacheRead", "cacheWrite"]
+            .iter()
+            .map(|k| usage[*k].as_u64().unwrap_or(0))
+            .sum()
+    };
+    (total > 0).then_some(total)
+}
+
 /// The whole reply of a turn that has nothing to say (`system.md`). A model
 /// told to say nothing still wrote "no action", so silence has its own word.
 pub const QUIET: &str = "NOTHING_NEW";
+
+/// The reply says nothing, whatever a model dressed the word in.
+pub fn is_quiet(reply: &str) -> bool {
+    reply.trim_matches(|c: char| c == '`' || c == '.') == QUIET
+}
 
 /// One turn's records, collected.
 #[derive(Debug, Default)]
@@ -123,8 +153,23 @@ impl Turn {
                     self.working = Some(issue_in(&args));
                 }
             }
-            FromPi::TurnEnd | FromPi::Jobs(_) | FromPi::Steering(_) | FromPi::Other => {}
+            FromPi::TurnEnd
+            | FromPi::Jobs(_)
+            | FromPi::Steering(_)
+            | FromPi::Context(_)
+            | FromPi::Other => {}
         }
+    }
+
+    /// The last thing said, which is the answer. When the turn ends on a tool
+    /// call, what was said before it is all there is. `QUIET` comes back as
+    /// it stands, so a caller can tell it from no text.
+    pub fn reply(&self) -> Option<&str> {
+        self.segments
+            .iter()
+            .rev()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
     }
 
     pub fn lines(&self, at: i64) -> Vec<Line> {
@@ -141,16 +186,7 @@ impl Turn {
                 at,
             });
         }
-        // The last thing said is the answer. When the turn ends on a tool
-        // call, what was said before it is all there is.
-        if let Some(reply) = self
-            .segments
-            .iter()
-            .rev()
-            .map(|s| s.trim())
-            .find(|s| !s.is_empty())
-            .filter(|s| s.trim_matches(|c: char| c == '`' || c == '.') != QUIET)
-        {
+        if let Some(reply) = self.reply().filter(|r| !is_quiet(r)) {
             let asks = reply.ends_with('?') || reply.to_lowercase().contains("needs you");
             let (kind, links) = if asks {
                 (Kind::Question, github_links(reply))

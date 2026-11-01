@@ -12,6 +12,7 @@ pub mod relay;
 pub mod rpc;
 pub mod scrub;
 pub mod session;
+pub mod shift;
 pub mod store;
 pub mod watch;
 pub mod web;

@@ -152,6 +152,51 @@ async fn lists_again_only_once_for_a_missing_tool() {
 }
 
 #[tokio::test]
+async fn tools_lists_again_after_forget() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    assert_eq!(client.tools().await.unwrap(), ["factory_status"]);
+    // A key's scope can change under a client that keeps its list.
+    fake.set(status_script().tool("factory_log", json!({})));
+    assert_eq!(
+        client.tools().await.unwrap(),
+        ["factory_log", "factory_status"]
+    );
+    assert_eq!(fake.methods(), methods(&[&HANDSHAKE, &HANDSHAKE]));
+}
+
+#[tokio::test]
+async fn tools_keeps_the_handshake_for_the_next_call() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    client.tools().await.unwrap();
+    client.call("factory_status", json!({})).await.unwrap();
+    assert_eq!(fake.methods(), methods(&[&HANDSHAKE, &["tools/call"]]));
+}
+
+#[tokio::test]
+async fn tools_says_how_it_failed() {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, "wrong".to_owned()).unwrap();
+    assert_eq!(client.tools().await.unwrap_err(), McpError::Refused(401));
+}
+
+#[tokio::test]
+async fn a_list_with_more_pages_is_not_read_as_whole() {
+    // The concierge proves a key's scope from this list, and a first page
+    // would hide the tools it must not have.
+    let fake = fake::start(Script {
+        next_cursor: Some("2".into()),
+        ..status_script()
+    });
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    assert!(matches!(
+        client.tools().await.unwrap_err(),
+        McpError::Failed(_)
+    ));
+}
+
+#[tokio::test]
 async fn shakes_hands_again_after_a_failure() {
     let fake = fake::start(status_script());
     let client = Client::new(&fake.url, KEY.to_owned()).unwrap();

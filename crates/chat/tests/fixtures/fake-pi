@@ -9,12 +9,29 @@
 # steer is queued and answered as pi 1.3.0 does when idle, and the next
 # prompt reads what is queued first; it exits 1 when that is "die". A prompt
 # "strand" is answered only once the next steer arrives, so the steer comes
-# as the run settles.
+# as the run settles. A prompt holding "reply-quiet" is answered NOTHING_NEW,
+# and a prompt "empty" settles with no text. A prompt "stubborn" is answered
+# with the recorded turn, and the fake then does not exit when its stdin
+# closes. A prompt "in words" gives WORDS as its reply, which no chat line
+# holds. A prompt "with a report" gives WORDS with a subagent's report owed,
+# and a second run for that report that says NOTHING_NEW. A prompt "cut off"
+# says CUT OFF, starts a tool and never settles, and the fake writes a TAIL
+# record when its stdin closes. A prompt holding "wait-for-go" settles with
+# NOTHING_NEW only once $FAKE_PI_LOG/go exists. While $FAKE_PI_LOG/refuse-quiet
+# exists, a prompt holding "reply-quiet" is refused. A prompt "say-key" says
+# $FAKE_SECRET, after as many characters as $FAKE_PI_LOG/pad holds a number.
+#
+# A prompt that is taken is acknowledged first, as pi does once its preflight
+# passed. A start numbered in $FAKE_PI_LOG/die-at exits at once, before it reads
+# anything. One numbered in $FAKE_PI_LOG/die-reading exits on its first record,
+# having acknowledged it. With $FAKE_PI_LOG/die-ask, a pi exits on the prompt that
+# asks about messages left unanswered, having acknowledged it.
 #
 # Each start is numbered in $FAKE_PI_LOG/starts. Start n writes its pid to
 # pid-n, its arguments one a line to args-n, the system prompt file it was
 # given to system-n (MISSING when there was none), and every record it reads
-# to records-n, so a test sees what reached which process.
+# to records-n, so a test sees what reached which process. When its stdin
+# closes it writes eof-n, which a killed process never does.
 set -uo pipefail
 
 log=${FAKE_PI_LOG:?FAKE_PI_LOG names the folder the fake writes to}
@@ -23,6 +40,7 @@ n=$(($(cat "$log/starts" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$log/starts"
 echo "$$" >"$log/pid-$n"
 printf '%s\n' "$@" >"$log/args-$n"
+grep -qx "$n" "$log/die-at" 2>/dev/null && exit 1
 
 # The prompt file is read once, as pi reads it at its start. It is moved
 # into place so a test never reads half of it.
@@ -36,6 +54,8 @@ for a in "$@"; do
 done
 
 strand=0
+stubborn=0
+tail=0
 queued=()
 while IFS= read -r record; do
   printf '%s\n' "$record" >>"$log/records-$n"
@@ -57,6 +77,13 @@ while IFS= read -r record; do
   fi
   # The key order of a record is not fixed, so each part is matched alone.
   [[ $record == *'"type":"prompt"'* ]] || continue
+  refuse=0
+  [[ $record == *'"message":"refuse"'* ]] && refuse=1
+  [[ $record == *reply-quiet* && -e $log/refuse-quiet ]] && refuse=1
+  ((refuse)) ||
+    echo '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+  grep -qx "$n" "$log/die-reading" 2>/dev/null && exit 1
+  [[ $record == *'Your last reply showed'* && -e $log/die-ask ]] && exit 1
   if ((${#queued[@]})); then
     for q in "${queued[@]}"; do
       [[ $q == '"die"' ]] && exit 1
@@ -64,12 +91,63 @@ while IFS= read -r record; do
     queued=()
     echo '{"type":"queue_update","steering":[],"followUp":[]}'
   fi
+  if ((refuse)); then
+    echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
+    continue
+  fi
   case "$record" in
     *'"message":"die"'* | *'\n\ndie"'*) exit 1 ;;
-    *'"message":"refuse"'*)
-      echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
-      ;;
     *'"message":"strand"'*) strand=1 ;;
+    *'"message":"stubborn"'*)
+      stubborn=1
+      cat "$here/pi-turn.jsonl"
+      ;;
+    *'"message":"empty"'*) echo '{"type":"agent_settled","aborted":false}' ;;
+    *'"message":"in words"'*)
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"WORDS"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
+    *'"message":"say-key"'*)
+      pad=$(printf '%*s' "$(cat "$log/pad" 2>/dev/null || echo 0)" '')
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"${pad// /x}$FAKE_SECRET\"}}"
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
+    *'"message":"with a report"'*)
+      jobs='{"type":"extension_ui_request","method":"setStatus","statusKey":"pi-rukas-jobs","statusText":"%s"}\n'
+      printf "$jobs" 1
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"WORDS"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      printf "$jobs" 0
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
+    *'"message":"cut off"'*)
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"CUT OFF"}}'
+      echo '{"type":"tool_execution_start","args":{"command":"sleep 1000"}}'
+      tail=1
+      ;;
+    *wait-for-go*)
+      until [[ -e $log/go ]]; do sleep 0.05; done
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
+    *reply-quiet*)
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
+      echo '{"type":"agent_settled","aborted":false}'
+      ;;
     *) cat "$here/pi-turn.jsonl" ;;
   esac
 done
+
+while ((stubborn)); do
+  sleep 0.2
+done
+((tail)) && echo '{"type":"tool_execution_end","result":"TAIL"}'
+echo eof >"$log/eof-$n"

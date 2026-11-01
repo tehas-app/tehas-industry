@@ -266,8 +266,9 @@ create` does for a factory). It holds:
 - `industry-chat relay`, a service of its own under the user `chat-relay`,
   which alone holds the gateway key ("Models");
 - `gh`, `jq` 1.7 or later, `sqlite3`, and the skills' scripts;
-- a persistent state directory: transcripts, the skill's memory (`mw-mem`),
-  the tickets index, and a read-only clone of the settings repository.
+- a persistent state directory: transcripts, the shift records
+  (`shifts/<factory>.jsonl`), the skill's memory (`mw-mem`), the tickets
+  index, and a read-only clone of the settings repository.
 
 It survives an industry upgrade as a factory does: the binary and skills are
 replaced, the state directory is kept, and the sessions resume from it.
@@ -338,8 +339,14 @@ and a secret cut short by streaming cannot be found. A turn that dispatched suba
 
 A pi process that exits is started again with the transcript's recent
 history summarised into its first prompt, and a quiet note in the chat says
-so. Five restarts within an hour stops the session and shows that in its tab
-(fail closed, AGENTS rule 2).
+so. A stop within a minute of a restart waits a minute for the next one. Five
+restarts within an hour stops the session and shows that in its tab (fail
+closed, AGENTS rule 2).
+
+Besides that, the agent works in shifts: every `shift_hours`, or sooner once
+the context reaches `shift_context_tokens`, it writes a handover and a fresh
+pi takes over, unseen in the chat. A planned change is not a restart and does
+not count toward the five. See `2026-10-30-chat-shifts.md`.
 
 ### Reaching a factory
 
@@ -449,8 +456,8 @@ Three layers, so no single one has to hold:
    gate's key are files its user can read, because its tools need them, and
    the App's private key sits beside them. The first three are limited as
    above. The second layer for all of them is that `industry-chat` takes every
-   secret it knows out of the transcript and the stored lines, as they stand
-   and as JSON writes them, each line of a private key alone. That catches a
+   secret it knows out of the transcript, the stored lines, the shift records
+   and the handover, as they stand and as JSON writes them, each line of a private key alone. That catches a
    command that prints one. It does not keep the value from the model, and a
    value that was encoded or cut is not found.
 3. **What GitHub enforces.** Branch protection on each factory's default
@@ -485,9 +492,9 @@ In industry's settings repository:
   The chat reads with the same secret. A factory in `[chat]` without a key
   of at least 32 characters of `A-Za-z0-9_-` is refused before its machine
   is touched.
-- The settings check refuses `TEHAS_MCP` and `TEHAS_MCP_KEYS` in a `[chat]`
-  factory's `instance.env`: industry sets them, and `instance.env` is in a
-  repository.
+- The settings check refuses `TEHAS_MCP` in a `[chat]` factory's
+  `instance.env`, and `TEHAS_MCP_KEYS` in any factory's: industry sets them,
+  and `instance.env` is in a repository.
 
 ### What the grant lets it do
 

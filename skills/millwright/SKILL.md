@@ -14,7 +14,7 @@ change the factory's settings. Four jobs:
 2. **Unstick stopped runs.** Find the real reason a run stopped, change the
    issue so the next run can finish, and queue it again.
 3. **Watch.** Between passes, follow the factory's events and act on the
-   ones that matter.
+   ones that matter. In the chat they come to you as messages.
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
@@ -94,6 +94,8 @@ A factory's settings come from two places. Run every script with
    `MW_FEED`, `0` or `1`, goes in neither: the chat passes it, from the
    factory's settings (see "Grant mode"). `0` when unset, and any other value
    stops every script with 78.
+
+   `MW_WATCHED` goes in neither too: the chat sets it to say it keeps the watch.
 
    No secrets in either: a key is named by its path, never pasted.
 3. For filing findings: `MW_BACKLOG`, the private repository new issues go
@@ -411,7 +413,8 @@ A bug or gap outside the issue at hand goes to the private backlog with
 `factory follow` streams events. Run it in the background through whatever
 your harness offers (a monitor, a background job, `nohup ... > file`) and
 read new lines between passes. `references/monitoring.md` says which lines
-matter and which are noise. Restart it when it ends.
+matter and which are noise. Restart it when it ends. In the chat, do not run
+it: the chat keeps the watch, and with `MW_WATCHED` set it exits 69.
 
 ## When the factory is down
 
