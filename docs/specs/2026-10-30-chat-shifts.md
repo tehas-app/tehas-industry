@@ -200,7 +200,9 @@ there. If the first prompt held messages and settles with no text or with
 `NOTHING_NEW`, the keeper asks once more, with the same messages under
 `UNANSWERED_PROMPT`. It asks once, so a model that will not answer cannot hold
 the chat in a loop. It cannot tell whether a real reply covered each message:
-that rests on the prompt.
+that rests on the prompt. The ask goes before events that waited, and the
+messages stay in `unsettled` until it settles. A stop or a shift change before
+that hands them to the next agent under their label.
 
 While the hold lasts, the administrator's messages are not steered to the
 outgoing agent, whose words on them would be lost. The keeper keeps them in
@@ -396,7 +398,9 @@ running it with each review costs almost nothing.
   handover reaches the new pi's first prompt; an empty reply, a refusal, an exit
   and a timeout; `NOTHING_NEW` gives no note; a message typed in the hold
   reaches the new agent once, under its label, and is asked about once more
-  after a quiet reply; a steer unread at the planned stop reaches the new agent;
+  after a quiet reply, before what waited; such a message survives a stop or a
+  shift change before the ask has settled; a steer unread at the planned stop
+  reaches the new agent;
   a new pi that dies at its start leaves the handover and the messages for the
   next; pi is stopped through its stdin, and killed if it does not go; the
   record is written with mode 600.

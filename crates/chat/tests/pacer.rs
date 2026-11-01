@@ -1013,6 +1013,28 @@ fn a_message_left_unanswered_is_asked_about_as_soon_as_pi_is_idle() {
 }
 
 #[test]
+fn what_is_left_unanswered_is_owed_until_the_ask_goes() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("busy".into()));
+    p.on(Input::Unanswered(vec!["m".into()]));
+    assert_eq!(p.unanswered(), ["m".to_string()]);
+    p.on(Input::TurnEnd);
+    assert!(p.unanswered().is_empty());
+}
+
+#[test]
+fn the_ask_goes_before_a_run_that_ended() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("busy".into()));
+    p.on(Input::Done("run 7".into()));
+    p.on(Input::Unanswered(vec!["m".into()]));
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![prompt(&format!("{UNANSWERED_PROMPT}\n\n{HELD_LABEL}\n\nm"))]
+    );
+}
+
+#[test]
 fn a_new_pi_forgets_what_was_left_unanswered() {
     let mut p = idle_at(0);
     p.on(Input::Admin("busy".into()));

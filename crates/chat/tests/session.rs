@@ -1039,6 +1039,91 @@ async fn a_held_message_answered_with_nothing_is_asked_about_once_more() {
     r.until("the answer", |l| said(l) == 2).await;
 }
 
+/// Types `m` in a hold and lets the hold run out, with a run's end waiting.
+fn hold_with_a_run_ended(r: &Running, m: &str) {
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say(m);
+    r.session.input(Input::Done("run 7 ended".into()));
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ask_goes_before_what_waited() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    hold_with_a_run_ended(&r, "kept for you");
+    let records = r.log_until("records-2", |t| t.lines().count() == 3).await;
+    let mut records = records.lines().skip(1);
+    let second = records.next().unwrap();
+    assert!(second.contains(UNANSWERED_PROMPT), "{second}");
+    let third = records.next().unwrap();
+    assert!(third.contains("run 7 ended"), "{third}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_that_stops_on_the_ask_leaves_the_message_for_the_next() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    std::fs::write(r.dir.0.join("log/die-ask"), "").unwrap();
+    hold_with_a_run_ended(&r, "kept for you");
+    let records = r.log_until("records-3", |t| !t.is_empty()).await;
+    let first = records.lines().next().unwrap();
+    assert!(first.contains(HELD_LABEL), "{first}");
+    assert!(first.contains("kept for you"), "{first}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_ask_settled_is_not_given_again() {
+    let r = start_shifting("strand");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.say("kept for you");
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    r.until("the answer", |l| said(l) == 2).await;
+    r.say("die");
+    let records = r.log_until("records-3", |t| !t.is_empty()).await;
+    let first = records.lines().next().unwrap();
+    // Only the message that stopped pi waits under the label; the settled
+    // one is in the last lines alone.
+    assert_eq!(first.matches(HELD_LABEL).count(), 1, "{first}");
+    assert_eq!(first.matches("kept for you").count(), 1, "{first}");
+}
+
+/// Prompts report and handover are the fake's plain turn and "strand", and the
+/// new agent's first prompt settles only once the test says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_waiting_for_the_ask_reaches_the_next_shift() {
+    let r = start_shift(
+        fake_pi(),
+        &[],
+        Shift {
+            hours: 1,
+            context_tokens: u64::MAX,
+            handover_prompt: "strand",
+            first_prompt: "wait-for-go, and take over.",
+        },
+    );
+    r.pass().await;
+    // The report goes first, then the handover.
+    r.session.input(Input::Tick(T0 + 3601));
+    r.log_until("records-1", |t| t.contains("\"strand\"")).await;
+    r.say("kept for you");
+    let new_agent = T0 + 3601 + 600;
+    r.session.input(Input::Tick(new_agent));
+    r.new_agent_first().await;
+    // The first prompt runs on: the new agent's shift starts, and passes its
+    // hours with a report due, so that settle starts the report.
+    r.session.input(Input::Tick(new_agent + 1));
+    r.session.input(Input::Tick(new_agent + 3602));
+    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    r.log_until("records-2", |t| t.contains("\"strand\"")).await;
+    r.session.input(Input::Tick(new_agent + 3602 + 600));
+    let records = r.log_until("records-3", |t| !t.is_empty()).await;
+    let first = records.lines().next().unwrap();
+    assert!(first.contains(HELD_LABEL), "{first}");
+    assert!(first.contains("kept for you"), "{first}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_message_is_asked_about_only_once_more() {
     let r = start_shifting("strand");

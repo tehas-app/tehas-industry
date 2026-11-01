@@ -90,7 +90,8 @@ pub enum Input {
     /// pi settled: it will not continue on its own.
     TurnEnd,
     /// A new agent gave no answer to these messages, which it got in its first
-    /// prompt. They go once more as soon as it is idle.
+    /// prompt. They go once more as soon as it is idle, before what waited. It
+    /// comes before the settle that makes it idle.
     Unanswered(Vec<String>),
     /// Subagent reports pi-rukas still owes.
     Jobs(u32),
@@ -339,6 +340,12 @@ impl Pacer {
         actions.extend(self.shift_step());
         actions.extend(self.flush());
         actions
+    }
+
+    /// Messages still to be asked about once more. pi has not been asked, so
+    /// they are not settled yet, whatever else settles meanwhile.
+    pub fn unanswered(&self) -> &[String] {
+        &self.unanswered
     }
 
     fn up(&mut self) {

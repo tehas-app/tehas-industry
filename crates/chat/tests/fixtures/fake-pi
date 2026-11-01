@@ -16,12 +16,14 @@
 # holds. A prompt "with a report" gives WORDS with a subagent's report owed,
 # and a second run for that report that says NOTHING_NEW. A prompt "cut off"
 # says CUT OFF, starts a tool and never settles, and the fake writes a TAIL
-# record when its stdin closes.
+# record when its stdin closes. A prompt holding "wait-for-go" settles with
+# NOTHING_NEW only once $FAKE_PI_LOG/go exists.
 #
 # A prompt that is taken is acknowledged first, as pi does once its preflight
 # passed. A start numbered in $FAKE_PI_LOG/die-at exits at once, before it reads
 # anything. One numbered in $FAKE_PI_LOG/die-reading exits on its first record,
-# having acknowledged it.
+# having acknowledged it. With $FAKE_PI_LOG/die-ask, a pi exits on the prompt that
+# asks about messages left unanswered, having acknowledged it.
 #
 # Each start is numbered in $FAKE_PI_LOG/starts. Start n writes its pid to
 # pid-n, its arguments one a line to args-n, the system prompt file it was
@@ -76,6 +78,7 @@ while IFS= read -r record; do
   [[ $record == *'"message":"refuse"'* ]] ||
     echo '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
   grep -qx "$n" "$log/die-reading" 2>/dev/null && exit 1
+  [[ $record == *'Your last reply showed'* && -e $log/die-ask ]] && exit 1
   if ((${#queued[@]})); then
     for q in "${queued[@]}"; do
       [[ $q == '"die"' ]] && exit 1
@@ -115,6 +118,12 @@ while IFS= read -r record; do
       echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"CUT OFF"}}'
       echo '{"type":"tool_execution_start","args":{"command":"sleep 1000"}}'
       tail=1
+      ;;
+    *wait-for-go*)
+      until [[ -e $log/go ]]; do sleep 0.05; done
+      echo '{"type":"message_start","message":{"role":"assistant"}}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"NOTHING_NEW"}}'
+      echo '{"type":"agent_settled","aborted":false}'
       ;;
     *reply-quiet*)
       echo '{"type":"message_start","message":{"role":"assistant"}}'

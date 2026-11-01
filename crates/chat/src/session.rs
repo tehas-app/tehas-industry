@@ -257,7 +257,8 @@ struct Keeper {
     first: Option<String>,
     /// The administrator's messages no pi has settled, whether a pi has them
     /// yet or not. A pi that stops before settling may not have read them,
-    /// so they go to the next one (spec: a message is never dropped). The
+    /// so they go to the next one (spec: a message is never dropped). One the
+    /// pacer still owes an ask stays here until that ask has settled. The
     /// summary leaves these out: the message itself follows it.
     unsettled: Vec<String>,
     /// Those a pi stopped on, having taken what it was last given. One that
@@ -425,13 +426,12 @@ impl Keeper {
             if i == Input::TurnEnd && !self.handing_over {
                 self.heard = false;
                 let held = self.held_steers();
-                self.unsettled.retain(|m| held.contains(m));
+                let owed = self.pacer.unanswered();
+                self.unsettled
+                    .retain(|m| held.contains(m) || owed.contains(m));
                 let unsettled = &self.unsettled;
                 self.stopped_on.retain(|m| unsettled.contains(m));
                 self.steers.retain(|(m, _)| held.contains(m));
-            }
-            if let Input::Unanswered(messages) = &i {
-                self.unsettled.extend(messages.iter().cloned());
             }
             for action in self.pacer.on(i) {
                 match action {
@@ -643,7 +643,7 @@ impl Keeper {
         match rpc::parse(&raw) {
             FromPi::TurnEnd => {
                 let turn = std::mem::take(&mut self.turn);
-                let mut inputs = vec![Input::TurnEnd];
+                let mut inputs = Vec::new();
                 if self.handing_over {
                     // A later run answers a subagent's report, not this
                     // prompt, so its `NOTHING_NEW` says nothing of the handover.
@@ -658,7 +658,9 @@ impl Keeper {
                     }
                     // The first prompt may invite `NOTHING_NEW`, so a message
                     // in it can settle with no answer. It is asked about
-                    // once more, as any turn would answer it.
+                    // once more, as any turn would answer it. The pacer hears
+                    // this before the settle, so nothing that waited goes
+                    // first and the settle leaves the message unsettled.
                     if self.first.take().is_some() && turn.reply().is_none_or(rpc::is_quiet) {
                         let steers = &self.steers;
                         let unanswered: Vec<String> = self
@@ -672,6 +674,7 @@ impl Keeper {
                         }
                     }
                 }
+                inputs.push(Input::TurnEnd);
                 if !self.queue.is_empty() {
                     inputs.push(Input::Stranded);
                 }
