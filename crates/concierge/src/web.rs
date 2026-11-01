@@ -886,6 +886,8 @@ where
             v["body"] = json!(d.body);
             v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
             v["file"] = json!(self.options.filer.is_some() && !c.filed);
+            v["filed"] = json!(d.filed);
+            v["unsure"] = json!(c.claimed);
         }
         v
     }

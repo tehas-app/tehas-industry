@@ -232,7 +232,7 @@ Expected: PASS.
   - `store::Line { pub seq: i64, pub at: i64, pub kind: Kind, pub text: String, pub draft: Option<Draft> }`, `Serialize`; `Kind { Visitor, Concierge, Note, Draft }`; `store::Draft { pub id: i64, pub title: String, pub body: String, pub filed: Option<String> }`
   - `Store::open(path: &Path) -> Result<Store, String>`: WAL, `busy_timeout` 5 s, as `crates/chat/src/store.rs`
   - `Store::open_conversation(&self, factory: &str, secret_hash: &[u8; 32], address: &str, now: i64) -> Result<i64, String>`
-  - `Store::conversation(&self, factory: &str, secret_hash: &[u8; 32]) -> Result<Option<Conversation>, String>`; `Conversation { pub id: i64, pub last: i64, pub messages: u32, pub tokens: u64, pub filed: bool }`
+  - `Store::conversation(&self, factory: &str, secret_hash: &[u8; 32]) -> Result<Option<Conversation>, String>`; `Conversation { pub id: i64, pub last: i64, pub messages: u32, pub tokens: u64, pub filed: bool, pub claimed: bool }`
   - `Store::append(&self, conversation: i64, kind: Kind, text: &str, now: i64) -> Result<i64, String>`, and the visitor's form also adds one message
   - `Store::lines(&self, conversation: i64, after: i64, limit: u32) -> Result<Vec<Line>, String>`
   - `Store::history(&self, conversation: i64) -> Result<Vec<(Kind, String)>, String>`: visitor and concierge lines only

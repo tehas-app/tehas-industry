@@ -13,6 +13,8 @@ const LOST_LONG = "The connection is still lost. This page keeps trying, and you
 const BACK = "The concierge is available again.";
 const NOT_SENT = "The connection was lost. Your message was not sent.";
 const NOT_FILED = "This could not be filed. You can still open it on GitHub.";
+const NO_ANSWER = "The answer was lost, so this page does not know if this was filed. Look on GitHub before you file it yourself.";
+const UNSURE = "This may have been filed. Look on GitHub before you file it yourself.";
 
 const LINES_MAX = 100;
 const RETRIES = 12;
@@ -26,6 +28,9 @@ const SLOW_MS = 30000;
 const LOOKS = 240;
 const LOOK_MS = 15000;
 const PAUSE_MS = 2000;
+// A press asks GitHub three things, with 20 s for each, so a minute of looks
+// outlasts one that is still running.
+const FILING_LOOKS = 30;
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 // What may stand next to a #N. Anything else makes it part of something
@@ -72,9 +77,25 @@ function bubble(className, line, repo) {
   return n;
 }
 
+// The link is built here, from the project's own repository, whatever came.
+function markFiled(card, url, repo) {
+  const parts = card.querySelectorAll(".warning, .paste, .unsure, [data-do=file], a.act");
+  for (const part of parts) part.remove();
+  const issue = /\/issues\/([1-9]\d*)$/.exec(String(url));
+  const filed = make("p", "filed", issue ? undefined : "Filed.");
+  if (issue) filed.append(...linked("Filed as #" + issue[1] + ".", repo));
+  card.querySelector(".actions").prepend(filed);
+}
+
+function markUnsure(card) {
+  if (card.querySelector(".unsure")) return;
+  card.querySelector(".actions").before(make("p", "unsure", UNSURE));
+}
+
 function draftCard(line, repo) {
   const n = make("article", "card");
   n.dataset.id = String(line.id);
+  n.dataset.seq = String(line.seq);
   const text = make("div", "card-text");
   text.append(make("p", "title", String(line.title)), make("pre", "body", String(line.body)));
   n.append(make("p", "warning", WARNING), text);
@@ -94,6 +115,8 @@ function draftCard(line, repo) {
   copy.dataset.do = "copy";
   actions.append(copy);
   n.append(actions);
+  if (line.unsure === true) markUnsure(n);
+  if (typeof line.filed === "string") markFiled(n, line.filed, repo);
   return n;
 }
 
@@ -369,6 +392,43 @@ const Concierge = (() => {
       }
     }
 
+    // What became of a press with no clear answer. A press goes on when its
+    // visitor is gone, so a press may still be running, and only the card's
+    // stored line can say. It tells this page what a reload would.
+    async function settle(card, button, doubt) {
+      const chat = epoch;
+      const before = Math.max(Number(card.dataset.seq) - 1, 0);
+      for (let i = 0; i < FILING_LOOKS; i += 1) {
+        await new Promise((done) => env.later(done, PAUSE_MS));
+        if (chat !== epoch) return;
+        let line;
+        try {
+          const r = await env.fetch(base + "/lines?after=" + before, { headers: auth() });
+          const v = await answerOf(r);
+          if (r.status === 200) line = (v.lines || []).find((l) => l.id === Number(card.dataset.id));
+        } catch {
+          line = undefined;
+        }
+        if (chat !== epoch) return;
+        if (line && typeof line.filed === "string") {
+          markFiled(card, line.filed, env.repo);
+          return;
+        }
+        if (line && line.file === true) {
+          button.disabled = false;
+          if (doubt) say(NOT_FILED);
+          return;
+        }
+        if (line) {
+          button.remove();
+          if (line.unsure === true) markUnsure(card);
+        }
+      }
+      // The claim on the server holds a second press.
+      button.disabled = false;
+      follow();
+    }
+
     async function file(card, button) {
       button.disabled = true;
       let r = null;
@@ -379,24 +439,29 @@ const Concierge = (() => {
       } catch {
         r = null;
       }
-      const made = r && r.status === 201 && /\/issues\/([1-9]\d*)$/.exec(String(v.url));
-      if (made) {
-        const filed = make("p", "filed");
-        filed.append(...linked("Filed as #" + made[1] + ".", env.repo));
-        button.replaceWith(filed);
+      if (r && r.status === 201) {
+        markFiled(card, v.url, env.repo);
+        return;
+      }
+      // Only the service's own 502 says what GitHub did. Anything else from
+      // here on may come after the issue was made.
+      if (!r || (r.status >= 500 && !(r.status === 502 && v.error))) {
+        say(NO_ANSWER);
+        settle(card, button, true);
         return;
       }
       button.disabled = false;
       // A press is told closed on a doubt too, with the chat still open. Only
       // a read says which it is, and a real close then closes the page.
-      if (r && v.refused === "closed") {
+      if (v.refused === "closed") {
         say(NOT_FILED);
         follow();
         return;
       }
       // A 404 means no filing here, and its "Not found." would say nothing.
-      const said = r && r.status !== 404 && v.error;
-      refused(r && v.text ? v : { text: said || NOT_FILED });
+      const said = r.status !== 404 && v.error;
+      refused(v.text ? v : { text: said || NOT_FILED });
+      if (r.status === 409 || r.status === 502) settle(card, button, false);
     }
 
     log.addEventListener("click", (e) => {

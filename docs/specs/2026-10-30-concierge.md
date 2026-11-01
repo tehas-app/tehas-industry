@@ -158,8 +158,8 @@ A **draft card** shows the title and body exactly as they would be filed,
 with a warning: "Filing this makes it public on GitHub, under the concierge's
 name. Anyone can read it." It has three actions: **File it**, **Open on GitHub
 to file it yourself**, and **Copy**. The second is a link to GitHub's new-issue
-page with the text filled in. Asking for changes is done in the chat, which
-gives a new card.
+page with the text filled in. Once filed, the card shows the issue and keeps only
+**Copy**. Asking for changes is done in the chat, which gives a new card.
 
 A page that loses the service tries again, every 5 seconds for a minute and
 then every 30 seconds for an hour. After the first minute it stops saying that
@@ -475,19 +475,23 @@ sets a cookie or a CORS header.
 | `GET /health` | For the proxy | 200 `ok`, with no data |
 | `POST /f/<project>/messages` | `{"text": "..."}`. Without a secret, this opens a conversation | 202 `{"seq": n}`, and `{"secret": "..."}` when it opened one. 409 while a turn runs. 403 closed or read only. 429 with `{"refused": "<word>", "text": "<note>"}` |
 | `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. While this chat has a turn running, waits up to 25 s for one. With none, or past the bounds on waits, answers at once | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
-| `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed. 429 as above. 502 GitHub refused |
+| `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed, or a press holds the chat. 429 as above. 502 GitHub refused or left it unclear. The URL stays on the draft's line |
 
 A body over 8 KiB is 413. Every error's body is the service's own words. A
 store that fails answers 500, never 401: 401 and 404 say the chat is gone, and
 the page then forgets its only key to it.
 
 A line is `{"seq", "at", "kind", "text"}`, `kind` being `visitor`, `concierge`,
-`note` or `draft`. A draft line also has `{"id", "title", "body", "link", "file"}`:
+`note` or `draft`. A draft line also has
+`{"id", "title", "body", "link", "file", "filed", "unsure"}`:
 `file` says the File it button shows, true when `app_id` is set and this
 conversation has filed nothing, and `link` is the GitHub form,
 `https://github.com/<repo>/issues/new?title=...&body=...`, without the head. When
 that URL would pass 6,000 bytes the body is left out of it, and the card says to
-paste the text. A conversation files at most one issue.
+paste the text. `filed` is the issue's URL once this draft is filed, and null
+before. `unsure` is true while a press in this conversation has no clear answer,
+because it is still running or GitHub left it unclear. A conversation files at
+most one issue.
 
 The page sets this header, with one factory's dashboard origin:
 
@@ -607,8 +611,15 @@ it one write action.)* Only a person's press on the card does:
 3. It mints a token for that repository alone with `issues: write`, and posts
    `title`, `body` and `labels: ["concierge"]`. It keeps no such token between
    filings.
-4. The card shows the link. On a refusal, the draft stays and the link to
-   GitHub's own form remains.
+4. The card shows the link, after a reload too, and no longer offers GitHub's
+   form, which could only make a second issue. On a refusal, the draft stays and
+   the link to GitHub's own form remains.
+
+A press goes on when its visitor has left, so a lost answer says nothing about
+the issue. The page does not say it failed. It says to look on GitHub first and
+reads the card's line for up to a minute, and shows what that says: the link, or
+that nothing was filed. A press with no clear answer leaves the card saying the
+same after any reload, and the form stays, since no issue may exist.
 
 A visitor's press from a script is still a press. The limits are what hold.
 

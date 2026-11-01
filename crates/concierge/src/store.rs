@@ -212,6 +212,9 @@ pub struct Conversation {
     pub messages: u32,
     pub tokens: u64,
     pub filed: bool,
+    /// A press holds this chat, and no answer has said what came of it: still
+    /// running, or GitHub left it unclear.
+    pub claimed: bool,
 }
 
 /// A visitor's press on a draft, from its claim until GitHub has answered.
@@ -244,12 +247,14 @@ pub struct Store {
 }
 
 fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+    let filed: i64 = r.get(4)?;
     Ok(Conversation {
         id: r.get(0)?,
         last: r.get(1)?,
         messages: r.get(2)?,
         tokens: big(r.get(3)?),
-        filed: r.get::<_, i64>(4)? != 0,
+        filed: filed != 0,
+        claimed: filed == CLAIMED,
     })
 }
 

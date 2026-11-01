@@ -185,6 +185,39 @@ test("card_takes_no_link_but_the_form", () => {
   }
 });
 
+test("a_filed_card_shows_the_issue_and_no_way_to_file_again", () => {
+  const c = holder(view(card({ filed: "https://github.com/acme/web/issues/44", file: false }), THE_REPO));
+  equal(c.querySelector(".filed").textContent, "Filed as #44.");
+  equal(c.querySelector(".filed a").getAttribute("href"), "https://github.com/acme/web/issues/44");
+  equal(c.querySelector("[data-do=file]"), null);
+  assert(!c.textContent.includes("file it yourself"), "no way to file it by hand");
+  assert(!c.textContent.includes(WARNING_WORDS), "nothing warns of what is done");
+  assert(c.querySelector("[data-do=copy]"), "the text can still be copied");
+});
+
+test("a_filed_card_without_a_link_it_can_read_still_says_filed", () => {
+  for (const filed of ["https://evil.example.org/x", "javascript:alert(1)", ""]) {
+    const c = holder(view(card({ filed }), THE_REPO));
+    equal(c.querySelector(".filed").textContent, "Filed.");
+    equal(c.querySelector(".filed a"), null);
+    assert(!c.textContent.includes("file it yourself"));
+  }
+});
+
+test("a_card_with_no_clear_answer_says_to_look_first", () => {
+  const c = holder(view(card({ unsure: true }), THE_REPO));
+  assert(c.querySelector(".unsure"), "it says so");
+  assert(c.textContent.includes("Look on GitHub"));
+  assert(c.querySelector("a.act"), "the form stays: nothing may have been made");
+});
+
+test("a_card_with_nothing_to_say_says_nothing", () => {
+  const c = holder(view(card({ file: true, filed: null, unsure: false }), THE_REPO));
+  equal(c.querySelector(".unsure"), null);
+  equal(c.querySelector(".filed"), null);
+  assert(c.textContent.includes(WARNING_WORDS));
+});
+
 test("a_body_too_long_for_the_link_says_to_paste", () => {
   const short = "https://github.com/acme/web/issues/new?title=A%20title";
   assert(holder(view(card({ link: short }), THE_REPO)).textContent.includes("paste"));
@@ -842,6 +875,166 @@ test("file_it_posts_with_the_secret_and_shows_the_issue", async () => {
   equal(button(p, "File it"), undefined);
   equal(p.log.querySelector(".filed a").getAttribute("href"), "https://github.com/acme/web/issues/44");
   equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
+});
+
+test("filing_takes_away_the_form_and_the_warning", async () => {
+  const p = withCard(
+    { file: true },
+    { "POST /f/acme-web/drafts/3/file": [201, { url: "https://github.com/acme/web/issues/44" }] },
+  );
+  await settle();
+  button(p, "File it").click();
+  await settle();
+  assert(!p.log.textContent.includes("file it yourself"));
+  assert(!p.log.textContent.includes(WARNING_WORDS));
+  assert(button(p, "Copy"));
+});
+
+test("a_201_with_an_odd_url_is_still_filed", async () => {
+  const p = withCard({ file: true }, { "POST /f/acme-web/drafts/3/file": [201, { url: "somewhere" }] });
+  await settle();
+  button(p, "File it").click();
+  await settle();
+  equal(p.log.querySelector(".filed").textContent, "Filed.");
+  assert(!p.log.textContent.includes("could not be filed"));
+});
+
+const FILING = "POST /f/acme-web/drafts/3/file";
+const lost = () => {
+  throw new Error("connection reset");
+};
+const reading = (extra) => [200, { lines: [card(extra)], thinking: false, state: "open" }];
+const NOT_FILED_WORDS = "could not be filed";
+const LOOK_WORDS = "Look on GitHub";
+
+// Presses, and leaves the page waiting for its first look.
+async function pressed(p) {
+  await settle();
+  button(p, "File it").click();
+  await settle();
+}
+async function look(p) {
+  p.later.shift()();
+  await settle();
+  await settle();
+}
+
+for (const [name, failed] of [
+  ["a_lost_answer", lost],
+  ["a_500_with_no_words", [500, {}]],
+  ["a_proxys_502", [502, {}]],
+  ["a_store_error", [500, { error: "The concierge had a problem." }]],
+]) {
+  test(name + "_says_nothing_it_does_not_know", async () => {
+    const p = withCard({ file: true }, { [FILING]: failed });
+    await pressed(p);
+    assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+    assert(texts(p).join("|").includes(LOOK_WORDS));
+    equal(button(p, "File it").disabled, true, "no second press while it looks");
+  });
+
+  test(name + "_then_the_link_when_a_read_has_it", async () => {
+    const p = withCard({ file: true }, { [FILING]: failed });
+    await pressed(p);
+    p.routes[LINES] = reading({ filed: "https://github.com/acme/web/issues/44" });
+    await look(p);
+    equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
+    equal(button(p, "File it"), undefined);
+    assert(!p.log.querySelector(".card").textContent.includes("file it yourself"));
+    assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+  });
+}
+
+test("a_lost_answer_reads_the_cards_own_line", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  await look(p);
+  const reads = p.server.calls.filter((c) => c.method === "GET");
+  equal(reads[reads.length - 1].url, "/f/acme-web/lines?after=1");
+  equal(reads[reads.length - 1].headers.Authorization, "Bearer kept");
+});
+
+test("a_lost_answer_and_a_read_that_says_not_filed", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = reading({ file: true });
+  await look(p);
+  assert(p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(button(p, "File it").disabled, false);
+  assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
+  equal(p.later.length, 0, "the page knows, so it stops looking");
+});
+
+test("a_press_still_running_is_waited_for", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = reading({ unsure: true });
+  await look(p);
+  equal(button(p, "File it"), undefined, "a press could only be told no");
+  assert(p.log.querySelector(".card .unsure"));
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(p.later.length, 1, "it looks again");
+  p.routes[LINES] = reading({ filed: "https://github.com/acme/web/issues/44" });
+  await look(p);
+  equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
+  equal(p.log.querySelector(".card .unsure"), null, "the doubt is over");
+  equal(p.later.length, 0);
+});
+
+test("a_press_that_stays_unclear_ends_the_looks_and_the_doubt_stands", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = reading({ unsure: true });
+  for (let i = 0; i < 100 && p.later.length; i += 1) {
+    await look(p);
+  }
+  equal(p.later.length, 0, "it stops");
+  assert(p.log.querySelector(".card .unsure"));
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+});
+
+test("reads_that_all_fail_leave_the_press_unknown", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = [500, {}];
+  for (let i = 0; i < 100 && p.later.length && button(p, "File it").disabled; i += 1) {
+    await look(p);
+  }
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(button(p, "File it").disabled, false, "the server's claim holds a second press");
+});
+
+test("a_new_chat_ends_the_looks_of_the_last", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.fresh.click();
+  p.routes[LINES] = reading({ filed: "https://github.com/acme/web/issues/44" });
+  const before = p.server.calls.length;
+  await look(p);
+  equal(p.server.calls.length, before);
+});
+
+test("a_press_told_it_is_filed_finds_the_link", async () => {
+  const words = "This chat has filed an issue, or is filing one now.";
+  const p = withCard({ file: true }, { [FILING]: [409, { error: words }] });
+  await pressed(p);
+  assert(texts(p).join("|").includes(words));
+  p.routes[LINES] = reading({ filed: "https://github.com/acme/web/issues/44" });
+  await look(p);
+  equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
+  equal(button(p, "File it"), undefined);
+});
+
+test("github_not_saying_marks_the_card", async () => {
+  const words = "GitHub did not say if this was filed.";
+  const p = withCard({ file: true }, { [FILING]: [502, { error: words }] });
+  await pressed(p);
+  assert(texts(p).join("|").includes(words));
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+  p.routes[LINES] = reading({ unsure: true });
+  await look(p);
+  equal(button(p, "File it"), undefined);
+  assert(p.log.querySelector(".card .unsure"));
 });
 
 test("a_refused_filing_keeps_the_card", async () => {

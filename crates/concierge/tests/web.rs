@@ -1275,7 +1275,8 @@ async fn a_draft_line_is_a_card() {
         "https://github.com/acme/web/issues/new?title=A%20title&body=A%20body.%0A%60%40alice%60"
     );
     assert!(line.get("draft").is_none());
-    assert!(line.get("filed").is_none());
+    assert_eq!(line["filed"], Value::Null);
+    assert_eq!(line["unsure"], false);
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ h1, p { margin: 0; }
 .card-text { min-width: 0; }
 .title { font-weight: 600; overflow-wrap: anywhere; }
 .body { margin: 4px 0 0; max-height: 40vh; overflow-y: auto; font: max(var(--type-small), 12px)/1.5 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; }
-.paste { font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.paste, .unsure { font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
 .filed { font-weight: 500; color: var(--text-cool); align-self: center; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .act { display: inline-flex; align-items: center; min-height: 32px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; padding: 3px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; cursor: pointer; }

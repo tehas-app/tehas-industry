@@ -831,6 +831,99 @@ async fn an_unclear_answer_keeps_the_claim() {
     }
 }
 
+/// A reload has only what a read says, so a read says what became of a press.
+#[tokio::test]
+async fn a_line_keeps_the_link_of_a_filed_draft() {
+    let s = start().await;
+    let (secret, _) = s.one_draft(ADDRESS);
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["filed"], Value::Null);
+    assert_eq!(line["unsure"], false);
+
+    assert_eq!(s.press(&secret).await.status, 201);
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["filed"], FILED_URL);
+    assert_eq!(line["file"], false);
+    assert_eq!(line["unsure"], false);
+}
+
+#[tokio::test]
+async fn a_draft_beside_the_filed_one_has_no_link() {
+    let s = start().await;
+    let (secret, _) = s.chat(ADDRESS, &[("One", "A body."), ("Two", "A body.")]);
+    assert_eq!(s.press(&secret).await.status, 201);
+    let extra = format!("Authorization: Bearer {secret}\r\n");
+    let path = format!("/f/{F}/lines?after=1");
+    let got = request(s.port, "GET", &path, &extra, "").await;
+    let line = got.json()["lines"][0].clone();
+    assert_eq!(line["title"], "Two");
+    assert_eq!(line["filed"], Value::Null);
+    assert_eq!(line["file"], false);
+    assert_eq!(line["unsure"], false);
+}
+
+/// The claim is what says nobody knows, and it stays past a reload.
+#[tokio::test]
+async fn a_line_says_when_a_press_has_no_clear_answer() {
+    let s = start().await;
+    let (secret, _) = s.one_draft(ADDRESS);
+    s.github.set(ISSUES, 500, &json!({}));
+    assert_eq!(s.press(&secret).await.status, 502);
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["filed"], Value::Null);
+    assert_eq!(line["file"], false);
+    assert_eq!(line["unsure"], true);
+}
+
+#[tokio::test]
+async fn a_read_during_a_press_says_nobody_knows_yet() {
+    let s = start().await;
+    let s = Arc::new(s);
+    s.github.delay(ISSUES, Duration::from_millis(300));
+    let (secret, _) = s.one_draft(ADDRESS);
+    let pressing = {
+        let (s, secret) = (Arc::clone(&s), secret.clone());
+        tokio::spawn(async move { s.press(&secret).await.status })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["file"], false);
+    assert_eq!(line["unsure"], true);
+
+    assert_eq!(pressing.await.unwrap(), 201);
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["filed"], FILED_URL);
+    assert_eq!(line["unsure"], false);
+}
+
+#[tokio::test]
+async fn a_claim_given_back_is_no_doubt() {
+    let s = start().await;
+    let (secret, _) = s.one_draft(ADDRESS);
+    s.github.set(ISSUES, 422, &json!({}));
+    assert_eq!(s.press(&secret).await.status, 502);
+    let line = s.draft_line(&secret).await;
+    assert_eq!(line["file"], true);
+    assert_eq!(line["unsure"], false);
+}
+
+/// A doubt about the repository stops one press, not the chat.
+#[tokio::test]
+async fn a_doubt_leaves_a_read_and_a_message_open() {
+    let s = start().await;
+    let (secret, _) = s.one_draft(ADDRESS);
+    s.github.set_raw(REPO, 500, "no", &[]);
+    refused(&s.press(&secret).await, 403, "closed");
+    assert_eq!(s.draft_line(&secret).await["file"], true);
+    let extra = format!(
+        "Authorization: Bearer {secret}\r\n{HEADER}: {ADDRESS}\r\n\
+         Content-Type: application/json\r\n"
+    );
+    let path = format!("/f/{F}/messages");
+    let got = request(s.port, "POST", &path, &extra, r#"{"text":"still here"}"#).await;
+    assert_eq!(got.status, 202, "{}", got.body);
+}
+
 // --- no app -------------------------------------------------------------------
 
 #[tokio::test]
