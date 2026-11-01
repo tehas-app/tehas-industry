@@ -84,11 +84,7 @@ fn append(path: &Path, text: &str) {
 fn today(d: &Dir) -> Group {
     let stored = Store::open(&d.db()).unwrap().stored(now()).unwrap();
     assert!(stored.days.len() <= 1, "{:?}", stored.days);
-    stored
-        .days
-        .into_iter()
-        .next()
-        .expect("a row for the day")
+    stored.days.into_iter().next().expect("a row for the day")
 }
 
 #[test]
@@ -123,7 +119,10 @@ fn a_partial_last_line_waits_for_the_next_call() {
     let mut store = Store::open(&d.db()).unwrap();
     let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
     assert_eq!(read.unreadable, 0, "half a line is not a bad line");
-    assert_eq!(read.behind_bytes, 0, "a line being written is not catching up");
+    assert_eq!(
+        read.behind_bytes, 0,
+        "a line being written is not catching up"
+    );
     assert_eq!(today(&d).requests, 1);
 
     append(&d.records(), tail);
@@ -197,7 +196,10 @@ fn a_call_that_dies_before_it_commits_counts_nothing() {
         .catch_up(&d.records(), MAX_READ_BYTES, now())
         .unwrap_err();
     assert!(e.contains("died"), "{e}");
-    assert!(store.stored(now()).unwrap().days.is_empty(), "rows rolled back");
+    assert!(
+        store.stored(now()).unwrap().days.is_empty(),
+        "rows rolled back"
+    );
 
     side.execute_batch("DROP TRIGGER die_i; DROP TRIGGER die_u;")
         .unwrap();
@@ -282,14 +284,20 @@ fn a_call_commits_what_it_read_before_it_answers() {
     drop(store);
     let mut store = Store::open(&d.db()).unwrap();
     store.catch_up(&d.records(), 1024, now()).unwrap();
-    assert!(today(&d).requests > first, "the next call starts where it stopped");
+    assert!(
+        today(&d).requests > first,
+        "the next call starts where it stopped"
+    );
 }
 
 #[test]
 fn a_line_longer_than_a_call_cannot_stop_the_read() {
     let d = dir();
     let cap = 1024;
-    append(&d.records(), &format!("{}\n{}", "x".repeat(10 * 1024), line(1)));
+    append(
+        &d.records(),
+        &format!("{}\n{}", "x".repeat(10 * 1024), line(1)),
+    );
     let mut store = Store::open(&d.db()).unwrap();
     let mut calls = 0;
     let read = loop {
@@ -480,11 +488,7 @@ fn a_broken_offset_fails_rather_than_counting_again() {
         .unwrap()
         .execute("UPDATE kv SET value = 'lots' WHERE key = 'offset'", [])
         .unwrap();
-    assert!(
-        store
-            .catch_up(&d.records(), MAX_READ_BYTES, now())
-            .is_err()
-    );
+    assert!(store.catch_up(&d.records(), MAX_READ_BYTES, now()).is_err());
     assert_eq!(today(&d).requests, 1);
 }
 

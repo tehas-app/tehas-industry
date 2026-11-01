@@ -9,6 +9,9 @@
 pub enum Gated {
     /// What `industry status --json` prints.
     Status,
+    /// The gateway's token totals, apart from `Status` so that a problem
+    /// with the records cannot touch the factories panel.
+    Usage,
     Drain(String),
     Undrain(String),
     /// What `tehas api --json` prints, for its features.
@@ -32,11 +35,11 @@ pub enum Gated {
 /// failed.
 pub const REFUSED: u8 = 77;
 
-/// The request in `command`: exactly `status --json`, `factory drain <p>`,
-/// `factory undrain <p>`, `factory api <p>`, `factory disk <p> [--full]` or
-/// `factory clean <p> [--dry-run]`, words split on single spaces, with `<p>`
-/// one of the chat's factories. Anything else is refused, with what was
-/// refused.
+/// The request in `command`: exactly `status --json`, `usage --json`,
+/// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
+/// `factory disk <p> [--full]` or `factory clean <p> [--dry-run]`, words split
+/// on single spaces, with `<p>` one of the chat's factories. Anything else is
+/// refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
     let words: Vec<&str> = command.split(' ').collect();
     let factory = |name: &str| {
@@ -51,6 +54,7 @@ pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
     };
     match words.as_slice() {
         ["status", "--json"] => Ok(Gated::Status),
+        ["usage", "--json"] => Ok(Gated::Usage),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
         ["factory", "api", p] => factory(p).map(Gated::Api),
@@ -65,7 +69,7 @@ pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
             dry_run: true,
         }),
         _ => Err(format!(
-            "refused {}: only status --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
+            "refused {}: only status --json, usage --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
             shown(command)
         )),
     }
