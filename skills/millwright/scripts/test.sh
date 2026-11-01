@@ -307,6 +307,38 @@ check "recall names the trait scope" 1 "$(MW_FACTORY=f2 m recall "" rule | grep 
 check "a factory without the trait does not see its lesson" 0 "$(m recall "" rule | grep -c topic-r)"
 check "a factory of another industry with the trait sees it" 1 "$(MW_FACTORY=f3 m recall "" rule | grep -c topic-r)"
 check "export names the trait" 1 "$(MW_FACTORY=f2 m export 1 | grep -c '(trait:lang=rust, seen 1')"
+# Per skills commit: the commit the chat names, a checkout's own, or none known.
+MW_MEMORY=$tmp/skills.db m init
+sk() { MW_MEMORY=$tmp/skills.db MW_SKILLS_COMMIT=$1 "$here/mw-mem" "${@:2}"; }
+id=$(sk aaaaaaaaaaaaaaaa case add 1 cap-a cause action)
+sk aaaaaaaaaaaaaaaa case outcome "$id" shipped
+sk aaaaaaaaaaaaaaaa case add 2 cap-a cause action >/dev/null
+sk bbbbbbbbbbbbbbbb case add 3 cap-a cause action >/dev/null
+out=$(MW_MEMORY=$tmp/skills.db m stats --by-skills)
+check "by-skills has a row per commit" 2 "$(grep -c -E '^(aaaaaaaaaa|bbbbbbbbbb) ' <<<"$out")"
+check "by-skills counts a commit's cases and outcomes" 1 "$(grep -c -E '^aaaaaaaaaa +2 +1 +0 +1 ' <<<"$out")"
+check "by-skills says nothing of shifts with no chat store" 0 "$(grep -c 'shifts per' <<<"$out")"
+out=$(MW_MEMORY=$tmp/skills.db MW_CHAT_DB=$tmp/none.db m stats --by-skills)
+check "by-skills says nothing of shifts with a missing store" 0 "$(grep -c 'shifts per' <<<"$out")"
+sqlite3 "$tmp/chat.db" "CREATE TABLE shifts (factory TEXT, started INTEGER, ended INTEGER, minutes INTEGER, skills TEXT);
+  INSERT INTO shifts VALUES ('$MW_FACTORY', 1, 2, 90, 'aaaaaaaaaaaaaaaa'), ('$MW_FACTORY', 3, NULL, NULL, 'aaaaaaaaaaaaaaaa');"
+out=$(MW_MEMORY=$tmp/skills.db MW_CHAT_DB=$tmp/chat.db m stats --by-skills)
+check "by-skills counts a commit's shifts and hours" 1 "$(grep -c -E '^aaaaaaaaaa +2 +1 +1.5' <<<"$out")"
+checkout=$tmp/checkout
+mkdir -p "$checkout"
+cp -R "$here" "$checkout/scripts"
+cp -R "$here/../adapters" "$checkout/adapters"
+git -C "$checkout" init -q
+git -C "$checkout" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+MW_MEMORY=$tmp/hand.db "$checkout/scripts/mw-mem" init
+MW_MEMORY=$tmp/hand.db "$checkout/scripts/mw-mem" case add 1 cap-a cause action >/dev/null
+check "a hand-run session writes its checkout's commit" "$(git -C "$checkout" rev-parse HEAD)" \
+  "$(sqlite3 "$tmp/hand.db" 'select skills from cases')"
+rm -rf "$checkout/.git"
+MW_MEMORY=$tmp/bare.db "$checkout/scripts/mw-mem" init
+MW_MEMORY=$tmp/bare.db GIT_CEILING_DIRECTORIES=$tmp "$checkout/scripts/mw-mem" case add 1 cap-a cause action >/dev/null
+check "outside git the commit is empty" "|" "$(sqlite3 "$tmp/bare.db" "select '|' || skills from cases")"
+
 out=$(m stats --by-trait)
 check "stats by trait counts each word across the industry" 1 \
   "$(grep -cE '^lang=bash +2 +1 +0 +1 *$' <<<"$out")"
@@ -355,6 +387,9 @@ check "the migrated lesson keeps its id, count and case" "1|3|1" \
 check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$tmp/old.db m recall cap-o | grep -c topic-o)"
 MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
 check "the migrated memory takes a trait lesson" 0 $?
+check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
+check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
+check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
 check "the oldest memory gains reviewed_at" 1 "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'")"

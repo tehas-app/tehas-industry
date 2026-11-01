@@ -312,8 +312,14 @@ Each planned change appends one JSON record to
 
 ```json
 {"ended": 1793281522, "minutes": 480, "why": "hours", "peak": 54210,
- "start_size": 19450, "handover": "..."}
+ "start_size": 19450, "handover": "...", "skills": "0123...cdef"}
 ```
+
+`skills` is the commit in `~/.pi/agent/skills/COMMIT` when this pi started, or
+`null` when no full commit is there. `chat.db` holds the same in `shifts`, one row
+per pi, so a crash shows as a row with no `ended`, and `skill_reads` counts each
+skill file a shift opened with pi's read tool. A file read through the shell does
+not count. See `2026-11-01-skills-evolve.md`.
 
 `why` is `hours` or `context`. `handover` is the text kept, or `null` when there
 was none, with the secrets the chat knows taken out before it is cut to its
