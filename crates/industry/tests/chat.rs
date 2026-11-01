@@ -411,15 +411,28 @@ fn second_run_changes_nothing() {
         &applied,
     );
     run(&again, &w).unwrap();
-    let ran: Vec<String> = again
-        .ran()
-        .into_iter()
-        .filter(|l| !l.contains("systemctl is-system-running"))
-        .collect();
+    let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
     assert!(
         !again.asked.borrow().iter().any(|l| l.starts_with("curl")),
         "no token is minted when the clone is there"
+    );
+}
+
+#[test]
+fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("timeout", 1, "initializing\n");
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the chat must stop");
+    };
+    assert!(e.contains("millwright"), "{e}");
+    assert!(e.contains("initializing"), "{e}");
+    assert!(
+        !f.ran().iter().any(|l| l.contains("useradd")),
+        "nothing runs past the wait"
     );
 }
 

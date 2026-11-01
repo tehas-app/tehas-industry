@@ -27,6 +27,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use settings::envfile::{sets, value_of};
@@ -48,8 +49,9 @@ pub struct Step {
     /// Given on its standard input, and never shown: a secret on its way
     /// into a credential or a file of the chat's container travels here.
     pub stdin: Option<String>,
-    /// Its exit status does not count: it only waits.
-    pub wait_only: bool,
+    /// The container whose boot this step waits for: the step asks for its
+    /// state, again and again, until [`boot_state`] says it has booted.
+    pub boot_of: Option<String>,
     /// Its failure quotes the last line it printed on standard error: tehas
     /// names there what it refused.
     pub last_error: bool,
@@ -65,7 +67,7 @@ impl Step {
             unless: None,
             check: "incus",
             stdin: None,
-            wait_only: false,
+            boot_of: None,
             last_error: false,
         }
     }
@@ -144,11 +146,19 @@ pub trait Runner {
             "this runner gives no standard input",
         ))
     }
+    /// Let `time` pass between two questions. A fake lets none pass.
+    fn pause(&self, time: Duration) {
+        let _ = time;
+    }
 }
 
 pub struct System;
 
 impl Runner for System {
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
     fn ask_env(
         &self,
         program: &str,
@@ -332,16 +342,7 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
         )
         .unless(&["info", m.name]),
         Step::incus("start it", &["start", m.name]).unless(&["exec", m.name, "--", "true"]),
-        Step {
-            wait_only: true,
-            ..Step::incus(
-                "wait for systemd",
-                &m.root(&["systemctl", "is-system-running", "--wait"])
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-            )
-        },
+        boot_step(m.name),
         Step::incus(
             "make the factory user",
             &m.root(&["useradd", "--create-home", "--shell", "/bin/bash", m.user])
@@ -370,6 +371,117 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
             &["config", "device", "set", m.name, "eth0", ISOLATION],
         ),
     ]
+}
+
+/// How long a container gets to boot. A boot takes seconds, so this is long
+/// enough for a loaded host, and short enough to tell a person soon.
+const BOOT_LIMIT: Duration = Duration::from_secs(300);
+const BOOT_PAUSE: Duration = Duration::from_secs(2);
+/// `timeout` ends one question: `incus exec` has no limit of its own, and
+/// [`BOOT_LIMIT`] is only looked at between questions.
+const BOOT_ASK: &str = "20s";
+const BOOT_KILL: &str = "--kill-after=2s";
+/// How `timeout` exits when it ended the question, by TERM or by KILL.
+const TIMED_OUT: [i32; 2] = [124, 137];
+
+/// Wait until `container` has booted, see [`boot_state`]. `--wait` cannot do
+/// this: it blocks for as long as the boot lasts, and it returns at once
+/// when the bus is not up yet.
+pub(crate) fn boot_step(container: &str) -> Step {
+    let args = [
+        BOOT_KILL,
+        BOOT_ASK,
+        "incus",
+        "exec",
+        container,
+        "--",
+        "systemctl",
+        "is-system-running",
+    ];
+    Step {
+        boot_of: Some(container.to_owned()),
+        ..Step::new(
+            "wait for systemd",
+            "timeout",
+            args.map(str::to_owned).to_vec(),
+        )
+    }
+}
+
+/// Where a boot stands, from one answer of `systemctl is-system-running`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Boot {
+    /// It has finished, and steps may go on.
+    Done,
+    /// It has finished with a unit failed. What a failed unit means belongs
+    /// to the steps that need it: one failed timer does not stop a create.
+    Degraded,
+    /// Not finished, or nothing could say. This names what was seen.
+    Waiting(String),
+}
+
+/// Any answer other than these two means wait: the states of a boot, but
+/// also `offline` and a failure to reach the bus, which is how a container
+/// answers before systemd has got that far.
+pub fn boot_state(out: &Output) -> Boot {
+    if out.ok() {
+        return Boot::Done;
+    }
+    let state = first_line(&out.stdout);
+    if state == "degraded" {
+        return Boot::Degraded;
+    }
+    if out.status.is_some_and(|s| TIMED_OUT.contains(&s)) {
+        return Boot::Waiting("no answer".to_owned());
+    }
+    if state.is_empty() {
+        return Boot::Waiting(format!("none, {}", out.failure()));
+    }
+    Boot::Waiting(state)
+}
+
+/// Ask until the boot is over. Stops when it does not end within
+/// [`BOOT_LIMIT`]: the steps after this one need a machine that is up.
+fn wait_for_boot<R: Runner>(
+    runner: &R,
+    step: &Step,
+    container: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let mut spent = Duration::ZERO;
+    let mut seen = String::new();
+    loop {
+        let began = Instant::now();
+        let out = runner
+            .ask(step.program, &step.args)
+            .map_err(|e| format!("{}: {e}", step.what))?;
+        let state = match boot_state(&out) {
+            Boot::Done => return Ok(()),
+            Boot::Degraded => {
+                say(&format!(
+                    "{}: {container} is degraded, a unit failed",
+                    step.what
+                ));
+                return Ok(());
+            }
+            Boot::Waiting(state) => state,
+        };
+        if state != seen {
+            say(&format!("{}: {state}", step.what));
+            seen = state;
+        }
+        spent += began.elapsed() + BOOT_PAUSE;
+        if spent >= BOOT_LIMIT {
+            return Err(format!(
+                "{}: container {container} has not booted after {} seconds, \
+                 last state: {seen}; `incus exec {container} -- systemctl list-jobs` \
+                 shows what it waits for",
+                step.what,
+                BOOT_LIMIT.as_secs(),
+            ));
+        }
+        runner.pause(BOOT_PAUSE);
+    }
 }
 
 /// The user's numeric ids on the machine, for the files pushed to it.
@@ -1248,13 +1360,17 @@ pub fn run_steps<R: Runner>(
             }
         }
         say(&step.what);
+        if let Some(container) = &step.boot_of {
+            wait_for_boot(runner, step, container, say)?;
+            continue;
+        }
         let out = match &step.stdin {
             Some(text) => runner.input(step.program, &step.args, text.as_bytes()),
             None if step.last_error => runner.run_last_error(step.program, &step.args, &step.env),
             None => runner.run_env(step.program, &step.args, &step.env),
         }
         .map_err(|e| format!("{}: {e}", step.what))?;
-        if !out.ok() && !step.wait_only {
+        if !out.ok() {
             return Err(format!("{}: {}", step.what, out.failure()));
         }
     }
