@@ -981,6 +981,118 @@ test("a_press_still_running_is_waited_for", async () => {
   equal(p.later.length, 0);
 });
 
+for (const [name, failed] of [
+  ["a_lost_press", lost],
+  ["a_press_told_another_holds_the_chat", [409, { error: "This chat has filed an issue, or is filing one now." }]],
+]) {
+  test(name + "_given_back_after_a_doubt_shows_nothing_was_filed", async () => {
+    const p = withCard({ file: true }, { [FILING]: failed });
+    await pressed(p);
+    p.routes[LINES] = reading({ unsure: true });
+    await look(p);
+    assert(p.log.querySelector(".card .unsure"));
+    p.routes[LINES] = reading({ file: true, unsure: false });
+    await look(p);
+    equal(p.log.querySelector(".card .unsure"), null, "the doubt is over");
+    equal(button(p, "File it").disabled, false, "File it is back");
+    equal(p.log.querySelector(".card .actions").firstChild, button(p, "File it"));
+    assert(p.log.textContent.includes(NOT_FILED_WORDS));
+    assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
+    equal(p.later.length, 0, "the page knows, so it stops looking");
+  });
+}
+
+test("a_press_that_came_to_nothing_and_is_pressed_again_can_file", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = reading({ unsure: true });
+  await look(p);
+  p.routes[LINES] = reading({ file: true, unsure: false });
+  await look(p);
+  p.routes[FILING] = [201, { url: "https://github.com/acme/web/issues/44" }];
+  button(p, "File it").click();
+  await settle();
+  equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
+  equal(button(p, "File it"), undefined);
+});
+
+test("a_chat_told_it_is_filing_hears_when_nothing_was", async () => {
+  const p = withCard(
+    { file: true },
+    { [FILING]: [409, { error: "This chat has filed an issue, or is filing one now." }] },
+  );
+  await pressed(p);
+  p.routes[LINES] = reading({ file: true });
+  await look(p);
+  assert(p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(button(p, "File it").disabled, false);
+});
+
+test("a_filing_turned_off_during_a_doubt_ends_it", async () => {
+  const p = withCard({ file: true }, { [FILING]: lost });
+  await pressed(p);
+  p.routes[LINES] = reading({ unsure: true });
+  await look(p);
+  p.routes[LINES] = reading({ unsure: false });
+  await look(p);
+  equal(p.log.querySelector(".card .unsure"), null);
+  equal(button(p, "File it"), undefined, "the line offers no press");
+  assert(p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(p.later.length, 0);
+});
+
+test("a_read_older_than_a_filed_answer_changes_nothing", async () => {
+  const p = withCard(
+    { file: true },
+    { [FILING]: [409, { error: "This chat has filed an issue, or is filing one now." }] },
+  );
+  await pressed(p);
+  p.routes[FILING] = [201, { url: "https://github.com/acme/web/issues/44" }];
+  button(p, "File it").click();
+  await settle();
+  p.routes[LINES] = reading({ file: true });
+  await look(p);
+  equal(button(p, "File it"), undefined);
+  equal(p.log.querySelectorAll(".filed").length, 1);
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+});
+
+test("a_second_look_at_a_filed_card_shows_one_link", async () => {
+  const p = withCard(
+    { file: true },
+    { [FILING]: [409, { error: "This chat has filed an issue, or is filing one now." }] },
+  );
+  await pressed(p);
+  p.routes[FILING] = [201, { url: "https://github.com/acme/web/issues/44" }];
+  button(p, "File it").click();
+  await settle();
+  p.routes[LINES] = reading({ filed: "https://github.com/acme/web/issues/44" });
+  await look(p);
+  equal(p.log.querySelectorAll(".filed").length, 1);
+});
+
+test("github_saying_no_is_not_said_twice", async () => {
+  const p = withCard({ file: true }, { [FILING]: [502, { error: "GitHub did not take this." }] });
+  await pressed(p);
+  p.routes[LINES] = reading({ file: true });
+  await look(p);
+  assert(!p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(button(p, "File it").disabled, false);
+  equal(p.later.length, 0);
+});
+
+test("a_doubt_seen_on_a_look_is_answered_whatever_the_press_was_told", async () => {
+  const p = withCard({ file: true }, { [FILING]: [502, { error: "GitHub did not take this." }] });
+  await pressed(p);
+  p.routes[LINES] = reading({ unsure: true });
+  await look(p);
+  p.routes[LINES] = reading({ file: true, unsure: false });
+  await look(p);
+  assert(p.log.textContent.includes(NOT_FILED_WORDS));
+  equal(p.log.querySelector(".card .unsure"), null);
+  equal(button(p, "File it").disabled, false);
+});
+
 test("a_press_that_stays_unclear_ends_the_looks_and_the_doubt_stands", async () => {
   const p = withCard({ file: true }, { [FILING]: lost });
   await pressed(p);

@@ -409,20 +409,24 @@ const Concierge = (() => {
         } catch {
           line = undefined;
         }
-        if (chat !== epoch) return;
-        if (line && typeof line.filed === "string") {
+        // A later press may have been answered while this read was out.
+        if (chat !== epoch || card.querySelector(".filed")) return;
+        if (!line) continue;
+        if (typeof line.filed === "string") {
           markFiled(card, line.filed, env.repo);
           return;
         }
-        if (line && line.file === true) {
-          button.disabled = false;
-          if (doubt) say(NOT_FILED);
-          return;
+        if (line.file === true) card.querySelector(".actions").prepend(button);
+        else button.remove();
+        if (line.unsure === true) {
+          markUnsure(card);
+          doubt = true;
+          continue;
         }
-        if (line) {
-          button.remove();
-          if (line.unsure === true) markUnsure(card);
-        }
+        card.querySelector(".unsure")?.remove();
+        button.disabled = false;
+        if (doubt) say(NOT_FILED);
+        return;
       }
       // The claim on the server holds a second press.
       button.disabled = false;
@@ -461,7 +465,9 @@ const Concierge = (() => {
       // A 404 means no filing here, and its "Not found." would say nothing.
       const said = r.status !== 404 && v.error;
       refused(v.text ? v : { text: said || NOT_FILED });
-      if (r.status === 409 || r.status === 502) settle(card, button, false);
+      // A 502 here said GitHub took nothing, or left it to the look. A 409 said
+      // the chat is filing, so a line that says otherwise has to be told.
+      if (r.status === 409 || r.status === 502) settle(card, button, r.status === 409);
     }
 
     log.addEventListener("click", (e) => {

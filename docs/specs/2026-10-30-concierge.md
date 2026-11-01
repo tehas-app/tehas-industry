@@ -618,8 +618,10 @@ it one write action.)* Only a person's press on the card does:
 A press goes on when its visitor has left, so a lost answer says nothing about
 the issue. The page does not say it failed. It says to look on GitHub first and
 reads the card's line for up to a minute, and shows what that says: the link, or
-that nothing was filed. A press with no clear answer leaves the card saying the
-same after any reload, and the form stays, since no issue may exist.
+that nothing was filed, with File it back and the doubt gone. A press told that
+the chat is filing reads the line the same way. A press with no clear answer
+leaves the card saying the same after any reload, and the form stays, since no
+issue may exist.
 
 A visitor's press from a script is still a press. The limits are what hold.
 
