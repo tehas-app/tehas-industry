@@ -35,6 +35,13 @@ writes the spec. No heading is parsed, so write for that model:
   removal ticket parked on intent when 21 of 54 cases relied on the branch it
   removed, and the saved lines were 10, not 15 (#1065). Name the fixtures to
   change, and set the ceiling target from the measured cut.
+- A dry-run or a read-only claim is checked against every outside call on
+  that path, and a test may pin the very bug: `--dry-run` once ran a real prune
+  and a case asserted it.
+- A new MCP tool is proved through the request path: listed by `tools/list`
+  and answered by `call`. Unit tests of its module skip the guard, so a tool
+  once passed gate, takeover and CI unserved. A reader of `instance.env` is
+  tested on a file that starts with a comment.
 - No square brackets in a deliverable's text before its `[paths: ...]`
   list: a Rust slice type (`&[&str]`) or a jq filter there made the
   planner read the paths as `(...)` and drop the deliverable, twice (#725).

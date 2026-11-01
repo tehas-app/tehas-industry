@@ -21,9 +21,21 @@ with `MW_FACTORY=<factory>`. The adapter's `writing-issues.md` and
   files on the default branch, not only be closed: closed work can be
   reverted. The run's intent check parks a body that
   contradicts itself or the code.
+- A row in the backlog, a note or a handover is a claim, not a fact, and it
+  ages. Before filing from one, read the function bodies on the default branch
+  and the history of the topic: a grep of a name finds the code that already
+  fixed it. Confirm an audit's finding yourself the same way.
 - The factory's constraints, from the adapter: what may not grow (tehas: the
   bash ceiling, so new logic goes into Rust), what moves together (tehas: the
   Rust dispatcher beside `libexec/dispatch`), what is protected.
+- A file named in the issue is a fence, and a run may build a directory in
+  its place, which then fences out its own tests: name the directory.
+- An issue with several parts, a measure-first step or a plan-decides clause
+  outgrows one run: split it first.
+- A rename split across issues says which old names the later parts still
+  read, and that this one keeps them working.
+- Before an issue says code is dead, delete it in a scratch copy and run the
+  tests that name it.
 - Never edit an issue a run owns (the adapter says how to tell), and never
   relabel one in review.
 

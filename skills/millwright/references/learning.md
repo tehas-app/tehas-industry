@@ -88,3 +88,7 @@ Before handing over: close every case you can, add lessons for what you
 learned, and fold what is ripe. The reserved issues are `MW_RESERVED` in the
 settings: change them there, in a reviewed commit, not in the prompt you
 hand over.
+
+## Before a session ends
+
+Lessons in the database reach no other session and no other machine. Before a long-running session closes, fold what held into the skill, what is true of one factory into its `millwright.md`, and mark those lessons adopted.
