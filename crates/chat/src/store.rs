@@ -1,5 +1,6 @@
 //! What industry-chat keeps between restarts: each factory's chat lines, the
-//! administrator's order of its queue, and its events cursor.
+//! administrator's order of its queue, its events cursor, and the colours
+//! of the token panel.
 //!
 //! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
 //! came.
@@ -11,6 +12,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::line::Line;
+use crate::usage::Book;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lines (
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS kv (
 
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
+/// Under no factory: the landing page's colours are the whole industry's.
+const COLOURS: (&str, &str) = ("", "usage colours");
 
 pub struct Store {
     // A mutex, so sessions on other threads append while the web server
@@ -184,6 +188,20 @@ impl Store {
 
     pub fn set_cursor(&self, factory: &str, cursor: &str) -> Result<(), String> {
         self.set(factory, CURSOR, cursor)
+    }
+
+    /// Which model holds which colour on the token panel, empty when none
+    /// was kept.
+    pub fn colours(&self) -> Result<Book, String> {
+        match self.get(COLOURS.0, COLOURS.1)? {
+            None => Ok(Book::default()),
+            Some(json) => serde_json::from_str(&json).map_err(|e| format!("store: colours: {e}")),
+        }
+    }
+
+    pub fn set_colours(&self, book: &Book) -> Result<(), String> {
+        let json = serde_json::to_string(book).map_err(|e| format!("store: {e}"))?;
+        self.set(COLOURS.0, COLOURS.1, &json)
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {

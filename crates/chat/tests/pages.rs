@@ -64,6 +64,15 @@ fn known() -> Known {
     }
 }
 
+fn usage() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn seconds_now() -> i64 {
+    i64::try_from(github_app::now()).unwrap()
+}
+
 struct Server {
     _dir: Dir,
     addr: SocketAddr,
@@ -270,7 +279,172 @@ fn landing_without_a_domain_has_no_links() {
         &[FACTORY.to_owned()],
         None,
         1793280030,
+        "",
     );
     assert!(html.contains("acme-web"));
     assert!(!html.contains("href=\"//"), "{html}");
+}
+
+#[tokio::test]
+async fn usage_json_before_any_read_says_so() {
+    let s = server().await;
+    let a = s.get("/usage.json", "industry.example.org").await;
+    assert_eq!(a.status, 200);
+    assert!(a.kind.starts_with("application/json"), "{}", a.kind);
+    assert_eq!(a.cache, "no-cache");
+    let v: Value = serde_json::from_slice(&a.body).unwrap();
+    assert_eq!(v["age_seconds"], Value::Null);
+    let panel = v["panel"].as_str().unwrap();
+    assert!(panel.contains("Token use has not been read yet."), "{v}");
+}
+
+#[tokio::test]
+async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
+    let s = server().await;
+    let answer = usage();
+    s.app.set_usage(answer.clone(), seconds_now() - 40).unwrap();
+    let a = s.get("/usage.json", "industry.example.org").await;
+    let v: Value = serde_json::from_slice(&a.body).unwrap();
+    for key in [
+        "at",
+        "live_at",
+        "behind_bytes",
+        "in_flight",
+        "last_5m",
+        "hours",
+        "days",
+        "unreadable",
+        "first_error",
+    ] {
+        assert_eq!(v[key], answer[key], "{key}");
+    }
+    let age = v["age_seconds"].as_i64().unwrap();
+    assert!((40..50).contains(&age), "{age}");
+    assert!(v["panel"].as_str().unwrap().contains("<svg"), "{v}");
+}
+
+#[tokio::test]
+async fn a_failed_read_keeps_the_last_answer_and_its_age() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now() - 300).unwrap();
+    s.app.usage_failed();
+    let v = s.app.usage_json();
+    assert!(v["age_seconds"].as_i64().unwrap() >= 300);
+    assert_eq!(v["hours"], usage()["hours"]);
+    let panel = v["panel"].as_str().unwrap();
+    assert!(panel.contains("Token use is not available."), "{panel}");
+    assert!(
+        panel.contains("The last numbers, read 5 min ago."),
+        "{panel}"
+    );
+
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    assert!(!panel.contains("not available"), "{panel}");
+}
+
+#[tokio::test]
+async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
+    let s = server().await;
+    s.app.usage_failed();
+    s.app.set_status(status());
+    let html = s.get("/", "industry.example.org").await.text();
+    assert!(html.contains("Token use is not available."), "{html}");
+    assert!(html.contains("1 of 4 cycles running"), "the factories stay");
+    let v = s.app.usage_json();
+    assert_eq!(v["age_seconds"], Value::Null);
+    let panel = v["panel"].as_str().unwrap();
+    assert!(panel.contains("Token use is not available."), "{panel}");
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut bad = usage();
+    bad["hours"] = serde_json::json!("many");
+    assert!(s.app.set_usage(bad, seconds_now()).is_err());
+    assert_eq!(s.app.usage_json()["hours"], usage()["hours"]);
+}
+
+#[tokio::test]
+async fn usage_is_only_on_the_landing_site() {
+    let s = server().await;
+    assert_eq!(s.get("/usage.json", "chat.example.org").await.status, 404);
+}
+
+#[tokio::test]
+async fn the_panel_sits_above_the_factories_and_renders_in_the_first_page() {
+    let s = server().await;
+    s.app.set_status(status());
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let html = s.get("/", "industry.example.org").await.text();
+    let panel = html.find("id=\"usage\"").unwrap();
+    let pool = html.find("Pool main").unwrap();
+    assert!(panel < pool, "{html}");
+    assert!(html.contains("<svg"), "{html}");
+    assert!(
+        html.contains("<script src=\"/landing.js\" defer></script>"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn the_landing_script_is_served() {
+    let s = server().await;
+    let a = s.get("/landing.js", "industry.example.org").await;
+    assert_eq!(a.status, 200);
+    assert!(a.kind.starts_with("text/javascript"), "{}", a.kind);
+    assert!(a.text().contains("/usage.json"));
+}
+
+/// The number a line `const name = 123;` of the script holds.
+fn script_const(script: &str, name: &str) -> u64 {
+    let start = script
+        .find(&format!("const {name} = "))
+        .unwrap_or_else(|| panic!("no {name} in the script"));
+    let rest = &script[start + "const  = ".len() + name.len()..];
+    rest[..rest.find(';').unwrap()].parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
+    let s = server().await;
+    let script = s.get("/landing.js", "industry.example.org").await.text();
+    assert!(
+        script.contains("signal: AbortSignal.timeout(WAIT_MS)"),
+        "an unanswered read must reach the offline note"
+    );
+    assert!(script_const(&script, "WAIT_MS") < script_const(&script, "EVERY_MS"));
+}
+
+#[test]
+fn colours_survive_a_restart() {
+    let d = dir();
+    let open = || {
+        let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(64);
+        App::new(store, notify, Vec::new())
+    };
+    let z = |input: u64| {
+        serde_json::json!({"at": "2026-11-01T11", "factory": "f", "pool": "main", "model": "z",
+                           "requests": 1, "unknown": 0, "input": input, "output": 0, "cached": 0})
+    };
+    let mut before = usage();
+    before["hours"] = serde_json::json!([z(900_000)]);
+    before["days"] = serde_json::json!([]);
+    before["last_5m"] = serde_json::json!([]);
+    before["in_flight"] = serde_json::json!([]);
+    open().set_usage(before, 1793280000).unwrap();
+
+    // `z` is now the smallest; a fresh book would hand the first colour to `m`.
+    let app = open();
+    let mut after = usage();
+    after["hours"].as_array_mut().unwrap().push(z(1));
+    app.set_usage(after, 1793280000).unwrap();
+    let panel = app.usage_json()["panel"].as_str().unwrap().to_owned();
+    assert!(
+        panel.contains("<li><i class=\"swatch m1\"></i>z</li>"),
+        "{panel}"
+    );
 }

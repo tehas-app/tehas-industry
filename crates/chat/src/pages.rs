@@ -32,6 +32,10 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/chat.js"),
         ),
+        "/landing.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/landing.js"),
+        ),
         "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
         "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
         "/favicon.svg" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
@@ -159,14 +163,16 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
+/// `usage` is the token panel, drawn already, above the factories.
 pub fn landing(
     status: Option<&Value>,
     known: &Known,
     chat: &[String],
     domain: Option<&str>,
     now: i64,
+    usage: &str,
 ) -> String {
-    let mut body = String::new();
+    let mut body = usage.to_owned();
     match status {
         None => body.push_str(
             "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\

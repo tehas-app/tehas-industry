@@ -34,6 +34,7 @@ use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
 use crate::session::Session;
 use crate::store::Store;
+use crate::usage::{self, Book, Panel, Usage};
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -97,6 +98,16 @@ enum Change {
     Presence(String),
 }
 
+/// The token use the landing page shows.
+#[derive(Default)]
+struct KeptUsage {
+    /// The gate's answer as it came, as read, and when, by the server's clock.
+    last: Option<(Value, Usage, i64)>,
+    /// Whether the last time the gate was asked it gave no answer.
+    failed: bool,
+    book: Book,
+}
+
 pub struct App {
     store: Arc<Store>,
     notify: broadcast::Sender<(String, i64)>,
@@ -104,6 +115,7 @@ pub struct App {
     tabs: BTreeMap<String, Tab>,
     status: Mutex<Option<Value>>,
     known: Mutex<Known>,
+    usage: Mutex<KeptUsage>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-chat
@@ -306,6 +318,11 @@ impl App {
                 )
             })
             .collect();
+        // Colours that do not read cost a repaint, not the page.
+        let book = store.colours().unwrap_or_else(|e| {
+            eprintln!("industry-chat: {e}");
+            Book::default()
+        });
         Arc::new(App {
             store,
             notify,
@@ -313,6 +330,10 @@ impl App {
             tabs,
             status: Mutex::new(None),
             known: Mutex::new(Known::default()),
+            usage: Mutex::new(KeptUsage {
+                book,
+                ..KeptUsage::default()
+            }),
         })
     }
 
@@ -399,6 +420,60 @@ impl App {
         lock(&self.status).clone()
     }
 
+    /// What the gate's `usage --json` printed, read at `at`. An answer that
+    /// does not read changes nothing and is the caller's failed read.
+    pub fn set_usage(&self, answer: Value, at: i64) -> Result<(), String> {
+        let read = Usage::read(&answer)?;
+        let mut k = lock(&self.usage);
+        let before = k.book.clone();
+        usage::keep_colours(&mut k.book, &read);
+        if k.book != before
+            && let Err(e) = self.store.set_colours(&k.book)
+        {
+            eprintln!("industry-chat: {e}");
+        }
+        k.last = Some((answer, read, at));
+        k.failed = false;
+        Ok(())
+    }
+
+    /// The gate gave no answer this time: the last one stays.
+    pub fn usage_failed(&self) {
+        lock(&self.usage).failed = true;
+    }
+
+    /// `then`, on the panel as it stands, with the kept answer and its age.
+    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Value, i64)>) -> T) -> T {
+        let k = lock(&self.usage);
+        match &k.last {
+            Some((answer, read, at)) => {
+                let age = now().saturating_sub(*at).max(0);
+                let view = Panel::Read {
+                    usage: read,
+                    book: &k.book,
+                    age,
+                    failed: k.failed,
+                };
+                then(&view, Some((answer, age)))
+            }
+            None if k.failed => then(&Panel::Unavailable, None),
+            None => then(&Panel::Unread, None),
+        }
+    }
+
+    /// What `/usage.json` answers: the gate's answer, how long ago it was
+    /// read, and the panel drawn from them, which the page swaps in.
+    pub fn usage_json(&self) -> Value {
+        self.usage_view(|view, kept| {
+            let (mut out, age) = kept.map_or((json!({}), None), |(v, age)| (v.clone(), Some(age)));
+            if let Some(o) = out.as_object_mut() {
+                o.insert("age_seconds".to_owned(), json!(age));
+                o.insert("panel".to_owned(), json!(usage::body(view)));
+            }
+            out
+        })
+    }
+
     /// A quiet note in `factory`'s chat.
     pub fn note(&self, factory: &str, text: &str) {
         self.append(
@@ -451,6 +526,7 @@ impl App {
             let domain = domain_of(host);
             return Ok(match (&method, path.as_str()) {
                 (&Method::GET, "/") => self.landing(domain.as_deref()),
+                (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 _ => not_found(),
             });
         }
@@ -490,6 +566,7 @@ impl App {
             &chat,
             domain,
             now(),
+            &self.usage_view(|view, _| usage::section(view)),
         ))
     }
 
