@@ -8,63 +8,88 @@ fn n(text: &str) -> String {
     neutral(text, REPO)
 }
 
-/// What a Markdown reader leaves outside code in one paragraph: backslash
-/// escapes taken, code spans paired by the length of their run of backticks,
-/// as CommonMark has it.
-fn outside_code(text: &str) -> String {
-    let b = text.as_bytes();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1].is_ascii_punctuation() {
-            out.push(b[i + 1] as char);
-            i += 2;
-            continue;
-        }
-        if b[i] != b'`' {
-            let c = text[i..].chars().next().unwrap();
-            out.push(c);
-            i += c.len_utf8();
-            continue;
-        }
-        let run = b[i..].iter().take_while(|c| **c == b'`').count();
-        let mut j = i + run;
-        let mut close = None;
-        while j < b.len() {
-            if b[j] == b'`' {
-                let r = b[j..].iter().take_while(|c| **c == b'`').count();
-                if r == run {
-                    close = Some(j + r);
-                    break;
-                }
-                j += r;
-            } else {
-                j += 1;
-            }
-        }
-        match close {
-            Some(end) => {
-                out.push(' ');
-                i = end;
-            }
-            None => {
-                out.push_str(&"`".repeat(run));
-                i += run;
-            }
-        }
-    }
-    out
+/// What a reader makes of a filed body. No draft is filed in a test, so this
+/// stands in for GitHub: comrak is the same grammar, extensions included.
+fn rendered(text: &str) -> String {
+    let mut o = comrak::Options::default();
+    o.extension.autolink = true;
+    o.extension.table = true;
+    o.extension.strikethrough = true;
+    o.extension.tasklist = true;
+    o.extension.footnotes = true;
+    o.extension.math_dollars = true;
+    o.extension.math_code = true;
+    o.render.unsafe_ = true;
+    comrak::markdown_to_html(&filed_body(text), &o)
 }
 
-/// Whether `text` would ping `@a` once rendered.
+/// `html` without its code.
+fn outside_code(html: &str) -> String {
+    let mut s = html.to_owned();
+    for (open, close) in [("<code", "</code>"), ("<pre", "</pre>")] {
+        while let Some(at) = s.find(open) {
+            let Some(len) = s[at..].find(close) else {
+                break;
+            };
+            s.replace_range(at..at + len + close.len(), "\u{1}");
+        }
+    }
+    s
+}
+
+/// Whether a mention of `@a` would ping once rendered. GitHub looks at one
+/// text at a time, so what ends at a tag does not stand before the `@`.
 fn pings(text: &str) -> bool {
-    text.split("\n\n").any(|p| {
-        let plain = outside_code(p);
-        plain.match_indices("@a").any(|(at, _)| {
-            let before = plain[..at].chars().next_back();
-            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+    outside_code(&rendered(text)).split(['<', '>']).any(|node| {
+        let b = node.as_bytes();
+        node.match_indices("@a")
+            .any(|(at, _)| at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_'))
     })
+}
+
+/// Tags comrak writes itself. Any other is HTML that came through the pass.
+const MARKDOWN_TAGS: [&str; 24] = [
+    "p",
+    "em",
+    "strong",
+    "del",
+    "a",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "hr",
+    "br",
+    "input",
+];
+const FOOTNOTE_TAGS: [&str; 3] = ["section", "sup", "span"];
+
+/// Whether `text` would bring live HTML or an image with it once rendered.
+fn live_html(text: &str) -> bool {
+    let html = rendered(text);
+    let plain = outside_code(&html);
+    html.contains("<img")
+        || plain.contains("<!")
+        || plain.contains("<?")
+        || plain.match_indices('<').any(|(at, _)| {
+            let tag = plain[at + 1..].trim_start_matches('/');
+            let name = &tag[..tag
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(tag.len())];
+            !name.is_empty() && !MARKDOWN_TAGS.contains(&name) && !FOOTNOTE_TAGS.contains(&name)
+        })
 }
 
 #[test]
@@ -242,8 +267,8 @@ fn tight_runs_of_mentions_stay_apart() {
 
 #[test]
 fn only_the_paragraph_of_a_mention_loses_its_code() {
-    let out = n("Run `cargo test`.\n\nAsk @alice about `this`.");
-    assert_eq!(out, "Run `cargo test`.\n\nAsk `@alice` about \\`this\\`.");
+    let out = n("Run `cargo test`.\n\nAsk @alice about ` this.");
+    assert_eq!(out, "Run `cargo test`.\n\nAsk `@alice` about \\` this.");
 }
 
 #[test]
@@ -463,10 +488,83 @@ fn neutral_twice_is_neutral_once() {
 }
 
 #[test]
-fn neutral_in_code_blocks_too() {
-    assert_eq!(n("```\n<!-- x -->\n```"), "```\n&lt;!-- x -->\n```");
-    assert_eq!(n("`<!-- x -->`"), "`&lt;!-- x -->`");
-    assert_eq!(n("```\n![a](u)\n```"), "```\n[a](u)\n```");
+fn code_is_kept_as_it_was_written() {
+    for text in [
+        "`Vec<String>`",
+        "a `Vec<String>` and `HashMap<K, V>` b",
+        "`<!-- x -->`",
+        "`![a](u)`",
+        "`&#64;` and `&commat;`",
+        "`` a ` <b> ``",
+        "- `Vec<String>`\n- `Option<u8>`",
+        "# `Vec<String>`",
+        "> `Vec<String>`",
+        "```\nVec<String>\n```",
+        "```rust\nlet a: Vec<String> = f(&#64;, @a);\n```\n",
+        "~~~\n<!-- x --> ![a](u) @a\n~~~\n",
+        "````\n```\n<div>\n```\n````",
+        "```\n@a\n\n<img src=x>\n",
+        "``` \n<b>\n```  \nafter",
+    ] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
+fn code_stays_beside_what_is_neutralized() {
+    let table = [
+        ("@alice and `Vec<String>`", "`@alice` and `Vec<String>`"),
+        ("`Vec<String>` @alice", "`Vec<String>` `@alice`"),
+        ("`a`@alice`b`", "`a` `@alice` `b`"),
+        ("<div> `a<b>`", "&lt;div> `a<b>`"),
+        (
+            "<img src=x>\n\n```\n<img src=x>\n```\n\n<img src=x>",
+            "&lt;img src=x>\n\n```\n<img src=x>\n```\n\n&lt;img src=x>",
+        ),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+    }
+}
+
+#[test]
+fn no_backtick_trick_brings_html_out_of_a_span() {
+    for text in [
+        "\\`<img src=x>`",
+        "`a\n- <img src=x>`",
+        "`a\n> <img src=x>`",
+        "`a\n# <img src=x>`",
+        "`a\n---\n<img src=x>`",
+        "a ` b\nc ` <img src=x> ` d",
+        "| a |\n|---|\n| ` | <img src=x> ` |",
+        "a | b\n--|--\n` | ` x ` <img src=x> `",
+        "[a](b`) <img src=x> `",
+        "[a](b \"`\") <img src=x> `",
+        "[a](\nb`) <img src=x> `",
+        "<1`@b.c> <img src=x> `x`",
+        "https://a.b/`x <img src=x> `c`",
+        "www.a.b/`x <img src=x> `c`",
+        "- ```\n  ```\n<img src=x>\n```",
+        "  ```\n```\n<img src=x>\n```",
+        "   ```\nx\n```\n<img src=x>\n```",
+        "\t```\n```\n<img src=x>\n```",
+        "```\n  ```\n<img src=x>\n```",
+        "```\n```\n<img src=x>\n```",
+        "``` a ` b\n<img src=x>\n```",
+        "> ```\n```\n```\n<img src=x>",
+        &format!("{t} <img src=x> {t}", t = "`".repeat(100)),
+    ] {
+        let once = n(text);
+        assert!(!live_html(&once), "{text:?} became {once:?}");
+        assert_eq!(n(&once), once, "{text:?}");
+    }
+}
+
+#[test]
+fn a_rewritten_block_that_cannot_be_read_shows_its_backticks() {
+    // `&lt;` in what turns out to be code would show those four characters.
+    assert_eq!(n("a ` b <img src=x>"), "a \\` b &lt;img src=x>");
 }
 
 #[test]
@@ -491,13 +589,7 @@ fn noise_never_pings_and_settles_at_once() {
         let once = n(&text);
         assert!(!pings(&once), "{text:?} became {once:?}");
         assert_eq!(n(&once), once, "{text:?}");
-        assert!(!once.contains("<!--"), "{text:?} became {once:?}");
-        assert!(!once.contains("!["), "{text:?} became {once:?}");
-        assert!(!once.contains("&#"), "{text:?} became {once:?}");
-        assert!(
-            !once.contains("<a") && !once.contains("</"),
-            "{text:?} became {once:?}"
-        );
+        assert!(!live_html(&once), "{text:?} became {once:?}");
         assert!(!once.contains(['\u{200B}', '\u{202E}']), "{text:?}");
     }
 }

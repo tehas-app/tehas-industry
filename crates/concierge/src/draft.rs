@@ -2,14 +2,28 @@
 //! and read by agents. So it is made neutral before it is stored, and the
 //! visitor sees exactly what would be sent (spec, "The neutral pass").
 //!
-//! Pure, and no Markdown parser. What makes a word code is two backticks that
-//! pair, and a reader pairs them by context: a table cell, a heading, a list.
-//! This pass does not guess that context. In a paragraph with something to
-//! neutralize, the only live backticks left are the two around each such word,
-//! so they can only pair with each other. Every other backtick there is
-//! escaped, which costs that paragraph its code formatting and nothing else.
-//! Adding backticks without this would be worse than nothing: in `` `x @a y` ``
-//! they would close the span and set `@a` free.
+//! Pure, and no Markdown parser. Code is kept as it was written, so `Vec<a>`
+//! stays that, and this pass decides what is code. It must never call code what
+//! a reader does not, or text set free from a "span" goes on live. So it claims
+//! code only where the context cannot change the answer, and all other text is
+//! neutral, whatever it looks like.
+//!
+//! - A fence counts from the left margin only, as no list or quote holds that
+//!   line. Once a line looks like a fence anywhere else, nothing later counts:
+//!   that line may open or close one, and this pass cannot tell.
+//! - A span counts when every backtick of its block pairs on its own line, as
+//!   then it pairs the same wherever a list, a quote or a heading ends the
+//!   paragraph. A block with something that takes backticks before they can
+//!   pair (a table's cell, a link's target, an autolink) has no spans at all.
+//!
+//! What makes a word code is two backticks that pair. In a block with no spans
+//! to trust, the only live backticks left are the two around each word, so
+//! they can only pair with each other. Every other backtick there is escaped,
+//! which costs that block its code formatting and nothing else. Adding
+//! backticks without this would be worse than nothing: in `` `x @a y` `` they
+//! would close the span and set `@a` free.
+
+use std::ops::Range;
 
 /// The longest title a draft may have.
 pub const TITLE_CHARS: usize = 120;
@@ -27,14 +41,139 @@ const LINKED: [&str; 5] = ["issues", "pull", "discussions", "commit", "commits"]
 
 /// `text` as it may be filed on `repo`.
 pub fn neutral(text: &str, repo: &str) -> String {
-    // In this order. What is dropped must be gone before the rest looks, or
-    // `<`, a zero-width space and `img` would pass and then close up.
-    let plain = no_images(&no_html(&no_entities(&visible(text))));
-    // Nothing pairs across a blank line, so each paragraph stands alone.
-    plain
-        .split_inclusive("\n\n")
-        .map(|p| paragraph(p, repo))
-        .collect()
+    // First. What is dropped must be gone before the rest looks, or `<`, a
+    // zero-width space and `img` would pass and then close up.
+    let clean = visible(text);
+    let mut out = String::with_capacity(clean.len());
+    let mut lines = String::new();
+    let mut fence: Option<Fence> = None;
+    let mut fences_count = true;
+    for line in clean.split_inclusive('\n') {
+        if let Some(open) = &fence {
+            out.push_str(line);
+            if open.closed_by(line) {
+                fence = None;
+            }
+            continue;
+        }
+        let opens = Fence::opened_by(line).filter(|_| fences_count);
+        let blank = line.trim_matches([' ', '\t', '\n']).is_empty();
+        if opens.is_none() && !blank {
+            fences_count &= !fence_elsewhere(line);
+            lines.push_str(line);
+            continue;
+        }
+        // Nothing pairs across a blank line or a fence, so each block stands
+        // alone.
+        block(&lines, repo, &mut out);
+        lines.clear();
+        out.push_str(line);
+        fence = opens;
+    }
+    block(&lines, repo, &mut out);
+    out
+}
+
+/// An open fence: its character and how many of them.
+struct Fence {
+    mark: u8,
+    run: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens from the left margin.
+    fn opened_by(line: &str) -> Option<Fence> {
+        let b = line.trim_end_matches('\n').as_bytes();
+        let mark = *b.first().filter(|c| **c == TICK || **c == b'~')?;
+        let run = b.iter().take_while(|c| **c == mark).count();
+        let info_is_plain = mark != TICK || !b[run..].contains(&TICK);
+        (run >= 3 && info_is_plain).then_some(Fence { mark, run })
+    }
+
+    /// As a reader has it: up to three spaces, at least the same run, nothing
+    /// after it. Tighter here would leave code that a reader has closed.
+    fn closed_by(&self, line: &str) -> bool {
+        let body = line.trim_end_matches('\n');
+        let rest = body.trim_start_matches(' ');
+        let run = rest.bytes().take_while(|c| *c == self.mark).count();
+        body.len() - rest.len() <= 3
+            && run >= self.run
+            && rest[run..].trim_matches([' ', '\t']).is_empty()
+    }
+}
+
+/// Whether `line` could be a fence inside a list, or none at all.
+fn fence_elsewhere(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    rest.len() < line.len() && (rest.starts_with("```") || rest.starts_with("~~~"))
+}
+
+/// Past this, a reader may not take a run of backticks as one.
+const LONGEST_RUN: usize = 32;
+
+/// Where the span opened at `i` ends, on this line.
+fn span_end(b: &[u8], i: usize) -> Option<usize> {
+    let run_at = |at: usize| b[at..].iter().take_while(|c| **c == TICK).count();
+    let run = run_at(i);
+    let mut at = i + run;
+    while run <= LONGEST_RUN && at < b.len() && b[at] != b'\n' {
+        if b[at] != TICK {
+            at += 1;
+        } else if run_at(at) == run {
+            return Some(at + run);
+        } else {
+            at += run_at(at);
+        }
+    }
+    None
+}
+
+/// The code spans of a block, or None when a reader might find others. See
+/// the top of this file.
+fn spans(text: &str) -> Option<Vec<Range<usize>>> {
+    let lower = text.to_ascii_lowercase();
+    if text.contains('|') || lower.contains("://") || lower.contains("www.") {
+        return None;
+    }
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            TICK => {
+                let end = span_end(b, i)?;
+                out.push(i..end);
+                i = end;
+            }
+            b']' if b.get(i + 1) == Some(&b'(') => return None,
+            // Not touched below, and it can still open an email autolink,
+            // which may hold a backtick.
+            b'<' if !opens_html(&text[i + 1..])
+                && b.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace()) =>
+            {
+                return None;
+            }
+            _ => i += 1,
+        }
+    }
+    Some(out)
+}
+
+/// One block: its spans as they are, and all the rest made neutral.
+fn block(text: &str, repo: &str, out: &mut String) {
+    let mut at = 0;
+    for span in spans(text).unwrap_or_default() {
+        prose(&text[at..span.start], repo, out);
+        let b = out.as_bytes();
+        if b.last() == Some(&TICK) && !escaping(b, b.len() - 1) {
+            // A word's closing backtick must not join this opening one.
+            out.push(' ');
+        }
+        at = span.end;
+        out.push_str(&text[span]);
+    }
+    prose(&text[at..], repo, out);
 }
 
 /// What a person cannot see and an agent reads: the controls, Unicode's
@@ -143,20 +282,22 @@ struct Hit {
     to: usize,
 }
 
-fn paragraph(text: &str, repo: &str) -> String {
-    let hits = hits(text, repo);
-    if hits.is_empty() {
-        return text.to_owned();
+/// Text outside code, neutral. A rewrite leaves its backticks escaped: what
+/// is left of a span here would show `&lt;` and not `<`.
+fn prose(text: &str, repo: &str, out: &mut String) {
+    let plain = no_images(&no_html(&no_entities(text)));
+    let hits = hits(&plain, repo);
+    if hits.is_empty() && plain == text {
+        out.push_str(text);
+        return;
     }
-    let mut out = String::with_capacity(text.len() + 2 * hits.len());
     let mut at = 0;
     for h in &hits {
-        copy(&text[at..h.from], &mut out);
-        wrap(&text[h.start..h.end], &mut out);
+        copy(&plain[at..h.from], out);
+        wrap(&plain[h.start..h.end], out);
         at = h.to;
     }
-    copy(&text[at..], &mut out);
-    out
+    copy(&plain[at..], out);
 }
 
 /// Whether what ends at `end` of `b` ends in an unescaped backslash.

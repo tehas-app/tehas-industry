@@ -561,6 +561,17 @@ a mention. Only a word, an `@` and a domain with a dot stay, as an email address
 A reference counts anywhere in a word, and the whole word goes in code, so
 `C#:other/repo#2` cannot hide one behind a first `#` that means nothing.
 
+Code stays as it was written, so `` `Vec<String>` `` is not filed as
+`` `Vec&lt;String>` ``. The table applies outside code, apart from the removal of
+what a person cannot see. The pass has no Markdown parser, and text it wrongly
+called code would go on live. So only two forms count as code: a fence that
+opens at the left margin, while no line so far looked like a fence anywhere else;
+and a span whose backticks all pair on their own lines, in a block with no `|`,
+no `](`, no URL and no `<` left that could open an autolink. Anything else is
+treated as text. An indented code block is treated as text too, since only its
+context makes it code. Where a rewrite happens in such a block, its backticks are
+escaped, so it reads as text and not as code with `&lt;` in it.
+
 `#12` in the same repository stays: it is useful and harmless.
 
 **What the factory does with it**: nothing. `tehas:ready` from anyone but an
