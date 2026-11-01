@@ -348,12 +348,16 @@ One visitor message is one turn:
    that cannot be read is never zero)*.
 5. If the answer has tool calls, run at most 3 of them, add the results, and go
    back to 4. After 3 such rounds the fourth and last call offers `propose_issue`
-   alone, and is told it is the last. It can answer in text or make a draft, so a
+   alone, or no tool after a card of this turn, and is told it is the last. It can answer in text or make a draft, so a
    draft is possible after three rounds of reading. A draft on that call runs,
    once, and nothing else in the answer does. No call follows it, so its words
    are the reply, or the service's own words when it has none: "The draft is on
    the card. Tell me if anything should change.", or "I could not show that
-   draft. Please ask me again, more briefly." if the service refused it.
+   draft. Please ask me again, more briefly." if the service refused it. A turn
+   that has shown a card is offered no tool on that call and is told to answer in
+   words. A draft it asks for anyway is not run, so the last call never spends a
+   second of the chat's drafts, and a refusal never reads as the turn's outcome
+   beside a good card.
 6. Store the reply. Past 2,000 characters it is cut, and ends in a `…` that
    shows it was.
 
