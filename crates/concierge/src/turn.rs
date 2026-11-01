@@ -2,13 +2,14 @@
 //! rounds of tools and four model calls (spec, "The loop"). The steps before
 //! this one, the limits and the place in line, are the server's.
 //!
-//! Limits are not checked here: a message was accepted, and a turn may pass a
-//! limit by what its calls use. Tool results stay in this function, so a
-//! hostile issue body leaves the context when the turn ends.
+//! The limits a message passes are the server's. Tokens are read again before
+//! each call here, as all of a turn's results are sent again on each one, so a
+//! turn passes a limit by at most its last call. Tool results stay in this
+//! function, so a hostile issue body leaves the context when the turn ends.
 
 use serde_json::{Value, json};
 
-use crate::limits::{REPLY_CHARS, Refusal, TOOL_ROUNDS, TOOLS_PER_ROUND};
+use crate::limits::{self, REPLY_CHARS, Refusal, TOOL_ROUNDS, TOOLS_PER_ROUND, TURN_RESULT_BYTES};
 use crate::model::{Answer, Call, Model};
 use crate::reach::Facts;
 use crate::store::{self, Kind, Store};
@@ -92,20 +93,19 @@ fn result(call: &Call, value: &Value) -> Value {
     json!({"role": "tool", "tool_call_id": call.id, "content": value.to_string()})
 }
 
-/// Ends a turn that has no reply. Each step is tried whatever the one before
-/// it did: a store that fails one must not cost the visitor the note.
-fn rest(store: &Store, scope: &Scope<'_>) -> Outcome {
+/// Ends a turn that has no reply, with `why` as its note. Each step is tried
+/// whatever the one before it did: a store that fails one must not cost the
+/// visitor the note.
+fn stop(store: &Store, scope: &Scope<'_>, why: Refusal) -> Outcome {
     let day = store::day(scope.now);
-    let word = Refusal::Rest.word();
     let _ = store.uncount(scope.conversation, day);
-    let _ = store.note_refusal(scope.factory, day, word);
-    let _ = store.append(
-        scope.conversation,
-        Kind::Note,
-        Refusal::Rest.text(),
-        scope.now,
-    );
+    let _ = store.note_refusal(scope.factory, day, why.word());
+    let _ = store.append(scope.conversation, Kind::Note, why.text(), scope.now);
     Outcome::Rest
+}
+
+fn rest(store: &Store, scope: &Scope<'_>) -> Outcome {
+    stop(store, scope, Refusal::Rest)
 }
 
 /// Answers the last line of `scope.conversation`, which the server stored at
@@ -124,7 +124,15 @@ pub async fn run<M: Model, F: Facts>(
     let schemas = tools::schemas();
     let mut round = 0;
     let mut trouble = None;
+    let mut results = 0;
     loop {
+        // The address is not read here, so it does not matter which is given.
+        let Ok(count) = store.count(scope.factory, Some(scope.conversation), "", scope.now) else {
+            return rest(store, scope);
+        };
+        if let Err(why) = limits::may_call(scope.limits, &count) {
+            return stop(store, scope, why);
+        }
         let more_rounds = round < TOOL_ROUNDS;
         messages[0]["content"] = json!(format!("{prompt}{}", state(trouble)));
         trouble = None;
@@ -158,6 +166,13 @@ pub async fn run<M: Model, F: Facts>(
                     tools::run(facts, store, scope, call).await
                 } else {
                     tools::past_the_round()
+                };
+                let size = value.to_string().len();
+                let value = if results + size <= TURN_RESULT_BYTES {
+                    results += size;
+                    value
+                } else {
+                    tools::too_much()
                 };
                 messages.push(result(call, &value));
             }
