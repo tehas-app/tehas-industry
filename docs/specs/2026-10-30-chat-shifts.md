@@ -122,6 +122,7 @@ These are constants, not settings. Nothing about them needs tuning per install:
 | `HANDOVER_SECONDS` | 10 minutes | the longest a hold lasts |
 | `HANDOVER_MAX` | 8000 characters | the longest handover kept |
 | `STOP_GRACE_SECONDS` | 5 seconds | how long pi gets to exit once its stdin is closed |
+| `RESTART_WAIT` | 60 seconds | a stop this soon after a restart waits this long for the next one |
 
 ### When a shift ends
 
@@ -278,9 +279,17 @@ chat gets one note: "Millwright changed shift without a handover."
 ### Shifts that come too soon
 
 A fresh agent may start close to the limit, because the system prompt, the
-skill and what it reads on a first pass all count. From the files alone a first
-pass is about 15k to 30k, which leaves 26k to 41k of room at the default limit.
-This is an estimate. A busy spell can use that in a few passes.
+skill and what it reads on a first pass all count. The first estimate from the
+files alone was 15k to 30k. That was far too low. In real runs `start_size` was
+29378 to 67650 across 10 runs, about 42k at the median, and in 4 of them the
+peak passed 56000 within the first shift. So at the default limit there may be
+no room at all, a single pass can reach it, and a change every 30 minutes with
+the note below could be the normal case.
+
+Those numbers came from an idle stand-in factory with a puzzling queue, which
+likely made the agent read more than it would on a real one, so they need
+measuring on a real factory. The default stays 56000 until the owner decides;
+the `start_size` of a real factory's records is what to decide from.
 
 The floor limits the rate to two changes an hour. It does not cure the cause,
 and that is deliberate. A rule based on growth since the start has no limit on
@@ -380,7 +389,7 @@ running it with each review costs almost nothing.
   shift before pass; the floor holds the context trigger but not the hours one;
   a shift due at a settle goes before what waited; the timeout; a change adds no
   stop; an exit during the hold; the clocks carry over; `start_size`; the short
-  shifts' note, once.
+  shifts' note, once; the wait after a stop soon after a restart; the labels.
 - `rpc`: the reading, with zero, error and aborted records skipped, and the sum
   when `totalTokens` is absent.
 - Session, with `fake-pi`: a whole change with no line in the store; the
