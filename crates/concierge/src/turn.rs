@@ -125,7 +125,7 @@ fn spoken(text: &str) -> (&str, bool) {
 /// Whether `text` says a card is there. The cost of a word missed is the note
 /// not shown, and the model has been told the truth anyway. It reads a few
 /// phrases of a few languages, as a reply may be in any. A phrase of a reply
-/// about an old draft costs one more call and a note that is true.
+/// that is no claim costs one more call and a note that is true.
 pub fn claims_card(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
     let plain = words.join(" ").to_lowercase().replace('\u{2019}', "'");
@@ -323,7 +323,9 @@ pub async fn run<M: Model, F: Facts>(
         }
         // What the reply says can be false, so it never stands for a card. A
         // card is a line of the store, which only the tool writes.
-        let false_claim = cards == 0 && claims_card(words);
+        // With a card in the chat, "the draft is on the card" can be true, so
+        // only the count at the end of the prompt speaks to that.
+        let false_claim = chat + cards == 0 && claims_card(words);
         if false_claim && !last && !claimed {
             claimed = true;
             trouble = Some(Trouble::Claimed);
