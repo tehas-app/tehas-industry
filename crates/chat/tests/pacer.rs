@@ -243,6 +243,48 @@ fn fifth_down_within_hour_gives_up() {
 }
 
 #[test]
+fn a_stop_soon_after_a_stop_waits_for_the_clock() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Down(100)), vec![Action::Restart]);
+    p.on(Input::Up);
+    // Started and stopped at once, or would not start: no attempt until a
+    // tick a minute on.
+    assert!(p.on(Input::Down(110)).is_empty());
+    assert!(p.on(Input::Tick(140)).is_empty());
+    assert!(p.on(Input::Tick(169)).is_empty());
+    assert_eq!(p.on(Input::Tick(170)), vec![Action::Restart]);
+    // Asked once.
+    assert!(p.on(Input::Tick(171)).is_empty());
+}
+
+#[test]
+fn a_message_in_the_wait_goes_when_pi_is_back() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(100));
+    p.on(Input::Down(101));
+    assert!(p.on(Input::Admin("are you there".into())).is_empty());
+    assert_eq!(p.on(Input::Tick(161)), vec![Action::Restart]);
+    assert_eq!(p.on(Input::Up), vec![prompt("are you there")]);
+}
+
+#[test]
+fn stops_at_once_take_minutes_to_give_up() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Down(100)), vec![Action::Restart]);
+    let mut t = 100;
+    for _ in 0..3 {
+        assert!(p.on(Input::Down(t + 1)).is_empty());
+        t += 61;
+        assert_eq!(p.on(Input::Tick(t)), vec![Action::Restart]);
+    }
+    assert_eq!(
+        p.on(Input::Down(t + 1)),
+        vec![Action::GiveUp("pi stopped 5 times within an hour".into())]
+    );
+    assert!(t - 100 >= 180, "{t}");
+}
+
+#[test]
 fn downs_spread_over_hours_restart() {
     let mut p = idle_at(0);
     for i in 0..12 {
@@ -742,7 +784,7 @@ fn a_change_adds_no_stop() {
         one_shift(&mut p, i * 40 * MIN, 31, LIMIT);
     }
     let t = 10 * 40 * MIN;
-    for down in [t, t + 1, t + 2, t + 3] {
+    for down in [t, t + 60, t + 120, t + 180] {
         assert_eq!(p.on(Input::Down(down)), vec![Action::Restart]);
         p.on(Input::Up);
     }

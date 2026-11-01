@@ -46,6 +46,10 @@ pub const STRANDED_PROMPT: &str =
 /// that keeps stopping is broken in a way a restart will not mend.
 const STOPS_ALLOWED: usize = 4;
 const STOP_WINDOW: i64 = 3600;
+/// A stop this soon after a restart waits this long for the next one: what
+/// keeps a start from working often passes, and restarting at once would use
+/// every stop in a moment.
+const RESTART_WAIT: i64 = 60;
 
 /// How often each job falls due. The pass counts from its last start. The
 /// slower jobs fall on the clock, at each multiple of their interval since
@@ -147,6 +151,10 @@ pub struct Pacer {
     /// Other events and queue notes, in the order they came.
     waiting: Vec<String>,
     stops: VecDeque<i64>,
+    /// When the last restart was asked for, and when the one that waits is
+    /// due.
+    restarted: Option<i64>,
+    restart_at: Option<i64>,
     gave_up: bool,
     shift: Shift,
     /// The last tick's time. A settle has no time of its own.
@@ -188,6 +196,8 @@ impl Pacer {
             done: VecDeque::new(),
             waiting: Vec::new(),
             stops: VecDeque::new(),
+            restarted: None,
+            restart_at: None,
             gave_up: false,
             shift,
             clock: 0,
@@ -210,6 +220,11 @@ impl Pacer {
         match input {
             Input::Tick(now) => {
                 self.clock = now;
+                if self.restart_at.is_some_and(|at| now >= at) {
+                    self.restart_at = None;
+                    self.restarted = Some(now);
+                    actions.push(Action::Restart);
+                }
                 if self.up {
                     self.shift_start.get_or_insert(now);
                 }
@@ -269,7 +284,12 @@ impl Pacer {
                     ))];
                 }
                 self.stops.push_back(now);
-                actions.push(Action::Restart);
+                if self.restarted.is_some_and(|t| now - t < RESTART_WAIT) {
+                    self.restart_at = Some(now + RESTART_WAIT);
+                } else {
+                    self.restarted = Some(now);
+                    actions.push(Action::Restart);
+                }
             }
             Input::TurnEnd => {
                 // With a report owed, the report starts a new run and that

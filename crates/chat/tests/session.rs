@@ -93,6 +93,20 @@ impl Running {
         );
     }
 
+    /// Moves the clock past each restart that waits, until there is a line
+    /// that satisfies `done`.
+    async fn until_ticking(&self, what: &str, done: impl Fn(&[Line]) -> bool) -> Vec<Line> {
+        for i in 1..=200 {
+            let lines = self.lines();
+            if done(&lines) {
+                return lines;
+            }
+            self.session.input(Input::Tick(later(i)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}: {:?}", self.lines());
+    }
+
     /// Waits up to ten seconds for the fake's file `name` to exist.
     async fn file(&self, name: &str) -> String {
         for _ in 0..200 {
@@ -104,6 +118,15 @@ impl Running {
         }
         panic!("timed out waiting for the fake's {name}");
     }
+}
+
+/// A time well past any restart that waits, on the clock `Input::Down` reads.
+fn later(n: i64) -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    i64::try_from(secs).unwrap() + 120 * n
 }
 
 /// A shift that never falls due in a test.
@@ -262,6 +285,7 @@ async fn pi_exit_restarts_and_notes_it() {
             notes(l).iter().any(|n| n.text.contains("not sent again"))
         })
         .await;
+    r.session.input(Input::Tick(later(1)));
     r.until("two restart notes", |l| {
         notes(l)
             .iter()
@@ -445,7 +469,7 @@ async fn refused_steer_is_noted() {
 async fn missing_program_gives_up_and_says_so() {
     let r = start_with(PathBuf::from("/nonexistent/pi"), &[]);
     let lines = r
-        .until("a give-up note", |l| {
+        .until_ticking("a give-up note", |l| {
             notes(l).iter().any(|n| n.text.contains("stopped"))
         })
         .await;
@@ -595,6 +619,7 @@ async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
         notes(l).iter().any(|n| n.text.contains("not sent again"))
     })
     .await;
+    r.session.input(Input::Tick(later(1)));
     r.log_until("starts", |t| t.trim() == "3").await;
     let second = r.log("records-2");
     assert_eq!(second.matches("die").count(), 1, "{second}");
@@ -992,13 +1017,54 @@ async fn a_pi_that_will_not_start_after_a_change_is_as_any_failed_start() {
     r.pass().await;
     std::fs::remove_file(bin.join("fake-pi")).unwrap();
     r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("the shift's end", |_| !r.shift_records().is_empty())
+        .await;
     let lines = r
-        .until("a give-up note", |l| {
+        .until_ticking("a give-up note", |l| {
             notes(l).iter().any(|n| n.text.contains("5 times"))
         })
         .await;
     assert_eq!(r.shift_records().len(), 1);
     assert!(!notes(&lines).iter().any(|n| n.text == NO_HANDOVER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_fails_at_a_change_is_tried_again_later() {
+    let d = dir();
+    let bin = d.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fixtures = fake_pi().parent().unwrap().to_path_buf();
+    for name in ["fake-pi", "pi-turn.jsonl"] {
+        std::fs::copy(fixtures.join(name), bin.join(name)).unwrap();
+    }
+    let r = start_shift(
+        bin.join("fake-pi"),
+        &[],
+        Shift {
+            hours: 8,
+            context_tokens: 1000,
+            handover_prompt: "hand over",
+            first_prompt: QUIET_FIRST,
+        },
+    );
+    r.pass().await;
+    let saved = d.0.join("saved-pi");
+    std::fs::rename(bin.join("fake-pi"), &saved).unwrap();
+    r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("the shift's end", |_| !r.shift_records().is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The failed start and the one straight after it have used two stops, no
+    // more: the chat has not given up.
+    assert!(
+        !notes(&r.lines()).iter().any(|n| n.text.contains("5 times")),
+        "{:?}",
+        r.lines()
+    );
+    std::fs::rename(&saved, bin.join("fake-pi")).unwrap();
+    r.session.input(Input::Tick(later(1)));
+    let first = r.new_agent_first().await;
+    assert!(first.contains(QUIET_FIRST), "{first}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
