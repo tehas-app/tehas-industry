@@ -376,11 +376,13 @@ tool writes. Each call is told, at the end of the system prompt, whether this tu
 showed a card and how many the chat has. That is the service's count, so the model
 and the page read the same fact, and past drafts in the context show a real call
 where a reply alone would teach it to claim one. A reply that says a card is there
-when this turn made none is thrown away, once, and the model is told so and can
+in a chat that has none is thrown away, once, and the model is told so and can
 make one. If it still says so, or it was the last call, the reply stands and a
-note follows it: "No draft was made in that reply." The check reads a few phrases
-in English and Finnish, so a claim in other words or another language can get
-through. The count at the end of the prompt holds in every language.
+note follows it: "No draft was made in that reply." With a card in the chat,
+"the draft is on the card" can be true, so that check does not run. The check
+reads a few phrases in English and Finnish, so a claim in other words or another
+language can get through. The count at the end of the prompt holds in every
+language.
 
 A 429, 503 or failure from the gateway, or an answer with neither text nor tool
 calls when the turn made no card, ends the turn with the Rest note. The message is not counted, and there is

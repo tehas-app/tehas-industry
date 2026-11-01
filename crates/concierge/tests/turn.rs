@@ -486,6 +486,22 @@ async fn a_claim_on_the_last_call_gets_a_note_after_it() {
 }
 
 #[tokio::test]
+async fn a_reply_about_an_earlier_card_is_left_alone() {
+    // Seen on the real model: "The draft is on the card whenever you wish to
+    // file it", said at the end of a chat, of a card that is there.
+    let s = setup();
+    s.store
+        .add_draft(s.conversation, "A title", "A body.", NOW)
+        .unwrap();
+    s.visitor("thanks");
+    let said = "The draft is on the card whenever you wish to file it.";
+    let model = Scripted::saying(vec![Ok(text(said))]);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(model.asks(), 1);
+    assert_eq!(s.last(), (Kind::Concierge, said.to_owned()));
+}
+
+#[tokio::test]
 async fn a_true_claim_needs_nothing() {
     let s = setup();
     let model = Scripted::saying(vec![
