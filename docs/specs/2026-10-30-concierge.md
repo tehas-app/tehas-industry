@@ -340,7 +340,15 @@ One visitor message is one turn:
 5. If the answer has tool calls, run at most 3 of them, add the results, and go
    back to 4. After 3 such rounds the next call is made with no tools, so it
    must answer in text.
-6. Store the reply, cut to 2,000 characters.
+6. Store the reply. Past 2,000 characters it is cut, and ends in a `…` that
+   shows it was.
+
+An answer is whole only when `finish_reason` says `stop` or `tool_calls`. Anything
+else, a missing reason included, is a cut answer. It is never stored and never
+shown, as this model thinks before it answers, so a cut answer can be its
+reasoning. Its calls are not run, as the last may be half written. It takes a
+round, and the next call is told at the end of the system prompt that the answer
+was thrown away. If it was the last call, the turn ends with the Rest note.
 
 A 429, 503 or failure from the gateway, or an answer with neither text nor tool
 calls, ends the turn with the Rest note. The message is not counted, and there is

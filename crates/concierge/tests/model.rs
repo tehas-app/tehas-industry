@@ -18,14 +18,20 @@ fn usage() -> Value {
 }
 
 fn said(text: &str) -> Value {
-    json!({"choices": [{"message": {"role": "assistant", "content": text}}], "usage": usage()})
+    json!({
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
+        "usage": usage(),
+    })
 }
 
 /// An answer as the probe of the pool's model saw it: `content` null beside
 /// the calls, `arguments` a JSON string.
 fn called(calls: Value) -> Value {
     json!({
-        "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}],
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {"role": "assistant", "content": null, "tool_calls": calls},
+        }],
         "usage": usage(),
     })
 }
@@ -54,6 +60,50 @@ async fn text_answer() {
     assert_eq!(a.text.as_deref(), Some("Hello there."));
     assert!(a.calls.is_empty());
     assert_eq!(a.tokens, 123);
+}
+
+fn stopped_by(reason: Value) -> Value {
+    let mut body = said("Tests matter because");
+    body["choices"][0]["finish_reason"] = reason;
+    body
+}
+
+#[tokio::test]
+async fn a_whole_answer_is_not_cut() {
+    assert!(!asked(said("Hello.")).await.cut);
+    let calls = called(json!([call("a", "issue", json!("{}"))]));
+    assert!(!asked(calls).await.cut);
+}
+
+#[tokio::test]
+async fn only_a_reason_that_says_whole_is_whole() {
+    for reason in [
+        json!("length"),
+        json!("content_filter"),
+        json!("anything else"),
+        Value::Null,
+        json!(7),
+    ] {
+        assert!(asked(stopped_by(reason.clone())).await.cut, "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_call_is_cut() {
+    let mut body = called(json!([call(
+        "a",
+        "propose_issue",
+        json!("{\"title\": \"A")
+    )]));
+    body["choices"][0]["finish_reason"] = json!("length");
+    assert!(asked(body).await.cut);
+}
+
+#[tokio::test]
+async fn an_answer_with_nothing_in_it_is_empty_and_not_cut() {
+    for body in [json!({}), json!({"choices": []})] {
+        assert!(!asked(body).await.cut);
+    }
 }
 
 #[tokio::test]
