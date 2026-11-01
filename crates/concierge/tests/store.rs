@@ -495,6 +495,109 @@ fn size_grows_with_what_is_kept() {
     assert!(s.size().unwrap() >= before + 100_000);
 }
 
+/// Fills the store with chats that all end at `NOW`, and says how many.
+fn fill(s: &Store, chats: usize) -> usize {
+    let a = addr(s, NOW);
+    for i in 0..chats {
+        let id = s
+            .open_conversation("acme-web", &hash(&format!("fill-{i}")), &a, NOW)
+            .unwrap();
+        for _ in 0..12 {
+            s.append(id, Kind::Visitor, &"x".repeat(1000), NOW).unwrap();
+        }
+    }
+    chats
+}
+
+#[test]
+fn size_falls_when_a_sweep_frees_the_room() {
+    let (s, d) = open();
+    let empty = s.size().unwrap();
+    let chats = fill(&s, 300);
+    let full = s.size().unwrap();
+    assert!(full > 3_000_000, "{full}");
+    assert_eq!(s.sweep(NOW + 30 * DAY).unwrap(), chats as u64);
+    let swept = s.size().unwrap();
+    assert!(swept < empty + 64 * 1024, "{swept} of {full}, from {empty}");
+
+    // The room is used again, and the file is not made bigger for it.
+    let file = fs::metadata(d.join("concierge.db")).unwrap().len();
+    fill(&s, 300);
+    assert!(fs::metadata(d.join("concierge.db")).unwrap().len() <= file + file / 10);
+}
+
+#[test]
+fn size_counts_what_the_log_still_holds() {
+    let (s, d) = open();
+    let a = conv(&s, "a");
+    s.append(a, Kind::Visitor, &"x".repeat(100_000), NOW)
+        .unwrap();
+    assert!(fs::metadata(d.join("concierge.db-wal")).unwrap().len() > 0);
+    assert!(s.size().unwrap() >= 100_000);
+}
+
+#[test]
+fn the_hourly_sweep_removes_old_salts_and_address_hashes_alone() {
+    let (s, d) = open();
+    let id = conv(&s, "a");
+    let hash = addr(&s, NOW);
+    s.note_window(&hash, NOW).unwrap();
+    s.note_filed("acme-web", &hash, store::day(NOW)).unwrap();
+    assert!(holds(&on_disk(&d), &hash));
+
+    // A quiet day: nobody writes, and only the sweep runs.
+    assert_eq!(s.sweep(NOW + DAY).unwrap(), 0);
+
+    let db = rusqlite::Connection::open(d.join("concierge.db")).unwrap();
+    let rows = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(rows("salts"), 0);
+    assert_eq!(rows("addresses"), 0);
+    assert_eq!(rows("windows"), 0);
+    drop(db);
+    assert!(!holds(&on_disk(&d), &hash), "the hash stays on disk");
+
+    // The conversation is another matter: it has its 30 days.
+    assert!(
+        s.conversation("acme-web", &crate::hash("a"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(s.lines(id, 0, 10).unwrap().len(), 0);
+}
+
+#[test]
+fn the_sweep_leaves_today_alone() {
+    let (s, _d) = open();
+    conv(&s, "a");
+    let hash = addr(&s, NOW);
+    s.note_window(&hash, NOW).unwrap();
+    assert_eq!(s.sweep(NOW).unwrap(), 0);
+    assert_eq!(addr(&s, NOW), hash);
+    let c = s.count("acme-web", None, &hash, NOW).unwrap();
+    assert_eq!(c.address_conversations, 1);
+    assert_eq!(c.address_window, 1);
+}
+
+#[test]
+fn an_old_salt_leaves_the_disk_with_the_sweep() {
+    let (s, d) = open();
+    let hash = addr(&s, NOW);
+    let salt = |d: &Path| -> Vec<u8> {
+        let db = rusqlite::Connection::open(d.join("concierge.db")).unwrap();
+        db.query_row("SELECT salt FROM salts", [], |r| r.get(0))
+            .unwrap()
+    };
+    let bytes = salt(&d);
+    assert_eq!(bytes.len(), 32);
+    assert!(on_disk(&d).windows(32).any(|w| w == bytes));
+    s.sweep(NOW + DAY).unwrap();
+    assert!(!on_disk(&d).windows(32).any(|w| w == bytes));
+    assert!(!holds(&on_disk(&d), &hash));
+}
+
 #[test]
 fn stats_are_counts_only() {
     let (s, _d) = open();

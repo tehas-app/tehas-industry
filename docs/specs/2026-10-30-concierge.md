@@ -496,9 +496,10 @@ or chosen, and a copy of the database does not open any chat.)*
 **An address is a hash.** The rates need something a visitor cannot mint. The
 address comes from the one header `[concierge] address_header` names, because
 what the service sees directly is a proxy. It is stored only as the sha256 of
-a random salt made each UTC day and the address, and the old salts are
-deleted, so counts work within a day and addresses cannot be read back or
-linked across days. Of a header with several values, the last is read. A request
+a random salt made each UTC day and the address. The old salts and the hashes
+made with them are deleted by the first message of a new day, or by the hourly
+sweep if none comes, so counts work within a day and addresses cannot be read
+back or linked across days. Of a header with several values, the last is read. A request
 without the header counts against one shared bucket, `unknown` (rule 2). The 10
 minute rate is a fixed window, the current time divided by 600, not a sliding one.
 
@@ -619,7 +620,7 @@ says so, in the words below.
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |
-| Store size | 256 MiB, then no new conversations | constant |
+| Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
 

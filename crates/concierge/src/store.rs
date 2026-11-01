@@ -279,6 +279,22 @@ fn line(
     .map_err(sqlerr)
 }
 
+/// Removes the salts and the counts of days before `day`, and of windows before
+/// `window`, and says how many. Once a salt is gone its hashes link to nothing,
+/// and that holds only if they go as well.
+fn forget(tx: &Transaction<'_>, day: i64, window: i64) -> Result<usize, String> {
+    let salts = tx
+        .execute("DELETE FROM salts WHERE day < ?1", params![day])
+        .map_err(sqlerr)?;
+    let addresses = tx
+        .execute("DELETE FROM addresses WHERE day < ?1", params![day])
+        .map_err(sqlerr)?;
+    let windows = tx
+        .execute("DELETE FROM windows WHERE window < ?1", params![window])
+        .map_err(sqlerr)?;
+    Ok(salts + addresses + windows)
+}
+
 /// Moves what the write-ahead log still holds into the database and empties
 /// it. Removed text and old salts must not wait there.
 fn flush(db: &Connection) -> Result<(), String> {
@@ -600,16 +616,7 @@ impl Store {
                 salt
             }
         };
-        let old = tx
-            .execute("DELETE FROM salts WHERE day < ?1", params![day])
-            .map_err(sqlerr)?;
-        tx.execute("DELETE FROM addresses WHERE day < ?1", params![day])
-            .map_err(sqlerr)?;
-        tx.execute(
-            "DELETE FROM windows WHERE window < ?1",
-            params![day * DAY_SECS / ADDRESS_WINDOW_SECS],
-        )
-        .map_err(sqlerr)?;
+        let old = forget(&tx, day, day * DAY_SECS / ADDRESS_WINDOW_SECS)?;
         tx.commit().map_err(sqlerr)?;
         if old > 0 {
             flush(&db)?;
@@ -708,7 +715,8 @@ impl Store {
     }
 
     /// Removes conversations 30 days after their last message, lines and
-    /// drafts alike, and says how many.
+    /// drafts alike, and says how many. Old salts and address hashes go too:
+    /// on a quiet day no message comes to [`Store::address`] to remove them.
     pub fn sweep(&self, now: i64) -> Result<u64, String> {
         let keep = KEEP_DAYS * DAY_SECS;
         let mut db = self.db();
@@ -729,23 +737,33 @@ impl Store {
             params![day(now) - KEEP_DAYS],
         )
         .map_err(sqlerr)?;
+        let old = forget(&tx, day(now), now / ADDRESS_WINDOW_SECS)?;
         tx.commit().map_err(sqlerr)?;
-        if removed > 0 {
+        if removed + old > 0 {
             flush(&db)?;
         }
         Ok(removed as u64)
     }
 
-    /// The bytes on disk: the database and its write-ahead log.
+    /// The bytes of what is kept: the pages in use and the write-ahead log.
+    /// Not the file's length. It never shrinks, as a removed page stays free for
+    /// the next write, so a cap on it would never lift.
     pub fn size(&self) -> Result<u64, String> {
+        let db = self.db();
+        let number = |pragma: &str| {
+            db.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get::<_, i64>(0))
+                .map_err(sqlerr)
+        };
+        let pages = number("page_count")?.saturating_sub(number("freelist_count")?);
+        let kept = big(pages.saturating_mul(number("page_size")?));
         let mut wal = self.path.clone().into_os_string();
         wal.push("-wal");
-        let len = |path: &Path| match fs::metadata(path) {
-            Ok(m) => Ok(m.len()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+        let log = match fs::metadata(&wal) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == ErrorKind::NotFound => 0,
+            Err(e) => return Err(format!("{}: {e}", Path::new(&wal).display())),
         };
-        Ok(len(&self.path)? + len(Path::new(&wal))?)
+        Ok(kept.saturating_add(log))
     }
 
     /// One day's counts by factory. Counts only, so the operator's view of
