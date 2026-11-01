@@ -16,10 +16,40 @@ use crate::tools::{self, Scope};
 
 const SYSTEM: &str = include_str!("system.md");
 
+const CUT_MARK: char = '\u{2026}';
+
 /// The system prompt of `project`. It holds no secret, so a model that shows
 /// it gives nothing away.
 pub fn prompt(project: &str, repo: &str) -> String {
     SYSTEM.replace("{project}", project).replace("{repo}", repo)
+}
+
+/// What went wrong with the last answer, which the model is told. Its own
+/// text is not sent back: a cut answer can be its reasoning.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trouble {
+    Cut,
+}
+
+/// Facts of this turn, at the end of the system prompt: a visitor cannot write
+/// there, and no role but the first takes a system message on every model.
+fn state(trouble: Option<Trouble>) -> String {
+    match trouble {
+        None => String::new(),
+        Some(Trouble::Cut) => "\n\n## This turn\n\nYour last answer ran out of room and was \
+                               thrown away. Think less and say it in fewer words."
+            .to_owned(),
+    }
+}
+
+/// `reply` as it is stored. Past the limit it is cut, and shows as cut.
+fn kept(reply: &str) -> String {
+    if reply.chars().count() <= REPLY_CHARS {
+        return reply.to_owned();
+    }
+    let mut kept: String = reply.chars().take(REPLY_CHARS - 1).collect();
+    kept.push(CUT_MARK);
+    kept
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +123,11 @@ pub async fn run<M: Model, F: Facts>(
     };
     let schemas = tools::schemas();
     let mut round = 0;
+    let mut trouble = None;
     loop {
         let more_rounds = round < TOOL_ROUNDS;
+        messages[0]["content"] = json!(format!("{prompt}{}", state(trouble)));
+        trouble = None;
         let offered: &[Value] = if more_rounds { &schemas } else { &[] };
         let Ok(answer) = model.ask(&messages, offered).await else {
             return rest(store, scope);
@@ -105,6 +138,16 @@ pub async fn run<M: Model, F: Facts>(
         let counted = store.add_tokens(scope.conversation, scope.factory, day, answer.tokens);
         if counted.is_err() {
             return rest(store, scope);
+        }
+        // A cut answer is no answer: not a reply, and its calls may be half
+        // written. It takes a round, so there is no way round the four calls.
+        if answer.cut {
+            if !more_rounds {
+                return rest(store, scope);
+            }
+            trouble = Some(Trouble::Cut);
+            round += 1;
+            continue;
         }
         // With no tools offered, calls in an answer are the model's mistake.
         // They are not run, whatever it wrote.
@@ -125,8 +168,7 @@ pub async fn run<M: Model, F: Facts>(
         if text.is_empty() {
             return rest(store, scope);
         }
-        let reply: String = text.chars().take(REPLY_CHARS).collect();
-        return match store.append(scope.conversation, Kind::Concierge, &reply, scope.now) {
+        return match store.append(scope.conversation, Kind::Concierge, &kept(text), scope.now) {
             Ok(_) => Outcome::Replied,
             Err(_) => rest(store, scope),
         };

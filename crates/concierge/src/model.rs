@@ -48,6 +48,9 @@ pub struct Answer {
     pub text: Option<String>,
     pub calls: Vec<Call>,
     pub tokens: u64,
+    /// The model did not finish. Its text can be its reasoning, stopped in
+    /// the middle, and its last call can be half written.
+    pub cut: bool,
 }
 
 /// Why there is no answer. Only that: never a server's words.
@@ -140,8 +143,9 @@ impl Model for Gateway {
 
 fn read(bytes: &[u8]) -> Answer {
     let v: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
-    let message = &v["choices"][0]["message"];
-    let calls = message["tool_calls"]
+    let choice = &v["choices"][0];
+    let message = &choice["message"];
+    let calls: Vec<Call> = message["tool_calls"]
         .as_array()
         .into_iter()
         .flatten()
@@ -149,8 +153,14 @@ fn read(bytes: &[u8]) -> Answer {
         .enumerate()
         .map(|(i, c)| call(i, c))
         .collect();
+    let text = message["content"].as_str().map(str::to_owned);
+    let whole = matches!(
+        choice["finish_reason"].as_str(),
+        Some("stop" | "tool_calls")
+    );
     Answer {
-        text: message["content"].as_str().map(str::to_owned),
+        cut: !whole && (text.is_some() || !calls.is_empty()),
+        text,
         calls,
         tokens: tokens(&v["usage"]),
     }

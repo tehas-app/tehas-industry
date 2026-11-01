@@ -76,6 +76,7 @@ fn text(s: &str) -> Answer {
         text: Some(s.to_owned()),
         calls: Vec::new(),
         tokens: 100,
+        cut: false,
     }
 }
 
@@ -92,6 +93,7 @@ fn calling(calls: Vec<Call>) -> Answer {
         text: None,
         calls,
         tokens: 100,
+        cut: false,
     }
 }
 
@@ -285,6 +287,7 @@ async fn text_beside_calls_on_the_last_answer_is_the_reply() {
         text: Some("That is all I can read.".to_owned()),
         calls: vec![issue("d", 4)],
         tokens: 100,
+        cut: false,
     };
     let round = |id| Ok(calling(vec![issue(id, 1)]));
     let model = Scripted::saying(vec![round("a"), round("b"), round("c"), Ok(last)]);
@@ -301,6 +304,7 @@ async fn text_beside_calls_is_not_the_reply_while_rounds_are_left() {
         text: Some("Let me look.".to_owned()),
         calls: vec![issue("a", 12)],
         tokens: 100,
+        cut: false,
     };
     let model = Scripted::saying(vec![Ok(first), Ok(text("Found it."))]);
     assert_eq!(s.turn(&model, &facts).await, Outcome::Replied);
@@ -507,6 +511,7 @@ async fn empty_answer_gives_rest() {
             text: said,
             calls: Vec::new(),
             tokens: 100,
+            cut: false,
         };
         let model = Scripted::saying(vec![Ok(empty)]);
         assert_eq!(s.turn(&model, &FakeFacts::default()).await, Outcome::Rest);
@@ -569,6 +574,68 @@ async fn reply_is_cut_to_2000_chars() {
     );
     assert_eq!(REPLY_CHARS, 2000);
     assert_eq!(s.last().1.chars().count(), REPLY_CHARS);
+    assert!(s.last().1.ends_with('\u{2026}'), "a cut shows as one");
+}
+
+fn cut(a: Answer) -> Answer {
+    Answer { cut: true, ..a }
+}
+
+fn system_of(model: &Scripted, ask: usize) -> String {
+    model.messages(ask)[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_cut_answer_is_never_the_reply() {
+    let s = setup();
+    let reasoning = "The visitor asks for a draft. My instructions say";
+    let model = Scripted::saying(vec![Ok(cut(text(reasoning))), Ok(text("A whole reply."))]);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.asks(), 2, "the model gets another go");
+    assert_eq!(s.last(), (Kind::Concierge, "A whole reply.".to_owned()));
+    assert!(!s.lines().iter().any(|l| l.1.contains(reasoning)));
+    assert!(system_of(&model, 1).contains("was thrown away"));
+    assert!(
+        !model
+            .messages(1)
+            .iter()
+            .skip(1)
+            .any(|m| { m.to_string().contains(reasoning) })
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_only_gets_cut_answers_rests() {
+    let s = setup();
+    let model = Scripted::always(cut(text("thinking about the visitor and")));
+    assert_eq!(s.turn(&model, &FakeFacts::default()).await, Outcome::Rest);
+    assert_eq!(model.asks(), 4);
+    assert_rest(&s);
+    assert_eq!(s.count().tokens, 400, "each cut answer still cost");
+}
+
+#[tokio::test]
+async fn a_cut_call_is_not_run() {
+    let s = setup();
+    let facts = FakeFacts::default();
+    let args = json!({"title": "Whole so far", "body": "This is"});
+    let model = Scripted::saying(vec![
+        Ok(cut(calling(vec![
+            issue("a", 1),
+            call("b", "propose_issue", args),
+        ]))),
+        Ok(text("I will keep it shorter.")),
+    ]);
+    assert_eq!(s.turn(&model, &facts).await, Outcome::Replied);
+    assert!(facts.asked().is_empty());
+    assert_eq!(s.drafts(), 0);
+    assert!(tool_messages(&model.messages(1)).is_empty());
 }
 
 #[tokio::test]
