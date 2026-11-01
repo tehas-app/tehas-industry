@@ -1,0 +1,417 @@
+//! The pure half of the gate's `usage --json`: what a record adds to, what is
+//! kept, and the answer built from rows. The clock is an argument everywhere.
+//! The JSON tests pin the shapes of `docs/specs/2026-11-01-token-dashboard.md`,
+//! which the chat is built from on its own.
+
+use chrono::{DateTime, TimeZone, Utc};
+use gateway::records::{Key, Record, Span, Tokens, Total};
+use gateway::usage::Usage;
+use industry::usage::{self, Group, Live, Stored};
+use serde_json::json;
+
+fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 7).unwrap()
+}
+
+fn counted(input: u64, output: u64, cached: Option<u64>) -> Tokens {
+    Tokens::Counted(Usage {
+        input,
+        output,
+        cached,
+    })
+}
+
+fn record(time: &str, ended: Option<&str>, model: Option<&str>, tokens: Tokens) -> Record {
+    Record {
+        time: at(time),
+        caller: "acme-web".to_owned(),
+        pool: "main".to_owned(),
+        model: model.map(str::to_owned),
+        status: 200,
+        stream: true,
+        tokens,
+        ended: ended.map(at),
+    }
+}
+
+fn line(r: &Record) -> String {
+    format!("{}\n", serde_json::to_string(r).unwrap())
+}
+
+fn group(stamp: &str, model: &str, requests: u64, input: u64) -> Group {
+    Group {
+        at: stamp.to_owned(),
+        factory: "acme-web".to_owned(),
+        pool: "main".to_owned(),
+        model: model.to_owned(),
+        requests,
+        unknown: 0,
+        input,
+        output: 1,
+        cached: 0,
+    }
+}
+
+// --- What a record adds to ----------------------------------------------------
+
+#[test]
+fn a_record_adds_to_its_minute_hour_and_day() {
+    let r = record(
+        "2026-11-01T11:58:00Z",
+        Some("2026-11-01T12:05:30Z"),
+        Some("m"),
+        counted(10, 2, Some(4)),
+    );
+    let rows = usage::rows_of(&r);
+    let spans: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(span, key, _)| (usage::span_name(*span), key.at.as_str()))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("minute", "2026-11-01T12:05"),
+            ("hour", "2026-11-01T12"),
+            ("day", "2026-11-01"),
+        ],
+        "on when the answer ended, not when it started"
+    );
+    for (_, key, total) in rows {
+        assert_eq!(
+            key,
+            Key {
+                at: key.at.clone(),
+                caller: "acme-web".to_owned(),
+                pool: "main".to_owned(),
+                model: "m".to_owned(),
+            }
+        );
+        assert_eq!(
+            total,
+            Total {
+                requests: 1,
+                unknown: 0,
+                input: 10,
+                output: 2,
+                cached: 4,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_line_without_ended_falls_back_to_its_time() {
+    let r = record("2026-11-01T11:58:00Z", None, Some("m"), Tokens::None);
+    let rows = usage::rows_of(&r);
+    assert_eq!(rows[0].1.at, "2026-11-01T11:58");
+    assert_eq!(rows[1].1.at, "2026-11-01T11");
+}
+
+#[test]
+fn a_record_with_no_model_is_a_dash_and_unknown_is_not_zero() {
+    let r = record("2026-11-01T11:58:00Z", None, None, Tokens::Unknown);
+    let (_, key, total) = &usage::rows_of(&r)[0];
+    assert_eq!(key.model, "-");
+    assert_eq!((total.requests, total.unknown), (1, 1));
+
+    let empty = record("2026-11-01T11:58:00Z", None, Some(""), Tokens::None);
+    let (_, key, total) = &usage::rows_of(&empty)[0];
+    assert_eq!(key.model, "-");
+    assert_eq!((total.requests, total.unknown), (1, 0));
+}
+
+// --- Whole lines --------------------------------------------------------------
+
+#[test]
+fn a_tally_adds_up_and_counts_what_did_not_read() {
+    let r = record("2026-11-01T11:58:00Z", None, Some("m"), counted(1, 2, None));
+    let good = line(&r);
+    let text = format!("{good}\n   \nnot json\n{good}{{\"time\":\"never\"}}\n");
+    let t = usage::tally(text.as_bytes(), 1000);
+    assert_eq!(t.rows.len(), 3, "one row in each span");
+    let total = t.rows.values().next().unwrap();
+    assert_eq!((total.requests, total.input), (2, 2));
+    assert_eq!(t.unreadable, 2, "blank lines are not unreadable");
+    let e = t.first_error.unwrap();
+    assert!(
+        e.starts_with(&format!("byte {}:", 1000 + good.len() + 1 + 4)),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_tally_keeps_what_did_not_read_short_and_takes_any_bytes() {
+    let long = format!("{}\n", "x".repeat(100_000));
+    let t = usage::tally(long.as_bytes(), 0);
+    assert_eq!(t.unreadable, 1);
+    assert!(t.first_error.unwrap().chars().count() < 300);
+
+    let t = usage::tally(b"\xff\xfe\n", 0);
+    assert_eq!(t.unreadable, 1);
+}
+
+#[test]
+fn a_tally_saturates_rather_than_wrapping() {
+    let r = record(
+        "2026-11-01T11:58:00Z",
+        None,
+        Some("m"),
+        counted(u64::MAX, 0, None),
+    );
+    let text = format!("{}{}", line(&r), line(&r));
+    let t = usage::tally(text.as_bytes(), 0);
+    assert_eq!(t.rows.values().next().unwrap().input, u64::MAX);
+}
+
+// --- What is kept -------------------------------------------------------------
+
+#[test]
+fn minutes_are_kept_for_a_day_and_hours_for_400_days() {
+    let kept = usage::kept_from(now());
+    assert_eq!(kept.minute, "2026-10-31T12:00");
+    assert_eq!(kept.hour, "2025-09-27T12");
+}
+
+// --- The answer ---------------------------------------------------------------
+
+const NO_ROWS: Stored = Stored {
+    minutes: Vec::new(),
+    hours: Vec::new(),
+    days: Vec::new(),
+};
+
+fn no_live() -> Live {
+    usage::read_live(None, now())
+}
+
+#[test]
+fn the_answer_is_the_shape_the_design_gives() {
+    let live = usage::read_live(
+        Some(
+            r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#,
+        ),
+        now(),
+    );
+    let filled = |stamp: &str| {
+        let mut g = group(stamp, "m", 9, 1200);
+        g.output = 300;
+        g.cached = 800;
+        g
+    };
+    let stored = Stored {
+        minutes: vec![filled("2026-11-01T12:00")],
+        hours: vec![filled("2026-11-01T11")],
+        days: vec![filled("2026-11-01")],
+    };
+    let a = usage::answer(now(), live, 0, &stored, 0, None);
+    let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800"#;
+    let who = r#""factory":"acme-web","pool":"main","model":"m""#;
+    assert_eq!(
+        serde_json::to_string(&a).unwrap(),
+        format!(
+            concat!(
+                r#"{{"at":"2026-11-01T12:00:07Z","live_at":"2026-11-01T12:00:05Z","#,
+                r#""behind_bytes":0,"in_flight":[{{{who},"requests":3}}],"#,
+                r#""last_5m":[{{{who},{row}}}],"#,
+                r#""hours":[{{"at":"2026-11-01T11",{who},{row}}}],"#,
+                r#""days":[{{"at":"2026-11-01",{who},{row}}}],"#,
+                r#""unreadable":0,"first_error":null}}"#,
+            ),
+            who = who,
+            row = row,
+        )
+    );
+}
+
+#[test]
+fn the_empty_answer_has_every_field() {
+    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None);
+    assert_eq!(
+        serde_json::to_value(&a).unwrap(),
+        json!({
+            "at": "2026-11-01T12:00:07Z",
+            "live_at": null,
+            "behind_bytes": 0,
+            "in_flight": null,
+            "last_5m": [],
+            "hours": [],
+            "days": [],
+            "unreadable": 0,
+            "first_error": null,
+        })
+    );
+}
+
+#[test]
+fn last_5m_is_five_whole_minutes_and_the_one_in_progress_added_up() {
+    let stored = Stored {
+        minutes: vec![
+            group("2026-11-01T11:54", "m", 100, 100),
+            group("2026-11-01T11:55", "m", 1, 10),
+            group("2026-11-01T11:57", "m", 2, 20),
+            group("2026-11-01T11:57", "n", 7, 70),
+            group("2026-11-01T12:00", "m", 3, 30),
+            group("2026-11-01T12:01", "m", 100, 100),
+        ],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    let got: Vec<(&str, u64, u64)> = a
+        .last_5m
+        .iter()
+        .map(|f| (f.model.as_str(), f.requests, f.input))
+        .collect();
+    assert_eq!(got, [("m", 6, 60), ("n", 7, 70)]);
+}
+
+#[test]
+fn hours_are_the_last_24_and_days_the_last_30() {
+    let stored = Stored {
+        hours: vec![
+            group("2026-10-31T12", "m", 1, 1),
+            group("2026-10-31T13", "m", 1, 1),
+            group("2026-11-01T12", "m", 1, 1),
+            group("2026-11-01T13", "m", 1, 1),
+        ],
+        days: vec![
+            group("2026-10-02", "m", 1, 1),
+            group("2026-10-03", "m", 1, 1),
+            group("2026-11-01", "m", 1, 1),
+            group("2026-11-02", "m", 1, 1),
+        ],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    let ats = |rows: &[Group]| rows.iter().map(|g| g.at.clone()).collect::<Vec<_>>();
+    assert_eq!(ats(&a.hours), ["2026-10-31T13", "2026-11-01T12"]);
+    assert_eq!(ats(&a.days), ["2026-10-03", "2026-11-01"]);
+}
+
+#[test]
+fn the_answer_carries_how_far_behind_and_what_did_not_read() {
+    let a = usage::answer(
+        now(),
+        no_live(),
+        512,
+        &NO_ROWS,
+        3,
+        Some("byte 9: bad".to_owned()),
+    );
+    assert_eq!(a.behind_bytes, 512);
+    assert_eq!(a.unreadable, 3);
+    assert_eq!(a.first_error.as_deref(), Some("byte 9: bad"));
+}
+
+// --- In flight ----------------------------------------------------------------
+
+fn live_at(stamp: &str) -> String {
+    format!(
+        r#"{{"at":"{stamp}","in_flight":[{{"caller":"millwright","pool":"main","model":"m","requests":2}}]}}"#
+    )
+}
+
+#[test]
+fn no_live_file_is_not_known_and_never_empty() {
+    let live = no_live();
+    assert_eq!((live.at, live.in_flight), (None, None));
+    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None);
+    let v = serde_json::to_value(&a).unwrap();
+    assert!(v["in_flight"].is_null(), "{v}");
+}
+
+#[test]
+fn a_live_file_that_does_not_read_is_not_known() {
+    for text in [
+        "",
+        "{",
+        "half a fi",
+        r#"{"at":"2026-11-01T12:00:05Z"}"#,
+        r#"{"at":"never","in_flight":[]}"#,
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"a","pool":"p","model":"m","requests":-1}]}"#,
+    ] {
+        let live = usage::read_live(Some(text), now());
+        assert_eq!((live.at.clone(), live.in_flight), (None, None), "{text}");
+    }
+}
+
+#[test]
+fn a_live_file_older_than_30_seconds_is_not_known() {
+    let fresh = usage::read_live(Some(&live_at("2026-11-01T11:59:37Z")), now());
+    let rows = fresh.in_flight.expect("exactly 30 seconds is known");
+    assert_eq!(rows[0].factory, "millwright");
+    assert_eq!(rows[0].requests, 2);
+
+    let stale = usage::read_live(Some(&live_at("2026-11-01T11:59:36Z")), now());
+    assert_eq!(stale.in_flight, None);
+    assert_eq!(
+        stale.at.as_deref(),
+        Some("2026-11-01T11:59:36Z"),
+        "the moment is still said"
+    );
+}
+
+#[test]
+fn a_live_file_from_the_future_is_not_fresh() {
+    let far = usage::read_live(Some(&live_at("2026-11-01T12:10:00Z")), now());
+    assert_eq!(far.in_flight, None);
+    let near = usage::read_live(Some(&live_at("2026-11-01T12:00:09Z")), now());
+    assert!(near.in_flight.is_some());
+}
+
+#[test]
+fn nothing_in_flight_is_an_empty_list_when_it_is_known() {
+    let text = r#"{"at":"2026-11-01T12:00:05Z","in_flight":[]}"#;
+    let live = usage::read_live(Some(text), now());
+    assert_eq!(live.in_flight, Some(Vec::new()));
+}
+
+#[test]
+fn a_live_row_with_no_model_is_a_dash() {
+    let text = r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"a","pool":"p","requests":1},{"caller":"a","pool":"p","model":null,"requests":1}]}"#;
+    let rows = usage::read_live(Some(text), now()).in_flight.unwrap();
+    assert!(rows.iter().all(|r| r.model == "-"), "{rows:?}");
+}
+
+#[test]
+fn a_stamp_with_fractions_is_said_in_whole_seconds() {
+    let live = usage::read_live(Some(&live_at("2026-11-01T12:00:05.123456Z")), now());
+    assert_eq!(live.at.as_deref(), Some("2026-11-01T12:00:05Z"));
+}
+
+#[test]
+fn span_names_are_the_tables() {
+    assert_eq!(usage::span_name(Span::Minute), "minute");
+    assert_eq!(usage::span_name(Span::Hour), "hour");
+    assert_eq!(usage::span_name(Span::Day), "day");
+}
+
+// --- Where the records are ----------------------------------------------------
+
+#[test]
+fn the_records_path_comes_from_the_setting_first() {
+    use std::path::Path;
+    let set = Path::new("/srv/gw/records.jsonl");
+    assert_eq!(
+        usage::records_path(Some(set), Some(Path::new("/x/state/loop"))),
+        Ok(set.to_path_buf())
+    );
+    assert_eq!(usage::records_path(Some(set), None), Ok(set.to_path_buf()));
+}
+
+#[test]
+fn without_the_setting_the_records_are_beside_the_loops_state() {
+    use std::path::Path;
+    assert_eq!(
+        usage::records_path(None, Some(Path::new("/var/lib/industry/state/loop"))),
+        Ok(Path::new("/var/lib/industry/state/gateway/records.jsonl").to_path_buf())
+    );
+    for state in [None, Some(Path::new("/")), Some(Path::new("loop"))] {
+        assert!(usage::records_path(None, state).is_err(), "{state:?}");
+    }
+}
