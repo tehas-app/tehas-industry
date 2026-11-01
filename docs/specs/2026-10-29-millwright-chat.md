@@ -448,9 +448,9 @@ In industry's settings repository:
   The chat reads with the same secret. A factory in `[chat]` without a key
   of at least 32 characters of `A-Za-z0-9_-` is refused before its machine
   is touched.
-- The settings check refuses `TEHAS_MCP` and `TEHAS_MCP_KEYS` in a `[chat]`
-  factory's `instance.env`: industry sets them, and `instance.env` is in a
-  repository.
+- The settings check refuses `TEHAS_MCP` in a `[chat]` factory's
+  `instance.env`, and `TEHAS_MCP_KEYS` in any factory's: industry sets them,
+  and `instance.env` is in a repository.
 
 ### What the grant lets it do
 

@@ -116,6 +116,103 @@ fn init_twice_changes_nothing() {
     std::fs::remove_dir_all(r).unwrap();
 }
 
+/// `[concierge]` in the settings, as a merge brings it.
+fn merge_concierge(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
+         address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+         [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
+         dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+}
+
+const GATEWAY_RESTART: &str = "systemctl try-restart industry-gateway.service";
+
+#[test]
+fn a_new_gateway_key_restarts_the_gateway_and_only_it() {
+    let (r, l, h) = ready();
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    merge_concierge(&l);
+    h.calls.borrow_mut().clear();
+
+    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(out, Outcome::Done);
+    assert_eq!(h.count(GATEWAY_RESTART), 1);
+    assert_eq!(
+        h.count("systemctl try-restart"),
+        1,
+        "{:#?}",
+        h.calls.borrow()
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn no_new_key_no_restart() {
+    let (r, l, h) = ready();
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    h.calls.borrow_mut().clear();
+    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(h.count("systemctl try-restart"), 0);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_secret_the_gateway_does_not_read_does_not_restart_it() {
+    let (r, l, h) = ready();
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &SECRETS.replace("GH_TOKEN=a\n", ""),
+    );
+    h.calls.borrow_mut().clear();
+    let mut p = Script::default();
+    p.hidden.push_back("a-token".to_owned());
+    run(&h, &l, None, &mut p, &mut quiet()).unwrap();
+    assert!(h.ran("systemd-creds encrypt"), "GH_TOKEN was written");
+    assert_eq!(h.count("systemctl try-restart"), 0);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
+    let (r, l, h) = ready();
+    run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    merge_concierge(&l);
+    // A pool's token is missing: a restart now would stop a gateway that runs.
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &SECRETS.replace("INDUSTRY_MODEL_TOKEN_MAIN=b\n", ""),
+    );
+    h.calls.borrow_mut().clear();
+    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+    assert!(h.ran("systemd-creds encrypt"));
+    assert_eq!(h.count(GATEWAY_RESTART), 0);
+
+    // The next run writes nothing new: the key is already there.
+    let keys = format!(
+        "{SECRETS}INDUSTRY_GATEWAY_KEY_CONCIERGE=0123456789abcdef0123456789abcdef9999\n\
+         INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE=0123456789abcdef0123456789abcdef8888\n"
+    );
+    h.answer("systemd-creds decrypt", 0, &keys);
+    h.calls.borrow_mut().clear();
+    let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(out, Outcome::Done);
+    assert!(!h.ran("systemd-creds encrypt"));
+    assert_eq!(h.count(GATEWAY_RESTART), 1);
+
+    h.calls.borrow_mut().clear();
+    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(h.count(GATEWAY_RESTART), 0, "once is enough");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
 #[test]
 fn preflight_problem_stops_before_any_step() {
     let (r, l, h) = ready();

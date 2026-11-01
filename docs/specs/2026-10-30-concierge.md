@@ -922,12 +922,14 @@ For one that is not, a person does both on that host, with the same commands.
 - a managed factory whose `repo` is not its `TEHAS_REPO`;
 - `login` when it is the factory's `TEHAS_BOT_LOGIN` or `TEHAS_MILLWRIGHT_LOGIN`
   or in its `TEHAS_ALLOWED_LABELERS`;
-- `TEHAS_MCP_DASHBOARD_KEYS` in an `instance.env`, as `TEHAS_MCP` is;
+- `TEHAS_MCP_DASHBOARD_KEYS` in any factory's `instance.env`, and `TEHAS_MCP`
+  in a managed factory's;
 - a factory called `concierge`, the service's name under the domain and at the
   gateway.
 
 **Who does what, in order, for a managed factory.** `industry init` generates the
-keys. `factory create <project>` writes `TEHAS_MCP=1` and
+keys and restarts the gateway, which reads its callers only at its start.
+`factory create <project>` writes `TEHAS_MCP=1` and
 `TEHAS_MCP_DASHBOARD_KEYS=<key>` into the factory's `~/.config/tehas/env`, beside
 the chat's `TEHAS_MCP_KEYS` if it has one, and restarts `tehas-mcp.service`.
 `concierge create` then, for each factory, reads `tehas api --json` and refuses
@@ -953,6 +955,14 @@ up to date, as `chat create` does.
 
 For a factory that is not managed, a person puts the key in that host's
 `TEHAS_MCP_DASHBOARD_KEYS` and runs the `tehas panel set` line there.
+
+The gateway does not wait for that order. `[concierge]` arrives by the settings
+pull, and `init` may run days later, so a gateway restarted in between starts
+without the concierge as a caller and says so in its log. Nothing can call as the
+concierge then, and the factories keep their models. It is the one caller that
+may be missing: a factory's or millwright's missing key still stops the gateway,
+and so does a concierge key that is there but malformed, too short or another
+caller's.
 
 To stop it: `incus stop concierge` ends it for every visitor at once, and the
 panel then shows a failed frame until `tehas panel clear concierge`.
