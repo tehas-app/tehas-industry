@@ -471,7 +471,9 @@ sets a cookie or a CORS header.
 | `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. Waits up to 25 s for one | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
 | `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed. 429 as above. 502 GitHub refused |
 
-A body over 8 KiB is 413. Every error's body is the service's own words.
+A body over 8 KiB is 413. Every error's body is the service's own words. A
+store that fails answers 500, never 401: 401 and 404 say the chat is gone, and
+the page then forgets its only key to it.
 
 A line is `{"seq", "at", "kind", "text"}`, `kind` being `visitor`, `concierge`,
 `note` or `draft`. A draft line also has `{"id", "title", "body", "link", "file"}`:

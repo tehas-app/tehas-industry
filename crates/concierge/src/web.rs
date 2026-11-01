@@ -801,8 +801,15 @@ where
     ) -> Response<Out> {
         let thinking = locked(&self.running.set).contains(&id);
         let now = (self.clock)();
-        let Ok(Some(c)) = self.store.conversation_by_id(project, id) else {
-            return unauthorized();
+        // 401 makes the page forget its only key, so only a chat that is
+        // really gone may answer it.
+        let c = match self.store.conversation_by_id(project, id) {
+            Ok(Some(c)) => c,
+            Ok(None) => return unauthorized(),
+            Err(_) => {
+                self.log(&format!("{project} store-failed"));
+                return broken();
+            }
         };
         let lines: Vec<Value> = lines.iter().map(|l| self.line(factory, &c, l)).collect();
         let state = if read_only(&c, now) {
