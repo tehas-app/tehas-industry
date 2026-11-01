@@ -693,7 +693,9 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "rusqlite",
  "serde_json",
+ "settings",
  "tokio",
 ]
 

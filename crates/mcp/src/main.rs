@@ -4,25 +4,44 @@
 //! `MW_MCP_KEY_FILE`, never from the command line (rule 5). Beside `call`,
 //! it has the skill's adapter verbs that have a tool, in the words the
 //! adapter's SSH path prints.
+//!
+//! The two millwright verbs are the exception: what millwright decided is
+//! industry's own memory, held in one tickets index for every factory of the
+//! industry, so `millwright-decisions` and `millwright-inbox` read that
+//! database through the settings and ask no factory's server. The factory
+//! settings name the client for `call` and the factory verbs, and nothing
+//! else.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use mcp::{Client, McpError, verbs};
+use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status-sweep
        industry-mcp history [--issue <n>]
        industry-mcp events [--after <cursor>] [--mark <file>]
+       industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
+                                          [--kind <retry|change|person|ask>]
+       industry-mcp millwright-inbox [--repo <project>]
   call          the tool's structured content, one line of JSON
   status-sweep  the lines of `factory status --sweep`: health, free,
                 waiting, queued, stopped
   history       ended runs, one JSON object a line, oldest first
   events        the factory's events after the cursor, one a line; the
                 mark file keeps the cursor between calls
+  millwright-decisions  millwright's own actions, newest first, one JSON
+                record a line, with the precedent each rested on and how it
+                ended; read from millwright's tickets index, not the factory
+  millwright-inbox      what millwright left to a person, one JSON record a
+                line, of every factory the settings allow
   MW_MCP_URL       the factory's MCP URL, http or https
   MW_MCP_KEY_FILE  a file that holds the key
+  MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
+                   verbs: the index, millwright's login and the factories
+  MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
+                   when MW_SETTINGS_DIR does not say where it is
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
       78 a setting missing or wrong";
 
@@ -43,6 +62,82 @@ enum Command {
         after: Option<String>,
         mark: Option<PathBuf>,
     },
+    Decisions {
+        project: Option<String>,
+        issue: Option<u64>,
+        kinds: Vec<String>,
+    },
+    Inbox {
+        project: Option<String>,
+    },
+}
+
+/// The flags of the two millwright verbs, read in order and once each.
+#[derive(Default)]
+struct Filter {
+    project: Option<String>,
+    issue: Option<u64>,
+    kind: Option<String>,
+}
+
+/// A project name as the settings name a factory: a name is lowercase
+/// letters, digits and single hyphens, so nothing reaches the SQL as syntax.
+fn checked_project(s: &str) -> Result<String, String> {
+    let ok = settings::is_name(s);
+    if ok {
+        Ok(s.to_owned())
+    } else {
+        Err(format!("not a project name: {s}"))
+    }
+}
+
+/// An issue number, digits only, as the adapter's check: no sign, no zero.
+fn checked_issue(n: &str) -> Result<u64, String> {
+    match n.parse::<u64>() {
+        Ok(v) if !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) => Ok(v),
+        _ => Err(format!("not an issue number: {n}")),
+    }
+}
+
+/// The flags of one millwright verb: a project, an issue, a kind.
+fn flags(verb: &str, rest: &[String], issue: bool) -> Result<Filter, String> {
+    let mut got = Filter::default();
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let mut take = |what: &str| {
+            it.next()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{what} {flag} needs a value"))
+        };
+        match flag.as_str() {
+            "--repo" if got.project.is_none() => {
+                got.project = Some(checked_project(take(verb)?)?);
+            }
+            "--issue" if got.issue.is_none() => {
+                // The inbox has no issue to filter: a ticket is left to a
+                // person or it is not.
+                if !issue {
+                    return Err(format!("{verb} takes no --issue"));
+                }
+                got.issue = Some(checked_issue(take(verb)?)?);
+            }
+            "--kind" if got.kind.is_none() => {
+                if !issue {
+                    return Err(format!("{verb} takes no --kind"));
+                }
+                let k = take(verb)?;
+                if !records::is_kind(k) {
+                    return Err(format!(
+                        "not a kind: {k}; it is one of {}",
+                        records::KINDS.join(", ")
+                    ));
+                }
+                got.kind = Some(k.clone());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(got)
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
@@ -87,6 +182,18 @@ fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Events { after, mark })
         }
+        [verb, rest @ ..] if verb == "millwright-decisions" => {
+            let f = flags(verb, rest, true)?;
+            Ok(Command::Decisions {
+                project: f.project,
+                issue: f.issue,
+                kinds: f.kind.into_iter().collect(),
+            })
+        }
+        [verb, rest @ ..] if verb == "millwright-inbox" => {
+            let f = flags(verb, rest, false)?;
+            Ok(Command::Inbox { project: f.project })
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -112,6 +219,90 @@ fn client() -> Result<Client, String> {
     Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))
 }
 
+/// The mark of a setting that is missing or malformed, so `main` can give
+/// the exit code 78 for it.
+const MISSING: &str = "setting: ";
+
+/// The settings the two millwright verbs read: where the index is, whose
+/// actions it holds, and which factories the caller may ask about.
+struct Millwright {
+    db: PathBuf,
+    login: String,
+    /// The factories millwright decides for, with the bot whose park ends a
+    /// decision: a park comment is the factory's, never millwright's.
+    factories: Vec<(String, String)>,
+}
+
+/// The bot of a factory, from its `instance.env`: `TEHAS_BOT_LOGIN` for a
+/// factory that acts as a GitHub App, `TEHAS_LOGIN` for one that acts with a
+/// token. Read from the settings, so the verb asks GitHub for nothing. The
+/// App's login carries the `[bot]` REST gives it, which a login does not: the
+/// records take it off before they compare, as the rest of the family does.
+fn bot_of(dir: &std::path::Path) -> Option<String> {
+    let env = std::fs::read_to_string(dir.join("instance.env")).ok()?;
+    ["TEHAS_BOT_LOGIN", "TEHAS_LOGIN"]
+        .into_iter()
+        .filter_map(|name| settings::env_value(&env, name))
+        .find(|v| settings::is_login(records::slug(v)))
+}
+
+/// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
+/// holds `industry.toml` and `factories/`. A missing or malformed setting
+/// stops the verb before it reads a record (rule 2).
+fn millwright() -> Result<Millwright, String> {
+    let dir = std::env::var("MW_SETTINGS_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("{MISSING}MW_SETTINGS_DIR is not set"))?;
+    let at = PathBuf::from(dir);
+    // The tickets index is the one the settings name, or `MW_TICKETS_DB` for
+    // a run that names it itself.
+    let db = match std::env::var("MW_TICKETS_DB") {
+        Ok(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ => None,
+    };
+    let settings = settings::load(&at).map_err(|p| format!("{MISSING}{}", p.0.join("\n")))?;
+    let m = settings
+        .millwright
+        .ok_or_else(|| format!("{MISSING}industry.toml has no [millwright]"))
+        .map_err(|p| format!("{MISSING}{p}"))?;
+    let factories = m
+        .factories
+        .keys()
+        .map(|name| {
+            let bot = settings
+                .factories
+                .get(name)
+                .and_then(|f| bot_of(&f.dir))
+                .unwrap_or_default();
+            (name.clone(), bot)
+        })
+        .collect();
+    Ok(Millwright {
+        db: db.unwrap_or(m.tickets),
+        login: m.login,
+        factories,
+    })
+}
+
+impl Millwright {
+    /// The projects whose records the caller may read.
+    fn names(&self) -> Vec<String> {
+        self.factories.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    /// The bot of one factory, `""` when its settings do not name one: with
+    /// no bot no park counts, so a decision says how its ticket ended and
+    /// nothing more.
+    fn bot(&self, project: &str) -> &str {
+        self.factories
+            .iter()
+            .find(|(n, _)| n == project)
+            .map(|(_, b)| b.as_str())
+            .unwrap_or("")
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -122,6 +313,20 @@ async fn main() -> ExitCode {
             return ExitCode::from(64);
         }
     };
+    // The millwright verbs answer from industry's own records, so they need
+    // neither the factory's URL nor its key, and a factory that is down does
+    // not hide what was decided.
+    if let Command::Decisions { .. } | Command::Inbox { .. } = command {
+        return match records_verb(&command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("industry-mcp: {why}");
+                // A setting that is missing or malformed is 78, as it is for
+                // the factory verbs; anything else that went wrong is 1.
+                ExitCode::from(if why.starts_with(MISSING) { 78 } else { 1 })
+            }
+        };
+    }
     let client = match client() {
         Ok(c) => c,
         Err(why) => {
@@ -222,6 +427,520 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     .map_err(|e| Failure::Other(format!("--mark {}: {e}", m.display())))?;
             }
         }
+        // Handled in `main`, which does not make a client for them.
+        Command::Decisions { .. } | Command::Inbox { .. } => {}
+    }
+    Ok(())
+}
+
+/// The one SQL statement of the decisions: the comments of `projects` that
+/// carry a decision, newest first. `Index::past` is not used: it keeps only a
+/// decision that started a cycle, and the records answer for `person` and `ask`
+/// too. The author is narrowed by its fold (`records::login_fold`) and then
+/// decided in Rust with [`records::same_login`], not matched by SQL's `=`
+/// alone: the index holds the login GitHub returned and the settings hold what
+/// a person typed, and a record that silently vanished over a letter's case or
+/// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
+/// when one is named; then the projects; then the fold of each login asked
+/// for; then the limit.
+fn decision_sql(projects: usize, folded: usize) -> String {
+    let marks = |from: usize, count: usize| {
+        (0..count)
+            .map(|i| format!("?{}", from + i))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // The projects, then the fold of each login asked for, then the limit:
+    // each block is numbered from the one before it.
+    let projects_at = 2;
+    let fold_at = projects_at + projects;
+    let limit_at = fold_at + folded;
+    format!(
+        "SELECT c.project, c.number, c.id, c.created_at, c.body,
+           lower(replace(c.author, '[bot]', '')),
+           t.pull, t.state, t.state_reason, t.merged, t.labels
+         FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
+         WHERE c.project IN ({projects}) AND lower(replace(c.author, '[bot]', '')) IN ({folds})
+           AND c.decision IS NOT NULL
+           AND (?1 IS NULL OR c.number = ?1)
+         ORDER BY c.created_at DESC, c.id DESC LIMIT ?{limit}",
+        projects = marks(projects_at, projects),
+        folds = marks(fold_at, folded),
+        limit = limit_at,
+    )
+}
+
+/// The one SQL statement of the inbox: the tickets of `projects` that carry
+/// `label`, newest first, with the last comment written on each. Issues only:
+/// millwright parks issues, so a pull request is not the caller's inbox, as
+/// the reader of the index's own `github` filters them out.
+fn inbox_sql(projects: usize) -> String {
+    let marks = (0..projects)
+        .map(|i| format!("?{}", i + 3))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT t.project, t.number, t.title, t.state, t.pull, t.state_reason,
+           t.merged, t.labels, t.updated_at,
+           (SELECT c.id FROM comments c WHERE c.project = t.project AND c.number = t.number
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+           (SELECT c.author FROM comments c WHERE c.project = t.project AND c.number = t.number
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+           (SELECT c.created_at FROM comments c WHERE c.project = t.project AND c.number = t.number
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+           (SELECT c.body FROM comments c WHERE c.project = t.project AND c.number = t.number
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+           (SELECT count(*) FROM comments l WHERE l.project = t.project AND l.number = t.number
+             AND l.body LIKE ?1)
+         FROM tickets t
+         WHERE t.project IN ({marks}) AND t.pull = 0
+         ORDER BY t.updated_at DESC, t.number DESC LIMIT ?2"
+    )
+}
+
+/// The most decisions and inbox tickets read of one factory.
+const RECORDS_MAX: u64 = records::RECORDS_MAX;
+
+/// The most projects one statement is given, well under SQLite's own bound.
+const PROJECTS_MAX: usize = 64;
+
+/// The tickets index of the settings, read for the two millwright verbs.
+struct Store {
+    db: rusqlite::Connection,
+}
+
+/// The arguments of one statement, in the order its `?n` are numbered.
+struct Arguments<'a> {
+    /// Each argument as a reference to the value the caller holds. A `&str`
+    /// is held as the `&str` itself, which is what rusqlite binds: a `&&str`
+    /// is not `ToSql`, and a `&&&str`, what `with` of a `&str` gives, neither.
+    args: Vec<Arg<'a>>,
+}
+
+/// One argument of a statement.
+enum Arg<'a> {
+    Value(&'a dyn rusqlite::ToSql),
+    Text(&'a str),
+}
+
+impl<'a> Arguments<'a> {
+    fn new() -> Arguments<'a> {
+        Arguments { args: Vec::new() }
+    }
+
+    fn with<T: rusqlite::ToSql>(mut self, value: &'a T) -> Arguments<'a> {
+        self.args.push(Arg::Value(value));
+        self
+    }
+
+    /// A text argument. rusqlite binds `&str` directly; `with` on a `&str`
+    /// would push a `&&&str`, which binds to nothing and fails at run time.
+    fn text(mut self, value: &'a str) -> Arguments<'a> {
+        self.args.push(Arg::Text(value));
+        self
+    }
+
+    /// The projects at the end of the list, the `IN (...)` of the statement.
+    fn many(mut self, projects: &'a [String]) -> Arguments<'a> {
+        self.args.extend(projects.iter().map(|p| Arg::Value(p)));
+        self
+    }
+
+    /// The arguments in the order the statement numbers them, which is what
+    /// rusqlite's `query` and `query_row` take.
+    fn as_params(&self) -> Vec<&dyn rusqlite::ToSql> {
+        self.args
+            .iter()
+            .map(|a| match a {
+                Arg::Value(v) => *v,
+                Arg::Text(t) => t as &dyn rusqlite::ToSql,
+            })
+            .collect()
+    }
+}
+
+/// One statement, its arguments, and its rows, read whole.
+trait PrepareAndMap {
+    fn prepare_and_map<T>(
+        &self,
+        sql: &str,
+        args: Arguments<'_>,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String>;
+}
+
+impl PrepareAndMap for rusqlite::Connection {
+    fn prepare_and_map<T>(
+        &self,
+        sql: &str,
+        args: Arguments<'_>,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
+        let mut stmt = self.prepare(sql).map_err(|e| format!("{sql}: {e}"))?;
+        // rusqlite takes each argument as a reference to what implements
+        // `ToSql`, which for a text argument is the `&str` it holds.
+        let bound = args.as_params();
+        let rows = stmt
+            .query_map(bound.as_slice(), map)
+            .map_err(|e| format!("{sql}: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Store {
+    /// Open the index read of itself. The schema is millwright's: a database
+    /// that is not one is refused, not answered empty (rule 2).
+    fn open(path: &std::path::Path) -> Result<Store, String> {
+        let db =
+            rusqlite::Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let tables: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                   AND name IN ('tickets', 'comments')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if tables != 2 {
+            return Err(format!(
+                "{}: not millwright's tickets index (no tickets and comments)",
+                path.display()
+            ));
+        }
+        Ok(Store { db })
+    }
+
+    /// Whether the index holds the ticket `issue` of `project`.
+    fn holds(&self, project: &str, issue: u64) -> Result<bool, String> {
+        let n: i64 = self
+            .db
+            .query_row(
+                "SELECT count(*) FROM tickets WHERE project = ?1 AND number = ?2",
+                rusqlite::params![project, issue],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("tickets: {e}"))?;
+        Ok(n > 0)
+    }
+
+    /// The bot's parks on `issue` written after `after`, oldest first. The
+    /// author is matched on its fold, which is what the statement's `=` can
+    /// reach, and then with `same_login`, which is what an account means: the
+    /// same rows answer both whether the decision was parked and what its sig
+    /// is, so one comment cannot say parked and another give the sig.
+    fn parks_of_bot(
+        &self,
+        project: &str,
+        issue: u64,
+        after: &str,
+        bot: &str,
+    ) -> Result<Vec<String>, String> {
+        let fold = records::login_fold(bot);
+        let rows = self.db.prepare_and_map(
+            "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
+               JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
+             WHERE p.project = ?1 AND p.number = ?2 AND p.created_at > ?3
+               AND lower(replace(p.author, '[bot]', '')) = ?4
+               AND pt.pull = 0 AND p.park_sig IS NOT NULL
+             ORDER BY p.created_at ASC, p.id ASC",
+            Arguments::new()
+                .text(project)
+                .with(&issue)
+                .text(after)
+                .text(&fold),
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, folded)| records::same_login(folded, bot))
+            // A row whose column holds no sig is not a park the record can
+            // answer for, whatever it was written as.
+            .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
+            .collect())
+    }
+
+    /// The comments of `project`s `issue`, oldest first, at most
+    /// [`records::COMMENTS_MAX`], each with its marker line taken off.
+    fn comments(&self, project: &str, issue: u64) -> Result<Vec<records::Said>, String> {
+        let limit = records::COMMENTS_MAX as i64;
+        let rows = self.db.prepare_and_map(
+            "SELECT id, author, created_at, body FROM comments
+                 WHERE project = ?1 AND number = ?2
+                 ORDER BY created_at DESC, id DESC LIMIT ?3",
+            Arguments::new().with(&project).with(&issue).with(&limit),
+            |r| {
+                Ok(records::Said {
+                    id: r.get(0)?,
+                    by: r.get(1)?,
+                    at: r.get(2)?,
+                    text: records::said_text(&r.get::<_, String>(3)?),
+                })
+            },
+        )?;
+        let mut out = rows;
+        out.reverse();
+        Ok(out)
+    }
+}
+
+impl records::Records for Store {
+    /// Millwright's decisions, newest first, each with the precedent its
+    /// comment named and how it ended. The park that ends a decision is one of
+    /// `bot`'s comments, of the same kind of ticket, as the index's own
+    /// `Index::past` reads it, and it is the same comment that gives the
+    /// record its sig.
+    fn decisions(
+        &self,
+        projects: &[String],
+        me: &str,
+        bot: &str,
+        limit: u64,
+    ) -> Result<Vec<records::Decision>, String> {
+        let projects = bounded(projects)?;
+        // Read the rows whole before anything else is prepared: rusqlite lets
+        // one statement read at a time on a connection, and a decision's
+        // comments are read after.
+        let issue: Option<u64> = None;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // The fold narrows the rows in SQL and Rust decides from them: the
+        // index holds what GitHub returned and the settings hold what a person
+        // typed, and GitHub's logins care for neither the case of a letter nor
+        // the App's `[bot]`. Two folds: millwright's own comments, and the bot's
+        // parks, read again per decision.
+        let rows = self.db.prepare_and_map(
+            &decision_sql(projects.len(), 2),
+            Arguments::new()
+                .with(&issue)
+                .many(&projects)
+                .text(&records::login_fold(me))
+                .text(&records::login_fold(bot))
+                .with(&limit),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, bool>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, bool>(9)?,
+                    r.get::<_, String>(10)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (project, issue, comment, at, body, folded, pull, state, reason, merged, labels) in rows
+        {
+            // The statement matched the fold; the record needs the account.
+            if !records::same_login(&folded, me) {
+                continue;
+            }
+            // The action is the marker's own word, read from the comment.
+            // The index's `decision` column holds the model's answer to the
+            // same question, and a check that sent the decision to a person
+            // rewrote what was done, so the marker is what millwright did.
+            let Some(action) = marker_action(&body, issue) else {
+                continue;
+            };
+            let precedents = records::cited(&body, &project, issue, |p, n| {
+                self.holds(p, n).unwrap_or(false)
+            });
+            let comments = self.comments(&project, issue)?;
+            // The park that ended the decision, and the sig it carries, come
+            // from one read of the same rows: the bot's own parks of this
+            // ticket written after the decision.
+            let parks = self.parks_of_bot(&project, issue, &at, bot)?;
+            let then = records::then(!parks.is_empty(), || {
+                records::resolution(pull, &state, reason.as_deref(), merged, &labels)
+            });
+            // The decision's own comment carries no sig: the park does.
+            let sig = parks.into_iter().next();
+            out.push(records::Decision {
+                sig,
+                project,
+                issue,
+                comment,
+                action,
+                at,
+                then,
+                precedents,
+                comments,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The tickets of `projects` that carry the stop label, newest first.
+    fn left(
+        &self,
+        projects: &[String],
+        label: &str,
+        limit: u64,
+    ) -> Result<Vec<records::Left>, String> {
+        let projects = bounded(projects)?;
+        let like = format!("%{label}%");
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = self.db.prepare_and_map(
+            &inbox_sql(projects.len()),
+            Arguments::new().text(&like).with(&limit).many(&projects),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, bool>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<u64>>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                ))
+            },
+        )?;
+        Ok(rows
+            .into_iter()
+            // The labels are kept as JSON, so a read that does not parse is
+            // no ticket at all rather than one with no labels (rule 2).
+            .filter(|(_, _, _, _, _, _, _, labels, _, _, _, _, _)| {
+                serde_json::from_str::<Vec<String>>(labels).is_ok()
+            })
+            .filter(|(_, _, _, _, _, _, _, labels, _, _, _, _, _)| {
+                records::has_label(labels, label)
+            })
+            .map(
+                |(
+                    project,
+                    issue,
+                    title,
+                    state,
+                    pull,
+                    reason,
+                    merged,
+                    labels,
+                    at,
+                    id,
+                    by,
+                    said_at,
+                    body,
+                )| {
+                    let said = match (id, by, said_at, body) {
+                        (Some(id), Some(by), Some(at), Some(body)) => Some(records::Said {
+                            id,
+                            by,
+                            at,
+                            text: records::said_text(&body),
+                        }),
+                        _ => None,
+                    };
+                    records::Left {
+                        resolution: records::resolution(
+                            pull,
+                            &state,
+                            reason.as_deref(),
+                            merged,
+                            &labels,
+                        ),
+                        project,
+                        issue,
+                        title,
+                        state,
+                        at,
+                        said,
+                    }
+                },
+            )
+            .collect())
+    }
+}
+
+/// The projects a statement is given, refused when there are none or more
+/// than one statement can name.
+fn bounded(projects: &[String]) -> Result<Vec<String>, String> {
+    if projects.is_empty() {
+        return Err("no factory is allowed to millwright".into());
+    }
+    if projects.len() > PROJECTS_MAX {
+        return Err(format!(
+            "{} factories is more than {PROJECTS_MAX}",
+            projects.len()
+        ));
+    }
+    Ok(projects.to_vec())
+}
+
+/// The action of millwright's marker on `issue`: the first line is
+/// `<!-- tehas:millwright issue=<n> action=<word> -->`, and a marker of
+/// another issue says nothing about this one.
+fn marker_action(body: &str, issue: u64) -> Option<String> {
+    // The marker line tehas writes, read the way millwright reads it: the
+    // word after `action=`, which is one field of the line.
+    let inner = body
+        .lines()
+        .next()?
+        .trim_end()
+        .strip_prefix(&format!("<!-- tehas:millwright issue={issue} action="))?
+        .strip_suffix(" -->")?;
+    records::is_kind(inner).then(|| inner.to_owned())
+}
+
+/// The two millwright verbs: read the records and print one JSON line each.
+fn records_verb(command: &Command) -> Result<(), String> {
+    let settings = millwright()?;
+    let store = Store::open(&settings.db)?;
+    let asked = match command {
+        Command::Decisions { project, .. } | Command::Inbox { project } => match project {
+            // A request naming a factory the settings do not allow is refused
+            // and not answered empty (rule 2): an empty answer would read as
+            // a factory with no records when it may have none visible.
+            Some(p) if records::readable(&settings.names(), p) => vec![p.clone()],
+            Some(p) => {
+                return Err(format!(
+                    "{p} is not a factory millwright decides for; the settings allow {}",
+                    if settings.names().is_empty() {
+                        "none".to_owned()
+                    } else {
+                        settings.names().join(", ")
+                    }
+                ));
+            }
+            None => settings.names(),
+        },
+        _ => return Err("not a millwright verb".into()),
+    };
+    match command {
+        Command::Decisions { issue, kinds, .. } => {
+            // One read per factory, so each decision's `then` is weighed
+            // against that factory's own bot.
+            let mut found = Vec::new();
+            for name in &asked {
+                let only = [name.clone()];
+                let bot = settings.bot(name);
+                found.extend(store.decisions(&only, &settings.login, bot, RECORDS_MAX)?);
+            }
+            let found: Vec<records::Decision> = found
+                .into_iter()
+                .filter(|d| issue.is_none_or(|n| d.issue == n))
+                .collect();
+            let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            for line in records::decisions(&found, &settings.names(), &kinds) {
+                println!("{line}");
+            }
+        }
+        Command::Inbox { .. } => {
+            let found = store.left(&asked, records::STOP_LABEL, RECORDS_MAX)?;
+            for line in records::inbox(&found, &settings.names()) {
+                println!("{line}");
+            }
+        }
+        _ => unreachable!(),
     }
     Ok(())
 }

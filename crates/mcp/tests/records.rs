@@ -1,0 +1,956 @@
+//! The two millwright verbs run as the command: `millwright-decisions` and
+//! `millwright-inbox` answer from millwright's tickets index, so they ask no
+//! factory's server. They are checked against a settings directory and a
+//! database of rows in the index's own schema.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The settings directory of these tests: an `industry.toml` with one
+/// factory millwright decides for, and its `instance.env` naming the bot.
+/// `tickets.db` is written beside it by [`index`].
+fn settings_dir(name: &str) -> PathBuf {
+    settings_dir_as(name, MILLWRIGHT, "acme-bot")
+}
+
+/// The same settings, with millwright's login spelled `spelling` and its
+/// factory's bot spelled `bot`: a person types these into the settings and
+/// GitHub wrote the index, so the two may differ in case or in `[bot]`.
+fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "industry-mcp-records-{}-{name}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+    let factory = dir.join("factories/acme-web");
+    std::fs::create_dir_all(&factory).unwrap();
+    let db = dir.join("tickets.db").display().to_string();
+    // The path is written into the settings, which require an absolute one.
+    let toml = format!(
+        r#"
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+servers = [{{ url = "http://192.0.2.1:8480", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" }}]
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
+
+[gateway]
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
+
+[millwright]
+login = "acme-millwright"
+model = "small-model"
+pool = "main"
+tickets = "{db}"
+factories = ["acme-web"]
+"#
+    );
+    std::fs::write(dir.join("industry.toml"), toml).unwrap();
+    std::fs::write(
+        factory.join("instance.env"),
+        format!(
+            "TEHAS_REPO=acme/acme-web\nTEHAS_CONTROL_ISSUE=1\n\
+             TEHAS_ALLOWED_LABELERS=alice\nTEHAS_LOGIN={bot}\n\
+             TEHAS_MILLWRIGHT_LOGIN={spelling}\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\n\
+             PI_ENSEMBLE_SUBAGENT_MODEL=small-model\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        factory.join("factory.toml"),
+        "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        factory.join("millwright.md"),
+        "What the millwright knows of this factory.\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("models.json"), models()).unwrap();
+    dir
+}
+
+fn models() -> String {
+    json!({"providers": {"fleet": {
+        "baseUrl": "http://192.0.2.1:8480/v1",
+        "apiKey": "$TEHAS_MODEL_KEY_FLEET",
+        "models": [{"id": "small-model"}],
+    }}})
+    .to_string()
+}
+
+/// The tickets index of the settings, in the schema millwright's own
+/// `SCHEMA` makes.
+fn index(dir: &Path) -> Connection {
+    let db = Connection::open(dir.join("tickets.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tickets (
+           project TEXT NOT NULL, number INTEGER NOT NULL, pull INTEGER NOT NULL,
+           title TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
+           state_reason TEXT, merged INTEGER NOT NULL, labels TEXT NOT NULL,
+           created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT,
+           PRIMARY KEY (project, number));
+         CREATE TABLE IF NOT EXISTS comments (
+           project TEXT NOT NULL, number INTEGER NOT NULL, id INTEGER NOT NULL PRIMARY KEY,
+           author TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+           body TEXT NOT NULL, park_sig TEXT, decision TEXT);",
+    )
+    .unwrap();
+    db
+}
+
+fn ticket(
+    db: &Connection,
+    project: &str,
+    number: u64,
+    title: &str,
+    state: &str,
+    labels: &str,
+    at: &str,
+) {
+    db.execute(
+        "INSERT INTO tickets (project, number, pull, title, body, state, state_reason,
+           merged, labels, created_at, updated_at, closed_at)
+         VALUES (?1, ?2, 0, ?3, 'The body.', ?4, NULL, 0, ?5, ?6, ?6, NULL)",
+        rusqlite::params![project, number, title, state, labels, at],
+    )
+    .unwrap();
+}
+
+/// One comment of the index. `said` is who wrote it, `at` when, and `body`
+/// what; `park_sig` and `decision` are the columns millwright's index keeps
+/// beside the words.
+fn comment(db: &Connection, at: Comment) {
+    db.execute(
+        "INSERT INTO comments (project, number, id, author, created_at, updated_at,
+           body, park_sig, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            at.project,
+            at.number,
+            at.id,
+            at.author,
+            at.at,
+            at.body,
+            at.park_sig,
+            at.decision
+        ],
+    )
+    .unwrap();
+}
+
+/// One comment as a test puts it into the index.
+struct Comment<'a> {
+    project: &'a str,
+    number: u64,
+    id: u64,
+    author: &'a str,
+    at: &'a str,
+    body: &'a str,
+    park_sig: Option<&'a str>,
+    decision: Option<&'a str>,
+}
+
+/// millwright's login, as the settings name it and as its index stores it.
+const MILLWRIGHT: &str = "acme-millwright";
+
+/// The first line of every comment millwright writes, as its marker reader
+/// writes it.
+fn decided(number: u64, action: &str, rest: &str) -> String {
+    format!("<!-- tehas:millwright issue={number} action={action} -->\n{rest}")
+}
+
+/// The bot's park: the words of the stop with tehas's marker beside them and
+/// the sig the index keeps.
+fn park(number: u64) -> String {
+    format!(
+        "Parked at the gate.\n<!-- tehas:park issue={number} step=gate kind=test provider=0 sig={SIG} -->"
+    )
+}
+
+/// The comment millwright wrote on `number` of `project` at `at`, deciding
+/// `action` with `rest` as its words. The index's `decision` column holds the
+/// model's own answer to the same question; the record prints the marker in
+/// the body, which is what millwright did.
+fn decided_by<'a>(
+    project: &'a str,
+    number: u64,
+    id: u64,
+    at: &'a str,
+    action: &'a str,
+    rest: &'a str,
+) -> Comment<'a> {
+    decided_as(project, number, id, at, MILLWRIGHT, action, rest)
+}
+
+/// The same decision written by `author`, which the test may spell otherwise
+/// than the settings spell millwright: GitHub wrote the index, and logins do
+/// not care for case or for the App's `[bot]`.
+fn decided_as<'a>(
+    project: &'a str,
+    number: u64,
+    id: u64,
+    at: &'a str,
+    author: &'a str,
+    action: &'a str,
+    rest: &'a str,
+) -> Comment<'a> {
+    Comment {
+        project,
+        number,
+        id,
+        author,
+        at,
+        body: Box::leak(decided(number, action, rest).into_boxed_str()),
+        park_sig: None,
+        decision: Some(action),
+    }
+}
+
+/// A person's comment, which is never millwright's decision.
+fn by<'a>(
+    project: &'a str,
+    number: u64,
+    id: u64,
+    author: &'a str,
+    at: &'a str,
+    body: &'a str,
+) -> Comment<'a> {
+    Comment {
+        project,
+        number,
+        id,
+        author,
+        at,
+        body,
+        park_sig: None,
+        decision: None,
+    }
+}
+
+/// The park of `at` written by `author`, whose `park_sig` column the test
+/// chooses: what the record reads as a park is what millwright's sync wrote
+/// into the index, which is not always what the words still say.
+fn park_by(
+    project: &str,
+    number: u64,
+    id: u64,
+    author: &str,
+    at: &str,
+    sig: Option<&'static str>,
+) -> Comment<'static> {
+    Comment {
+        project: Box::leak(project.to_owned().into_boxed_str()),
+        number,
+        id,
+        author: Box::leak(author.to_owned().into_boxed_str()),
+        at: Box::leak(at.to_owned().into_boxed_str()),
+        body: Box::leak(park(number).into_boxed_str()),
+        park_sig: sig,
+        decision: None,
+    }
+}
+
+/// A ticket inserted with the `pull` flag of a pull request: the index holds
+/// both kinds, and only issues are millwright's to park.
+fn pull_request(db: &Connection, project: &str, number: u64, title: &str, at: &str) {
+    db.execute(
+        "INSERT INTO tickets (project, number, pull, title, body, state, state_reason,
+           merged, labels, created_at, updated_at, closed_at)
+         VALUES (?1, ?2, 1, ?3, 'The body.', 'open', NULL, 0,
+           '[\"needs-human-attention\"]', ?4, ?4, NULL)",
+        rusqlite::params![project, number, title, at],
+    )
+    .unwrap();
+}
+
+/// The records the two verbs answer with: a decision of `acme-web` that
+/// rested on another ticket of it, a decision that rested only on a ticket of
+/// a project the caller may not read, one that rested on both, and two
+/// parked tickets, one of them in the unreadable project.
+fn rows(db: &Connection) {
+    for (project, number, title, state, labels, at) in [
+        (
+            "acme-web",
+            3,
+            "Export the report",
+            "closed",
+            r#"["tehas:shipped"]"#,
+            "2026-10-03T00:00:00Z",
+        ),
+        (
+            "acme-web",
+            4,
+            "Export the table",
+            "closed",
+            "[]",
+            "2026-10-04T00:00:00Z",
+        ),
+        (
+            "acme-web",
+            7,
+            "Add the button",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-07T00:00:00Z",
+        ),
+        (
+            "acme-web",
+            9,
+            "A second stop",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-09T00:00:00Z",
+        ),
+        (
+            "secret",
+            11,
+            "A private ticket",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-08T00:00:00Z",
+        ),
+        (
+            "secret",
+            12,
+            "Its precedent",
+            "closed",
+            "[]",
+            "2026-10-02T00:00:00Z",
+        ),
+    ] {
+        ticket(db, project, number, title, state, labels, at);
+    }
+    comment(
+        db,
+        decided_by(
+            "acme-web",
+            7,
+            70,
+            "2026-10-07T00:00:00Z",
+            "retry",
+            "The gate was flaky, as #3 shows.",
+        ),
+    );
+    // The bot's park after the retry: how that decision ended.
+    comment(
+        db,
+        Comment {
+            project: "acme-web",
+            number: 7,
+            id: 71,
+            author: "acme-bot",
+            at: "2026-10-07T02:00:00Z",
+            body: &park(7),
+            park_sig: Some(SIG),
+            decision: None,
+        },
+    );
+    // A decision that rests only on the unreadable project's ticket.
+    comment(
+        db,
+        decided_by(
+            "acme-web",
+            9,
+            90,
+            "2026-10-09T00:00:00Z",
+            "person",
+            "Same cause as secret#12.",
+        ),
+    );
+    // One that rests on the unreadable project and a readable one both.
+    comment(
+        db,
+        decided_by(
+            "acme-web",
+            4,
+            40,
+            "2026-10-04T00:00:00Z",
+            "change",
+            "As secret#12 and #3.",
+        ),
+    );
+    // Millwright's own decision on the private project's ticket, which the
+    // caller may not read at all.
+    comment(
+        db,
+        decided_by(
+            "secret",
+            11,
+            110,
+            "2026-10-08T00:00:00Z",
+            "ask",
+            "Which column?",
+        ),
+    );
+    // A person's comment is never millwright's decision, whatever it says.
+    comment(
+        db,
+        by(
+            "acme-web",
+            3,
+            31,
+            "mallory",
+            "2026-10-03T01:00:00Z",
+            &decided(3, "retry", "Not mine."),
+        ),
+    );
+}
+
+/// Run one of the two millwright verbs. No `MW_MCP_URL` and no
+/// `MW_MCP_KEY_FILE`: these verbs answer from industry's own records.
+fn records(name: &str, args: &[&str], build: impl FnOnce(&Connection)) -> Output {
+    records_as(name, MILLWRIGHT, "acme-bot", args, build)
+}
+
+/// The same, with the settings spelling millwright's login `spelling` and its
+/// factory's bot `bot`.
+fn records_as(
+    name: &str,
+    spelling: &str,
+    bot: &str,
+    args: &[&str],
+    build: impl FnOnce(&Connection),
+) -> Output {
+    let dir = settings_dir_as(name, spelling, bot);
+    build(&index(&dir));
+    Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(args)
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env("MW_SETTINGS_DIR", &dir)
+        .env_remove("MW_TICKETS_DB")
+        .output()
+        .unwrap()
+}
+
+fn ok(out: &Output) -> Vec<Value> {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn empty(_db: &Connection) {}
+
+#[test]
+fn millwright_decisions_print_the_records_newest_first() {
+    let out = ok(&records("decisions", &["millwright-decisions"], rows));
+    let got: Vec<(&str, u64, &str)> = out
+        .iter()
+        .map(|v| {
+            (
+                v["project"].as_str().unwrap(),
+                v["issue"].as_u64().unwrap(),
+                v["action"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // #7's retry came after #4's change; #9's person is left out below, and
+    // the private project's and mallory's never appear.
+    assert_eq!(
+        got,
+        [("acme-web", 7, "retry"), ("acme-web", 4, "change")],
+        "{out:?}"
+    );
+    // How it ended: the bot parked again after the retry.
+    assert_eq!(out[0]["then"], "parked again");
+    // The precedent it rested on, and the sig of the park it read.
+    assert_eq!(
+        out[0]["precedents"],
+        json!([{"project": "acme-web", "issue": 3, "found_by": "text"}])
+    );
+    assert_eq!(out[0]["sig"], SIG);
+    assert_eq!(out[0]["comment"], 70);
+    // The words of the ticket, each with its marker line taken off: the
+    // decision's own words, then the park's.
+    assert_eq!(
+        out[0]["comments"][0]["text"],
+        "The gate was flaky, as #3 shows."
+    );
+    assert_eq!(out[0]["comments"][1]["text"], "Parked at the gate.");
+    // A change that rested on a readable precedent beside an unreadable one:
+    // shown, with only the readable citation.
+    assert_eq!(
+        out[1]["precedents"],
+        json!([{"project": "acme-web", "issue": 3, "found_by": "text"}])
+    );
+}
+
+#[test]
+fn a_decision_resting_only_on_an_unreadable_project_is_not_answered() {
+    let out = ok(&records("precedent", &["millwright-decisions"], rows));
+    let issues: Vec<u64> = out.iter().map(|v| v["issue"].as_u64().unwrap()).collect();
+    assert!(!issues.contains(&9), "{out:?}");
+    assert!(!issues.contains(&11), "another project's record: {out:?}");
+}
+
+#[test]
+fn a_kind_filter_keeps_only_that_kind() {
+    let out = ok(&records(
+        "kind",
+        &["millwright-decisions", "--kind", "change"],
+        rows,
+    ));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["action"], "change");
+    assert_eq!(out[0]["issue"], 4);
+}
+
+#[test]
+fn a_ticket_filter_keeps_only_that_issue() {
+    let out = ok(&records(
+        "issue",
+        &["millwright-decisions", "--issue", "7"],
+        rows,
+    ));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["issue"], 7);
+    assert_eq!(out[0]["then"], "parked again");
+}
+
+#[test]
+fn a_factory_filter_answers_only_that_factory() {
+    let out = ok(&records(
+        "factory",
+        &["millwright-decisions", "--repo", "acme-web"],
+        rows,
+    ));
+    assert!(out.iter().all(|v| v["project"] == "acme-web"));
+}
+
+#[test]
+fn a_factory_the_settings_do_not_allow_is_refused_not_answered_empty() {
+    let out = records(
+        "refused",
+        &["millwright-decisions", "--repo", "other-corp"],
+        rows,
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = String::from_utf8(out.stderr.clone()).unwrap();
+    assert!(why.contains("other-corp"), "{why}");
+    assert!(
+        why.contains("acme-web"),
+        "the settings name what is allowed: {why}"
+    );
+}
+
+#[test]
+fn a_bad_kind_or_issue_or_name_is_a_bad_argument() {
+    for args in [
+        vec!["millwright-decisions", "--kind", "close"],
+        vec!["millwright-decisions", "--kind", "answer"],
+        vec!["millwright-decisions", "--issue", "0"],
+        vec!["millwright-decisions", "--issue", "x"],
+        vec!["millwright-decisions", "--repo", "Not A Name"],
+        vec!["millwright-decisions", "--kind"],
+        vec!["millwright-inbox", "--issue", "3"],
+        vec!["millwright-inbox", "--kind", "retry"],
+    ] {
+        let out = records("bad", &args, empty);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn the_inbox_is_what_is_left_to_a_person_across_the_allowed_factories() {
+    let out = ok(&records("inbox", &["millwright-inbox"], rows));
+    let got: Vec<(&str, u64)> = out
+        .iter()
+        .map(|v| (v["project"].as_str().unwrap(), v["issue"].as_u64().unwrap()))
+        .collect();
+    // Newest first, and the private project's ticket is not the caller's to see.
+    assert_eq!(got, [("acme-web", 9), ("acme-web", 7)]);
+    assert_eq!(out[1]["title"], "Add the button");
+    assert_eq!(out[1]["resolution"], "open, parked");
+    // The last thing written on it is what a person reads first.
+    assert_eq!(out[1]["said"]["by"], "acme-bot");
+    assert_eq!(out[1]["said"]["text"], "Parked at the gate.");
+}
+
+#[test]
+fn the_inbox_of_one_factory_answers_only_that_factory() {
+    let out = ok(&records(
+        "inboxone",
+        &["millwright-inbox", "--repo", "acme-web"],
+        rows,
+    ));
+    assert_eq!(out.len(), 2);
+}
+
+#[test]
+fn the_verbs_ask_no_factory_server() {
+    // The factory settings name the client for `call` and the factory verbs.
+    // These two do not read them: with neither set they still answer.
+    let out = records("nomcp", &["millwright-inbox"], rows);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    // And a factory verb without them still fails closed, as it always did.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_industry-mcp"));
+    cmd.args(["status-sweep"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env("MW_SETTINGS_DIR", settings_dir("nomcp-factory"));
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+}
+
+#[test]
+fn a_missing_or_malformed_setting_stops_the_verb() {
+    // No settings directory at all: 78, the code of a missing setting, and
+    // nothing is printed.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_industry-mcp"));
+    cmd.args(["millwright-decisions"])
+        .env_remove("MW_SETTINGS_DIR")
+        .env_remove("MW_TICKETS_DB");
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+
+    // An index that is not millwright's: the verb says so rather than answer
+    // an empty record set (rule 2).
+    let dir = settings_dir("notanindex");
+    std::fs::write(dir.join("tickets.db"), "not a database").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["millwright-inbox"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env("MW_SETTINGS_DIR", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+}
+
+#[test]
+fn a_decision_of_an_issue_that_started_no_cycle_is_still_answered() {
+    // `Index::past` keeps only retry and change. `person` and `ask` are
+    // millwright's own actions and the records answer for them too.
+    let out = ok(&records("ask", &["millwright-decisions"], |db| {
+        ticket(
+            db,
+            "acme-web",
+            5,
+            "A question",
+            "open",
+            "[]",
+            "2026-10-05T00:00:00Z",
+        );
+        comment(
+            db,
+            decided_by(
+                "acme-web",
+                5,
+                50,
+                "2026-10-05T00:00:00Z",
+                "ask",
+                "Which of the two?",
+            ),
+        );
+    }));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["action"], "ask");
+    assert_eq!(out[0]["then"], "open");
+}
+
+#[test]
+fn a_ticket_that_carries_the_stop_label_nowhere_is_not_in_the_inbox() {
+    let out = ok(&records("nolabel", &["millwright-inbox"], |db| {
+        ticket(
+            db,
+            "acme-web",
+            5,
+            "Moving along",
+            "open",
+            "[]",
+            "2026-10-05T00:00:00Z",
+        );
+        ticket(
+            db,
+            "acme-web",
+            6,
+            "Left to someone",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-06T00:00:00Z",
+        );
+    }));
+    let issues: Vec<u64> = out.iter().map(|v| v["issue"].as_u64().unwrap()).collect();
+    assert_eq!(issues, [6]);
+}
+
+#[test]
+fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
+    // The index holds what GitHub returned and the settings hold what a person
+    // typed, and GitHub's logins care for neither case nor the App's `[bot]`.
+    // A record must not vanish over either. (The settings insist that a
+    // factory's `TEHAS_MILLWRIGHT_LOGIN` equal `login` byte for byte, so the
+    // millwright's side of this can only diverge in the index.)
+    for (author, park_author) in [
+        // The control: both spelled as the settings do.
+        (MILLWRIGHT, "acme-bot"),
+        ("Acme-Millwright", "Acme-Bot"),
+        ("ACME-MILLWRIGHT", "ACME-BOT"),
+        ("acme-millwright[bot]", "acme-bot[bot]"),
+    ] {
+        let out = ok(&records("login", &["millwright-decisions"], |db| {
+            ticket(
+                db,
+                "acme-web",
+                7,
+                "Add the button",
+                "open",
+                r#"["needs-human-attention"]"#,
+                "2026-10-07T00:00:00Z",
+            );
+            ticket(
+                db,
+                "acme-web",
+                3,
+                "Its precedent",
+                "closed",
+                "[]",
+                "2026-10-03T00:00:00Z",
+            );
+            comment(
+                db,
+                decided_as(
+                    "acme-web",
+                    7,
+                    70,
+                    "2026-10-07T00:00:00Z",
+                    author,
+                    "retry",
+                    "The gate was flaky, as #3 shows.",
+                ),
+            );
+            comment(
+                db,
+                park_by(
+                    "acme-web",
+                    7,
+                    71,
+                    park_author,
+                    "2026-10-07T02:00:00Z",
+                    Some(SIG),
+                ),
+            );
+        }));
+        assert_eq!(out.len(), 1, "{author} {park_author}");
+        // The park of that bot is what ended it, and its sig is printed: a
+        // record that says parked without the sig is the wrong answer.
+        assert_eq!(out[0]["then"], "parked again", "{author}");
+        assert_eq!(out[0]["sig"], SIG, "{author} {park_author}");
+        assert_eq!(out[0]["precedents"][0]["issue"], 3);
+    }
+}
+
+#[test]
+fn a_bot_of_the_app_form_is_the_same_account_as_the_token_login() {
+    // A factory that acts as a GitHub App names `TEHAS_BOT_LOGIN`, which REST
+    // spells `<slug>[bot]`, while GraphQL gives the bare slug: the park is
+    // the same bot either way.
+    let out = ok(&records_as(
+        "appbot",
+        MILLWRIGHT,
+        "acme-bot[bot]",
+        &["millwright-decisions"],
+        |db| {
+            ticket(
+                db,
+                "acme-web",
+                7,
+                "Add the button",
+                "open",
+                r#"["needs-human-attention"]"#,
+                "2026-10-07T00:00:00Z",
+            );
+            ticket(
+                db,
+                "acme-web",
+                3,
+                "Its precedent",
+                "closed",
+                "[]",
+                "2026-10-03T00:00:00Z",
+            );
+            comment(
+                db,
+                decided_by(
+                    "acme-web",
+                    7,
+                    70,
+                    "2026-10-07T00:00:00Z",
+                    "retry",
+                    "The gate was flaky, as #3 shows.",
+                ),
+            );
+            comment(
+                db,
+                park_by(
+                    "acme-web",
+                    7,
+                    71,
+                    "acme-bot",
+                    "2026-10-07T02:00:00Z",
+                    Some(SIG),
+                ),
+            );
+        },
+    ));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["then"], "parked again");
+    assert_eq!(out[0]["sig"], SIG);
+}
+
+#[test]
+fn the_sig_printed_is_the_park_that_ended_the_decision() {
+    // Two of the bot's comments follow the decision and only the first is a
+    // park: the record answers parked from the park, and prints that park's
+    // sig, never the one a later comment's column happens to hold.
+    let other = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    assert_ne!(other, SIG);
+    let out = ok(&records("twoparks", &["millwright-decisions"], |db| {
+        ticket(
+            db,
+            "acme-web",
+            7,
+            "Add the button",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-07T00:00:00Z",
+        );
+        ticket(
+            db,
+            "acme-web",
+            3,
+            "Its precedent",
+            "closed",
+            "[]",
+            "2026-10-03T00:00:00Z",
+        );
+        comment(
+            db,
+            decided_by(
+                "acme-web",
+                7,
+                70,
+                "2026-10-07T01:00:00Z",
+                "retry",
+                "The gate was flaky, as #3 shows.",
+            ),
+        );
+        // The park that ended it, and a later comment of the bot whose
+        // `park_sig` column was filled by a re-sync though its words are no
+        // park at all.
+        comment(
+            db,
+            park_by(
+                "acme-web",
+                7,
+                71,
+                "acme-bot",
+                "2026-10-07T02:00:00Z",
+                Some(SIG),
+            ),
+        );
+        comment(
+            db,
+            Comment {
+                park_sig: Some(other),
+                ..by(
+                    "acme-web",
+                    7,
+                    72,
+                    "acme-bot",
+                    "2026-10-07T03:00:00Z",
+                    "Still waiting on the person.",
+                )
+            },
+        );
+    }));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["then"], "parked again");
+    assert_eq!(out[0]["sig"], SIG, "the sig of the park, not the later one");
+}
+
+#[test]
+fn a_park_of_another_author_neither_ends_a_decision_nor_gives_its_sig() {
+    // The park is the factory's, never a person's: a stranger's comment whose
+    // column holds a sig cannot make a decision read as parked.
+    let out = ok(&records("otherpark", &["millwright-decisions"], |db| {
+        ticket(
+            db,
+            "acme-web",
+            7,
+            "Add the button",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-07T00:00:00Z",
+        );
+        comment(
+            db,
+            decided_by(
+                "acme-web",
+                7,
+                70,
+                "2026-10-07T01:00:00Z",
+                "retry",
+                "Once more.",
+            ),
+        );
+        comment(
+            db,
+            park_by(
+                "acme-web",
+                7,
+                71,
+                "mallory",
+                "2026-10-07T02:00:00Z",
+                Some(SIG),
+            ),
+        );
+    }));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["then"], "open, parked");
+    assert!(out[0].get("sig").is_none(), "{}", out[0]);
+}
+
+#[test]
+fn a_pull_request_is_not_left_to_a_person() {
+    // The index holds issues and pull requests alike, and millwright parks
+    // issues: a PR that carries the stop label is not the caller's inbox.
+    let out = ok(&records("inboxpull", &["millwright-inbox"], |db| {
+        ticket(
+            db,
+            "acme-web",
+            6,
+            "Left to someone",
+            "open",
+            r#"["needs-human-attention"]"#,
+            "2026-10-06T00:00:00Z",
+        );
+        pull_request(
+            db,
+            "acme-web",
+            8,
+            "A branch of its own",
+            "2026-10-08T00:00:00Z",
+        );
+    }));
+    let issues: Vec<u64> = out.iter().map(|v| v["issue"].as_u64().unwrap()).collect();
+    assert_eq!(issues, [6]);
+}

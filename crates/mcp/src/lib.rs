@@ -6,6 +6,7 @@
 //! restarted under a long-lived client, so they are made again when a tool is
 //! not on the list or a call fails.
 
+pub mod records;
 pub mod verbs;
 
 use std::fmt;
