@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 github-app = { path = "../github-app" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }

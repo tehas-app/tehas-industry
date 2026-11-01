@@ -1,7 +1,7 @@
 //! Reading usage, asking for it, splitting events, and the totals.
 
 use chrono::{TimeZone, Utc};
-use gateway::records::{Record, Span, Tokens, totals};
+use gateway::records::{Record, Span, Tokens, span_at, totals};
 use gateway::usage::{Events, Usage, event_json, is_usage_only, prepare, usage_of};
 use serde_json::json;
 
@@ -120,6 +120,7 @@ fn record(hour: u32, caller: &str, tokens: Tokens) -> Record {
         status: 200,
         stream: true,
         tokens,
+        ended: None,
     }
 }
 
@@ -179,4 +180,45 @@ fn a_record_as_json() {
     let unknown = serde_json::to_value(record(13, "a", Tokens::Unknown)).unwrap();
     assert_eq!(unknown["usage"], "unknown");
     assert!(unknown.get("input").is_none());
+}
+
+#[test]
+fn a_record_says_when_its_answer_ended_only_when_it_knows() {
+    let plain = record(13, "a", Tokens::None);
+    let line = serde_json::to_value(&plain).unwrap();
+    assert!(line.get("ended").is_none(), "{line}");
+    assert_eq!(serde_json::from_value::<Record>(line).unwrap(), plain);
+    assert_eq!(plain.finished(), plain.time, "a line without it: its time");
+
+    let ended = Utc.with_ymd_and_hms(2026, 10, 17, 13, 9, 30).unwrap();
+    let long = Record {
+        ended: Some(ended),
+        ..plain
+    };
+    let line = serde_json::to_value(&long).unwrap();
+    assert_eq!(
+        line["time"], "2026-10-17T13:05:00Z",
+        "time keeps its meaning"
+    );
+    assert_eq!(line["ended"], "2026-10-17T13:09:30Z");
+    assert_eq!(serde_json::from_value::<Record>(line).unwrap(), long);
+    assert_eq!(long.finished(), ended);
+}
+
+#[test]
+fn totals_stay_on_the_time_a_record_started() {
+    let long = Record {
+        ended: Some(Utc.with_ymd_and_hms(2026, 10, 17, 14, 1, 0).unwrap()),
+        ..record(13, "a", Tokens::None)
+    };
+    let hours = totals([&long], Span::Hour);
+    assert_eq!(hours.keys().next().unwrap().at, "2026-10-17T13");
+}
+
+#[test]
+fn a_span_names_its_minute_hour_or_day() {
+    let when = Utc.with_ymd_and_hms(2026, 11, 1, 12, 5, 59).unwrap();
+    assert_eq!(span_at(&when, Span::Minute), "2026-11-01T12:05");
+    assert_eq!(span_at(&when, Span::Hour), "2026-11-01T12");
+    assert_eq!(span_at(&when, Span::Day), "2026-11-01");
 }

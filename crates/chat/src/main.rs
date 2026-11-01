@@ -508,7 +508,8 @@ async fn serve(s: Serve) -> ExitCode {
             w,
         ));
     }
-    tokio::spawn(watch::keep_status(Arc::clone(&app), r.gate));
+    tokio::spawn(watch::keep_status(Arc::clone(&app), r.gate.clone()));
+    tokio::spawn(watch::keep_usage(Arc::clone(&app), r.gate));
     eprintln!("industry-chat: listening on {}", r.chat.listen);
     app.serve(listener).await;
     ExitCode::SUCCESS

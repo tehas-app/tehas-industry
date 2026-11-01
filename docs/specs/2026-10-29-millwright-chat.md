@@ -387,8 +387,9 @@ millwright-gate`, run as `industry` through a sudoers rule that allows that
 command line and nothing else. `industry` itself keeps `nologin`: it is in
 `incus-admin`, which is root on the host, and sshd runs a forced command
 through the user's login shell. The gate
-allows `industry status --json`, which changes nothing and feeds the landing
-page, `industry factory drain <project>` and `industry factory undrain
+allows `industry status --json` and `usage --json`, which feed the landing
+page (`usage --json` keeps the token totals in `usage.db` and changes nothing
+else, spec `2026-11-01-token-dashboard.md`), `industry factory drain <project>` and `industry factory undrain
 <project>`, `factory api <project>`, which reads the factory's `tehas api
 --json`, and `factory disk <project> [--full]` and `factory clean
 <project> [--dry-run]`, which read the factory's disk and run its own
@@ -449,7 +450,7 @@ Three layers, so no single one has to hold:
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
    branch)*. The MCP keys read only. The gate allows only `status --json`,
-   drain, undrain, a read of the factory's API and disk and a run of its
+   `usage --json`, drain, undrain, a read of the factory's API and disk and a run of its
    own cleaner. The container has no factory's credentials and no
    deploy key that can write. pi holds no gateway key ("Models"), and its
    environment holds no secret at all. The MCP key, the App's token and the

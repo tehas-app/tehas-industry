@@ -58,7 +58,7 @@ decided on its last turn.
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
-| `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records and `live.json` (requests in flight, rewritten every 5 seconds) |
+| `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight, rewritten every 5 seconds) and `usage.db`, the long-term token totals built from the records |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
 
@@ -297,6 +297,21 @@ call of the pool. Set the key right with `industry secrets set`.
 
 **A change to `[pool.*] servers` has no effect.** The gateway reads its
 servers only when it starts. Run `sudo systemctl restart industry-gateway`.
+
+**Token use reports that the records file was replaced.** The records file
+was shorter than what `usage.db` had read from it, so adding to the totals could
+count requests twice or lose them. The gate keeps the totals and adds nothing,
+and goes on saying so after the new file has grown back. You decide: `usage.db`
+can hold days the records file no longer does. To rebuild from the file there
+is, delete `usage.db`, `usage.db-wal` and `usage.db-shm` in
+`/var/lib/industry/state/gateway`. The same goes for a `usage.db` that does not
+open. The gate never deletes it.
+
+**Token use is not available, and the gate's log says `[gateway] records`
+names another file.** The gateway's unit passes `--records`, which beats the
+setting, so the setting names a file that nobody writes. Reading it would show
+an idle mesh. Remove `records` from `[gateway]`, or set it to
+`/var/lib/industry/state/gateway/records.jsonl`.
 
 **`industry upgrade` failed its check.** It has already put the `.prev`
 programs and skills back and restarted the units. `journalctl -u

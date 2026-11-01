@@ -1,18 +1,19 @@
-//! The gateway's token totals for `industry status` (spec, "The model
-//! gateway", Counting). The gateway writes the records and totals them;
-//! industry only reads the file and asks for those totals, so it calls the
-//! gateway nothing and works while it runs.
+//! The gateway's token totals (spec, "The model gateway", Counting), for
+//! `industry status` and for the gate's `usage --json`. The gateway writes the
+//! records and totals them; industry only reads the file and asks for those
+//! totals, so it calls the gateway nothing and works while it runs.
 //!
 //! A line that does not parse is counted as unreadable, and a request whose
 //! usage the gateway could not read is counted as unknown. Neither is zero:
 //! a total of 0 tokens means every request said how many it used.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-use gateway::records::{Record, Span, span_at};
-use serde::Serialize;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use gateway::records::{Key, Record, Span, Tokens, Total, span_at};
+use serde::{Deserialize, Serialize};
 
 /// The largest records file `read` takes. The gateway appends one line per
 /// request for its whole life and nothing prunes the file, so an
@@ -69,7 +70,7 @@ impl Totals {
 /// `render` is what makes them safe to print.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Group {
-    /// The hour or the day, UTC.
+    /// The minute, the hour or the day, UTC.
     pub at: String,
     pub factory: String,
     pub pool: String,
@@ -292,4 +293,326 @@ fn printable(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { '.' } else { c })
         .collect()
+}
+
+// --- The gate's `usage --json` ------------------------------------------------
+//
+// Pure, with the clock as an argument: `usage_db` is the thin layer that keeps
+// the rows, and these say what a record adds to and what the answer is.
+
+/// The spans of `usage.db`, the order a record's rows come in.
+const SPANS: [Span; 3] = [Span::Minute, Span::Hour, Span::Day];
+
+/// What the `span` column of `usage.db` holds.
+pub fn span_name(span: Span) -> &'static str {
+    match span {
+        Span::Minute => "minute",
+        Span::Hour => "hour",
+        Span::Day => "day",
+    }
+}
+
+/// The row of each span a record adds to. Tokens count when the answer
+/// ended, so a long stream is not filed under its start.
+pub fn rows_of(r: &Record) -> [(Span, Key, Total); 3] {
+    let finished = r.finished();
+    let mut total = Total {
+        requests: 1,
+        ..Total::default()
+    };
+    match r.tokens {
+        Tokens::Counted(u) => {
+            total.input = u.input;
+            total.output = u.output;
+            total.cached = u.cached.unwrap_or(0);
+        }
+        Tokens::Unknown => total.unknown = 1,
+        Tokens::None => {}
+    }
+    SPANS.map(|span| {
+        let key = Key {
+            at: span_at(&finished, span),
+            caller: r.caller.clone(),
+            pool: r.pool.clone(),
+            model: model_name(r.model.as_deref()),
+        };
+        (span, key, total)
+    })
+}
+
+fn model_name(model: Option<&str>) -> String {
+    match model {
+        Some(m) if !m.is_empty() => m.to_owned(),
+        _ => "-".to_owned(),
+    }
+}
+
+/// A sum that stays a count: usage comes from a model server, and a wild
+/// number there must not wrap a total or stop the read.
+pub fn add(to: &mut Total, t: &Total) {
+    to.requests = to.requests.saturating_add(t.requests);
+    to.unknown = to.unknown.saturating_add(t.unknown);
+    to.input = to.input.saturating_add(t.input);
+    to.output = to.output.saturating_add(t.output);
+    to.cached = to.cached.saturating_add(t.cached);
+}
+
+/// What a run of whole lines adds up to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// By span name and key.
+    pub rows: BTreeMap<(&'static str, Key), Total>,
+    pub unreadable: u64,
+    pub first_error: Option<String>,
+}
+
+impl Tally {
+    /// One more thing that did not read, with what it said.
+    pub fn missed(&mut self, at: u64, what: &str) {
+        self.unreadable = self.unreadable.saturating_add(1);
+        if self.first_error.is_none() {
+            self.first_error = Some(bound(&format!("byte {at}: {what}")));
+        }
+    }
+}
+
+/// Total whole lines of the records file. `start` is where `lines` begins in
+/// the file, which names a line that did not read: a call sees only its part
+/// of the file, so it cannot number lines.
+pub fn tally(lines: &[u8], start: u64) -> Tally {
+    let mut t = Tally::default();
+    let mut at = start;
+    for line in lines.split_inclusive(|b| *b == b'\n') {
+        let here = at;
+        at += line.len() as u64;
+        let text = line.trim_ascii();
+        if text.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<Record>(text) {
+            Ok(r) => {
+                for (span, key, total) in rows_of(&r) {
+                    add(t.rows.entry((span_name(span), key)).or_default(), &total);
+                }
+            }
+            Err(e) => t.missed(here, &e.to_string()),
+        }
+    }
+    t
+}
+
+/// The first `at` of each span still kept. Days are kept for ever.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub minute: String,
+    pub hour: String,
+}
+
+/// Minutes for a day and hours for 400 days.
+pub fn kept_from(now: DateTime<Utc>) -> Kept {
+    Kept {
+        minute: span_at(&(now - TimeDelta::days(1)), Span::Minute),
+        hour: span_at(&(now - TimeDelta::days(400)), Span::Hour),
+    }
+}
+
+/// The first `at` of each span the answer shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub minute: String,
+    pub hour: String,
+    pub day: String,
+}
+
+/// The last five whole minutes and the one in progress, the last 24 hours and
+/// the last 30 days, each counting the one in progress.
+pub fn shown_from(now: DateTime<Utc>) -> Shown {
+    Shown {
+        minute: span_at(&(now - TimeDelta::minutes(5)), Span::Minute),
+        hour: span_at(&(now - TimeDelta::hours(23)), Span::Hour),
+        day: span_at(&(now - TimeDelta::days(29)), Span::Day),
+    }
+}
+
+/// The rows the answer is built from, as `usage.db` holds them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub minutes: Vec<Group>,
+    pub hours: Vec<Group>,
+    pub days: Vec<Group>,
+}
+
+/// Requests open at one moment, as `live.json` said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Flight {
+    pub factory: String,
+    pub pool: String,
+    pub model: String,
+    pub requests: u64,
+}
+
+/// The last minutes of one factory, pool and model, added up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Flow {
+    pub factory: String,
+    pub pool: String,
+    pub model: String,
+    pub requests: u64,
+    pub unknown: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+}
+
+/// What `usage --json` prints. The chat is built from this shape on its own:
+/// see `docs/specs/2026-11-01-token-dashboard.md`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    pub at: String,
+    /// When the gateway last said what was in flight, if that read.
+    pub live_at: Option<String>,
+    /// Bytes of the records file not yet in the totals.
+    pub behind_bytes: u64,
+    /// `None` when it is not known, which is not the same as nothing.
+    pub in_flight: Option<Vec<Flight>>,
+    pub last_5m: Vec<Flow>,
+    pub hours: Vec<Group>,
+    pub days: Vec<Group>,
+    pub unreadable: u64,
+    pub first_error: Option<String>,
+}
+
+/// `live.json`, as the gate read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub at: Option<String>,
+    pub in_flight: Option<Vec<Flight>>,
+}
+
+/// The oldest `live.json` that still counts. The gateway writes it every 5
+/// seconds, so this is several missed writes, not a slow one.
+const LIVE_MAX_AGE_SECONDS: i64 = 30;
+
+#[derive(Deserialize)]
+struct LiveFile {
+    at: DateTime<Utc>,
+    in_flight: Vec<LiveRow>,
+}
+
+#[derive(Deserialize)]
+struct LiveRow {
+    caller: String,
+    pool: String,
+    #[serde(default)]
+    model: Option<String>,
+    requests: u64,
+}
+
+/// What `live.json` says at `now`. The gate decides here whether it is too old
+/// to show, in its own frame, so the page cannot flicker with its poll. The
+/// age is measured both ways: a stamp far ahead of the clock is no fresher
+/// than one far behind it.
+pub fn read_live(text: Option<&str>, now: DateTime<Utc>) -> Live {
+    let Some(file) = text.and_then(|t| serde_json::from_str::<LiveFile>(t).ok()) else {
+        return Live {
+            at: None,
+            in_flight: None,
+        };
+    };
+    let fresh = (now - file.at).abs() <= TimeDelta::seconds(LIVE_MAX_AGE_SECONDS);
+    Live {
+        at: Some(stamp(file.at)),
+        in_flight: fresh.then(|| {
+            file.in_flight
+                .into_iter()
+                .map(|r| Flight {
+                    factory: r.caller,
+                    pool: r.pool,
+                    model: model_name(r.model.as_deref()),
+                    requests: r.requests,
+                })
+                .collect()
+        }),
+    }
+}
+
+fn stamp(when: DateTime<Utc>) -> String {
+    when.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// The answer at `now`. A row outside its span's window is left out, and that
+/// includes a row ahead of the clock.
+pub fn answer(
+    now: DateTime<Utc>,
+    live: Live,
+    behind_bytes: u64,
+    stored: &Stored,
+    unreadable: u64,
+    first_error: Option<String>,
+) -> Answer {
+    let shown = shown_from(now);
+    let within = |rows: &[Group], from: &str, span: Span| -> Vec<Group> {
+        let to = span_at(&now, span);
+        rows.iter()
+            .filter(|g| g.at.as_str() >= from && g.at <= to)
+            .cloned()
+            .collect()
+    };
+    Answer {
+        at: stamp(now),
+        live_at: live.at,
+        behind_bytes,
+        in_flight: live.in_flight,
+        last_5m: added_up(&within(&stored.minutes, &shown.minute, Span::Minute)),
+        hours: within(&stored.hours, &shown.hour, Span::Hour),
+        days: within(&stored.days, &shown.day, Span::Day),
+        unreadable,
+        first_error,
+    }
+}
+
+fn added_up(rows: &[Group]) -> Vec<Flow> {
+    let mut sums: BTreeMap<(&str, &str, &str), Total> = BTreeMap::new();
+    for g in rows {
+        add(
+            sums.entry((&g.factory, &g.pool, &g.model)).or_default(),
+            &Total {
+                requests: g.requests,
+                unknown: g.unknown,
+                input: g.input,
+                output: g.output,
+                cached: g.cached,
+            },
+        );
+    }
+    sums.into_iter()
+        .map(|((factory, pool, model), t)| Flow {
+            factory: factory.to_owned(),
+            pool: pool.to_owned(),
+            model: model.to_owned(),
+            requests: t.requests,
+            unknown: t.unknown,
+            input: t.input,
+            output: t.output,
+            cached: t.cached,
+        })
+        .collect()
+}
+
+/// The records file: `[gateway] records`, or else the path the gateway's unit
+/// names, `gateway/records.jsonl` under industry's state directory. The gate's
+/// `--state` is the loop's own directory, one level inside that one. No
+/// answer here is a broken setup, not an idle mesh.
+pub fn records_path(setting: Option<&Path>, state: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = setting {
+        return Ok(path.to_path_buf());
+    }
+    let state = state.ok_or("no [gateway] records, and the gate has no --state")?;
+    match state.parent() {
+        Some(all) if !all.as_os_str().is_empty() => Ok(all.join("gateway/records.jsonl")),
+        _ => Err(format!(
+            "{}: no state directory above it to hold the gateway's",
+            state.display()
+        )),
+    }
 }

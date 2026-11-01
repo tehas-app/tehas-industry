@@ -1,14 +1,19 @@
 //! `industry millwright-gate`: the forced command the chat reaches the host
-//! through. It allows status, drain, undrain, and the disk's read and clean of
-//! the chat's factories, and refuses everything else, before anything touches
-//! a machine.
+//! through. It allows status, usage, drain, undrain, and the disk's read and
+//! clean of the chat's factories, and refuses everything else, before anything
+//! touches a machine.
 
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use chrono::{DateTime, Utc};
+use gateway::records::{Record, Tokens};
+use gateway::usage::Usage;
 use industry::backend::Incus;
 use industry::gate::{Gated, parse};
+use industry::host::layout::Layout;
+use industry::host::units::units;
 
 fn chat() -> settings::Chat {
     settings::Chat {
@@ -37,6 +42,11 @@ fn gate_allows_three_commands() {
         parse("factory undrain acme-web", &c),
         Ok(Gated::Undrain("acme-web".to_owned()))
     );
+}
+
+#[test]
+fn gate_allows_the_token_totals() {
+    assert_eq!(parse("usage --json", &chat()), Ok(Gated::Usage));
 }
 
 #[test]
@@ -118,6 +128,14 @@ fn gate_refuses_other_commands() {
         " status --json",
         "status --json\n",
         "status\t--json",
+        "usage",
+        "usage --json --state /tmp",
+        "usage --records /tmp/x --json",
+        "usage  --json",
+        " usage --json",
+        "usage --json\n",
+        "usage\t--json",
+        "usage --json; rm -rf /",
         "factory  drain acme-web",
         "loop --repo x --state y",
         "",
@@ -323,4 +341,314 @@ fn gate_status_without_state_exits_78() {
 fn gate_needs_repo() {
     let (code, _, _) = gate(Some("status --json"), &[]);
     assert_eq!(code, 64);
+}
+
+// --- usage --json ---------------------------------------------------------------
+
+/// The settings, and the state directory of a host: `state/loop`, which the
+/// gate's `--state` names, beside `state/gateway`.
+struct Host {
+    d: Dir,
+    repo: PathBuf,
+    state: PathBuf,
+}
+
+impl Host {
+    fn gateway(&self) -> PathBuf {
+        self.state.parent().unwrap().join("gateway")
+    }
+
+    fn usage(&self) -> (i32, String, String) {
+        gate(
+            Some("usage --json"),
+            &[
+                Path::new("--repo"),
+                &self.repo,
+                Path::new("--state"),
+                &self.state,
+            ],
+        )
+    }
+}
+
+fn host() -> Host {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let state = d.0.join("state/loop");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(d.0.join("state/gateway")).unwrap();
+    Host { d, repo, state }
+}
+
+fn answer_of(out: &str) -> serde_json::Value {
+    serde_json::from_str(out).expect(out)
+}
+
+fn record_line(when: DateTime<Utc>, input: u64) -> String {
+    let line = serde_json::to_string(&Record {
+        time: when,
+        caller: "acme-web".to_owned(),
+        pool: "main".to_owned(),
+        model: Some("m".to_owned()),
+        status: 200,
+        stream: false,
+        tokens: Tokens::Counted(Usage {
+            input,
+            output: 1,
+            cached: None,
+        }),
+        ended: None,
+    })
+    .unwrap();
+    format!("{line}\n")
+}
+
+/// Exit 78, nothing printed, one line on stderr saying why.
+fn assert_stopped((code, out, err): (i32, String, String), says: &str) {
+    assert_eq!(code, 78, "{err}");
+    assert!(out.is_empty(), "nothing printed: {out}");
+    assert_eq!(err.lines().count(), 1, "one line per request: {err}");
+    assert!(err.contains(says), "{says:?} in {err}");
+}
+
+#[test]
+fn gate_usage_finds_the_records_of_a_host_from_the_loops_state() {
+    let l = Layout::system();
+    let units = units(&l, &l.settings(), None);
+    let (_, unit) = units
+        .iter()
+        .find(|(name, _)| name == "industry-gateway.service")
+        .unwrap();
+    let records =
+        industry::usage::records_path(None, Some(&l.state("loop"))).expect("beside the loop's");
+    assert!(
+        unit.contains(&format!("--records {}\n", records.display())),
+        "the path the gateway's unit names: {} in {unit}",
+        records.display()
+    );
+}
+
+#[test]
+fn gate_usage_prints_the_totals() {
+    let h = host();
+    let now = Utc::now();
+    let records = h.gateway().join("records.jsonl");
+    std::fs::write(&records, record_line(now, 10)).unwrap();
+    let (code, out, err) = h.usage();
+    assert_eq!(code, 0, "{err}");
+    let v = answer_of(&out);
+    assert_eq!(v["behind_bytes"], 0);
+    assert_eq!(v["last_5m"][0]["factory"], "acme-web");
+    assert_eq!(v["last_5m"][0]["input"], 10);
+    assert_eq!(v["days"][0]["requests"], 1);
+    assert!(v["in_flight"].is_null(), "{v}");
+    assert!(h.gateway().join("usage.db").is_file());
+    assert_eq!(err.lines().count(), 1, "one line per request: {err}");
+    assert!(err.contains("usage --json"), "{err}");
+}
+
+#[test]
+fn gate_usage_takes_the_records_from_the_setting() {
+    let h = host();
+    let elsewhere = h.d.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let records = elsewhere.join("records.jsonl");
+    std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &records);
+    let (code, out, err) = gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]);
+    assert_eq!(code, 0, "needs no --state: {err}");
+    assert_eq!(answer_of(&out)["last_5m"][0]["input"], 7);
+    assert!(elsewhere.join("usage.db").is_file());
+}
+
+/// `[gateway] records`, as a settings file from before the install has it.
+fn set_records(h: &Host, records: &Path) {
+    let text = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
+    let with = text.replace(
+        "[gateway]\n",
+        &format!("[gateway]\nrecords = {:?}\n", records.display().to_string()),
+    );
+    std::fs::write(h.repo.join("industry.toml"), with).unwrap();
+}
+
+#[test]
+fn gate_usage_stops_when_the_setting_is_not_the_file_the_unit_writes() {
+    let h = host();
+    let old = h.d.0.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("records.jsonl"), record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &old.join("records.jsonl"));
+    let written = h.gateway().join("records.jsonl");
+    std::fs::write(written, record_line(Utc::now(), 10)).unwrap();
+    assert_stopped(h.usage(), "[gateway] records");
+    assert!(!old.join("usage.db").exists(), "nothing made there");
+}
+
+#[test]
+fn gate_usage_stops_when_the_setting_names_no_file_and_the_unit_writes_one() {
+    let h = host();
+    let old = h.d.0.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    set_records(&h, &old.join("records.jsonl"));
+    let written = h.gateway().join("records.jsonl");
+    std::fs::write(written, record_line(Utc::now(), 10)).unwrap();
+    assert_stopped(h.usage(), "[gateway] records");
+}
+
+#[test]
+fn gate_usage_takes_a_setting_that_names_the_units_file() {
+    let h = host();
+    let records = h.gateway().join("records.jsonl");
+    std::fs::write(&records, record_line(Utc::now(), 10)).unwrap();
+    let link = h.d.0.join("link.jsonl");
+    std::os::unix::fs::symlink(&records, &link).unwrap();
+    let bare = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
+    for setting in [records.clone(), link] {
+        set_records(&h, &setting);
+        let (code, _, err) = h.usage();
+        assert_eq!(code, 0, "{}: {err}", setting.display());
+        std::fs::write(h.repo.join("industry.toml"), &bare).unwrap();
+    }
+}
+
+#[test]
+fn gate_usage_takes_a_setting_when_the_unit_has_written_nothing() {
+    let h = host();
+    let elsewhere = h.d.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let records = elsewhere.join("records.jsonl");
+    std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
+    set_records(&h, &records);
+    let (code, out, err) = h.usage();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(answer_of(&out)["last_5m"][0]["input"], 7);
+}
+
+#[test]
+fn gate_usage_of_a_gateway_that_has_written_nothing_is_the_empty_answer() {
+    let h = host();
+    let (code, out, err) = h.usage();
+    assert_eq!(code, 0, "{err}");
+    let v = answer_of(&out);
+    assert_eq!(v["hours"], serde_json::json!([]));
+    assert_eq!(v["first_error"], serde_json::Value::Null);
+}
+
+#[test]
+fn gate_usage_without_a_gateway_exits_78() {
+    let h = host();
+    let text = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
+    let start = text.find("servers = [").unwrap();
+    let end = text.find("[size.small]").unwrap();
+    let mut without = format!("{}\n{}", &text[..start], &text[end..]);
+    let start = without.find("[gateway]").unwrap();
+    let end = without[start..].find("\n\n").unwrap() + start;
+    without.replace_range(start..end, "");
+    std::fs::write(h.repo.join("industry.toml"), without).unwrap();
+    std::fs::copy(
+        h.repo.join("models.json"),
+        h.repo.join("factories/acme-web/models.json"),
+    )
+    .unwrap();
+    // The settings refuse this before the gate looks: `[chat]` needs a gateway.
+    assert_stopped(h.usage(), "[chat] needs a [gateway]");
+}
+
+#[test]
+fn gate_usage_without_state_exits_78() {
+    let h = host();
+    assert_stopped(
+        gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]),
+        "--state",
+    );
+}
+
+#[test]
+fn gate_usage_with_no_state_directory_for_the_gateway_exits_78() {
+    let h = host();
+    std::fs::remove_dir(h.gateway()).unwrap();
+    assert_stopped(h.usage(), "no state directory");
+    assert!(!h.gateway().exists(), "nothing is made in its place");
+}
+
+#[test]
+fn gate_usage_with_a_database_that_does_not_open_exits_78_and_keeps_it() {
+    let h = host();
+    let db = h.gateway().join("usage.db");
+    std::fs::write(&db, "not a database, and the owner's to decide on").unwrap();
+    assert_stopped(h.usage(), "usage.db");
+    assert_eq!(
+        std::fs::read_to_string(&db).unwrap(),
+        "not a database, and the owner's to decide on"
+    );
+}
+
+#[test]
+fn gate_usage_with_a_records_path_that_is_a_directory_exits_78() {
+    let h = host();
+    std::fs::create_dir(h.gateway().join("records.jsonl")).unwrap();
+    assert_stopped(h.usage(), "not a file");
+}
+
+#[test]
+fn gate_usage_exits_78_without_chat() {
+    let d = dir();
+    let repo = settings_repo(&d, false);
+    assert_stopped(
+        gate(Some("usage --json"), &[Path::new("--repo"), &repo]),
+        "[chat]",
+    );
+}
+
+#[test]
+fn a_broken_usage_leaves_the_status_alone() {
+    let h = host();
+    std::fs::write(
+        h.state.join("status.json"),
+        r#"{"at":1763000000,"pools":[]}"#,
+    )
+    .unwrap();
+    std::fs::remove_dir(h.gateway()).unwrap();
+    assert_eq!(h.usage().0, 78);
+    let (code, out, err) = gate(
+        Some("status --json"),
+        &[Path::new("--repo"), &h.repo, Path::new("--state"), &h.state],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    assert_eq!(v["at"], 1763000000);
+    assert!(v.get("usage").is_none(), "the contract does not change");
+}
+
+#[test]
+fn a_gate_killed_at_any_moment_counts_each_record_once() {
+    let h = host();
+    let now = Utc::now();
+    let lines = 30_000;
+    let one = record_line(now, 1);
+    std::fs::write(h.gateway().join("records.jsonl"), one.repeat(lines)).unwrap();
+    let spawn = || {
+        process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .arg("millwright-gate")
+            .arg("--repo")
+            .arg(&h.repo)
+            .arg("--state")
+            .arg(&h.state)
+            .env("SSH_ORIGINAL_COMMAND", "usage --json")
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    for ms in [1, 5, 10, 20, 40, 80, 160, 320] {
+        let mut child = spawn();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    let (code, out, err) = h.usage();
+    assert_eq!(code, 0, "{err}");
+    let v = answer_of(&out);
+    assert_eq!(v["behind_bytes"], 0);
+    assert_eq!(v["days"][0]["requests"], lines as u64);
 }

@@ -24,6 +24,7 @@ toml = "0.8"
 rpassword = "7"
 minisign-verify = "0.2"
 github-app = { path = "../github-app" }
+rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 
 [dev-dependencies]
