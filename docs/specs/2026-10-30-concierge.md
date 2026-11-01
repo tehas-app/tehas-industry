@@ -336,13 +336,12 @@ One visitor message is one turn:
    must edit it and not rewrite it from memory. It comes back where it was made,
    as a `propose_issue` call with its result. The call holds only the title. The
    result holds the latest draft's title and body as they were stored, after the
-   neutral pass, so the model sees what the card shows and never what it sent. It
-   is marked untrusted like every result. So text an issue steered into a draft
+   neutral pass, so in a later turn the model sees what the card shows and not what
+   it sent. It is marked untrusted like every result. So text an issue steered into a draft
    gains nothing: nothing hidden, nothing that pings, and it stays data. An older
    draft keeps its place and its title, and loses its body. The result also says
-   whether the draft was filed. The latest draft adds about 450 tokens to each
-   call at most, in English. It stays until a later draft replaces it, so a visitor
-   who asks for a draft pays for it on each later call of the chat.
+   whether the draft was filed. The latest draft adds at most about 450 tokens to
+   each later call of the chat, in English.
 4. Call the gateway, not streaming, `max_tokens` 3,000, `temperature` 0.2,
    timeout 120 s. Add the usage to the conversation's and the factory's
    counts. An answer without usage counts as 4,000 tokens *(my call: a count
@@ -696,28 +695,40 @@ The words, one sentence each, shown as a note:
 
 ### What abuse costs
 
-These are estimates from the limits, and no real conversation has been measured.
-The model's speed on the first pool is not known.
+These figures were measured on the first pool's model through a local stand-in for
+the gateway, with stand-in issue results, in 203 calls at `max_tokens` 3,000. None
+of those calls stopped for length. Its speed there was about 85 tokens a second.
+A real factory's issues and a real gateway have not been measured.
 
 - **A draft needs room.** The model thinks before it writes, and its thinking is
-  in the count. On the first pool's model a draft took 1.0 to 1.3 tokens of the
-  answer per character of body, thinking included: 165 to 250 tokens for 300
-  characters, 1,050 to 1,700 for 1,300, and 5,100 for 3,900. A body of 4,000 would
-  need 6,000 tokens per call and about a minute's wait, for something that should
-  be one change. So a body is at most 2,000 characters, and `max_tokens` is 3,000:
-  1.3 times 2,000 is 2,600, and the rest is margin. A body in a script that takes
-  more tokens per character can be cut. It is then an answer thrown away, not a
-  bad card.
-- A typical chat of 5 exchanges with 2 lookups uses 15,000 to 20,000 tokens:
-  about 1,200 for the prompt and tools on every call, a growing history, and
-  about 1,500 per issue read. So 500,000 tokens is about 25 chats a day, and at
-  least 16 chats that hit the 30,000 cap.
+  in the count. A draft took 1.0 to 1.3 tokens of the answer per character of body,
+  thinking included: 165 to 250 tokens for 300 characters, 1,050 to 1,700 for 1,300,
+  and 5,100 for 3,900. A body of 4,000 would need 6,000 tokens per call and a wait
+  of a minute, for something that should be one change. So a body is at most 2,000
+  characters, and `max_tokens` is 3,000: 1.3 times 2,000 is 2,600, and the rest is
+  margin. The most any call used was 2,821. A body in a script that takes more tokens
+  per character can be cut. It is then an answer thrown away, not a bad card. A
+  request for a long draft that overshoots the limit takes 40 to 100 seconds and 7,000
+  to 18,000 tokens, as the model tries again.
+- **What text costs.** The model counts about 5 bytes to the token in English and
+  3.7 in Finnish, 1.7 in Chinese, 1.4 in Hangul, emoji and random letters, and 1 in
+  digits. So limits on what a stranger can write are in bytes.
+- **A call** starts at about 1,650 tokens: the prompt, the tools and the facts of the
+  turn. A read of a real issue adds about 1,500, and it is sent again on the turn's
+  later calls. The latest draft adds at most about 450 in English on every call after
+  it.
+- **A typical chat** of 6 messages with 2 lookups and a draft used 26,500 to 27,000
+  tokens, and 5 messages that make a draft and change it three times used 20,600. So
+  500,000 tokens is about 18 chats a day, and at least 16 chats that hit the 30,000
+  cap. A chat reaches that cap at about 7 messages, well before the 12 messages it may
+  have.
 - **One message** cannot empty a chat by itself on ordinary text. Tokens are read
-  before each call, and a turn's results are at most 12,000 bytes. In English that
-  is about 2,500 tokens on each of its last 3 calls, so a turn at its limits is
-  about 17,000 tokens. The model was measured at 5 bytes a token in English and at
-  1 byte a token at worst, in digits. So text made to be dear, in a public issue,
-  reaches about 50,000 for one message and stops at the check.
+  before each call, and a turn's results are at most 12,000 bytes. One message asking
+  to read six issues at their limits used 6,000 tokens in English, and 13,500 when
+  they were all digits. Before these limits the same message used 23,600 and 88,500.
+  At the most it could be made to cost, each of the last 3 calls holds all 12,000
+  bytes: about 14,000 tokens in English, and about 44,000 in digits, where the check
+  stops the turn.
 - **One address** cannot spend it all. A chat stops at the first call past 30,000,
   so it ends over that by its last call: about 4,000 tokens in English, and about
   22,000 at worst, which is the prompt, a history, 12,000 of results and a full
@@ -726,15 +737,19 @@ The model's speed on the first pool is not known.
 - With several addresses, 2 calls at once at about 10,000 tokens and 10 seconds
   each spends a factory's day in about four minutes. Then that factory's
   concierge stops until 00:00 UTC. **So muting the concierge for a day is cheap
-  and is accepted.** It harms no factory, and the page says why.
+  and is accepted.** It harms no factory, and the page says why. The day is read
+  before each call, so turns in flight pass it by at most one call each, 2 at once.
 - **What a factory can lose:** 2 model calls at once on the pool, for that time.
   Limits per factory add up: N factories can use N times the tokens, still at 2
   calls at once. The gateway gives a busy server's answer back and the
   concierge does not retry, so it backs off first.
 - **Money.** The example `models.json` has cost 0, self-hosted, so the worst day
-  costs time on the servers. On a paid endpoint, 500,000 tokens at 90% input
-  is about $2.10 a day at $3 and $15 per million, about $64 a month for each
-  factory, or about $0.20 a day at $0.30 and $1.20. Those prices are examples.
+  costs time on the servers. On a paid endpoint, thinking is paid as output. Ordinary
+  chats were 85% input, and 500,000 of those tokens is about $2.40 a day at $3 and
+  $15 per million, about $72 a month for each factory, or about $0.22 a day at $0.30
+  and $1.20. The worst day is all long drafts, which were 46% input: about $4.75 a
+  day, about $142 a month, or about $0.40 a day at the lower price. Those prices are
+  examples.
 - **Filing.** Five junk public issues a day per factory under the App's name,
   each a minute of a person's time to close, and some risk to the App's
   standing with GitHub if it were abused for long.
@@ -777,6 +792,9 @@ call any of its four tools with any arguments. What then?
 - It can read public things.
 - It can put a card in front of that visitor, who must press a button.
 - It can spend tokens up to the limits.
+- It can put text in a draft, and a draft stays in the context until a later one
+  replaces it. That text has been through the neutral pass, comes back marked as
+  data, and is at most 2,000 characters. The visitor sees it on the card.
 
 That is the whole of it, and that is why it is safe. The system prompt says issue
 text is data and holds no secret, so showing the prompt costs nothing.

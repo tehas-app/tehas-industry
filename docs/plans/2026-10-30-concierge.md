@@ -51,7 +51,7 @@
 
 1. **A token used on another factory's path** answers 404 and shows nothing. Test: `secret_of_another_factory_is_not_found` (Task 10).
 2. **The repository goes private while chats are open**: the next check closes the factory, reads included, and a filing checks again first. Tests: `private_closes_at_once` (Task 6), `filing_rechecks_visibility` (Task 15).
-3. **A model that returns a tool name it was not given, a huge argument or endless tool calls**: an error result, cut, and a text answer after 3 rounds. Tests: `unknown_tool_is_an_error_result`, `fourth_round_has_no_tools` (Task 9).
+3. **A model that returns a tool name it was not given, a huge argument or endless tool calls**: an error result, cut, and a text answer after 3 rounds. Tests: `unknown_tool_is_an_error_result`, `the_fourth_call_can_only_draft` (Task 9).
 4. **Script or Markdown in a title, an issue body, a model's reply or a draft** is shown as text. Tests: `reply_is_text_not_html` (Task 11, page test), `neutral_table` (Task 4).
 5. **A factory whose day ends with turns running, or a usage figure missing**: the counts stay right and never read zero. Tests: `missing_usage_counts_4000`, `day_rolls_at_utc_midnight` (Tasks 7 and 5).
 
@@ -401,7 +401,7 @@ Expected: PASS.
 - [ ] **Step 1: Write the failing tests**, with a scripted fake `Model`:
   - `plain_reply_is_stored`.
   - `tool_then_reply`: the second call's messages hold the assistant message with its tool calls, then the `tool` result with the same id.
-  - `fourth_round_has_no_tools`: a model that always calls a tool; the fourth `ask` gets an empty tool list, and its text is stored.
+  - `the_fourth_call_can_only_draft`: a model that always calls a tool; the fourth `ask` is offered `propose_issue` alone, and its text is stored.
   - `unknown_tool_is_an_error_result`: the turn goes on.
   - `fourth_call_in_a_round_is_not_run`: gets an error result; `Facts` was called three times.
   - `tool_results_do_not_outlive_the_turn`: the next turn's messages hold no tool result.
