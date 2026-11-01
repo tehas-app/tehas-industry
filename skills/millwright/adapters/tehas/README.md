@@ -275,7 +275,9 @@ A cycle's pull request that does not close the issue its branch names is a
 
 A factory whose `tehas api` lists the feature `pr-title` keeps the prefixes
 itself. `factory titles` then writes nothing and only says where a title
-differs (`differs`), which a poll will mend. Without the feature the verb keeps
+differs (`differs`), which a poll will mend. Such a factory also takes `STUCK: `
+off a pull request it has proven fine to merge, on more than the labels show,
+so a title with no prefix is never a `differs` line. Without the feature the verb keeps
 them by the same rule, so the two never fight over a title. When the features
 cannot be read it writes nothing.
 

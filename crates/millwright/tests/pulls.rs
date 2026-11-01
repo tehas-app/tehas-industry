@@ -103,10 +103,23 @@ fn the_millwright_keeps_each_state_and_writes_only_what_differs() {
 
 #[test]
 fn a_factory_that_keeps_the_titles_gets_no_write_and_a_difference_is_only_said() {
-    let h = host(vec![pull(1, 11, "a", &[NEEDS]), pull(2, 12, "b", &[])]);
+    let h = host(vec![pull(1, 11, "WIP: a", &[]), pull(2, 12, "b", &[])]);
     let lines = keep(&h, "o/r", BOT, Keeper::Factory).unwrap();
     assert!(h.writes().is_empty());
-    assert_eq!(lines, vec!["differs #1 STUCK: a"]);
+    assert_eq!(lines, vec!["differs #1 a"]);
+}
+
+// tehas clears STUCK from a pull request proven fine to merge, on what the
+// labels here do not show. A bare title is that call, not a difference.
+#[test]
+fn a_factory_may_leave_stuck_off_a_pull_request_that_needs_a_person() {
+    let h = host(vec![
+        pull(1, 11, "a", &[NEEDS]),
+        pull(2, 12, "WIP: b", &[NEEDS]),
+    ]);
+    let lines = keep(&h, "o/r", BOT, Keeper::Factory).unwrap();
+    assert!(h.writes().is_empty());
+    assert_eq!(lines, vec!["differs #2 STUCK: b"]);
 }
 
 #[test]
@@ -372,7 +385,7 @@ fn titles_with_the_feature_listed_writes_nothing() {
     let d = stub("feature", Some(&answer()));
     let o = run(&d, &TITLES, &api(&["status", "pr-title"]));
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert_eq!(out(&o), "differs #7 STUCK: a\ndiffers #8 b \"quoted\"\n");
+    assert_eq!(out(&o), "differs #8 b \"quoted\"\n");
     assert_eq!(writes(&d), "");
 }
 

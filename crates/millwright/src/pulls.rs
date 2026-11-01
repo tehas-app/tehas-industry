@@ -107,7 +107,8 @@ impl Pull {
 }
 
 /// Brings each of the factory's titles to the rule, or with [`Keeper::Factory`]
-/// only says where one differs. One line for each pull request that needs a
+/// only says where one differs, which a factory's bare title for a pull request
+/// that needs a person does not. One line for each pull request that needs a
 /// word. A failed write is a line, and the rest go on.
 pub fn keep(
     host: &impl Titles,
@@ -131,7 +132,13 @@ pub fn keep(
         if want.is_empty() {
             lines.push(format!("left #{} its title is only a prefix", p.number));
         } else if keeper == Keeper::Factory {
-            lines.push(format!("differs #{} {want}", p.number));
+            // The factory also reads what the labels do not show: a bare
+            // title on a pull request that needs a person is its call.
+            let cleared =
+                p.mark(issue) == Mark::Stuck && pull::titled(&p.title, Mark::Clear) == p.title;
+            if !cleared {
+                lines.push(format!("differs #{} {want}", p.number));
+            }
         } else {
             lines.push(match host.set_title(repo, p.number, &want) {
                 Ok(()) => format!("titled #{} {want}", p.number),
