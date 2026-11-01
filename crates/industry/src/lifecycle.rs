@@ -185,11 +185,24 @@ fn factory_file(name: &str) -> String {
     format!("factories/{name}/factory.toml")
 }
 
+/// Why `upgrade` stopped. A value industry cannot use is told apart from a
+/// failure on the way, so the command exits 78 for them rather than 1: the
+/// settings were not written and no machine was touched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// `--tag` is not a release tag, `factory.toml` has changes that are not
+    /// committed, or the settings around them cannot be read. Exit 78, as for
+    /// any setting industry cannot use.
+    Settings(String),
+    /// The factory or its machine refused the move. Exit 1.
+    Failed(String),
+}
+
 /// Refuse while `file` has a change that is not committed in the settings
 /// checkout. Industry never commits, so it refuses instead: `industry-pull`
 /// runs `git pull --ff-only`, and a checkout it cannot move is left as it
 /// is, so a dirty file blocks every later settings pull.
-fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), String> {
+fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), Stop> {
     let repo_text = repo.display().to_string();
     let out = runner
         .ask(
@@ -203,17 +216,17 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
                 file.to_owned(),
             ],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Stop::Failed(e.to_string()))?;
     if !out.ok() {
-        return Err(format!(
+        return Err(Stop::Failed(format!(
             "cannot check {file}: git status in {repo_text} failed: {}",
             out.failure()
-        ));
+        )));
     }
     if !out.stdout.is_empty() {
-        return Err(format!(
+        return Err(Stop::Settings(format!(
             "{file} has changes that are not committed in {repo_text}; commit them or put them back first, as industry-pull leaves a checkout it cannot fast-forward as it is"
-        ));
+        )));
     }
     Ok(())
 }
@@ -227,9 +240,11 @@ fn bump_tag<R: Runner>(
     name: &str,
     tag: &str,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     if !settings::is_tag(tag) {
-        return Err(format!("--tag {tag:?} is not a release tag like v0.9.0"));
+        return Err(Stop::Settings(format!(
+            "--tag {tag:?} is not a release tag like v0.9.0"
+        )));
     }
     let file = factory_file(name);
     checkout_is_clean(runner, repo, &file)?;
@@ -240,7 +255,8 @@ fn bump_tag<R: Runner>(
             tag: Some(tag.to_owned()),
             ..FactoryChange::default()
         },
-    )?;
+    )
+    .map_err(Stop::Settings)?;
     say(&format!("{file} now says {tag}"));
     Ok(())
 }
@@ -257,7 +273,9 @@ fn bump_tag<R: Runner>(
 /// With `tag` (`--tag`) the factory's `factory.toml` is bumped to it first,
 /// and the machine then follows the file: factory.toml is the key. A
 /// `factory.toml` with changes that are not committed is refused before
-/// anything is written, and a bump is left for the owner to commit.
+/// anything is written, and a bump is left for the owner to commit. Both
+/// that refusal and a `--tag` that is not a release tag say so as
+/// `Stop::Settings`, which the command exits 78 for.
 ///
 /// With `no_drain` no drain, undrain or limit call is made and any limit is
 /// left as it is. Only `tehas update --to` runs, then the tag check: tehas's
@@ -271,21 +289,21 @@ pub async fn upgrade<R: Runner, B: Backend>(
     settings: &settings::Settings,
     target: Upgrade<'_>,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     let Upgrade {
         repo, name, tag, ..
     } = target;
-    settings
-        .factories
-        .get(name)
-        .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
+    settings.factories.get(name).ok_or_else(|| {
+        Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
+    })?;
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
     // The machine follows factory.toml, so the settings are read again after
     // a bump: `install` takes the tag from them too.
     let current = match tag {
-        Some(_) => settings::load(repo).map_err(|p| format!("the settings now say:\n{p}"))?,
+        Some(_) => settings::load(repo)
+            .map_err(|p| Stop::Settings(format!("the settings now say:\n{p}")))?,
         None => settings.clone(),
     };
     let to = match tag {
@@ -293,11 +311,15 @@ pub async fn upgrade<R: Runner, B: Backend>(
         None => current
             .factories
             .get(name)
-            .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?
+            .ok_or_else(|| {
+                Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
+            })?
             .tag
             .as_str(),
     };
-    let done = move_at(runner, backend, &current, target, to, say).await;
+    let done = move_at(runner, backend, &current, target, to, say)
+        .await
+        .map_err(Stop::Failed);
     if done.is_ok()
         && let Some(tag) = tag
     {
@@ -310,7 +332,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     done
 }
 
-/// The machine part of `upgrade`, to the tag `to`.
+/// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
+/// the factory or its machine refusing the move, never a setting industry
+/// cannot read.
 async fn move_at<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,

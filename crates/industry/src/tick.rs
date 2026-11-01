@@ -4,7 +4,7 @@
 //! The clock comes in, and what to keep comes back in `Memory`: the caller
 //! saves it and sleeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
@@ -26,9 +26,10 @@ pub struct Memory {
     pub saved: Saved,
     /// The last limit each factory took.
     pub sent: BTreeMap<String, Sent>,
-    /// The factories that passed `tehas api --json`. The check is made
-    /// again for every other factory each turn, and once per factory after
-    /// a restart.
+    /// The factories industry manages, from their answer to `tehas api
+    /// --json`. Only an answer that lacks a needed feature takes one out: a
+    /// turn that could not read a factory says nothing about what it can do,
+    /// and must not cost it its limit.
     pub managed: BTreeMap<String, bool>,
     /// The last problem logged for each factory, so a factory that stays
     /// down is logged once.
@@ -73,12 +74,14 @@ pub async fn tick<B: Backend + Sync>(
     // When industry first meets a factory it asks what the factory speaks,
     // and manages none that lacks what it needs. A factory it manages is
     // asked again every API_EVERY, so what it runs can be compared with
-    // what its factory.toml says.
+    // what its factory.toml says, and every turn while the two differ: an
+    // upgrade that worked clears its drift in one turn, not in API_EVERY.
     let due_api: Vec<&str> = names
         .iter()
         .copied()
         .filter(|n| {
             memory.managed.get(*n) != Some(&true)
+                || off_tag(memory, settings, n)
                 || memory
                     .saved
                     .asked
@@ -86,27 +89,32 @@ pub async fn tick<B: Backend + Sync>(
                     .is_none_or(|at| now - at >= API_EVERY)
         })
         .collect();
-    let api = join_all(due_api.iter().map(|n| ask(backend, n, &["api", "--json"]))).await;
+    let api = join_all(due_api.iter().map(|n| ask_api(backend, n))).await;
+    // A factory this turn could not be read is not answering again yet.
+    let mut unreadable = BTreeSet::new();
     for (name, answer) in due_api.iter().zip(api) {
         memory.saved.asked.insert((*name).to_owned(), now);
-        let checked = answer.and_then(|text| {
-            let api = Api::parse(&text).map_err(|e| e.to_string())?;
-            let tag = api.tehas.clone();
-            api.check_manageable().map_err(|e| e.to_string())?;
-            Ok(tag)
-        });
-        // Only an answer that names a tag changes what the factory last
-        // reported it runs.
-        if let Ok(Some(tag)) = &checked {
-            memory
-                .saved
-                .installed
-                .insert((*name).to_owned(), tag.clone());
+        match answer {
+            Ok(tag) => {
+                // Only an answer that names a tag changes what the factory
+                // last reported it runs.
+                if let Some(tag) = tag {
+                    memory.saved.installed.insert((*name).to_owned(), tag);
+                }
+                memory.managed.insert((*name).to_owned(), true);
+            }
+            Err(AskFailed::Lacks(e)) => {
+                note(&mut log, memory, name, format!("not managed: {e}"));
+                memory.managed.insert((*name).to_owned(), false);
+            }
+            Err(AskFailed::Unreadable(e)) => {
+                note(&mut log, memory, name, format!("no api answer: {e}"));
+                unreadable.insert(*name);
+                // Nothing the factory said about itself. A factory not known
+                // good is not made good by a failure to read it.
+                memory.managed.entry((*name).to_owned()).or_insert(false);
+            }
         }
-        if let Err(e) = &checked {
-            note(&mut log, memory, name, format!("not managed: {e}"));
-        }
-        memory.managed.insert((*name).to_owned(), checked.is_ok());
     }
 
     // A machine that runs something other than its factory.toml tag is
@@ -152,7 +160,7 @@ pub async fn tick<B: Backend + Sync>(
                         name,
                         "held until cleared, by a drain or a person; no limit sent".to_owned(),
                     );
-                } else {
+                } else if !unreadable.contains(name) {
                     clear(&mut log, memory, name);
                 }
                 statuses.insert(name, s);
@@ -258,14 +266,49 @@ pub async fn tick<B: Backend + Sync>(
     log
 }
 
-/// Run `tehas <args>` and return its standard output when it exits 0.
-async fn ask<B: Backend>(backend: &B, name: &str, args: &[&str]) -> Result<String, String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    let out: Output = backend.run(name, &args).await.map_err(|e| e.to_string())?;
+/// Why `tehas api --json` did not say what the factory speaks. `Lacks` is the
+/// factory's own answer about itself, and the only one that leaves it
+/// unmanaged: a factory industry cannot read keeps the managed value it had,
+/// so a turn that read nothing does not cost it its limit.
+enum AskFailed {
+    /// The call failed, the exit was non-zero, the output was not UTF-8, or
+    /// the JSON did not parse.
+    Unreadable(String),
+    /// It answered, and the answer lacks a feature managing it needs.
+    Lacks(String),
+}
+
+/// Run `tehas api --json` and return the tag the factory reports, `None`
+/// when it reports none.
+async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Option<String>, AskFailed> {
+    let args = ["api", "--json"].map(str::to_owned);
+    let out: Output = backend
+        .run(name, &args)
+        .await
+        .map_err(|e| AskFailed::Unreadable(e.to_string()))?;
     if !out.ok() {
-        return Err(out.failure());
+        return Err(AskFailed::Unreadable(out.failure()));
     }
-    String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+    let text =
+        String::from_utf8(out.stdout).map_err(|_| AskFailed::Unreadable("not UTF-8".to_owned()))?;
+    let api = Api::parse(&text).map_err(|e| AskFailed::Unreadable(e.to_string()))?;
+    let tag = api.tehas.clone();
+    api.check_manageable()
+        .map_err(|e| AskFailed::Lacks(e.to_string()))?;
+    Ok(tag)
+}
+
+/// Whether the factory last reported running something other than the tag
+/// its `factory.toml` names. One that reports no tag is installed from an
+/// untagged checkout, which is not drift.
+fn off_tag(memory: &Memory, settings: &Settings, name: &str) -> bool {
+    settings.factories.get(name).is_some_and(|f| {
+        memory
+            .saved
+            .installed
+            .get(name)
+            .is_some_and(|runs| runs != &f.tag)
+    })
 }
 
 async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, String> {
