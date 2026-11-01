@@ -368,7 +368,11 @@ the service's words about the card if this turn made one.
 Tool syntax in the text, such as `<tool_call>`, is never shown: a model with no
 way to call can write the call out. The words before it are the reply. With
 none, it is treated as a cut answer. Text in that form is not run, whatever it
-says: only a call in the API's own field is.
+says: only a call in the API's own field is. On the last call nothing follows, so
+a `propose_issue` written out is proof that no card came of it. If this turn showed
+no card, the note "No draft was made in that reply." follows the words, as they may
+say one is there in words the check below does not know, and even with an older
+card in the chat.
 
 **A reply never stands for a card.** A card is a line of the store, which only the
 tool writes. Each call is told, at the end of the system prompt, whether this turn
