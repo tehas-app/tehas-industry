@@ -147,9 +147,16 @@ that does not open is a failure: exit 78, nothing printed. Only a state director
 that exists with no records file in it is the empty answer of a gateway that has
 written nothing yet. So a broken setup can never read as an idle mesh.
 
+The gateway's `--records` flag wins over `[gateway] records`, so the two can
+differ on a host `init` made. If both files exist and are not the same file, the
+gate exits 78 rather than read the one the gateway does not write.
+
 If the records file is shorter than the offset, it was replaced, and adding to
 the totals could count the same requests twice or lose them. The gate keeps the
-totals, adds nothing and reports it in `first_error`. The owner decides: delete
+totals, adds nothing and reports it in `first_error`. That state is stored, so
+it holds even if the new file later grows past the offset. A replacement already
+larger than the offset when first seen cannot be told apart, as only sizes are
+compared. The owner decides: delete
 `usage.db` and it is rebuilt from the records file there is. The same goes for
 a database that does not open. The gate never deletes it on its own, since it
 can hold days the records file no longer does.
@@ -196,6 +203,8 @@ for `usage --json`, and keeps the last answer with the time it was read. A
 failed read keeps the last answer. `GET /usage.json` on the landing site answers
 with it, with `age_seconds` added: how long ago the chat read it, by the server's
 clock, so a wrong clock in the browser changes nothing. The page shows that age.
+The answer also carries `panel`, the panel's HTML drawn by the server, which the
+script swaps in, so one place in Rust adds up, words the states and escapes.
 
 `crates/chat/src/pages.rs` renders the panel in the first page, so it shows
 with no script. The page then polls `/usage.json` every 30 seconds and redraws.
@@ -214,7 +223,9 @@ Above the factories, on the landing page:
   shown, beside the total, when it is not zero.
 
 The six biggest models in the span get their own colour and the rest are
-`other`. A model's colour stays the same across the switch and across redraws.
+`other`. A model's colour stays the same across the switch and across redraws,
+so the six colours are shared by all spans and kept in the chat's store. With
+more than six models in total, a model can be `other` even in its span's top six.
 
 How it reads when something is wrong:
 
