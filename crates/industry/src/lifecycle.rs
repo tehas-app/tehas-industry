@@ -190,9 +190,12 @@ fn factory_file(name: &str) -> String {
 /// settings were not written and no machine was touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// `--tag` is not a release tag, `factory.toml` has changes that are not
-    /// committed, or the settings around them cannot be read. Exit 78, as for
-    /// any setting industry cannot use.
+    /// `--tag` is not a release tag, or `factories/<name>/factory.toml`
+    /// holds a change that is not committed. Exit 78, as for any setting
+    /// industry cannot use. A `git status` that fails is not this: it comes
+    /// back as `Stop::Failed`, exit 1. The check looks at that one file, and
+    /// git reports a new `factories/<name>/factory.toml` that is not tracked
+    /// yet as a change, so such a file trips the refusal too.
     Settings(String),
     /// The factory or its machine refused the move. Exit 1.
     Failed(String),
@@ -320,10 +323,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let done = move_at(runner, backend, &current, target, to, say)
         .await
         .map_err(Stop::Failed);
-    if done.is_ok()
-        && let Some(tag) = tag
-    {
-        // Nothing here commits a settings change (AGENTS.md rule 6).
+    if let Some(tag) = tag {
+        // Nothing here commits a settings change (AGENTS.md rule 6), and the
+        // bump stands whatever the machine did next: the reminder is said on
+        // the failure path too, so a person is not left to remember an
+        // earlier line.
         say(&format!(
             "{} now says {tag} and is not committed: review it with git diff, commit it and open a pull request",
             factory_file(name)

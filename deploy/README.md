@@ -269,6 +269,14 @@ skills the host did not have before are taken away again. It never touches a
 factory, nor the chat's container: run `sudo industry chat create` after it
 to give the chat the new programs and skills.
 
+After a host upgrade `industry status` may refuse for about 30 seconds. It
+only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
+version needs a field the snapshot on disk does not have: `tag`, what
+`factory.toml` held when the loop last read the settings. The loop writes a
+new snapshot on its next turn and the command works again; nothing is to fix.
+`industry-chat` is unaffected: it reads the status as untyped JSON, keeps its
+last read while a poll fails, and shows nothing for a field it cannot find.
+
 ## When something goes wrong
 
 **A factory upgrade failed.** The factory stays drained, and so does one that

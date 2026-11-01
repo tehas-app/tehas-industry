@@ -904,6 +904,45 @@ async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
 }
 
 #[tokio::test]
+async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_committed() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &format!(
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+        ),
+        &[out(1, "", "")],
+    );
+    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(
+        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        "{e}"
+    );
+    // The bump stands, so the reminder is said whatever the machine did next.
+    assert_eq!(
+        said.iter()
+            .filter(|l| l.contains("and is not committed"))
+            .count(),
+        1,
+        "said once: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l.contains("factories/a/factory.toml now says v0.9.0")
+                && l.contains("pull request")),
+        "{said:?}"
+    );
+    assert_eq!(
+        d.factory(),
+        factory_toml("v0.9.0"),
+        "the bump is left for the owner, not rolled back"
+    );
+}
+
+#[tokio::test]
 async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     let d = Dirs::release("v0.8.0");
     let f = upgradable("v0.8.0", "v0.9.0");

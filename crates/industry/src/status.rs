@@ -39,7 +39,9 @@ pub struct Factory {
     /// The tag its `factory.toml` held when the loop read the settings.
     pub tag: String,
     /// What the factory last reported it runs, from `tehas api --json`.
-    /// None when it never answered, or reports no tag.
+    /// None when it never answered, reports no tag, or reported something
+    /// industry will not keep. The answer is only as fresh as the loop's
+    /// five-minute question about what the factory runs.
     pub installed: Option<String>,
     pub running: u32,
     /// The allowance; none before the factory's first decision.
@@ -152,7 +154,7 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 && runs != f.tag
             {
                 out.push(format!(
-                    "  {:width$}  runs {runs}, factory.toml says {}: industry factory upgrade {}",
+                    "  {:width$}  last reported running {runs}, factory.toml says {}: industry factory upgrade {}",
                     "", f.tag, f.name
                 ));
             }
