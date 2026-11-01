@@ -849,6 +849,61 @@ async fn a_read_of_the_cluster_is_not_counted_even_while_it_is_open() {
     gw.no_record().await;
 }
 
+/// Run a gateway's traffic beside a writer of `live.json` at `path`, and check
+/// each answer and request byte for byte.
+async fn forward_beside_the_writer(path: std::path::PathBuf) {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let writer = tokio::spawn(gateway::live::write(
+        path,
+        gw.live.clone(),
+        Duration::from_millis(1),
+    ));
+
+    let body = r#"{"model":"chat","messages":[{"role":"user","content":"hello"}]}"#;
+    let resp = chat(&gw, body).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    assert_eq!(up.seen()[0].body, body.as_bytes());
+    assert_eq!(gw.record().await.tokens, counted());
+
+    let body = r#"{"model":"chat","stream":true,"stream_options":{"include_usage":true}}"#;
+    assert_eq!(text(chat(&gw, body).await).await, events(true).concat());
+    assert_eq!(up.seen()[1].body, body.as_bytes());
+    assert_eq!(gw.record().await.tokens, counted());
+
+    let resp = chat(&gw, r#"{"model":"chat","stream":true}"#).await;
+    assert_eq!(text(resp).await, events(false).concat());
+    assert_eq!(gw.record().await.tokens, counted());
+
+    let resp = chat(&gw, r#"{"model":"busy429"}"#).await;
+    assert_eq!(resp.status(), 429);
+    assert_eq!(resp.headers()["retry-after"], "7");
+    assert_eq!(text(resp).await, BUSY_429);
+
+    assert!(!writer.is_finished());
+    writer.abort();
+}
+
+#[tokio::test]
+async fn forwarding_is_unchanged_beside_the_writer() {
+    let dir = std::env::temp_dir().join(format!("gateway-beside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("live.json");
+    forward_beside_the_writer(path.clone()).await;
+    assert!(path.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_live_file_that_cannot_be_written_does_not_touch_a_request() {
+    let dir = std::env::temp_dir().join(format!("gateway-no-such-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("live.json");
+    forward_beside_the_writer(path.clone()).await;
+    assert!(!path.exists());
+}
+
 #[tokio::test]
 async fn records_are_written_as_lines() {
     let dir = std::env::temp_dir().join(format!("gateway-records-{}", std::process::id()));

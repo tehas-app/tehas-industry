@@ -1,6 +1,13 @@
 //! What is in flight: the count, and the file the gate reads it from.
 
-use gateway::live::{InFlight, Row};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{TimeZone, Utc};
+use gateway::live::{self, InFlight, Row};
+use serde_json::Value;
+use tokio::time::timeout;
 
 fn row(caller: &str, pool: &str, model: &str, requests: u64) -> Row {
     Row {
@@ -61,4 +68,135 @@ fn a_model_a_caller_made_up_leaves_nothing_behind() {
     drop(live.open("a", "main", Some("made-up")));
     let _open = live.open("a", "main", Some("m"));
     assert_eq!(live.rows(), vec![row("a", "main", "m", 1)]);
+}
+
+// --- The file -------------------------------------------------------------------
+
+/// An empty directory for one test.
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("gateway-live-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const FAST: Duration = Duration::from_millis(5);
+
+/// Wait for `path` to hold something that passes `check`.
+async fn until(path: &Path, check: impl Fn(&Value) -> bool) {
+    let seen = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && check(&serde_json::from_str(&text).unwrap())
+            {
+                return;
+            }
+            tokio::time::sleep(FAST).await;
+        }
+    });
+    assert!(seen.await.is_ok(), "{} never came right", path.display());
+}
+
+#[test]
+fn the_file_has_the_agreed_shape() {
+    let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();
+    assert_eq!(
+        live::render(at, &[row("acme-web", "main", "m", 3)]),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#
+    );
+}
+
+#[test]
+fn nothing_in_flight_is_an_empty_list() {
+    let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();
+    assert_eq!(
+        live::render(at, &[]),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[]}"#
+    );
+}
+
+#[test]
+fn the_file_sits_beside_the_records() {
+    assert_eq!(
+        live::path(Path::new("/var/lib/gw/records.jsonl")),
+        Ok(PathBuf::from("/var/lib/gw/live.json"))
+    );
+    assert_eq!(
+        live::path(Path::new("records.jsonl")),
+        Ok(PathBuf::from("live.json"))
+    );
+}
+
+#[test]
+fn a_records_file_the_writer_would_replace_is_refused() {
+    for records in ["/var/lib/gw/live.json", "/var/lib/gw/live.json.tmp"] {
+        let why = live::path(Path::new(records)).unwrap_err();
+        assert!(why.contains(records), "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_write_replaces_the_file_and_leaves_no_temporary() {
+    let d = dir("replace");
+    let path = d.join("live.json");
+    live::write_once(&path, "first, and longer").await.unwrap();
+    live::write_once(&path, "second").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+    let names = std::fs::read_dir(&d).unwrap().count();
+    assert_eq!(names, 1, "only live.json");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_write_that_fails_says_so_and_leaves_the_last_file() {
+    let d = dir("fails");
+    let path = d.join("live.json");
+    live::write_once(&path, "last").await.unwrap();
+    std::fs::create_dir(d.join("live.json.tmp")).unwrap();
+    assert!(live::write_once(&path, "next").await.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "last");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn the_writer_follows_the_count() {
+    let d = dir("follows");
+    let path = d.join("live.json");
+    let count = InFlight::default();
+    let writer = tokio::spawn(live::write(path.clone(), count.clone(), FAST));
+    until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
+    let open = count.open("a", "main", Some("m"));
+    until(&path, |v| v["in_flight"][0]["requests"] == 1).await;
+    drop(open);
+    until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
+    writer.abort();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn the_writer_outlives_a_write_that_fails() {
+    let d = dir("outlives");
+    let path = d.join("not-yet").join("live.json");
+    let writer = tokio::spawn(live::write(path.clone(), InFlight::default(), FAST));
+    tokio::time::sleep(FAST * 4).await;
+    assert!(!writer.is_finished());
+    std::fs::create_dir(d.join("not-yet")).unwrap();
+    until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
+    writer.abort();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn a_reader_part_way_through_keeps_the_whole_of_the_old_file() {
+    let d = dir("reader");
+    let path = d.join("live.json");
+    live::write_once(&path, "the whole of the first").await.unwrap();
+    let mut reader = std::fs::File::open(&path).unwrap();
+    let mut start = [0; 4];
+    reader.read_exact(&mut start).unwrap();
+    live::write_once(&path, "second").await.unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "whole of the first");
+    std::fs::remove_dir_all(&d).unwrap();
 }
