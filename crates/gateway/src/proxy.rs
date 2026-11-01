@@ -2,7 +2,7 @@
 //! caller's key swapped for the server's token. What a server answers, busy
 //! answers included, goes back as it came: status, headers and body. The
 //! gateway never retries, queues or reorders; it tries the next server only
-//! when one cannot be reached at all.
+//! when one cannot be reached at all. A pool with no servers answers 503.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -133,6 +133,13 @@ impl Gateway {
         } else {
             usage::prepare(&body)
         };
+        if pool.servers.is_empty() {
+            self.record(&caller, &prepared, 503, Tokens::None, cluster);
+            return Ok(refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the pool has no model server configured",
+            ));
+        }
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
         // From here, once the model is known. A body that never arrives is
         // not recorded either: it reached no model.

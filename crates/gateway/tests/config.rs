@@ -114,13 +114,17 @@ fn server_urls() {
     ] {
         refused(("https://llm.example/v1/", bad), "not an http(s) URL");
     }
-    refused(
-        (
-            "servers = [{ url = \"http://other.example/v1\" }]",
-            "servers = []",
-        ),
-        "no server",
-    );
+}
+
+#[test]
+fn a_pool_may_have_no_server_yet() {
+    let c = parse(&GOOD.replace(
+        "servers = [{ url = \"http://other.example/v1\" }]",
+        "servers = []",
+    ))
+    .unwrap();
+    assert!(c.pools["other"].servers.is_empty());
+    assert!(c.caller(KEY_B).is_some(), "its caller is still known");
 }
 
 #[test]
@@ -191,6 +195,21 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         chat: None,
         concierge: None,
     }
+}
+
+#[test]
+fn from_settings_keeps_a_pool_with_no_server() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.gateway
+        .as_mut()
+        .unwrap()
+        .servers
+        .insert("main".to_owned(), Vec::new());
+    let c = Config::from_settings(&s, industry_env).unwrap();
+    assert!(c.pools["main"].servers.is_empty());
+    assert_eq!(c.caller(KEY_A).unwrap().pool, "main");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn industry_env(var: &str) -> Option<String> {

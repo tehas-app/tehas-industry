@@ -14,11 +14,15 @@ user = "tehas"
 # One pool on this machine, one cycle at a time.
 [pool.main]
 ceiling = 1
-# Tried in order by the gateway. The tokens are in industry's secrets.
-servers = [
-  { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
-  { url = "https://backup.models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_BACKUP" },
-]
+# The model servers, tried in order by the gateway: main, then backup. Both
+# are empty until you fill them in. Until then the gateway answers 503 and
+# `industry factory create` stops. The tokens are in industry's secrets.
+#
+# servers = [
+#   { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
+#   { url = "https://backup.models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_BACKUP" },
+# ]
+servers = []
 
 [size.small]
 cpus = 4

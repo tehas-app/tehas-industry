@@ -221,6 +221,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if no_drain && !matches!(source, settings::Source::Release { .. }) {
         return Err("--no-drain needs a factory installed from a release".to_owned());
     }
+    // Before the drain: the install at the end would refuse it anyway, with
+    // the factory drained and moved. Without a drain there is no install.
+    if !no_drain {
+        create::pool_has_servers(settings, f)?;
+    }
     let stays = if no_drain {
         ""
     } else {

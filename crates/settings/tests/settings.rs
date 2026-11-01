@@ -1368,16 +1368,6 @@ fn gateway_settings_fail_closed() {
         "industry.toml",
         &std::fs::read_to_string(repo.path().join("industry.toml"))
             .unwrap()
-            .replace("servers = [{ url = \"http://slow.example/v1\" }]\n", ""),
-    );
-    refused(&repo, "pool slow names no model servers for the gateway");
-
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.write(
-        "industry.toml",
-        &std::fs::read_to_string(repo.path().join("industry.toml"))
-            .unwrap()
             .replace("INDUSTRY_MODEL_TOKEN_MAIN", "TEHAS_MODEL_KEY_MAIN"),
     );
     refused(
@@ -1394,6 +1384,71 @@ fn gateway_settings_fail_closed() {
             .replace("https://llm.example/v1", "https://user:pw@llm.example/v1"),
     );
     refused(&repo, "is not an http(s) URL without a user or a query");
+}
+
+/// Pool main under a `[gateway]`, with both endpoints left empty.
+fn empty_main(repo: &Repo) {
+    let mut text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let start = text.find("servers = [\n").unwrap();
+    let end = start + text[start..].find("]\n").unwrap() + 2;
+    text.replace_range(start..end, "servers = []\n");
+    repo.write("industry.toml", &text);
+}
+
+#[test]
+fn a_gateway_takes_a_pool_with_no_servers() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    empty_main(&repo);
+    // A pool that never mentions servers is the same pool.
+    rewrite_industry(
+        &repo,
+        "servers = [{ url = \"http://slow.example/v1\" }]\n",
+        "",
+    );
+    repo.factory("acme-web");
+    let g = repo.load().unwrap().gateway.unwrap();
+    assert_eq!(g.servers["main"], []);
+    assert_eq!(g.servers["slow"], []);
+    assert!(!g.has_servers("main"));
+    assert!(!g.has_servers("nope"));
+}
+
+#[test]
+fn a_gateway_says_which_pools_have_servers() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    assert!(repo.load().unwrap().gateway.unwrap().has_servers("main"));
+}
+
+#[test]
+fn a_pool_with_no_servers_serves_no_chat_millwright_or_concierge() {
+    for (repo, who) in [
+        (chat_repo(), "chat"),
+        (millwright_repo(), "millwright"),
+        (concierge_repo(), "concierge"),
+    ] {
+        empty_main(&repo);
+        refused(
+            &repo,
+            &format!("{who} pool \"main\" is not a pool with model servers"),
+        );
+    }
+}
+
+#[test]
+fn pools_with_no_servers_need_no_gateway() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &INDUSTRY.replace(
+            "[pool.main]\nceiling = 4\n",
+            "[pool.main]\nceiling = 4\nservers = []\n",
+        ),
+    );
+    repo.factory("acme-web");
+    assert!(repo.load().unwrap().gateway.is_none());
 }
 
 #[test]
@@ -1593,10 +1648,44 @@ fn example_settings_load() {
 
     assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
     let gateway = s.gateway.expect("the example has a gateway");
-    assert_eq!(
-        gateway.servers["main"][0].url,
-        "https://models.example.org/v1"
+    assert_eq!(gateway.servers["main"], [], "left empty for the operator");
+}
+
+#[test]
+fn the_examples_commented_servers_load() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &example_with_servers(&read("industry.toml")),
     );
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let main = &repo.load().unwrap().gateway.unwrap().servers["main"];
+    assert_eq!(main.len(), 2, "a main endpoint and a backup");
+    assert_eq!(main[0].url, "https://models.example.org/v1");
+    assert_eq!(main[1].url, "https://backup.models.example.org/v1");
+}
+
+/// The example's `industry.toml` with its commented servers in use.
+fn example_with_servers(text: &str) -> String {
+    let (before, after) = text.split_once("# servers = [\n").unwrap();
+    let (entries, after) = after.split_once("# ]\n").unwrap();
+    let entries: String = entries
+        .lines()
+        .map(|l| format!("{}\n", l.trim_start_matches('#')))
+        .collect();
+    let before = before.replacen("servers = []\n", "", 1);
+    let after = after.replacen("servers = []\n", "", 1);
+    format!("{before}servers = [\n{entries}]\n{after}")
 }
 
 // --- The chat ---------------------------------------------------------------
@@ -2316,7 +2405,7 @@ fn concierge_env(repo: &Repo, more: &str) {
 fn the_examples_commented_concierge_loads() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
-    let text = read("industry.toml");
+    let text = example_with_servers(&read("industry.toml"));
     let (head, section) = text.split_once("# [concierge]\n").unwrap();
     let section: String = section
         .lines()

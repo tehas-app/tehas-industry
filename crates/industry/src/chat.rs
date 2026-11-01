@@ -811,6 +811,29 @@ pub fn chat_steps(c: &ChatMachine<'_>, f: &Found) -> Vec<Step> {
             ),
         ]);
     }
+    // Cleared first, so a release with none leaves no other release's commit.
+    let commit = format!("{skills}/COMMIT");
+    steps.push(incus(
+        "clear the skills commit",
+        exec(&["rm", "-f", "--", &commit]),
+    ));
+    if c.skills.join("COMMIT").is_file() {
+        steps.extend([
+            incus(
+                "push the skills commit",
+                vec![
+                    "file".into(),
+                    "push".into(),
+                    c.skills.join("COMMIT").display().to_string(),
+                    format!("{CONTAINER}{commit}"),
+                ],
+            ),
+            incus(
+                &format!("give the skills commit to {USER}"),
+                exec(&["chown", &format!("{USER}:{USER}"), &commit]),
+            ),
+        ]);
+    }
     steps.extend(units.into_iter().map(put));
     steps.extend([
         incus(
@@ -893,6 +916,9 @@ pub fn digest(c: &ChatMachine<'_>) -> Result<String, String> {
             let rel = path.strip_prefix(c.skills).unwrap_or(&path);
             part(&rel.display().to_string(), &bytes);
         }
+    }
+    if let Ok(bytes) = std::fs::read(c.skills.join("COMMIT")) {
+        part("COMMIT", &bytes);
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }

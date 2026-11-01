@@ -68,6 +68,8 @@ pub struct Spec {
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
     /// written here.
     pub state: PathBuf,
+    /// Where pi's skills are, with the `COMMIT` file that says which they are.
+    pub skills: PathBuf,
     /// The secrets to keep out of the transcript, the stored lines, the
     /// shift records and the handover.
     pub scrub: Scrub,
@@ -118,6 +120,11 @@ fn feed(instance_env: &Path) -> &'static str {
 fn bot_login(instance_env: &Path) -> Option<String> {
     let text = std::fs::read_to_string(instance_env).ok()?;
     settings::env_value(&text, "TEHAS_BOT_LOGIN").filter(|l| !l.is_empty())
+}
+
+/// Where the install puts pi's skills, under pi's home.
+pub fn skills_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent/skills")
 }
 
 /// pi's environment for `factory`: the skill's settings for the chat. It
@@ -174,6 +181,8 @@ impl Session {
             stdin: None,
             generation: 0,
             turn: Turn::default(),
+            shift_id: None,
+            skills_commit: None,
             transcript: None,
             pi_tx,
             pi_rx,
@@ -233,6 +242,10 @@ struct Keeper {
     pacer: Pacer,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
+    /// This pi's row in the store's `shifts`, if it could be written.
+    shift_id: Option<i64>,
+    /// The skills this pi started with, if the commit is known.
+    skills_commit: Option<String>,
     /// Counts the processes started, so a record of an earlier one is not
     /// taken for the current one's.
     generation: u64,
@@ -370,6 +383,9 @@ impl Keeper {
         if std::fs::read_to_string(&system).ok().as_deref() != Some(SYSTEM) {
             write_system(&self.spec.state)?;
         }
+        let commit = std::fs::read_to_string(self.spec.skills.join("COMMIT"))
+            .ok()
+            .and_then(|t| shift::skills_commit(&t));
         let mut command = Command::new(&self.spec.program);
         command
             .args(&self.spec.args)
@@ -380,6 +396,7 @@ impl Keeper {
                     .filter_map(|k| std::env::var(k).ok().map(|v| (*k, v))),
             )
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
+            .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -405,6 +422,12 @@ impl Keeper {
         self.child = Some(child);
         self.stdin = Some(stdin);
         self.turn = Turn::default();
+        self.shift_id = self
+            .store
+            .open_shift(&self.spec.factory, now(), commit.as_deref())
+            .inspect_err(|e| eprintln!("industry-chat: {}: {e}", self.spec.factory))
+            .ok();
+        self.skills_commit = commit;
         self.first_out = None;
         self.steers.clear();
         self.queue.clear();
@@ -487,6 +510,11 @@ impl Keeper {
             .filter(|t| !rpc::is_quiet(t))
             .map(shift::cut);
         self.keep_record(&end, kept);
+        if let Some(id) = self.shift_id.take()
+            && let Err(e) = self.store.close_shift(id, &end, now())
+        {
+            eprintln!("industry-chat: {}: {e}", self.spec.factory);
+        }
         self.record(
             &serde_json::json!({ "industry-chat": "shift ended", "why": end.why.as_str() }),
         );
@@ -514,6 +542,17 @@ impl Keeper {
         inputs
     }
 
+    /// For watching which skills get used, so a failure changes nothing else.
+    fn count_skill_read(&self, raw: &str) {
+        let (Some(id), Some(path)) = (self.shift_id, rpc::skill_read(raw, &self.spec.skills))
+        else {
+            return;
+        };
+        if let Err(e) = self.store.add_skill_read(id, &path) {
+            eprintln!("industry-chat: {}: {e}", self.spec.factory);
+        }
+    }
+
     /// Appends to `<state>/shifts/<factory>.jsonl`. It is for watching growth
     /// over weeks, so a failure changes nothing else.
     fn keep_record(&self, end: &ShiftEnd, handover: Option<&str>) {
@@ -524,7 +563,7 @@ impl Keeper {
                 .append(true)
                 .mode(0o600)
                 .open(dir.join(format!("{}.jsonl", self.spec.factory)))?;
-            let record = shift::record(end, now(), handover);
+            let record = shift::record(end, now(), handover, self.skills_commit.as_deref());
             writeln!(f, "{}", self.spec.scrub.clean(&record))
         });
         if let Err(e) = written {
@@ -618,6 +657,7 @@ impl Keeper {
             return;
         };
         self.raw(&raw);
+        self.count_skill_read(&raw);
         if took(&raw) {
             self.heard = true;
         }
@@ -758,6 +798,7 @@ impl Keeper {
                 }
                 let Some(raw) = record else { break };
                 self.raw(&raw);
+                self.count_skill_read(&raw);
                 self.turn.push(rpc::parse(&raw));
             }
             if timeout_at(by, child.wait()).await.is_err() {

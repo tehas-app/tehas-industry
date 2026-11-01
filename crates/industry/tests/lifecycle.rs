@@ -544,6 +544,53 @@ fn in_order(calls: &[String], steps: &[&str]) {
     }
 }
 
+/// Factory `a` on industry's models, its pool without a model server.
+fn on_an_empty_pool(d: &mut Dirs) {
+    std::fs::remove_file(d.repo.join("factories/a/models.json")).unwrap();
+    d.settings.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+    });
+}
+
+#[tokio::test]
+async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
+    let mut d = Dirs::release("v0.9.0");
+    on_an_empty_pool(&mut d);
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let e = r.unwrap_err();
+    assert!(e.contains("[pool.main] servers"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("drain") || c.contains("update")),
+        "{calls:#?}"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_without_a_drain_runs_no_setup_so_an_empty_pool_is_no_reason_to_stop() {
+    let mut d = Dirs::release("v0.9.0");
+    on_an_empty_pool(&mut d);
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+}
+
+#[tokio::test]
+async fn upgrade_at_its_tag_already_has_nothing_to_refuse() {
+    let mut d = Dirs::release("v0.8.0");
+    on_an_empty_pool(&mut d);
+    let f = upgradable("v0.8.0", "v0.8.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+}
+
 #[tokio::test]
 async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
     let d = Dirs::new("v0.9.0");

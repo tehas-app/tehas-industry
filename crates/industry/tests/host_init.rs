@@ -48,6 +48,20 @@ fn answers() -> Answers {
 const SECRETS: &str = "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
 INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n";
 
+/// The example's main and backup endpoints, each with a token to ask for.
+fn with_servers(settings: &Path) {
+    let toml = settings.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [\n  \
+         { url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" },\n  \
+         { url = \"https://backup.models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_BACKUP\" },\n]\n",
+    );
+    std::fs::write(toml, text).unwrap();
+}
+
 /// A host that is already right: Incus, the user, the bridge, the secrets,
 /// the settings checkout, units running.
 fn ready() -> (PathBuf, Layout, Host) {
@@ -57,6 +71,7 @@ fn ready() -> (PathBuf, Layout, Host) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    with_servers(&l.settings());
     let h = Host::default();
     h.answer("uname -r", 0, "6.18.0-1-amd64\n");
     h.answer("systemctl --version", 0, "systemd 257 (257.9)\n");

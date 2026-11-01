@@ -1636,6 +1636,21 @@ pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String>
     Ok(merge_tokens(&read(shared)?, &read(own)?))
 }
 
+/// Refuse a factory on industry's models whose pool has no model server:
+/// `tehas setup` would fail on it, after the machine is made or drained.
+pub fn pool_has_servers(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+) -> Result<(), String> {
+    match &settings.gateway {
+        Some(g) if !f.has_own_models() && !g.has_servers(&f.pool) => Err(format!(
+            "{} uses industry's models and its pool has no model server: fill [pool.{}] servers in industry.toml and restart the gateway",
+            f.name, f.pool
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Make or bring up to date the machine of factory `name`.
 pub fn create<R: Runner>(
     runner: &R,
@@ -1675,6 +1690,7 @@ pub fn install<R: Runner>(
         image,
         source,
     } = &settings.backend;
+    pool_has_servers(settings, f)?;
     let via_gateway = !f.has_own_models();
     let models = match (&settings.gateway, via_gateway) {
         (_, false) => None,

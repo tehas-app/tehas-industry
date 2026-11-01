@@ -73,7 +73,7 @@ pub fn cut(text: &str) -> &str {
 }
 
 /// One line of `<state>/shifts/<factory>.jsonl`, without the trailing LF.
-pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>) -> String {
+pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>, skills: Option<&str>) -> String {
     json!({
         "ended": ended,
         "minutes": end.minutes,
@@ -81,8 +81,18 @@ pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>) -> String {
         "peak": end.peak,
         "start_size": end.start_size,
         "handover": handover,
+        "skills": skills,
     })
     .to_string()
+}
+
+/// The skills commit in the text of a `COMMIT` file. Anything but a full
+/// commit counts as unknown, so a torn or hand-edited file never reaches the
+/// stats as if it were one.
+pub fn skills_commit(text: &str) -> Option<String> {
+    let t = text.trim_end();
+    let full = t.len() == 40 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    full.then(|| t.to_string())
 }
 
 const HANDOVER_PROMPT: &str = "Your shift is ending and a fresh agent takes over from you. \
