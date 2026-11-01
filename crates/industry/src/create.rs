@@ -1022,6 +1022,18 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                 &["systemctl", "--user", "restart", unit],
             ),
         ]);
+    } else {
+        // A factory taken out of [chat] and [concierge] has an env with no
+        // keys, but its server keeps the ones it started with until it is
+        // restarted, and then stays stopped. One the factory's own env
+        // switches on starts again on that env. Nothing that is off starts.
+        finish.push(as_user(
+            m,
+            ids,
+            &home,
+            "restart a running MCP server on the new env",
+            &["sh", "-c", RESTART_MCP_SH],
+        ));
     }
     Parts {
         prepare,
@@ -1029,6 +1041,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         finish,
     }
 }
+
+/// `try-restart` alone fails on a tehas with no such unit.
+const RESTART_MCP_SH: &str = "systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
+                              exec systemctl --user try-restart tehas-mcp.service";
 
 /// What of `~/.config/tehas` a create replaces: the instance, the tokens,
 /// the line naming the instance and the app's key, each as tehas reads it.
@@ -1405,6 +1421,18 @@ fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
         .and_then(|c| c.factories.get(name))
         .is_some_and(|f| f.managed);
     (chat, concierge)
+}
+
+/// What to say of a factory the concierge manages, whose dashboard has the
+/// panel only once `concierge create` has set it: a factory made again or
+/// adopted has lost it.
+pub fn panel_note(settings: &settings::Settings, name: &str) -> Option<String> {
+    mcp_readers(settings, name).1.then(|| {
+        format!(
+            "{name} is managed by the concierge: if it was made again or adopted its dashboard \
+             has lost the panel, and sudo industry concierge create sets it"
+        )
+    })
 }
 
 /// Refused unless factory `name` has the MCP keys an install will write. A

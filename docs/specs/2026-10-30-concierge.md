@@ -937,7 +937,16 @@ service that then refuses its settings; removes the secrets the settings dropped
 makes the label when `app_id` is set; runs `tehas panel set concierge --label
 <label> --url <url>/f/<project>` as the factory's user; and writes the digest last
 of all. A run that fails on the way leaves the old secrets in place and is done
-again in full by the next run. `concierge create` after `industry upgrade` brings the program
+again in full by the next run.
+
+A factory taken out of `[concierge]` and `[chat]`: the next `factory create` writes
+an env with no keys, and restarts a running MCP server, which then stays stopped, so
+the old key stops working at once. A server the factory's own env switches on starts
+again on that env.
+
+A factory made again or adopted has lost its panel, which is in tehas's `live/`.
+`factory adopt` and `factory create` say so for a managed factory, and `concierge
+create` sets it again, as it does on every run. `concierge create` after `industry upgrade` brings the program
 up to date, as `chat create` does.
 
 For a factory that is not managed, a person puts the key in that host's

@@ -558,13 +558,20 @@ async fn factory(
                     say(&format!(
                         "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
                     ));
+                    if let Some(note) = industry::create::panel_note(&s, name) {
+                        say(&note);
+                    }
                 }
             })
         }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            industry::create::create(&runner, &s, repo, secrets, name, &mut say)
-                .map(|()| say("installed; install.sh --check passed"))
+            industry::create::create(&runner, &s, repo, secrets, name, &mut say).map(|()| {
+                say("installed; install.sh --check passed");
+                if let Some(note) = industry::create::panel_note(&s, name) {
+                    say(&note);
+                }
+            })
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
