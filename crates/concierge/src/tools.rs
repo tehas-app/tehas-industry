@@ -16,6 +16,7 @@ use crate::reach::Facts;
 use crate::store::Store;
 
 const ISSUE_MAX: u64 = 999_999_999;
+pub const PROPOSE: &str = "propose_issue";
 const SOURCE: &str = "concierge";
 const UNREAD: &str = "that could not be read just now";
 const UNKEPT: &str = "the draft could not be kept just now";
@@ -77,7 +78,7 @@ pub fn schemas() -> Vec<Value> {
             &["words"],
         ),
         tool(
-            "propose_issue",
+            PROPOSE,
             "Show the visitor a draft issue on a card. It files nothing: only the visitor can do \
              that.",
             json!({
@@ -87,6 +88,19 @@ pub fn schemas() -> Vec<Value> {
             &["title", "body"],
         ),
     ]
+}
+
+/// The tools of a turn's last call. It reads nothing, as there is no call left
+/// to read the result, but a draft needs no answer after it.
+pub fn last_schemas() -> Vec<Value> {
+    let mut all = schemas();
+    all.retain(|t| t["function"]["name"] == PROPOSE);
+    all
+}
+
+/// Whether a result of `propose_issue` means a card now exists.
+pub fn shown(value: &Value) -> bool {
+    value.get("error").is_none()
 }
 
 /// Words of the service, marked as every result is.
@@ -150,7 +164,7 @@ pub async fn run<F: Facts>(facts: &F, store: &Store, scope: &Scope<'_>, call: &C
             Some(words) => read(facts.search(scope.factory, &words).await),
             None => error(BAD_WORDS),
         },
-        "propose_issue" => propose(store, scope, args),
+        PROPOSE => propose(store, scope, args),
         _ => error(NO_TOOL),
     }
 }
