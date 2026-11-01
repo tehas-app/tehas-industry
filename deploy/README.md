@@ -458,3 +458,43 @@ gateway key, and it then stays in the old transcripts in
 
 `incus exec millwright -- journalctl -u industry-chat` shows the chat, and
 `journalctl _COMM=sshd` on the host the gate's logins.
+
+### A factory's token use
+
+The landing site has a page for each factory of the settings,
+`/factory/<project>`, with that factory's requests in flight, tokens per minute
+and graphs, and nothing of any other factory (spec
+`docs/specs/2026-11-01-factory-token-view.md`). Each factory's row on the landing
+page links to it. It shows what goes through the gateway, so a factory with its
+own `models.json` that points straight at a server has no rows.
+
+To also open the page from the factory's dashboard, as a **Tokens** item, set
+where a browser reaches the landing site and run `chat create`:
+
+```toml
+[chat]
+url = "http://industry.tehas"
+```
+
+It is an origin, and its first label must be `industry`. A factory's dashboard
+origin is that URL with `industry` replaced by the factory's name, which is what
+`names` gives every factory. Only a factory whose `TEHAS_DOMAIN` is that host,
+`acme-web.tehas` here, gets the item, and only that origin may frame its page.
+Every other page of the site refuses any frame.
+
+The page is for the tailnet only. It has no login, and the tailnet is what keeps
+strangers out. So a factory whose dashboard is on a public name gets no item,
+since a public page would have a menu item that opens nothing for most who see
+it. Its page still opens from the landing page.
+
+`chat create` restarts the chat when the URL changes, after pulling the settings
+into its clone, and then runs `tehas panel set tokens --label Tokens --url
+<url>/factory/<project>` on each factory that qualifies. The URL is public, as
+all of a factory's `live/` is, and holds no secret. A set that fails is said in
+the output and changes nothing else, neither the exit nor the other factories.
+A tehas without panels (tehas#1145) fails this way.
+
+A factory added later, or one that first gains panels from an upgrade, has the
+item after the next `chat create`, and the chat, which reads the settings when it
+starts, answers 404 for a new factory until then. Removing the setting leaves the
+item on the dashboard until a person runs `tehas panel clear tokens`.

@@ -371,6 +371,7 @@ fn steps_in_order() {
         "/etc/systemd/system/industry-chat.service",
         "systemctl daemon-reload",
         "systemctl enable --now industry-chat-pull.timer",
+        "systemctl start industry-chat-pull.service",
         "systemctl enable industry-chat-relay.service",
         "systemctl restart industry-chat-relay.service",
         "systemctl enable industry-chat.service",
@@ -391,6 +392,150 @@ fn steps_in_order() {
             .any(|l| l.contains("docker") || l.contains("--build")),
         "no sandbox image"
     );
+}
+
+/// Sets `[chat] url`, and three factories more than `[chat]` names: one on
+/// the derived host before and one after a factory on a public name.
+fn with_panels(w: &World) {
+    let toml = w.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace("\n[chat]\n", "\n[chat]\nurl = \"http://industry.tehas\"\n");
+    std::fs::write(&toml, text).unwrap();
+    for (name, domain) in [
+        ("acme-web", "acme-web.tehas"),
+        ("acme-api", "acme-api.tehas"),
+        ("acme-site", "acme-site.example.org"),
+    ] {
+        let dir = w.repo.join("factories").join(name);
+        if !dir.exists() {
+            copy(&w.repo.join("factories/acme-web"), &dir);
+            std::fs::remove_file(dir.join("millwright.env")).unwrap();
+        }
+        let env = dir.join("instance.env");
+        let mut text = std::fs::read_to_string(&env).unwrap();
+        text.push_str(&format!("TEHAS_DOMAIN={domain}\n"));
+        std::fs::write(&env, text).unwrap();
+    }
+}
+
+fn panel_set_line(factory: &str) -> String {
+    format!(
+        "incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- \
+         /home/tehas/tehas/bin/tehas panel set tokens --label Tokens \
+         --url http://industry.tehas/factory/{factory}"
+    )
+}
+
+#[test]
+fn a_factory_on_the_derived_host_gets_a_panel_and_a_public_one_does_not() {
+    let w = full_world();
+    with_panels(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let said = run(&f, &w).unwrap();
+    let asked = f.asked.borrow().clone();
+    for name in ["acme-api", "acme-web"] {
+        assert!(asked.contains(&panel_set_line(name)), "{name}: {asked:#?}");
+        assert!(
+            said.iter().any(|l| l.contains(name) && l.contains("set")),
+            "{said:#?}"
+        );
+    }
+    assert!(
+        !asked
+            .iter()
+            .any(|l| l.contains("panel set") && l.contains("acme-site")),
+        "{asked:#?}"
+    );
+    // At the end: nothing a panel does can keep the chat from starting.
+    let restart = position(&said, "start the chat with what was written");
+    assert!(position(&said, "Tokens") > restart, "{said:#?}");
+}
+
+#[test]
+fn a_failed_panel_is_said_and_stops_nothing() {
+    let w = full_world();
+    with_panels(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    // Today's tehas: no such command. acme-api comes first.
+    f.answer("incus exec acme-api", 64, "");
+    let said = run(&f, &w).expect("a panel that fails changes no exit");
+    assert!(
+        said.iter()
+            .any(|l| l.contains("acme-api") && l.contains("not set") && l.contains("exit 64")),
+        "{said:#?}"
+    );
+    assert!(
+        f.asked.borrow().contains(&panel_set_line("acme-web")),
+        "the next factory is still set"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.contains("acme-web") && l.contains("not set")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn no_url_asks_no_factory_for_a_panel() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let said = run(&f, &w).unwrap();
+    assert!(!f.every_line().iter().any(|l| l.contains("panel")));
+    assert!(!said.iter().any(|l| l.contains("Tokens")), "{said:#?}");
+}
+
+#[test]
+fn a_changed_url_restarts_the_chat_and_sets_the_panels_again() {
+    let w = full_world();
+    let first = Fake::default();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-chat/applied")
+        .expect("the run records what it applied");
+    written_on_the_host(&first, &w);
+
+    with_panels(&w);
+    let again = Fake::default();
+    host_answers(&again);
+    fix_repo_answers(&again, &w);
+    again.answer(
+        "incus exec millwright -- cat /var/lib/industry-chat/applied",
+        0,
+        &applied,
+    );
+    run(&again, &w).unwrap();
+    let ran = again.ran();
+    let pull = position(&ran, "systemctl start industry-chat-pull.service");
+    assert!(
+        pull < position(&ran, "systemctl restart industry-chat.service"),
+        "the chat reads the setting from its clone: {ran:#?}"
+    );
+    let now = again
+        .input_of("/var/lib/industry-chat/applied")
+        .expect("the run records what it applied");
+    assert_ne!(applied, now);
+
+    // Applied, a third run restarts nothing and still sets the panels.
+    let third = Fake::default();
+    host_answers(&third);
+    fix_repo_answers(&third, &w);
+    third.answer(
+        "incus exec millwright -- cat /var/lib/industry-chat/applied",
+        0,
+        &now,
+    );
+    run(&third, &w).unwrap();
+    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+    assert!(third.asked.borrow().contains(&panel_set_line("acme-web")));
 }
 
 #[test]
