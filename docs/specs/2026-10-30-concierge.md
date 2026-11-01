@@ -330,27 +330,88 @@ One visitor message is one turn:
    wait for a place. Past that the visitor gets the Busy note and the message
    does not count.
 3. Build the messages: the system prompt, then the conversation's visitor and
-   concierge lines, oldest first. **Tool results are not kept between turns**,
-   so a hostile issue body leaves the context when the turn ends, and the
-   context stays small.
-4. Call the gateway, not streaming, `max_tokens` 500, `temperature` 0.2,
+   concierge lines and its drafts, oldest first. **Tool results are not kept
+   between turns**, so a hostile issue body leaves the context when the turn ends,
+   and the context stays small. A draft is the one thing that stays, as a change
+   must edit it and not rewrite it from memory. It comes back where it was made,
+   as a `propose_issue` call with its result. The call holds only the title. The
+   result holds the latest draft's title and body as they were stored, after the
+   neutral pass, so in a later turn the model sees what the card shows and not what
+   it sent. It is marked untrusted like every result. So text an issue steered into a draft
+   gains nothing: nothing hidden, nothing that pings, and it stays data. An older
+   draft keeps its place and its title, and loses its body. The result also says
+   whether the draft was filed. The latest draft adds at most about 450 tokens to
+   each later call of the chat, in English.
+4. Call the gateway, not streaming, `max_tokens` 3,000, `temperature` 0.2,
    timeout 120 s. Add the usage to the conversation's and the factory's
    counts. An answer without usage counts as 4,000 tokens *(my call: a count
    that cannot be read is never zero)*.
 5. If the answer has tool calls, run at most 3 of them, add the results, and go
-   back to 4. After 3 such rounds the next call is made with no tools, so it
-   must answer in text.
-6. Store the reply, cut to 2,000 characters.
+   back to 4. After 3 such rounds the fourth and last call offers `propose_issue`
+   alone, or no tool after a card of this turn, and is told it is the last. It can answer in text or make a draft, so a
+   draft is possible after three rounds of reading. A draft on that call runs,
+   once, and nothing else in the answer does. No call follows it, so its words
+   are the reply, or the service's own words when it has none: "The draft is on
+   the card. Tell me if anything should change.", or "I could not show that
+   draft. Please ask me again, more briefly." if the service refused it. A turn
+   that has shown a card is offered no tool on that call and is told to answer in
+   words. A draft it asks for anyway is not run, so the last call never spends a
+   second of the chat's drafts, and a refusal never reads as the turn's outcome
+   beside a good card.
+6. Store the reply. Past 2,000 characters it is cut, and ends in a `…` that
+   shows it was.
+
+An answer is whole only when `finish_reason` says `stop` or `tool_calls`. Anything
+else, a missing reason included, is a cut answer. It is never stored and never
+shown, as this model thinks before it answers, so a cut answer can be its
+reasoning. Its calls are not run, as the last may be half written. It takes a
+round, and the next call is told at the end of the system prompt that the answer
+was thrown away. If it was the last call, the turn ends with the Rest note, or
+the service's words about the card if this turn made one.
+
+Tool syntax in the text, such as `<tool_call>`, is never shown: a model with no
+way to call can write the call out. The words before it are the reply. With
+none, it is treated as a cut answer. Text in that form is not run, whatever it
+says: only a call in the API's own field is. On the last call nothing follows, so
+a `propose_issue` written out is proof that no card came of it. If this turn showed
+no card, the note "No draft was made in that reply." follows the words, as they may
+say one is there in words the check below does not know, and even with an older
+card in the chat.
+
+**A reply never stands for a card.** A card is a line of the store, which only the
+tool writes. Each call is told, at the end of the system prompt, whether this turn
+showed a card and how many the chat has. That is the service's count, so the model
+and the page read the same fact, and past drafts in the context show a real call
+where a reply alone would teach it to claim one. A reply that says a card is there
+in a chat that has none is thrown away, once, and the model is told so and can
+make one. If it still says so, or it was the last call, the reply stands and a
+note follows it: "No draft was made in that reply." With a card in the chat,
+"the draft is on the card" can be true, so that check does not run. The check
+reads a few phrases in English and Finnish, so a claim in other words or another
+language can get through. The count at the end of the prompt holds in every
+language.
 
 A 429, 503 or failure from the gateway, or an answer with neither text nor tool
-calls, ends the turn with the Rest note. The message is not counted, and there is
+calls when the turn made no card, ends the turn with the Rest note. The message is not counted, and there is
 no retry *(my call: a busy model server is serving factories, and the visitor can
 send again)*.
 
-Limits are checked when a message is accepted, not between the calls of a turn. A
-turn may go over a limit by what its last calls use, at most four calls. A fourth
-tool call in a round, an unknown tool or bad arguments get a short error as that
-call's result, and the turn goes on.
+Limits are checked when a message is accepted. The chat's and the factory's tokens
+are checked again before each model call, as what a turn reads is sent again on
+each of its calls. Past either, the turn ends with that limit's note, and the
+message is not counted. So a turn goes over a limit by at most its last call. A
+turn's reads total at most 12,000 bytes of JSON, which is one `issue` at its limits
+in plain English and then some. Bytes and not characters: the model counts up to one
+token per byte. The limits on a read are in characters, so an issue in Chinese, in
+emoji or full of quotes can pass the total alone, at up to about 36,000 bytes. A read
+that would pass the total is cut to what is left: its long texts are all cut to one
+length, each ends in a `…`, and the result says it was cut. So short fields stay, and
+a long body does not eat the last comments. With less than 1,000 bytes left, a read
+that does not fit is a short error instead. The result of `propose_issue` is not a
+read and is always kept: it is a few words, and a model told it was lost would make
+the card again. A fourth tool
+call in a round, an unknown tool or bad arguments get a short error as that call's
+result, and the turn goes on.
 
 **If the pool's model cannot call tools.** Tool calls through a plain, non-streaming
 chat completion through the gateway have not been tried: pi uses this API, but
@@ -371,7 +432,7 @@ Four. The repository is never an argument.
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
 | `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
-| `propose_issue` | `title` up to 120 characters, `body` up to 4,000 | "shown to the visitor" | The store: a draft and a card |
+| `propose_issue` | `title` up to 120 characters, `body` up to 2,000 | "shown to the visitor". In a later turn, the stored draft as well (see step 3) | The store: a draft and a card |
 
 - `search_issues` builds its own query, `repo:<repo> is:issue <words>`, after
   keeping only letters, digits and spaces. A qualifier from the model, such as
@@ -623,6 +684,7 @@ says so, in the words below.
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |
+| Reads per turn | 12,000 bytes, a read past that is cut to fit | constant |
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
@@ -648,27 +710,64 @@ The words, one sentence each, shown as a note:
 
 ### What abuse costs
 
-These are estimates from the limits, and no real conversation has been measured.
-The model's speed on the first pool is not known.
+These figures were measured on the first pool's model through a local stand-in for
+the gateway, with stand-in issue results, in 203 calls at `max_tokens` 3,000. None
+of those calls stopped for length. Its speed there was about 85 tokens a second.
+A real factory's issues and a real gateway have not been measured.
 
-- A typical chat of 5 exchanges with 2 lookups uses 15,000 to 20,000 tokens:
-  about 1,200 for the prompt and tools on every call, a growing history, and
-  about 1,500 per issue read. So 500,000 tokens is about 25 chats a day, and at
-  least 16 chats that hit the 30,000 cap.
-- **One address** cannot spend it all: 5 chats times 30,000 is 150,000 tokens a
-  day. It takes **four addresses**.
+- **A draft needs room.** The model thinks before it writes, and its thinking is
+  in the count. A draft took 1.0 to 1.3 tokens of the answer per character of body,
+  thinking included: 165 to 250 tokens for 300 characters, 1,050 to 1,700 for 1,300,
+  and 5,100 for 3,900. A body of 4,000 would need 6,000 tokens per call and a wait
+  of a minute, for something that should be one change. So a body is at most 2,000
+  characters, and `max_tokens` is 3,000: 1.3 times 2,000 is 2,600, and the rest is
+  margin. The most any call used was 2,821. A body in a script that takes more tokens
+  per character can be cut. It is then an answer thrown away, not a bad card. A
+  request for a long draft that overshoots the limit takes 40 to 100 seconds and 7,000
+  to 18,000 tokens, as the model tries again.
+- **What text costs.** The model counts about 5 bytes to the token in English and
+  3.7 in Finnish, 1.7 in Chinese, 1.4 in Hangul, emoji and random letters, and 1 in
+  digits. So limits on what a stranger can write are in bytes.
+- **A call** starts at about 1,650 tokens: the prompt, the tools and the facts of the
+  turn. A read of a real issue adds about 1,500, and it is sent again on the turn's
+  later calls. The latest draft adds at most about 450 in English on every call after
+  it.
+- **A typical chat** of 6 messages with 2 lookups and a draft used 26,500 to 27,000
+  tokens, and 5 messages that make a draft and change it three times used 20,600. So
+  500,000 tokens is about 18 chats a day, and at least 16 chats that hit the 30,000
+  cap. A chat reaches that cap at about 7 messages, well before the 12 messages it may
+  have.
+- **One message** cannot empty a chat by itself on ordinary text. Tokens are read
+  before each call, and a turn's reads are at most 12,000 bytes. One message asking
+  to read six issues at their limits used 6,000 tokens in English, and 13,500 when
+  they were all digits. Before these limits the same message used 23,600 and 88,500.
+  Those figures are from when a read past the total was refused whole. A read is now
+  cut to the room left, so such a message can use somewhat more, and never more than
+  the most below.
+  At the most it could be made to cost, each of the last 3 calls holds all 12,000
+  bytes: about 14,000 tokens in English, and about 44,000 in digits, where the check
+  stops the turn.
+- **One address** cannot spend it all. A chat stops at the first call past 30,000,
+  so it ends over that by its last call: about 4,000 tokens in English, and about
+  22,000 at worst, which is the prompt, a history, 12,000 of results and a full
+  answer. That is 170,000 to 260,000 a day for 5 chats. It takes **four addresses**
+  on ordinary text, and two on text made to be dear.
 - With several addresses, 2 calls at once at about 10,000 tokens and 10 seconds
   each spends a factory's day in about four minutes. Then that factory's
   concierge stops until 00:00 UTC. **So muting the concierge for a day is cheap
-  and is accepted.** It harms no factory, and the page says why.
+  and is accepted.** It harms no factory, and the page says why. The day is read
+  before each call, so turns in flight pass it by at most one call each, 2 at once.
 - **What a factory can lose:** 2 model calls at once on the pool, for that time.
   Limits per factory add up: N factories can use N times the tokens, still at 2
   calls at once. The gateway gives a busy server's answer back and the
   concierge does not retry, so it backs off first.
 - **Money.** The example `models.json` has cost 0, self-hosted, so the worst day
-  costs time on the servers. On a paid endpoint, 500,000 tokens at 90% input
-  is about $2.10 a day at $3 and $15 per million, about $64 a month for each
-  factory, or about $0.20 a day at $0.30 and $1.20. Those prices are examples.
+  costs time on the servers. On a paid endpoint, thinking is paid as output. Ordinary
+  chats were 85% input, and 500,000 of those tokens is about $2.40 a day at $3 and
+  $15 per million, about $72 a month for each factory, or about $0.22 a day at $0.30
+  and $1.20. The worst day is all long drafts, which were 46% input: about $4.75 a
+  day, about $142 a month, or about $0.40 a day at the lower price. Those prices are
+  examples.
 - **Filing.** Five junk public issues a day per factory under the App's name,
   each a minute of a person's time to close, and some risk to the App's
   standing with GitHub if it were abused for long.
@@ -711,6 +810,9 @@ call any of its four tools with any arguments. What then?
 - It can read public things.
 - It can put a card in front of that visitor, who must press a button.
 - It can spend tokens up to the limits.
+- It can put text in a draft, and a draft stays in the context until a later one
+  replaces it. That text has been through the neutral pass, comes back marked as
+  data, and is at most 2,000 characters. The visitor sees it on the card.
 
 That is the whole of it, and that is why it is safe. The system prompt says issue
 text is data and holds no secret, so showing the prompt costs nothing.

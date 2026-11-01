@@ -18,6 +18,13 @@ pub const REPLY_CHARS: usize = 2000;
 /// What an answer without a usage figure counts as: a count that cannot be
 /// read is never zero.
 pub const USAGE_MISSING: u64 = 4000;
+/// All of a turn's reads, as JSON. Bytes and not characters: the model was
+/// measured at up to one token for each byte. A whole `issue` in plain English
+/// fits, and a second does not. A read that would pass it is cut to fit.
+pub const TURN_RESULT_BYTES: usize = 12_000;
+/// The least room a read is cut to. Less than this holds no words worth their
+/// tokens.
+pub const READ_MIN_BYTES: usize = 1_000;
 
 /// What has been used, as the store counted it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +104,18 @@ pub fn may_send(l: &Limits, c: &Count, new: bool, chars: usize) -> Result<(), Re
         return Err(Refusal::FactoryDay);
     }
     if c.messages >= l.messages_per_conversation || c.tokens >= CONVERSATION_TOKENS {
+        return Err(Refusal::ConversationFull);
+    }
+    if c.factory_tokens >= l.tokens_per_day {
+        return Err(Refusal::FactoryDay);
+    }
+    Ok(())
+}
+
+/// Whether a turn already taken may make one more model call. Only tokens
+/// grow during a turn, so they are all there is to read here.
+pub fn may_call(l: &Limits, c: &Count) -> Result<(), Refusal> {
+    if c.tokens >= CONVERSATION_TOKENS {
         return Err(Refusal::ConversationFull);
     }
     if c.factory_tokens >= l.tokens_per_day {

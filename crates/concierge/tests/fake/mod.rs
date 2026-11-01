@@ -1,4 +1,4 @@
-//! A fake GitHub on 127.0.0.1: it answers each path what the test gives it,
+//! A fake server on 127.0.0.1: it answers each path what the test gives it,
 //! and keeps every request it saw.
 
 #![allow(dead_code)]
@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -28,6 +28,7 @@ pub struct Seen {
     pub path: String,
     pub query: String,
     pub headers: HashMap<String, String>,
+    pub body: String,
 }
 
 #[derive(Clone)]
@@ -89,7 +90,7 @@ pub fn start() -> Fake {
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
                         let fake = fake.clone();
-                        async move { Ok::<_, Infallible>(answer(&fake, &req)) }
+                        async move { Ok::<_, Infallible>(answer(&fake, req).await) }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -101,16 +102,19 @@ pub fn start() -> Fake {
     fake
 }
 
-fn answer(fake: &Fake, req: &Request<Incoming>) -> Response<Full<Bytes>> {
-    let path = req.uri().path().to_owned();
+async fn answer(fake: &Fake, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path().to_owned();
+    let body = body.collect().await.unwrap().to_bytes();
     fake.seen.lock().unwrap().push(Seen {
         path: path.clone(),
-        query: req.uri().query().unwrap_or("").to_owned(),
-        headers: req
-            .headers()
+        query: parts.uri.query().unwrap_or("").to_owned(),
+        headers: parts
+            .headers
             .iter()
             .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
             .collect(),
+        body: String::from_utf8_lossy(&body).into_owned(),
     });
     let got = fake.answers.lock().unwrap().get(&path).cloned();
     let Some(a) = got else {

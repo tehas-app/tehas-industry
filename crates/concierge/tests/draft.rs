@@ -1060,7 +1060,7 @@ fn filed_body_is_head_blank_line_body() {
 #[test]
 fn the_sizes_are_the_plan_s() {
     assert_eq!(TITLE_CHARS, 120);
-    assert_eq!(BODY_CHARS, 4000);
+    assert_eq!(BODY_CHARS, 2000);
     assert_eq!(LINK_BYTES, 6000);
     assert_eq!(draft::LINK_BYTES, 6000);
 }

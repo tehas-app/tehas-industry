@@ -1,6 +1,6 @@
 use concierge::limits::{
     self, ADDRESS_CONVERSATIONS, ADDRESS_FILED, ADDRESS_WINDOW_MESSAGES, CONVERSATION_TOKENS,
-    Count, MESSAGE_CHARS, Refusal, may_file, may_send,
+    Count, MESSAGE_CHARS, Refusal, TURN_RESULT_BYTES, may_call, may_file, may_send,
 };
 use settings::Limits;
 
@@ -21,6 +21,50 @@ fn nothing_used_passes() {
     assert_eq!(send(&Count::default()), Ok(()));
     assert_eq!(open(&Count::default()), Ok(()));
     assert_eq!(may_file(&l(), &Count::default()), Ok(()));
+}
+
+#[test]
+fn a_call_stops_at_the_chat_s_cap() {
+    let under = Count {
+        tokens: CONVERSATION_TOKENS - 1,
+        ..Count::default()
+    };
+    let at = Count {
+        tokens: CONVERSATION_TOKENS,
+        ..Count::default()
+    };
+    assert_eq!(may_call(&l(), &under), Ok(()));
+    assert_eq!(may_call(&l(), &at), Err(Refusal::ConversationFull));
+}
+
+#[test]
+fn a_call_stops_at_the_factory_s_day() {
+    let at = Count {
+        factory_tokens: l().tokens_per_day,
+        ..Count::default()
+    };
+    assert_eq!(may_call(&l(), &at), Err(Refusal::FactoryDay));
+}
+
+#[test]
+fn a_call_looks_at_tokens_and_nothing_else() {
+    // The message was taken: its other limits were read when it was.
+    let c = Count {
+        address_window: u32::MAX,
+        address_conversations: u32::MAX,
+        factory_conversations: u32::MAX,
+        messages: u32::MAX,
+        ..Count::default()
+    };
+    assert_eq!(may_call(&l(), &c), Ok(()));
+}
+
+#[test]
+fn a_turn_reads_one_whole_issue_and_not_two() {
+    // Body, five comments, title and labels at their limits, as `issue` gives.
+    let issue = 4_000 + 5 * 1_000 + 300;
+    assert!(TURN_RESULT_BYTES > issue);
+    assert!(TURN_RESULT_BYTES < 2 * issue);
 }
 
 #[test]

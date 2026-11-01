@@ -51,7 +51,7 @@
 
 1. **A token used on another factory's path** answers 404 and shows nothing. Test: `secret_of_another_factory_is_not_found` (Task 10).
 2. **The repository goes private while chats are open**: the next check closes the factory, reads included, and a filing checks again first. Tests: `private_closes_at_once` (Task 6), `filing_rechecks_visibility` (Task 15).
-3. **A model that returns a tool name it was not given, a huge argument or endless tool calls**: an error result, cut, and a text answer after 3 rounds. Tests: `unknown_tool_is_an_error_result`, `fourth_round_has_no_tools` (Task 9).
+3. **A model that returns a tool name it was not given, a huge argument or endless tool calls**: an error result, cut, and a text answer after 3 rounds. Tests: `unknown_tool_is_an_error_result`, `the_fourth_call_can_only_draft` (Task 9).
 4. **Script or Markdown in a title, an issue body, a model's reply or a draft** is shown as text. Tests: `reply_is_text_not_html` (Task 11, page test), `neutral_table` (Task 4).
 5. **A factory whose day ends with turns running, or a usage figure missing**: the counts stay right and never read zero. Tests: `missing_usage_counts_4000`, `day_rolls_at_utc_midnight` (Tasks 7 and 5).
 
@@ -191,7 +191,7 @@ Expected: PASS.
 
 **Interfaces:**
 - Produces, pure:
-  - `draft::TITLE_CHARS: usize = 120`, `draft::BODY_CHARS: usize = 4000`, `draft::LINK_BYTES: usize = 6000`
+  - `draft::TITLE_CHARS: usize = 120`, `draft::BODY_CHARS: usize = 2000`, `draft::LINK_BYTES: usize = 6000`
   - `draft::neutral(text: &str, repo: &str) -> String`
   - `draft::head() -> &'static str`: the two quoted lines of the spec, verbatim
   - `draft::filed_body(body: &str) -> String`: head, blank line, body
@@ -327,7 +327,7 @@ Expected: does not compile.
   - `model::Answer { pub text: Option<String>, pub calls: Vec<Call>, pub tokens: u64 }`
   - `model::Failure { Busy, Other }`: never carries a server's text to the visitor
   - `model::Model` trait, `Send + Sync`: `fn ask(&self, messages: &[Value], tools: &[Value]) -> impl Future<Output = Result<Answer, Failure>> + Send`
-  - `model::Gateway::new(url: &str, pool: &str, key: String, model: &str) -> Gateway`: as `crates/millwright/src/model.rs`, timeout 120 s, answer limit 1 MiB, `stream: false`, `max_tokens: 500`, `temperature: 0.2`. `tools` is sent only when not empty
+  - `model::Gateway::new(url: &str, pool: &str, key: String, model: &str) -> Gateway`: as `crates/millwright/src/model.rs`, timeout 120 s, answer limit 1 MiB, `stream: false`, `max_tokens: 3000`, `temperature: 0.2`. `tools` is sent only when not empty
 
 - [ ] **Step 1: Write the failing tests**, a fake gateway on a local port: `text_answer`; `tool_calls_are_parsed`; `arguments_as_a_string_are_parsed` and `arguments_not_json_become_empty_object_and_the_call_stays`; `missing_usage_counts_4000`; `429_and_503_are_busy`; `other_failure_says_nothing_of_the_server`; `no_tools_key_when_none_given`; `key_is_sent_as_bearer_and_not_logged`.
 
@@ -401,7 +401,7 @@ Expected: PASS.
 - [ ] **Step 1: Write the failing tests**, with a scripted fake `Model`:
   - `plain_reply_is_stored`.
   - `tool_then_reply`: the second call's messages hold the assistant message with its tool calls, then the `tool` result with the same id.
-  - `fourth_round_has_no_tools`: a model that always calls a tool; the fourth `ask` gets an empty tool list, and its text is stored.
+  - `the_fourth_call_can_only_draft`: a model that always calls a tool; the fourth `ask` is offered `propose_issue` alone, and its text is stored.
   - `unknown_tool_is_an_error_result`: the turn goes on.
   - `fourth_call_in_a_round_is_not_run`: gets an error result; `Facts` was called three times.
   - `tool_results_do_not_outlive_the_turn`: the next turn's messages hold no tool result.

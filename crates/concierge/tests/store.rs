@@ -197,23 +197,6 @@ fn append_to_no_conversation_is_an_error() {
 }
 
 #[test]
-fn history_has_no_notes_or_drafts() {
-    let (s, _d) = open();
-    let a = conv(&s, "a");
-    s.append(a, Kind::Visitor, "asked", NOW).unwrap();
-    s.append(a, Kind::Note, "a note", NOW).unwrap();
-    s.add_draft(a, "t", "b", NOW).unwrap().unwrap();
-    s.append(a, Kind::Concierge, "said", NOW).unwrap();
-    assert_eq!(
-        s.history(a).unwrap(),
-        [
-            (Kind::Visitor, "asked".to_owned()),
-            (Kind::Concierge, "said".to_owned())
-        ]
-    );
-}
-
-#[test]
 fn a_draft_is_a_line_with_its_text() {
     let (s, _d) = open();
     let a = conv(&s, "a");
@@ -652,4 +635,62 @@ fn a_reopened_store_has_what_it_had() {
     let s = Store::open(&path).unwrap();
     assert_eq!(s.lines(id, 0, 10).unwrap().len(), 1);
     assert_eq!(addr(&s, NOW), a);
+}
+
+#[test]
+fn uncount_takes_back_one_message() {
+    let (s, _d) = open();
+    let id = conv(&s, "one");
+    s.append(id, Kind::Visitor, "kept", NOW).unwrap();
+    s.append(id, Kind::Visitor, "not counted", NOW).unwrap();
+    s.uncount(id, store::day(NOW)).unwrap();
+    let c = s.conversation("acme-web", &hash("one")).unwrap().unwrap();
+    assert_eq!(c.messages, 1);
+    let stats = s.stats(store::day(NOW)).unwrap();
+    assert_eq!(stats["factories"]["acme-web"]["messages"], 1);
+}
+
+#[test]
+fn uncount_leaves_the_line_the_tokens_and_the_window() {
+    let (s, _d) = open();
+    let id = conv(&s, "one");
+    let a = addr(&s, NOW);
+    s.note_window(&a, NOW).unwrap();
+    s.append(id, Kind::Visitor, "hello", NOW).unwrap();
+    s.add_tokens(id, "acme-web", store::day(NOW), 700).unwrap();
+    s.uncount(id, store::day(NOW)).unwrap();
+    assert_eq!(s.lines(id, 0, 10).unwrap().len(), 1);
+    let c = s.count("acme-web", Some(id), &a, NOW).unwrap();
+    assert_eq!((c.messages, c.tokens, c.factory_tokens), (0, 700, 700));
+    // The rate holds down model calls, and this one was made.
+    assert_eq!(c.address_window, 1);
+}
+
+#[test]
+fn uncount_stops_at_zero() {
+    let (s, _d) = open();
+    let id = conv(&s, "one");
+    s.uncount(id, store::day(NOW)).unwrap();
+    let c = s.conversation("acme-web", &hash("one")).unwrap().unwrap();
+    assert_eq!(c.messages, 0);
+    let stats = s.stats(store::day(NOW)).unwrap();
+    assert_eq!(stats["factories"]["acme-web"]["messages"], 0);
+}
+
+#[test]
+fn uncount_touches_only_the_day_it_names() {
+    let (s, _d) = open();
+    let id = conv(&s, "one");
+    s.append(id, Kind::Visitor, "hello", NOW).unwrap();
+    s.uncount(id, store::day(NOW) + 1).unwrap();
+    let stats = s.stats(store::day(NOW)).unwrap();
+    assert_eq!(stats["factories"]["acme-web"]["messages"], 1);
+    let next = s.stats(store::day(NOW) + 1).unwrap();
+    assert!(next["factories"]["acme-web"].is_null());
+}
+
+#[test]
+fn uncount_of_no_conversation_is_an_error() {
+    let (s, _d) = open();
+    assert!(s.uncount(99, store::day(NOW)).is_err());
 }

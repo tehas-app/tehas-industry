@@ -29,7 +29,7 @@ use std::ops::Range;
 /// The longest title a draft may have.
 pub const TITLE_CHARS: usize = 120;
 /// The longest body a draft may have.
-pub const BODY_CHARS: usize = 4000;
+pub const BODY_CHARS: usize = 2000;
 /// The longest link to GitHub's form that is given out.
 pub const LINK_BYTES: usize = 6000;
 
