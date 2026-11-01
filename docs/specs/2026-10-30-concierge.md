@@ -333,7 +333,7 @@ One visitor message is one turn:
    concierge lines, oldest first. **Tool results are not kept between turns**,
    so a hostile issue body leaves the context when the turn ends, and the
    context stays small.
-4. Call the gateway, not streaming, `max_tokens` 500, `temperature` 0.2,
+4. Call the gateway, not streaming, `max_tokens` 3,000, `temperature` 0.2,
    timeout 120 s. Add the usage to the conversation's and the factory's
    counts. An answer without usage counts as 4,000 tokens *(my call: a count
    that cannot be read is never zero)*.
@@ -379,7 +379,7 @@ Four. The repository is never an argument.
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
 | `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
-| `propose_issue` | `title` up to 120 characters, `body` up to 4,000 | "shown to the visitor" | The store: a draft and a card |
+| `propose_issue` | `title` up to 120 characters, `body` up to 2,000 | "shown to the visitor" | The store: a draft and a card |
 
 - `search_issues` builds its own query, `repo:<repo> is:issue <words>`, after
   keeping only letters, digits and spaces. A qualifier from the model, such as
@@ -659,6 +659,15 @@ The words, one sentence each, shown as a note:
 These are estimates from the limits, and no real conversation has been measured.
 The model's speed on the first pool is not known.
 
+- **A draft needs room.** The model thinks before it writes, and its thinking is
+  in the count. On the first pool's model a draft took 1.0 to 1.3 tokens of the
+  answer per character of body, thinking included: 165 to 250 tokens for 300
+  characters, 1,050 to 1,700 for 1,300, and 5,100 for 3,900. A body of 4,000 would
+  need 6,000 tokens per call and about a minute's wait, for something that should
+  be one change. So a body is at most 2,000 characters, and `max_tokens` is 3,000:
+  1.3 times 2,000 is 2,600, and the rest is margin. A body in a script that takes
+  more tokens per character can be cut. It is then an answer thrown away, not a
+  bad card.
 - A typical chat of 5 exchanges with 2 lookups uses 15,000 to 20,000 tokens:
   about 1,200 for the prompt and tools on every call, a growing history, and
   about 1,500 per issue read. So 500,000 tokens is about 25 chats a day, and at

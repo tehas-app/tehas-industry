@@ -119,7 +119,7 @@ async fn the_request_is_the_spec_s() {
         json!({
             "model": "a-model",
             "stream": false,
-            "max_tokens": 500,
+            "max_tokens": 3000,
             "temperature": 0.2,
             "messages": hello(),
             "tools": a_tool(),

@@ -191,7 +191,7 @@ Expected: PASS.
 
 **Interfaces:**
 - Produces, pure:
-  - `draft::TITLE_CHARS: usize = 120`, `draft::BODY_CHARS: usize = 4000`, `draft::LINK_BYTES: usize = 6000`
+  - `draft::TITLE_CHARS: usize = 120`, `draft::BODY_CHARS: usize = 2000`, `draft::LINK_BYTES: usize = 6000`
   - `draft::neutral(text: &str, repo: &str) -> String`
   - `draft::head() -> &'static str`: the two quoted lines of the spec, verbatim
   - `draft::filed_body(body: &str) -> String`: head, blank line, body
@@ -327,7 +327,7 @@ Expected: does not compile.
   - `model::Answer { pub text: Option<String>, pub calls: Vec<Call>, pub tokens: u64 }`
   - `model::Failure { Busy, Other }`: never carries a server's text to the visitor
   - `model::Model` trait, `Send + Sync`: `fn ask(&self, messages: &[Value], tools: &[Value]) -> impl Future<Output = Result<Answer, Failure>> + Send`
-  - `model::Gateway::new(url: &str, pool: &str, key: String, model: &str) -> Gateway`: as `crates/millwright/src/model.rs`, timeout 120 s, answer limit 1 MiB, `stream: false`, `max_tokens: 500`, `temperature: 0.2`. `tools` is sent only when not empty
+  - `model::Gateway::new(url: &str, pool: &str, key: String, model: &str) -> Gateway`: as `crates/millwright/src/model.rs`, timeout 120 s, answer limit 1 MiB, `stream: false`, `max_tokens: 3000`, `temperature: 0.2`. `tools` is sent only when not empty
 
 - [ ] **Step 1: Write the failing tests**, a fake gateway on a local port: `text_answer`; `tool_calls_are_parsed`; `arguments_as_a_string_are_parsed` and `arguments_not_json_become_empty_object_and_the_call_stays`; `missing_usage_counts_4000`; `429_and_503_are_busy`; `other_failure_says_nothing_of_the_server`; `no_tools_key_when_none_given`; `key_is_sent_as_bearer_and_not_logged`.
 
