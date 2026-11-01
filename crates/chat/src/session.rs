@@ -22,6 +22,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::{Instant, timeout_at};
 
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
@@ -180,6 +181,7 @@ impl Session {
             turn: Turn::default(),
             transcript: None,
             pi_tx,
+            pi_rx,
             first_prompt: shift.first_prompt,
             handing_over: false,
             handover: None,
@@ -191,7 +193,7 @@ impl Session {
             steers: Vec::new(),
             queue: Vec::new(),
         };
-        tokio::spawn(keeper.run(rx, pi_rx));
+        tokio::spawn(keeper.run(rx));
         tokio::spawn(ticker(tx.downgrade()));
         Session { tx }
     }
@@ -240,6 +242,7 @@ struct Keeper {
     turn: Turn,
     transcript: Option<File>,
     pi_tx: mpsc::UnboundedSender<FromChild>,
+    pi_rx: mpsc::UnboundedReceiver<FromChild>,
     /// What goes first in the first prompt after a shift change.
     first_prompt: &'static str,
     /// The turn running is the handover: it gives no lines, and nothing
@@ -276,11 +279,7 @@ struct Keeper {
 }
 
 impl Keeper {
-    async fn run(
-        mut self,
-        mut rx: mpsc::UnboundedReceiver<Input>,
-        mut pi_rx: mpsc::UnboundedReceiver<FromChild>,
-    ) {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Input>) {
         match self.prepare() {
             Ok(()) => {
                 let first = self.spawn_input(false);
@@ -308,7 +307,7 @@ impl Keeper {
                     }
                     None => break,
                 },
-                Some((generation, record)) = pi_rx.recv() => {
+                Some((generation, record)) = self.pi_rx.recv() => {
                     if generation == self.generation {
                         self.on_pi(record).await;
                     }
@@ -471,7 +470,12 @@ impl Keeper {
         // in these lines.
         let summary = self.summary();
         self.stop().await;
-        let said = self.handover.take();
+        // A turn the hold cut short may still have said something. A reply
+        // that settled is worth more than one that did not.
+        let mut said = self.handover.take();
+        if said.as_deref().is_none_or(rpc::is_quiet) {
+            said = self.turn.reply().map(str::to_string).or(said);
+        }
         let kept = said
             .as_deref()
             .filter(|t| !rpc::is_quiet(t))
@@ -639,7 +643,11 @@ impl Keeper {
                 let turn = std::mem::take(&mut self.turn);
                 let mut inputs = vec![Input::TurnEnd];
                 if self.handing_over {
-                    if let Some(reply) = turn.reply() {
+                    // A later run answers a subagent's report, not this
+                    // prompt, so its `NOTHING_NEW` says nothing of the handover.
+                    if let Some(reply) = turn.reply()
+                        && (self.handover.is_none() || !rpc::is_quiet(reply))
+                    {
                         self.handover = Some(reply.to_string());
                     }
                 } else {
@@ -691,17 +699,26 @@ impl Keeper {
     }
 
     /// Stops pi in order: closing its stdin lets its shutdown hooks run, and
-    /// those stop any subagents. A kill would leave them behind.
+    /// those stop any subagents. A kill would leave them behind. What pi
+    /// still writes reaches the transcript and the turn, and nothing else.
     async fn stop(&mut self) {
         self.stdin = None;
         if let Some(mut child) = self.child.take() {
-            let grace = Duration::from_secs(shift::STOP_GRACE_SECONDS);
-            if tokio::time::timeout(grace, child.wait()).await.is_err() {
+            let by = Instant::now() + Duration::from_secs(shift::STOP_GRACE_SECONDS);
+            while let Ok(Some((generation, record))) = timeout_at(by, self.pi_rx.recv()).await {
+                if generation != self.generation {
+                    continue;
+                }
+                let Some(raw) = record else { break };
+                self.raw(&raw);
+                self.turn.push(rpc::parse(&raw));
+            }
+            if timeout_at(by, child.wait()).await.is_err() {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
             }
         }
-        // Records still on their way from the old process are not read.
+        // Anything later from the old process is not read.
         self.generation += 1;
     }
 

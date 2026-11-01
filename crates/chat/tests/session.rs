@@ -788,7 +788,7 @@ impl Running {
         self.new_agent_first().await;
         let before = said(&self.lines());
         self.session.input(Input::Admin("ping".into()));
-        self.until("the new agent's answer", |l| said(l) == before + 1)
+        self.until("the new agent's answer", |l| said(l) > before)
             .await
     }
 
@@ -941,6 +941,48 @@ async fn a_timeout_stops_pi_and_gives_the_note() {
     let notes = notes(&lines);
     assert_eq!(notes.len(), 1, "{lines:?}");
     assert_eq!(notes[0].text, NO_HANDOVER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_keeps_the_reply_so_far() {
+    let r = start_shifting("cut off");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("records-1", |t| t.contains("cut off")).await;
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    let first = r.new_agent_first().await;
+    assert!(first.contains("CUT OFF"), "{first}");
+    assert_eq!(r.shift_records()[0]["handover"], "CUT OFF");
+    let lines = r.settled_lines().await;
+    assert!(notes(&lines).is_empty(), "{lines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_leaves_the_whole_turn_in_the_transcript() {
+    let r = start_shifting("cut off");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    r.log_until("records-1", |t| t.contains("cut off")).await;
+    r.session.input(Input::Tick(T0 + 1801 + 600));
+    r.new_agent_first().await;
+    let transcript = std::fs::read_to_string(
+        r.state()
+            .join("transcripts")
+            .join(format!("{FACTORY}.jsonl")),
+    )
+    .unwrap();
+    assert!(transcript.contains("TAIL"), "no tail in the transcript");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_reply_to_a_report_leaves_the_handover_standing() {
+    let r = start_shifting("with a report");
+    r.pass().await;
+    r.session.input(Input::Tick(T0 + 1801));
+    let first = r.new_agent_first().await;
+    assert!(first.contains(WORDS), "{first}");
+    assert!(!first.contains(NOTHING_TO_HAND_OVER), "{first}");
+    assert_eq!(r.shift_records()[0]["handover"], WORDS);
 }
 
 #[tokio::test(flavor = "multi_thread")]

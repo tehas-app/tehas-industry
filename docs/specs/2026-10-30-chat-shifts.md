@@ -210,7 +210,9 @@ keeps dying before it reads is bounded by the five stops.
 
 The prompts tell the agent to start no subagents. If reports are owed at a
 settle anyway, the hold goes on until `jobs` reads zero, and the last non-empty
-reply of those runs is the handover. None of it reaches the chat.
+reply of those runs is the handover, except that a `NOTHING_NEW` does not replace
+a real one: a later run answers a report, not the handover prompt. None of it
+reaches the chat.
 
 The pacer's `last_pass` and `last_report` carry over the change, so the report
 keeps its hour and a pass is not run early. A planned change does not touch
@@ -220,7 +222,7 @@ keeps its hour and a pass is not run early. A planned change does not touch
 
 | Event | What happens |
 | --- | --- |
-| The hold reaches `HANDOVER_SECONDS` | The hold ends. The last reply so far is the handover, if there is one. |
+| The hold reaches `HANDOVER_SECONDS` | The hold ends. The last reply so far is the handover, if there is one. A reply that settled comes first; with none, what the turn still running had said counts, even if it was cut off. pi gets the grace to write its last records, so the whole turn is in the transcript. |
 | pi refuses the prompt, or settles with no text | A failed handover. The refused-message note is not shown. |
 | The reply is `NOTHING_NEW` | Not a failure: there is nothing to hand over. No note, and the first prompt says so. |
 | pi exits | As any exit: a stop counts, the restart note shows, the next agent gets the last chat lines. No shift record. |
