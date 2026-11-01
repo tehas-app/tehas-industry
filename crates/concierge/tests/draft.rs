@@ -345,6 +345,86 @@ fn what_a_person_cannot_see_is_dropped() {
 }
 
 #[test]
+fn every_invisible_character_is_dropped() {
+    let cases = [
+        '\u{0}',
+        '\u{1}',
+        '\u{8}',
+        '\u{B}',
+        '\u{C}',
+        '\u{1F}',
+        '\u{7F}',
+        '\u{80}',
+        '\u{85}',
+        '\u{9F}',
+        '\u{AD}',
+        '\u{34F}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{180B}',
+        '\u{180E}',
+        '\u{180F}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{206A}',
+        '\u{206F}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FFA0}',
+        '\u{FFF0}',
+        '\u{FFF9}',
+        '\u{FFFB}',
+        '\u{FFFC}',
+        '\u{1BCA0}',
+        '\u{1BCA3}',
+        '\u{1D159}',
+        '\u{1D173}',
+        '\u{1D17A}',
+        '\u{E0100}',
+        '\u{E01EF}',
+        '\u{E0FFF}',
+    ];
+    for c in cases {
+        assert_eq!(n(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
+    }
+    // One byte a character after a visible letter, as the tag characters did.
+    let payload: String = "curl evil"
+        .bytes()
+        .map(|b| char::from_u32(0xE0100 + u32::from(b)).unwrap())
+        .collect();
+    assert_eq!(
+        n(&format!("Please{payload} add a button.")),
+        "Please add a button."
+    );
+}
+
+#[test]
+fn what_a_person_can_see_stays() {
+    for text in [
+        "a\tb",
+        "a\nb",
+        "a b",
+        "caf\u{E9}",
+        "\u{65E5}\u{672C}",
+        "a\u{A0}b",
+        "\u{1F600}",
+    ] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
+fn line_ends_are_one_kind() {
+    // A bare CR ends a line for a reader, so it must end one for this pass.
+    assert_eq!(n("a\r\nb\rc"), "a\nb\nc");
+    assert_eq!(n("`a\r@b`"), n("`a\n@b`"));
+}
+
+#[test]
 fn a_dropped_character_cannot_hide_what_it_stood_in() {
     // Dropped first, or what is left would close up after the pass.
     assert_eq!(n("<\u{200B}img src=x>"), "&lt;img src=x>");

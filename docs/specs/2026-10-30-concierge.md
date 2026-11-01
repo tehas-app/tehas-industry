@@ -551,7 +551,7 @@ the visitor sees exactly what will be sent:
 | `owner/repo#12` and a link to another repository's issue | in code | No back-links on other projects |
 | `<` before an ASCII letter, `/`, `!` or `?` | `&lt;` | No text hidden from a person and shown to an agent, no forged marker, no fetch, and no mention hidden in a block of HTML |
 | `&#` and `&name;`, but not `&amp;` or `&lt;` | `&` becomes `&amp;` | An entity could spell what this table takes out |
-| U+E0000 to U+E007F, bidi controls, zero-width characters | removed first | Text a person cannot see and an agent reads |
+| Control characters, Unicode's default ignorable characters (bidi controls, zero-width characters, variation selectors, tag characters and the like), and characters that draw nothing, such as U+00AD, U+2800, U+3164 and U+FFF9 to U+FFFC | removed first, in code too; a line end becomes one LF | Text a person cannot see and an agent reads |
 | `![text](url)` | `[text](url)` | No tracking image |
 
 `@login` means any `@` before a login or a team, whatever stands in front of it:

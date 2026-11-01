@@ -37,21 +37,44 @@ pub fn neutral(text: &str, repo: &str) -> String {
         .collect()
 }
 
-/// What a person cannot see and an agent reads: the tag characters, bidi
-/// controls that turn text around, and zero-width characters.
+/// What a person cannot see and an agent reads: the controls, Unicode's
+/// default ignorable characters, and the letters and signs that draw nothing.
+/// Variation selectors carry a byte each after any letter, as tag characters
+/// do. An emoji that loses one is still that emoji.
 fn hidden(c: char) -> bool {
     matches!(c,
-        '\u{E0000}'..='\u{E007F}'
-        | '\u{061C}'
+        '\u{0}'..='\u{8}'
+        | '\u{B}'..='\u{1F}'
+        | '\u{7F}'..='\u{9F}'
+        | '\u{AD}'
+        | '\u{34F}'
+        | '\u{61C}'
+        | '\u{115F}'..='\u{1160}'
+        | '\u{17B4}'..='\u{17B5}'
+        | '\u{180B}'..='\u{180F}'
         | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{FEFF}')
+        | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}'
+        | '\u{FFA0}'
+        | '\u{FFF0}'..='\u{FFFC}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D159}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}')
 }
 
+/// `text` without what is hidden, and with one kind of line end. A bare CR
+/// ends a line for a reader, so it must end one here too.
 fn visible(text: &str) -> String {
-    text.chars().filter(|c| !hidden(*c)).collect()
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !hidden(*c))
+        .collect()
 }
 
 /// `&` to `&amp;` where it starts an entity, which could spell what this pass
