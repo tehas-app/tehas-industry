@@ -271,13 +271,15 @@ The full proposal, with field limits, is in the proposal draft.
   it runs on for its next start.
 - The unit gives it `ProtectSystem=strict` with that one `ReadWritePaths`,
   `PrivateTmp`, `ProtectHome`, `PrivateDevices`, `ProtectProc=invisible` and
-  `SystemCallFilter=@system-service`. `/tmp`, `/var/tmp` and `/dev/shm` are private
-  to the service and go with it. `/run/lock` is read only.
+  `SystemCallFilter=@system-service`. `/tmp` and `/var/tmp` are private to the
+  service and go with it. `/run/lock`, `/dev/shm` and `/dev/mqueue` are read only:
+  they are shared mounts, and `ProtectSystem=strict` does not cover them.
 - The image's generator writes `service.d/zzz-lxc-service.conf`, with
   `NoNewPrivileges=no` and `ProtectProc=default` for every service, which beats a
   line in the unit. The drop-in `zzzz-sandbox.conf` sorts after it and says both
   again. After each restart `concierge create` reads the running process: no
-  `NoNewPrivs`, or any capability, and it stops the service and records nothing.
+  `NoNewPrivs`, or any capability, and it stops the service, disables it so no
+  boot starts it, and records nothing.
 - It reaches the gateway and the factory's `/mcp` through the bridge, and
   GitHub on the internet.
 - Why a container of its own: the chat's holds the millwright App's key, every

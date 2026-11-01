@@ -1,8 +1,9 @@
 # The concierge, in its own container: answers visitors of public factories.
 # Its config and its secrets are root's, under /etc, and it reads them through
 # its group: industry concierge create writes them, and the service cannot. It
-# writes its store and nothing else. It stops with 78 on a missing or malformed
-# setting and is started again, so the next concierge create is picked up.
+# writes its store and its own /tmp and /var/tmp, which go with it, and nothing
+# else. It stops with 78 on a missing or malformed setting and is started again,
+# so the next concierge create is picked up.
 #
 # Type=exec, so a sandboxing line this container cannot honour fails the start
 # that concierge create waits for, and is not left for the journal alone. A
@@ -22,7 +23,7 @@ Restart=always
 RestartSec=30
 ProtectSystem=strict
 ReadWritePaths=@STATE@
-ReadOnlyPaths=/run/lock
+ReadOnlyPaths=/run/lock /dev/shm /dev/mqueue
 PrivateTmp=yes
 ProtectHome=yes
 PrivateDevices=yes

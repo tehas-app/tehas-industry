@@ -639,7 +639,7 @@ fn no_file_in_the_container_stays_setuid() {
 }
 
 #[test]
-fn a_sandbox_that_does_not_hold_stops_the_service_and_is_not_applied() {
+fn a_sandbox_that_does_not_hold_turns_the_service_off_and_is_not_applied() {
     let w = app_world();
     let f = Fake::default();
     fresh(&f);
@@ -655,7 +655,7 @@ fn a_sandbox_that_does_not_hold_stops_the_service_and_is_not_applied() {
     let ran = f.ran();
     assert!(
         position(&ran, "systemctl restart industry-concierge.service")
-            < position(&ran, "systemctl stop industry-concierge.service"),
+            < position(&ran, "systemctl disable --now industry-concierge.service"),
         "{ran:#?}"
     );
     assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
@@ -670,6 +670,8 @@ fn a_status_that_cannot_be_read_does_not_hold() {
     f.answer("incus exec concierge -- sh -c cat /proc/", 1, "");
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+    let ran = f.ran();
+    position(&ran, "systemctl disable --now industry-concierge.service");
 }
 
 #[test]
@@ -1215,8 +1217,9 @@ fn the_unit_lets_the_service_write_its_store_and_nothing_else() {
     for line in [
         "ProtectSystem=strict",
         "ReadWritePaths=/var/lib/industry-concierge",
-        // Its own tmpfs, shared with every service: strict does not cover it.
-        "ReadOnlyPaths=/run/lock",
+        // Each its own mount, reached by every service, and writes there
+        // outlive the service: strict does not cover them.
+        "ReadOnlyPaths=/run/lock /dev/shm /dev/mqueue",
         "PrivateTmp=yes",
         "ProtectHome=yes",
         "PrivateDevices=yes",

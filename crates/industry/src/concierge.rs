@@ -580,23 +580,29 @@ fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
 
 /// Refused unless the running service has the sandbox the unit asks for. The
 /// image can undo a line of the unit with no word to anyone, so the process is
-/// asked. One that does not hold is stopped: rule 2, it is left off.
+/// asked. One that does not hold is stopped and taken off the boot, or the next
+/// boot would start it with no create to ask: rule 2, it is left off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
     if status.as_deref().is_some_and(sandbox_holds) {
         return Ok(());
     }
-    let stop = incus(
-        "stop the concierge",
+    let off = incus(
+        "turn the concierge off",
         exec_in(
             CONTAINER,
-            &["systemctl", "stop", "industry-concierge.service"],
+            &[
+                "systemctl",
+                "disable",
+                "--now",
+                "industry-concierge.service",
+            ],
         ),
     );
-    run_steps(r, &[stop], say).map_err(Stop::Failed)?;
+    run_steps(r, &[off], say).map_err(Stop::Failed)?;
     Err(Stop::Failed(
         "the concierge did not run under its sandbox (NoNewPrivs and no capabilities), \
-         so it is stopped and nothing is recorded as applied"
+         so it is stopped, will not start at boot, and nothing is recorded as applied"
             .to_owned(),
     ))
 }
