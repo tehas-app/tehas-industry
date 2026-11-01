@@ -161,6 +161,11 @@ to file it yourself**, and **Copy**. The second is a link to GitHub's new-issue
 page with the text filled in. Asking for changes is done in the chat, which
 gives a new card.
 
+A page that loses the service tries again, every 5 seconds for a minute and
+then every 30 seconds for an hour. After the first minute it stops saying that
+the concierge is thinking, as it cannot know, and the box works again. A reload
+is never needed to get back.
+
 Replies come in the visitor's language. Filed text is in English unless the
 visitor asks otherwise *(my call)*. The voice is the chat's: warm, polite,
 calm, short, never funny.
@@ -530,6 +535,13 @@ leaves the last state for 30 minutes and then closes (rule 2). While closed, the
 page still loads and says the chat is not available, and every API call answers
 403 with the Closed words, reading a conversation's lines included. `concierge create`
 checks 1 too and refuses before it touches anything.
+
+The page hides its box only when a message or a read says closed. A press is
+told closed on a doubt too, while the chat stays open, so after one the page
+says the draft could not be filed and asks with a read. A closed page reads
+every 15 seconds for an hour, with or without a secret, and opens when the
+answer is no longer closed. So a restart, which closes every factory until its
+first round, costs a page a few seconds and no reload.
 
 Reading GitHub with no credential also means the first version of the service
 holds **no GitHub token at all**. Its anonymous allowance is 60 calls an hour

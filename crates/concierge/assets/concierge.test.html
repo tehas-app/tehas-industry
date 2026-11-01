@@ -273,7 +273,7 @@ function page(routes, opts = {}) {
     select: opts.select || (() => {}),
     copySelected: opts.copySelected || (() => false),
   });
-  return { parts, server, storage, later, log, box, send, form, fresh, thinking };
+  return { parts, routes, server, storage, later, log, box, send, form, fresh, thinking };
 }
 
 function press(p, text) {
@@ -465,12 +465,91 @@ test("closed_while_open_ends_the_box", async () => {
   equal(p.form.hidden, true);
 });
 
-test("a_closed_page_asks_nothing", async () => {
+test("a_closed_page_asks_nothing_at_first", async () => {
   const p = page({}, { open: false, seed: { [KEY]: "kept" } });
   await settle();
   equal(p.server.calls.length, 0);
   equal(p.form.hidden, true);
+  equal(p.fresh.hidden, true, "a new chat cannot start while closed");
   equal(p.storage.getItem(KEY), "kept", "the secret stays for when it opens");
+});
+
+test("a_closed_page_opens_when_the_gate_does", async () => {
+  let open = false;
+  const p = page(
+    {
+      [LINES]: () =>
+        open
+          ? [200, { lines: [line("before")], thinking: false, state: "open" }]
+          : [403, { refused: "closed", text: CLOSED }],
+    },
+    { open: false, seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  equal(p.later.length, 1);
+  p.later[0]();
+  await settle();
+  equal(p.form.hidden, true);
+  equal(p.later.length, 2, "it looks again");
+  open = true;
+  p.later[1]();
+  await settle();
+  await settle();
+  equal(p.form.hidden, false);
+  assert(texts(p).join("|").includes("before"));
+  equal(p.fresh.hidden, false);
+  equal(p.later.length, 2, "and then stops looking");
+});
+
+test("a_closed_page_with_no_chat_asks_with_no_secret", async () => {
+  const p = page({ [LINES]: [401, { error: "no" }] }, { open: false });
+  await settle();
+  p.later[0]();
+  await settle();
+  await settle();
+  equal(p.server.calls[0].headers.Authorization, undefined);
+  equal(p.form.hidden, false);
+  assert(!texts(p).join("|").includes(ENDED_WORDS), "there was no chat to end");
+});
+
+test("a_closed_page_stops_looking_after_an_hour", async () => {
+  const p = page({ [LINES]: [403, { refused: "closed", text: CLOSED }] }, { open: false });
+  await settle();
+  for (let i = 0; i < 300 && i < p.later.length; i += 1) {
+    p.later[i]();
+    await settle();
+  }
+  equal(p.later.length, 240);
+  equal(p.form.hidden, true);
+});
+
+test("closed_after_a_restart_comes_back_without_a_reload", async () => {
+  let reads = 0;
+  const p = page(
+    {
+      [LINES]: () => {
+        reads += 1;
+        if (reads === 1) return [200, { lines: [line("hello", "visitor")], thinking: true, state: "open" }];
+        if (reads === 2) throw new Error("gone");
+        if (reads === 3) return [403, { refused: "closed", text: CLOSED }];
+        return [200, { lines: [{ ...line("back"), seq: 2 }], thinking: false, state: "open" }];
+      },
+    },
+    { seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  await settle();
+  p.later[0]();
+  await settle();
+  await settle();
+  equal(p.form.hidden, true);
+  equal(p.thinking.hidden, true);
+  p.later[1]();
+  await settle();
+  await settle();
+  equal(p.form.hidden, false);
+  equal(p.send.disabled, false);
+  assert(texts(p).join("|").includes("back"));
 });
 
 test("read_only_says_so_and_offers_a_new_chat", async () => {
@@ -565,6 +644,57 @@ test("a_lost_connection_tries_again", async () => {
   await settle();
   await settle();
   assert(texts(p).join("|").includes("back"));
+});
+
+test("a_broken_read_keeps_the_key", async () => {
+  const p = page({ [LINES]: [500, { error: "Something went wrong here. Please try again." }] }, { seed: { [KEY]: "kept" } });
+  await settle();
+  equal(p.storage.getItem(KEY), "kept");
+  assert(texts(p).join("|").includes("connection"));
+  equal(p.later.length, 1, "it tries again");
+});
+
+test("an_outage_past_the_retries_frees_the_box_and_keeps_looking", async () => {
+  let reads = 0;
+  let back = false;
+  const p = page(
+    {
+      [LINES]: () => {
+        reads += 1;
+        if (reads === 1) return [200, { lines: [line("hello", "visitor")], thinking: true, state: "open" }];
+        if (!back) throw new Error("gone");
+        return [200, { lines: [{ ...line("back"), seq: 2 }], thinking: false, state: "open" }];
+      },
+    },
+    { seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  await settle();
+  equal(p.thinking.hidden, false);
+  for (let i = 0; i < 13; i += 1) {
+    p.later[i]();
+    await settle();
+    await settle();
+  }
+  equal(p.thinking.hidden, true, "nothing is thinking that the page can see");
+  equal(p.send.disabled, false);
+  equal(p.later.length, 14, "it goes on, more slowly");
+  back = true;
+  p.later[13]();
+  await settle();
+  await settle();
+  assert(texts(p).join("|").includes("back"));
+});
+
+test("an_outage_of_hours_ends_the_looking", async () => {
+  const p = page({ [LINES]: () => { throw new Error("gone"); } }, { seed: { [KEY]: "kept" } });
+  await settle();
+  for (let i = 0; i < 200 && i < p.later.length; i += 1) {
+    p.later[i]();
+    await settle();
+  }
+  equal(p.later.length, 132);
+  equal(p.log.children.length <= 2, true, "one note for each state, not one for each try");
 });
 
 test("an_answer_of_another_shape_ends_the_read", async () => {
@@ -670,6 +800,42 @@ test("a_refused_filing_keeps_the_card", async () => {
   equal(button(p, "File it").disabled, false);
   assert(texts(p).join("|").includes(words));
   assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
+});
+
+test("a_doubt_on_a_press_leaves_the_chat_open", async () => {
+  const p = withCard({ file: true }, { "POST /f/acme-web/drafts/3/file": [403, { refused: "closed", text: CLOSED }] });
+  await settle();
+  button(p, "File it").click();
+  await settle();
+  await settle();
+  equal(p.form.hidden, false, "a read says the service is open");
+  assert(!texts(p).join("|").includes(CLOSED));
+  assert(texts(p).join("|").includes("could not be filed"));
+  equal(button(p, "File it").disabled, false);
+  assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
+});
+
+test("a_real_close_on_a_press_closes", async () => {
+  let reads = 0;
+  const p = withCard(
+    { file: true },
+    {
+      "POST /f/acme-web/drafts/3/file": [403, { refused: "closed", text: CLOSED }],
+    },
+  );
+  await settle();
+  const answer = p.routes[LINES];
+  p.routes[LINES] = () => {
+    reads += 1;
+    return [403, { refused: "closed", text: CLOSED }];
+  };
+  button(p, "File it").click();
+  await settle();
+  await settle();
+  equal(reads, 1, "a read asked");
+  equal(p.form.hidden, true);
+  assert(texts(p).join("|").includes(CLOSED));
+  assert(answer, "the card came from a read");
 });
 
 test("a_filing_turned_off_says_so_and_keeps_the_card", async () => {
