@@ -473,6 +473,37 @@ async fn a_caller_that_hangs_up_mid_stream_is_unknown() {
 }
 
 #[tokio::test]
+async fn a_record_says_when_a_long_answer_ended() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    up.gate.notify_one();
+    while body.frame().await.is_some() {}
+    drop(body);
+    let r = gw.record().await;
+    let ended = r.ended.expect("an answer that ended says when");
+    assert!(
+        ended - r.time >= chrono::TimeDelta::milliseconds(20),
+        "time is when the headers came, ended when the answer did: {r:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_record_says_when_an_answer_broke_off() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"slow","stream":true}"#).await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+    up.gate.notify_one();
+    assert!(gw.record().await.ended.is_some());
+}
+
+#[tokio::test]
 async fn a_stream_is_not_buffered() {
     let up = upstream().await;
     let gw = gateway(&[up.addr]).await;
@@ -626,6 +657,7 @@ async fn records_are_written_as_lines() {
         status: 200,
         stream: false,
         tokens: Tokens::Unknown,
+        ended: None,
     };
     tx.send(r.clone()).unwrap();
     tx.send(r.clone()).unwrap();

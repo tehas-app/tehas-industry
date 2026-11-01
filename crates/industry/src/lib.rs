@@ -14,6 +14,7 @@ pub mod millwright;
 pub mod status;
 pub mod tick;
 pub mod usage;
+pub mod usage_db;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};

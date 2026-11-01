@@ -635,6 +635,7 @@ dependencies = [
  "millwright",
  "minisign-verify",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "settings",

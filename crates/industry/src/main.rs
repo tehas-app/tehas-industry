@@ -77,10 +77,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
   millwright-gate the forced command of the chat's SSH key: runs
-                  SSH_ORIGINAL_COMMAND when it is exactly status --json, or
-                  factory drain, undrain, disk [--full] or clean [--dry-run]
-                  <project> for a factory of [chat], with --state for status.
-                  Anything else exits 77, and settings without [chat] exit 78
+                  SSH_ORIGINAL_COMMAND when it is exactly status --json,
+                  usage --json, or factory drain, undrain, disk [--full] or
+                  clean [--dry-run] <project> for a factory of [chat], with
+                  --state for status, and for usage unless [gateway] records
+                  is set: the gateway's state directory is beside it.
+                  Anything else exits 77, and settings without [chat] exit 78,
+                  as does usage --json when it cannot read the totals
   chat create     make the chat's container, millwright, or bring it up to
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -676,6 +679,23 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
             };
         }
+        Gated::Usage => {
+            let stamp = match utc_of(now()) {
+                Ok(stamp) => stamp,
+                Err(code) => return code,
+            };
+            return match usage_json(s.gateway.as_ref(), state, stamp) {
+                Ok(text) => {
+                    println!("{text}");
+                    record(&format!("{asked}: printed the usage"));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    record(&format!("{asked}: stopped: {e}"));
+                    ExitCode::from(78)
+                }
+            };
+        }
         Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
         Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
         Gated::Api(name) => {
@@ -728,6 +748,20 @@ fn pass_through(
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|snapshot| json_value(&snapshot, None))
+}
+
+/// What the gate's `usage --json` prints. A failure here is a setup that does
+/// not work, never an idle mesh, so nothing is printed.
+fn usage_json(
+    gateway: Option<&settings::Gateway>,
+    state: Option<&Path>,
+    now: DateTime<Utc>,
+) -> Result<String, String> {
+    let gateway = gateway.ok_or("no [gateway] in the settings")?;
+    let records = usage::records_path(gateway.records.as_deref(), state)?;
+    industry::usage_db::check_records(&records, state)?;
+    let answer = industry::usage_db::answer_at(&records, now)?;
+    Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }
 
 fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChange) -> ExitCode {
