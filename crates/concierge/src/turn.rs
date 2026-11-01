@@ -34,7 +34,7 @@ pub const ON_THE_CARD: &str = "The draft is on the card. Tell me if anything sho
 pub const NOT_SHOWN: &str = "I could not show that draft. Please ask me again, more briefly.";
 
 /// Phrases that say a card is there, in the words this model has used.
-const CLAIMS: [&str; 19] = [
+const CLAIMS: [&str; 20] = [
     "draft shown",
     "draft ready",
     "draft is ready",
@@ -52,6 +52,7 @@ const CLAIMS: [&str; 19] = [
     "on a card",
     "the card shows",
     "have drafted",
+    "i drafted",
     "kortilla",
     "luonnos on valmis",
 ];
