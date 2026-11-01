@@ -1084,7 +1084,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         listen: "192.0.2.1:8480".parse().unwrap(),
         url: "http://192.0.2.1:8480".to_owned(),
         records: Some("/tmp/r.jsonl".into()),
-        servers: BTreeMap::new(),
+        servers: main_served(),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
     });
     let fake = fresh_machine();
@@ -1124,6 +1124,57 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
     .unwrap_err();
     assert!(e.contains("no [gateway]"), "{e}");
     assert!(fake.calls().is_empty());
+}
+
+/// Pool main with a model server, as the gateway needs it for `create`.
+fn main_served() -> BTreeMap<String, Vec<settings::Server>> {
+    BTreeMap::from([(
+        "main".to_owned(),
+        vec![settings::Server {
+            url: "http://192.0.2.9/v1".to_owned(),
+            token_env: None,
+        }],
+    )])
+}
+
+#[test]
+fn a_factory_on_industrys_models_needs_a_server_in_its_pool() {
+    let d = Dirs::new();
+    std::fs::remove_file(d.repo.join("factories/acme-web/models.json")).unwrap();
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(
+        &shared,
+        format!("INDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = d.release();
+    s.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: Some("/tmp/r.jsonl".into()),
+        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+    });
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("[pool.main] servers"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
+    let d = Dirs::new();
+    let mut s = d.settings();
+    s.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: Some("/tmp/r.jsonl".into()),
+        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
+    });
+    let fake = fresh_machine();
+    run_create(&fake, &d, &s).unwrap();
 }
 
 // --- From a release ---------------------------------------------------------
@@ -1311,7 +1362,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         listen: "192.0.2.1:8480".parse().unwrap(),
         url: "http://192.0.2.1:8480".to_owned(),
         records: Some("/tmp/r.jsonl".into()),
-        servers: BTreeMap::new(),
+        servers: main_served(),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
     });
     let fake = fresh_release_machine();

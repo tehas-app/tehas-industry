@@ -197,7 +197,10 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
     );
     if chat {
         let toml = repo.join("industry.toml");
-        let mut text = std::fs::read_to_string(&toml).unwrap();
+        let mut text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
         text.push_str(CHAT);
         std::fs::write(&toml, text).unwrap();
         let factory = repo.join("factories/acme-web");

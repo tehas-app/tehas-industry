@@ -1,6 +1,8 @@
 //! The gateway's settings: a TOML file with no secret in it, and the
 //! secrets it names, read from the environment. Anything missing or
-//! malformed stops the gateway before it listens (AGENTS.md rule 2).
+//! malformed stops the gateway before it listens (AGENTS.md rule 2). A pool
+//! with no servers is neither: a fresh industry starts that way, and calls to
+//! it are refused until the servers are filled in.
 //!
 //! ```toml
 //! listen = "127.0.0.1:8480"
@@ -255,9 +257,6 @@ impl Config {
         for p in file.pools {
             if !is_name(&p.name) {
                 return Err(format!("pool {:?}: not a name", p.name));
-            }
-            if p.servers.is_empty() {
-                return Err(format!("pool {}: no server", p.name));
             }
             let mut servers = Vec::new();
             for s in p.servers {
