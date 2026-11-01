@@ -225,25 +225,57 @@ fn same_repo(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// How much of `word` refers to another repository, if it does.
+/// How much of `word` to keep in code, when it refers to another repository
+/// anywhere. Every `#` and `github.com/` of it counts: what a reader takes for
+/// a reference need not be the first one.
 fn foreign_ref(word: &str, repo: &str) -> Option<usize> {
     let lower = word.to_ascii_lowercase();
-    if let Some(at) = lower.find("github.com/") {
-        let mut parts = word[at + "github.com/".len()..].split(['/', '?', '#']);
-        let (owner, name) = (parts.next()?, parts.next()?);
-        let kind = parts.next()?;
-        let linked = LINKED.iter().any(|k| k.eq_ignore_ascii_case(kind));
-        let foreign = !same_repo(&format!("{owner}/{name}"), repo);
-        return (linked && foreign).then(|| word.trim_end_matches(['.', ':', '!', '?']).len());
-    }
-    if word.contains("://") {
-        return None;
-    }
-    let (name, rest) = word.split_once('#')?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let linked = lower
+        .match_indices("github.com/")
+        .any(|(at, found)| foreign_link(&word[at + found.len()..], repo));
+    let named = !plain_url(&lower)
+        && word
+            .match_indices('#')
+            .any(|(at, _)| foreign_number(&word[..at], &word[at + 1..], repo));
+    (linked || named).then(|| word.trim_end_matches(['.', ':', '!', '?']).len())
+}
+
+/// Whether `path`, what follows `github.com/`, is a page that leaves a
+/// back-link on another repository.
+fn foreign_link(path: &str, repo: &str) -> bool {
+    let mut parts = path.split(['/', '?', '#']).filter(|p| !p.is_empty());
+    let (Some(owner), Some(name), Some(kind)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    LINKED.iter().any(|k| k.eq_ignore_ascii_case(kind))
+        && !same_repo(&format!("{owner}/{name}"), repo)
+}
+
+/// Whether the `#` between `before` and `after` numbers another repository's
+/// issue.
+fn foreign_number(before: &str, after: &str, repo: &str) -> bool {
+    let in_name = |c: char| c.is_ascii_alphanumeric() || "._/-".contains(c);
+    let name = &before[before.trim_end_matches(in_name).len()..];
     let owner = repo.split('/').next().unwrap_or(repo);
-    let ours = same_repo(name, repo) || same_repo(name, owner);
-    (!name.is_empty() && digits > 0 && !ours).then_some(name.len() + 1 + digits)
+    let ours = name.is_empty() || same_repo(name, repo) || same_repo(name, owner);
+    !ours && after.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether `word`, in lower case, is a link GitHub makes by itself: a `#` in
+/// it is that page's, not a reference. It takes a real host: without one the
+/// text stays text, and the rest of it can still be read as a reference.
+fn plain_url(word: &str) -> bool {
+    let Some(rest) = word
+        .strip_prefix("https://")
+        .or_else(|| word.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.contains('.')
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
 }
 
 fn login_char(c: u8) -> bool {

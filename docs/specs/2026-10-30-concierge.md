@@ -558,6 +558,9 @@ the visitor sees exactly what will be sent:
 in `_@login_` or `_a_@login` a `_` is emphasis that closes, and GitHub then reads
 a mention. Only a word, an `@` and a domain with a dot stay, as an email address.
 
+A reference counts anywhere in a word, and the whole word goes in code, so
+`C#:other/repo#2` cannot hide one behind a first `#` that means nothing.
+
 `#12` in the same repository stays: it is useful and harmless.
 
 **What the factory does with it**: nothing. `tehas:ready` from anyone but an

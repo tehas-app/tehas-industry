@@ -145,6 +145,42 @@ fn a_word_glued_to_a_mention_does_not_hide_it() {
 }
 
 #[test]
+fn a_back_link_is_found_anywhere_in_a_word() {
+    let table = [
+        ("#foo/bar#12", "`#foo/bar#12`"),
+        ("C#:torvalds/linux#2", "`C#:torvalds/linux#2`"),
+        ("#1.torvalds/linux#2", "`#1.torvalds/linux#2`"),
+        (
+            "acme/web#1.torvalds/linux#2",
+            "`acme/web#1.torvalds/linux#2`",
+        ),
+        (
+            "github.com/a:https://github.com/torvalds/linux/issues/1",
+            "`github.com/a:https://github.com/torvalds/linux/issues/1`",
+        ),
+        (
+            "https://github.com/acme/web/issues/1.https://github.com/torvalds/linux/issues/2",
+            "`https://github.com/acme/web/issues/1.https://github.com/torvalds/linux/issues/2`",
+        ),
+        (
+            "https://github.com//torvalds/linux/issues/1",
+            "`https://github.com//torvalds/linux/issues/1`",
+        ),
+        ("see://torvalds/linux#2", "`see://torvalds/linux#2`"),
+        ("x://y.torvalds/linux#2", "`x://y.torvalds/linux#2`"),
+        ("https://:torvalds/linux#2", "`https://:torvalds/linux#2`"),
+        ("**torvalds/linux#2**", "`**torvalds/linux#2**`"),
+        ("_torvalds/linux#2_", "`_torvalds/linux#2_`"),
+        ("torvalds/linux@abcdef1234", "torvalds/linux`@abcdef1234`"),
+        ("see torvalds/linux#2.", "see `torvalds/linux#2`."),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+    }
+}
+
+#[test]
 fn same_repo_refs_stay() {
     for text in [
         "#12",
@@ -156,6 +192,8 @@ fn same_repo_refs_stay() {
         "https://github.com/Acme/Web/pull/12",
         "https://github.com/other/repo",
         "https://example.org/page#12",
+        "https://example.org/a/b#12",
+        "HTTP://Example.org/a/b#12",
     ] {
         assert_eq!(n(text), text);
     }
