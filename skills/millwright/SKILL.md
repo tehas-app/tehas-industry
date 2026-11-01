@@ -184,11 +184,22 @@ For each factory:
    is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
+   Look at a run whose host has gone quiet: load falling while runs are
+   mid-step means reading the processes in the run's container. One trial
+   hung on a design bug for half an hour, and its stop later named only
+   uncommitted work.
 4. **Unstick stopped runs** (below), most recent first.
 5. **Stuck pull requests** (below).
 6. **Feed the line** (below) when queued startable work is below free slots
    plus one.
 7. **Report** (below).
+
+An idle factory is a stop of its own. "Nothing can start" is a claim to check
+each pass: an open ask holds only the issue it names, never the line, and a
+stop from the owner covers that one kind of action. When startable work runs
+short, shape in the same pass, and when nothing is left to shape, start the
+audit. Two idle stretches of four hours came from passes that reported no
+change while waiting on an answer they did not need.
 
 ### Unstick a stopped run
 
@@ -216,6 +227,12 @@ For each factory:
      - the cap is `review-incomplete`, with lanes timed out or `ENOSPC`;
      - the cap is `child-timeout:develop`, with a commit on the branch;
      - CI is red only on one runner.
+
+     Export the work against the freshly fetched default branch, never a
+     workspace's local one, which is stale and shows merged commits as the
+     run's own. A green gate does not prove the glue: read how the real
+     caller uses the change and exercise that path. Run the project's lints
+     yourself, and format only the changed files.
 
      A failing test in the change's own files is not outside: change the
      issue instead. Never push to the run's own branch. This path is for a
@@ -388,6 +405,9 @@ either, the idle time goes to an audit (`../millwright-audit/SKILL.md`),
 which files work for later.
 
 ### Report
+
+Say only what the evidence says: quote a stop's cap and failing line before
+you write its cause in a pull request, and correct it there if it was wrong.
 
 One line when nothing changed. When the open asks changed, or the owner
 asks for them, list them as a table, one row per ask: the ask's id, what to

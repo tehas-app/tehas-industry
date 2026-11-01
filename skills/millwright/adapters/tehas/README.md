@@ -54,6 +54,11 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+`factory overlap` reads every backticked path, Out of scope included, and a
+directory matches everything: read the hits against the deliverables' paths.
+A mention does not block a ready; a real shared file does. It compares against
+issues already ready, so ready them in order and overlap the next one.
+
 `factory overlap` runs `industry-millwright`, which an industry release
 installs; in a session of your own, `cargo install --path crates/millwright`
 from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
@@ -354,6 +359,13 @@ section. Then `mw-mem case add <n> <cap> "<cause>" "taken over" "<evidence>"`.
 
 Gotchas, each seen on 2026-10-29/30:
 
+- **The kept workspace can be somewhere else.** After a factory moves host,
+  the verb cannot reach the old one. Export by hand, through whatever reaches
+  it, and apply onto a new branch. An inner worktree's git directory may be
+  stale: use `GIT_DIR` and `GIT_WORK_TREE`.
+- **A takeover on a loaded machine can take most of an hour.** When the work
+  is committed and small, apply it by hand and let the named tests and CI
+  speak, and say so in the pull request.
 - **A stray first line in the patch.** What `ssh` or `env.sh` prints before
   the first `From <sha>` line makes `git am` fail with "Patch format detection
   failed". The verb cuts to that line. By hand, do the same.
