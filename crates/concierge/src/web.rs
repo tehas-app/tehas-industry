@@ -5,7 +5,7 @@
 //! URL. Every error's body is this file's own words. Logs say the factory and
 //! a word, never what was said, a secret or an address.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -158,15 +158,39 @@ impl Drop for TurnEnd {
     }
 }
 
-/// One conversation's wait for a line, given back however the read ends.
+/// The reads waiting now. One each per conversation: a secret is free to use
+/// on many connections, and each wait holds one of the 256.
+#[derive(Default)]
+struct Waits {
+    chats: HashSet<i64>,
+    /// As an address came, in memory, for as long as a read waits.
+    addresses: HashMap<String, usize>,
+    factories: HashMap<String, usize>,
+}
+
+fn one_less(counts: &mut HashMap<String, usize>, key: &str) {
+    if let Some(n) = counts.get_mut(key) {
+        *n -= 1;
+        if *n == 0 {
+            counts.remove(key);
+        }
+    }
+}
+
+/// One read's wait for a line, given back however the read ends.
 struct Wait {
-    waits: Arc<Mutex<HashSet<i64>>>,
+    waits: Arc<Mutex<Waits>>,
     conversation: i64,
+    factory: String,
+    address: String,
 }
 
 impl Drop for Wait {
     fn drop(&mut self) {
-        locked(&self.waits).remove(&self.conversation);
+        let mut waits = locked(&self.waits);
+        waits.chats.remove(&self.conversation);
+        one_less(&mut waits.addresses, &self.address);
+        one_less(&mut waits.factories, &self.factory);
     }
 }
 
@@ -183,10 +207,10 @@ pub struct App<M, F> {
     /// The turns let in: those with a place and those waiting for one.
     seats: Arc<Semaphore>,
     running: Arc<Running>,
-    /// The conversations with a read waiting. One each: a secret is free to
-    /// use on many connections, and each wait holds one of the 256. So what
-    /// can be held is bounded by the chats an address may open.
-    waits: Arc<Mutex<HashSet<i64>>>,
+    /// A read waits only for a running turn, and a turn has a seat, so the
+    /// seats bound what all factories together can hold of the 256. The
+    /// bounds in here keep one address or one factory from taking those.
+    waits: Arc<Mutex<Waits>>,
     /// `theme.css` with its fonts where this service keeps them.
     theme: String,
 }
@@ -430,7 +454,7 @@ where
                 set: Mutex::new(HashSet::new()),
                 ended,
             }),
-            waits: Arc::new(Mutex::new(HashSet::new())),
+            waits: Arc::new(Mutex::new(Waits::default())),
             theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
         })
     }
@@ -751,6 +775,7 @@ where
         let Some(after) = after_of(req.uri().query()) else {
             return error(StatusCode::BAD_REQUEST, NOT_A_LINE);
         };
+        let address = address_of(req.headers(), &self.config.concierge.address_header);
         let by = Instant::now() + self.options.wait;
         // Before the first read, so a turn that ends after it is still heard.
         let mut ended = self.running.ended.subscribe();
@@ -760,16 +785,21 @@ where
             if !self.open(project) {
                 return refusal(Refusal::Closed);
             }
+            // Before the lines, so a turn that ends between the two is read
+            // again and its last line is not missed.
+            let thinking = locked(&self.running.set).contains(&id);
             let Ok(lines) = self.store.lines(id, after, LINES_MAX) else {
                 return broken();
             };
-            if !lines.is_empty() || woken || Instant::now() >= by {
-                return self.lines_answer(project, factory, id, &lines);
+            // With no turn running no line can come, so a place would be held
+            // for nothing, by a secret that lives for 30 days.
+            if !thinking || !lines.is_empty() || woken || Instant::now() >= by {
+                return self.lines_answer(project, factory, id, &lines, thinking);
             }
             if wait.is_none() {
-                wait = self.take_wait(id);
+                wait = self.take_wait(project, &address, id);
                 if wait.is_none() {
-                    return self.lines_answer(project, factory, id, &lines);
+                    return self.lines_answer(project, factory, id, &lines, thinking);
                 }
             }
             let look = by.min(Instant::now() + self.options.look);
@@ -783,23 +813,33 @@ where
         }
     }
 
-    fn take_wait(&self, conversation: i64) -> Option<Wait> {
-        locked(&self.waits).insert(conversation).then(|| Wait {
+    fn take_wait(&self, factory: &str, address: &str, conversation: i64) -> Option<Wait> {
+        let mut waits = locked(&self.waits);
+        let here = waits.addresses.get(address).copied().unwrap_or(0);
+        let there = waits.factories.get(factory).copied().unwrap_or(0);
+        if !limits::may_wait(here, there) || !waits.chats.insert(conversation) {
+            return None;
+        }
+        *waits.addresses.entry(address.to_owned()).or_default() += 1;
+        *waits.factories.entry(factory.to_owned()).or_default() += 1;
+        Some(Wait {
             waits: Arc::clone(&self.waits),
             conversation,
+            factory: factory.to_owned(),
+            address: address.to_owned(),
         })
     }
 
-    /// Read last, so the state goes with the lines. A chat the sweep removed
-    /// during the wait opens nothing any more.
+    /// The chat is read last, so its state goes with the lines. One the sweep
+    /// removed during the wait opens nothing any more.
     fn lines_answer(
         &self,
         project: &str,
         factory: &ConciergeFactory,
         id: i64,
         lines: &[Line],
+        thinking: bool,
     ) -> Response<Out> {
-        let thinking = locked(&self.running.set).contains(&id);
         let now = (self.clock)();
         // 401 makes the page forget its only key, so only a chat that is
         // really gone may answer it.

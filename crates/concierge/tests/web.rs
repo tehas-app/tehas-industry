@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concierge::config::Config;
-use concierge::limits::{CALLS_AT_ONCE, Refusal, TURNS_WAITING};
+use concierge::limits::{
+    CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
+};
 use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
@@ -529,6 +531,132 @@ async fn a_store_error_on_a_read_is_not_a_missing_chat() {
     assert!(got.header("www-authenticate").is_none());
 }
 
+/// A read of `secret`'s chat past its end, from `address`, left running.
+fn held_read(s: &Site, factory: &str, secret: &str, address: &str) -> tokio::task::JoinHandle<Got> {
+    let port = s.port;
+    let path = format!("/f/{factory}/lines?after=999999");
+    let extra = format!("{}{}", bearer(secret), from(address));
+    tokio::spawn(async move { request(port, "GET", &path, &extra, "").await })
+}
+
+fn held() -> Build {
+    Build {
+        model: Fake::held(),
+        ..Build::default()
+    }
+}
+
+async fn opened(s: &Site, factory: &str, address: &str) -> String {
+    let got = s.say_at(factory, None, address, "hello").await;
+    assert_eq!(got.status, 202, "{}", got.body);
+    got.json()["secret"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_read_with_no_turn_running_does_not_wait() {
+    let s = site().await;
+    let secret = s.open().await;
+    // A chat of any age: nothing can add a line, so holding a place is for
+    // nothing, and a secret lives for 30 days.
+    s.now.fetch_add(29 * 86_400, Ordering::SeqCst);
+    let path = format!("/f/{F}/lines?after=999999");
+    let got = tokio::time::timeout(Duration::from_secs(2), s.get(&path, Some(&secret)))
+        .await
+        .expect("the read held a place");
+    assert_eq!(
+        got.json(),
+        json!({"lines": [], "thinking": false, "state": "read-only"})
+    );
+}
+
+#[tokio::test]
+async fn one_address_holds_few_waits_and_the_rest_read_at_once() {
+    let s = held().start().await;
+    let address = "203.0.113.7";
+    let mut secrets = Vec::new();
+    for _ in 0..=WAITS_PER_ADDRESS {
+        secrets.push(opened(&s, F, address).await);
+    }
+    let last = secrets.pop().unwrap();
+    let held: Vec<_> = secrets
+        .iter()
+        .map(|c| held_read(&s, F, c, address))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(held.iter().all(|h| !h.is_finished()));
+
+    let past = held_read(&s, F, &last, address);
+    let got = tokio::time::timeout(Duration::from_secs(2), past)
+        .await
+        .expect("a read past the bound held a place")
+        .unwrap();
+    assert_eq!(got.status, 200, "{}", got.body);
+    // Still thinking: the page goes on reading, at its own pace.
+    assert_eq!(got.json()["thinking"], true);
+
+    // The same chat from another address has somewhere to wait.
+    let other = held_read(&s, F, &last, "203.0.113.8");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!other.is_finished());
+
+    for path in ["/health".to_owned(), format!("/f/{F}")] {
+        let got = tokio::time::timeout(Duration::from_secs(1), s.get(&path, None))
+            .await
+            .expect("no place left");
+        assert_eq!(got.status, 200, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn one_factory_holds_few_waits_and_others_keep_theirs() {
+    let s = held().start().await;
+    let mut secrets = Vec::new();
+    for i in 0..=WAITS_PER_FACTORY {
+        // Few chats from any one address, so the factory's bound is the one met.
+        secrets.push(opened(&s, F, &format!("203.0.113.{}", i / 5 + 1)).await);
+    }
+    let other = opened(&s, OTHER, "203.0.114.1").await;
+    let last = secrets.pop().unwrap();
+    let held: Vec<_> = secrets
+        .iter()
+        .enumerate()
+        .map(|(i, c)| held_read(&s, F, c, &format!("198.51.100.{i}")))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(held.iter().all(|h| !h.is_finished()));
+
+    let past = held_read(&s, F, &last, "198.51.100.200");
+    tokio::time::timeout(Duration::from_secs(2), past)
+        .await
+        .expect("a read past the bound held a place")
+        .unwrap();
+
+    let elsewhere = held_read(&s, OTHER, &other, "198.51.100.201");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!elsewhere.is_finished());
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_gives_its_place_back() {
+    let s = Build {
+        options: Options {
+            wait: Duration::from_millis(50),
+            ..Options::default()
+        },
+        ..held()
+    }
+    .start()
+    .await;
+    let address = "203.0.113.7";
+    let secret = opened(&s, F, address).await;
+    for _ in 0..=WAITS_PER_ADDRESS {
+        let start = std::time::Instant::now();
+        held_read(&s, F, &secret, address).await.unwrap();
+        // Each of them waited: a place left taken would answer at once.
+        assert!(start.elapsed() >= Duration::from_millis(50));
+    }
+}
+
 #[tokio::test]
 async fn lines_give_up_after_the_wait() {
     let s = Build {
@@ -564,7 +692,7 @@ async fn lines_are_at_most_a_hundred_and_oldest_first() {
     assert_eq!(lines[99]["seq"], 100);
 }
 
-/// A read that will wait: past the last line, with a turn done.
+/// A read that will wait while its chat has a turn running: past the last line.
 fn waiting_read(s: &Site, secret: &str) -> tokio::task::JoinHandle<Got> {
     let port = s.port;
     let path = format!("/f/{F}/lines?after=99");
@@ -574,8 +702,8 @@ fn waiting_read(s: &Site, secret: &str) -> tokio::task::JoinHandle<Got> {
 
 #[tokio::test]
 async fn a_second_wait_answers_at_once() {
-    let s = site().await;
-    let secret = s.open().await;
+    let s = held().start().await;
+    let secret = opened(&s, F, "203.0.113.7").await;
     let first = waiting_read(&s, &secret);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!first.is_finished());
@@ -587,7 +715,7 @@ async fn a_second_wait_answers_at_once() {
         .unwrap();
     assert_eq!(
         got.json(),
-        json!({"lines": [], "thinking": false, "state": "open"})
+        json!({"lines": [], "thinking": true, "state": "open"})
     );
     assert!(!first.is_finished(), "the first still has the wait");
 }
@@ -599,11 +727,11 @@ async fn the_wait_comes_free_when_it_ends() {
             wait: Duration::from_millis(100),
             ..Options::default()
         },
-        ..Build::default()
+        ..held()
     }
     .start()
     .await;
-    let secret = s.open().await;
+    let secret = opened(&s, F, "203.0.113.7").await;
     waiting_read(&s, &secret).await.unwrap();
     let start = std::time::Instant::now();
     waiting_read(&s, &secret).await.unwrap();
@@ -617,11 +745,11 @@ async fn a_read_that_went_away_gives_the_wait_back() {
             wait: Duration::from_millis(100),
             ..Options::default()
         },
-        ..Build::default()
+        ..held()
     }
     .start()
     .await;
-    let secret = s.open().await;
+    let secret = opened(&s, F, "203.0.113.7").await;
     let head = format!(
         "GET /f/{F}/lines?after=99 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {secret}\r\n\r\n"
     );
@@ -637,11 +765,9 @@ async fn a_read_that_went_away_gives_the_wait_back() {
 
 #[tokio::test]
 async fn two_chats_wait_side_by_side() {
-    let s = site().await;
-    let one = s.open().await;
-    let two = s.say_at(F, None, "203.0.113.8", "hello").await;
-    let two = two.json()["secret"].as_str().unwrap().to_owned();
-    s.settled(&two).await;
+    let s = held().start().await;
+    let one = opened(&s, F, "203.0.113.7").await;
+    let two = opened(&s, F, "203.0.113.8").await;
     let a = waiting_read(&s, &one);
     let b = waiting_read(&s, &two);
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -650,8 +776,8 @@ async fn two_chats_wait_side_by_side() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_secret_cannot_hold_the_connections() {
-    let s = site().await;
-    let secret = s.open().await;
+    let s = held().start().await;
+    let secret = opened(&s, F, "203.0.113.7").await;
     let mut held = Vec::new();
     for _ in 0..CONNECTIONS {
         let mut c = TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
@@ -790,11 +916,11 @@ async fn a_read_that_waits_ends_when_the_gate_closes() {
             look: Duration::from_millis(10),
             ..Options::default()
         },
-        ..Build::default()
+        ..held()
     }
     .start()
     .await;
-    let secret = s.open().await;
+    let secret = opened(&s, F, "203.0.113.7").await;
     let port = s.port;
     let path = format!("/f/{F}/lines?after=99");
     let extra = bearer(&secret);
