@@ -1596,6 +1596,7 @@ fn chat_of(factories: &[&str]) -> settings::Chat {
         login: "acme-chat[bot]".to_owned(),
         model: "m".to_owned(),
         pool: "main".to_owned(),
+        url: None,
     }
 }
 

@@ -1,6 +1,7 @@
-// The token panel: redrawn from /usage.json, and a bar's detail by pointer,
-// touch or keyboard. The server draws the panel, here and in the first page,
-// so with no script it still shows and the switch still works.
+// The token panel, on the landing page and on a factory's page: redrawn from
+// the usage.json beside the page, and a bar's detail by pointer, touch or
+// keyboard. The server draws the panel, here and in the first page, so with
+// no script it still shows and the switch still works.
 
 const EVERY_MS = 30000;
 // The server answers from memory, so no answer by now means none is coming.
@@ -10,6 +11,7 @@ const WAIT_MS = 10000;
 const panel = document.getElementById("usage");
 const body = document.getElementById("usage-body");
 const offline = document.getElementById("usage-offline");
+const answerAt = `${location.pathname.replace(/\/$/, "")}/usage.json`;
 
 function bars(span) {
   return [...span.querySelectorAll(".bar")];
@@ -113,7 +115,7 @@ function restore(seen) {
 async function redraw() {
   let answer;
   try {
-    const response = await fetch("/usage.json", {
+    const response = await fetch(answerAt, {
       cache: "no-store",
       signal: AbortSignal.timeout(WAIT_MS),
     });

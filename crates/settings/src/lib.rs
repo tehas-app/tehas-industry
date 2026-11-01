@@ -81,7 +81,13 @@
 //! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
+//! url = "http://industry.tehas"  # optional, the landing site as a browser
+//!                                # reaches it: an origin named `industry`
 //! ```
+//!
+//! With `url`, a factory's dashboard origin is derived from it, see
+//! [`panel_origin`]. A factory there gets the Tokens panel (spec
+//! `2026-11-01-factory-token-view.md`).
 //!
 //! No factory may be named `chat`, `industry` or `concierge`: those are the
 //! chat's, the landing page's and the concierge's names under the domain.
@@ -194,6 +200,9 @@ pub struct Chat {
     pub login: String,
     pub model: String,
     pub pool: String,
+    /// The landing site as a browser reaches it, when set: an origin whose
+    /// first label is `industry`.
+    pub url: Option<String>,
 }
 
 /// The pass's interval when `[chat]` sets none.
@@ -608,6 +617,7 @@ struct ChatFile {
     login: String,
     model: String,
     pool: String,
+    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2363,6 +2373,14 @@ fn chat(
             c.login
         ));
     }
+    if let Some(url) = &c.url
+        && !(is_origin(url) && dashboard_origin(url, INDUSTRY_NAME).is_some())
+    {
+        problems.push(format!(
+            "industry.toml: chat url {url:?} is not an origin whose first label is \
+             {INDUSTRY_NAME}: http(s), a host, a port if any, nothing after"
+        ));
+    }
     match gateway {
         None => problems.push(
             "industry.toml: [chat] needs a [gateway]: its model calls go through it".to_owned(),
@@ -2462,6 +2480,7 @@ fn chat(
         login: c.login,
         model: c.model,
         pool: c.pool,
+        url: c.url,
     })
 }
 
@@ -2562,6 +2581,40 @@ fn origin_host(s: &str) -> Option<&str> {
 /// literal is refused too: nothing here needs one.
 pub fn is_origin(s: &str) -> bool {
     origin_host(s).is_some_and(|h| h.len() <= 253 && h.split('.').all(is_name))
+}
+
+/// Where `factory`'s dashboard is if it is where `init` puts it: `url`, the
+/// `[chat]` one, with its first label `industry` replaced by the factory's
+/// name. None when `url` has no such first label.
+pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let rest = rest.strip_prefix(INDUSTRY_NAME)?;
+    (rest.is_empty() || rest.starts_with(['.', ':'])).then(|| format!("{scheme}://{factory}{rest}"))
+}
+
+/// The dashboard origin of a factory that gets a panel: one whose
+/// `TEHAS_DOMAIN`, in `instance_env`, is the derived host. Any other factory
+/// is on a name this cannot vouch for, a public one say, and gets none.
+pub fn panel_origin(url: &str, factory: &str, instance_env: &str) -> Option<String> {
+    let origin = dashboard_origin(url, factory)?;
+    let domain = env_value(instance_env, "TEHAS_DOMAIN")?;
+    (origin_host(&origin) == Some(domain.as_str())).then_some(origin)
+}
+
+/// Each factory that gets a panel and its dashboard origin. One place, so
+/// the page that may be framed and the panel that frames it cannot disagree.
+/// An `instance.env` that cannot be read gives no panel.
+pub fn panels(s: &Settings) -> BTreeMap<String, String> {
+    let Some(url) = s.chat.as_ref().and_then(|c| c.url.as_deref()) else {
+        return BTreeMap::new();
+    };
+    s.factories
+        .iter()
+        .filter_map(|(name, f)| {
+            let env = std::fs::read_to_string(f.dir.join("instance.env")).ok()?;
+            Some((name.clone(), panel_origin(url, name, &env)?))
+        })
+        .collect()
 }
 
 /// A header's name, in any case. Nothing that could end the name early.

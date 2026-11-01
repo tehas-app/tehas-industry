@@ -90,6 +90,24 @@ impl Usage {
     }
 }
 
+/// `v`, an answer of the gate, as one factory may see it: the rows of
+/// `factory` only, and no `first_error`, whose text can come from any line of
+/// the records. The count in `unreadable` stays, and a null `in_flight` stays
+/// null, since "not known" is not "none". On the JSON because a drawn row has
+/// no factory, and before drawing so a mistake there cannot leak a row.
+pub fn narrow(v: &Value, factory: &str) -> Value {
+    let mut out = v.clone();
+    for key in ["in_flight", "last_5m", "hours", "days"] {
+        if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
+            rows.retain(|r| r["factory"] == factory);
+        }
+    }
+    if let Some(o) = out.as_object_mut() {
+        o.remove("first_error");
+    }
+    out
+}
+
 /// Which model holds which colour. Kept between reads and restarts: a
 /// colour follows its model, not its rank.
 pub type Book = [Option<String>; SLOTS];
