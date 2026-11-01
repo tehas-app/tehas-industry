@@ -371,8 +371,19 @@ way to call can write the call out. The words before it are the reply. With
 none, it is treated as a cut answer. Text in that form is not run, whatever it
 says: only a call in the API's own field is.
 
+**A reply never stands for a card.** A card is a line of the store, which only the
+tool writes. Each call is told, at the end of the system prompt, whether this turn
+showed a card and how many the chat has. That is the service's count, so the model
+and the page read the same fact, and past drafts in the context show a real call
+where a reply alone would teach it to claim one. A reply that says a card is there
+when this turn made none is thrown away, once, and the model is told so and can
+make one. If it still says so, or it was the last call, the reply stands and a
+note follows it: "No draft was made in that reply." The check reads a few phrases
+in English and Finnish, so a claim in other words or another language can get
+through. The count at the end of the prompt holds in every language.
+
 A 429, 503 or failure from the gateway, or an answer with neither text nor tool
-calls and no card made in the turn, ends the turn with the Rest note. The message is not counted, and there is
+calls when the turn made no card, ends the turn with the Rest note. The message is not counted, and there is
 no retry *(my call: a busy model server is serving factories, and the visitor can
 send again)*.
 
