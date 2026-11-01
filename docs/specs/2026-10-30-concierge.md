@@ -163,8 +163,9 @@ gives a new card.
 
 A page that loses the service tries again, every 5 seconds for a minute and
 then every 30 seconds for an hour. After the first minute it stops saying that
-the concierge is thinking, as it cannot know, and the box works again. A reload
-is never needed to get back.
+the concierge is thinking, as it cannot know, and the box works again. A message
+the service takes starts these tries again, so an outage right after it goes the
+same way. A reload is never needed to get back.
 
 Replies come in the visitor's language. Filed text is in English unless the
 visitor asks otherwise *(my call)*. The voice is the chat's: warm, polite,
