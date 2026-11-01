@@ -1,12 +1,14 @@
 # The concierge, in its own container: answers visitors of public factories.
-# Its config and its secrets, files of mode 600, are in its own state, which
-# industry concierge create writes. It stops with 78 on a missing or malformed
+# Its config and its secrets are root's, under /etc, and it reads them through
+# its group: industry concierge create writes them, and the service cannot. It
+# writes its store and nothing else. It stops with 78 on a missing or malformed
 # setting and is started again, so the next concierge create is picked up.
 #
 # Type=exec, so a sandboxing line this container cannot honour fails the start
-# that concierge create waits for, and is not left for the journal alone. No
-# line here needs a mount namespace, which an unprivileged container without
-# nesting may refuse: ProtectSystem, PrivateTmp and their kind stay out.
+# that concierge create waits for, and is not left for the journal alone. A
+# setting refused after exec is not seen by that: concierge create then asks
+# the service itself. The two lines the image's generator overrides are said
+# again in industry-concierge.service.d/zzzz-sandbox.conf.
 [Unit]
 Description=industry-concierge: a customer service bot for public factories
 After=network-online.target
@@ -15,9 +17,17 @@ Wants=network-online.target
 [Service]
 Type=exec
 User=concierge
-ExecStart=/usr/local/bin/industry-concierge serve --config @STATE@/config.json --secrets @SECRETS@ --state @STATE@
+ExecStart=/usr/local/bin/industry-concierge serve --config @CONFIG@ --secrets @SECRETS@ --state @STATE@
 Restart=always
 RestartSec=30
+ProtectSystem=strict
+ReadWritePaths=@STATE@
+ReadOnlyPaths=/run/lock
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

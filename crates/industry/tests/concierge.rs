@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use base64::Engine;
 use industry::backend::Output;
 use industry::chat::Stop;
-use industry::concierge::{self, CONTAINER, SECRETS, STATE, USER, public};
+use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
 use industry::create::Runner;
 use industry::host::layout::Layout;
 
@@ -43,6 +43,9 @@ repo = "example-org/acme-site"
 dashboard = "https://acme.example.org"
 mcp_url = "https://acme.example.org/mcp"
 "#;
+/// `/proc/<pid>/status` of a service under its sandbox, as far as it counts.
+const SANDBOXED: &str = "Name:\tindustry-concier\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
+                         CapBnd:\t0000000000000000\n";
 const APP: &str = "app_id = 123456\ninstallation = 7890123\nlogin = \"acme-concierge[bot]\"\n\n\
                    [concierge.factory.acme-web]";
 
@@ -285,6 +288,7 @@ fn host_answers(f: &Fake) {
     f.answer("id -u tehas", 0, "1000\n");
     f.answer("id -g tehas", 0, "1000\n");
     f.answer("tehas api --json", 0, API);
+    f.answer("incus exec concierge -- sh -c cat /proc/", 0, SANDBOXED);
     f.answer(
         "curl -fsS",
         0,
@@ -540,12 +544,110 @@ fn container_is_isolated_and_small() {
     assert!(user.contains("--shell /usr/sbin/nologin"), "{user}");
     assert_eq!((CONTAINER, USER), ("concierge", "concierge"));
     assert_eq!(
-        (STATE, SECRETS),
+        (STATE, CONFIG, SECRETS),
         (
             "/var/lib/industry-concierge",
-            "/var/lib/industry-concierge/secrets"
+            "/etc/industry-concierge/config.json",
+            "/etc/industry-concierge/secrets"
         )
     );
+}
+
+#[test]
+fn the_container_is_let_boot_without_nesting() {
+    // Under a host's apparmor_restrict_unprivileged_userns, systemd's helpers
+    // get a stacked label the container's own profile denies, and the boot
+    // never ends. Nesting boots it too, at the price of far more.
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let launch = &ran[position(&ran, "incus launch")];
+    assert!(
+        launch.contains("-c raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,"),
+        "{launch}"
+    );
+    assert!(!launch.contains("nesting"), "{launch}");
+}
+
+#[test]
+fn a_boot_that_does_not_end_stops_the_run() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.fails.borrow_mut().push("timeout 180 sh -c".to_owned());
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(
+        !f.ran().iter().any(|l| l.contains("useradd")),
+        "{:#?}",
+        f.ran()
+    );
+}
+
+#[test]
+fn no_file_in_the_container_stays_setuid() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let strip = position(
+        &ran,
+        "find / -xdev -type f -perm /6000 -exec chmod ug-s {} +",
+    );
+    assert!(strip < position(&ran, "file push"), "{ran:#?}");
+    assert!(ran[strip].contains(&format!("exec {CONTAINER} -- find")));
+}
+
+#[test]
+fn a_sandbox_that_does_not_hold_stops_the_service_and_is_not_applied() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(
+        "incus exec concierge -- sh -c cat /proc/",
+        0,
+        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n",
+    );
+    let Err(Stop::Failed(why)) = run(&f, &w) else {
+        panic!("the run went on");
+    };
+    assert!(why.contains("NoNewPrivs"), "{why}");
+    let ran = f.ran();
+    assert!(
+        position(&ran, "systemctl restart industry-concierge.service")
+            < position(&ran, "systemctl stop industry-concierge.service"),
+        "{ran:#?}"
+    );
+    assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+    assert!(!ran.iter().any(|l| l.contains("tehas panel set")));
+}
+
+#[test]
+fn a_status_that_cannot_be_read_does_not_hold() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("incus exec concierge -- sh -c cat /proc/", 1, "");
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+}
+
+#[test]
+fn sandbox_holds_only_on_all_that_it_reads() {
+    assert!(sandbox_holds(SANDBOXED));
+    assert!(!sandbox_holds(""));
+    assert!(!sandbox_holds("NoNewPrivs:\t1\n"));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000400\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
+    ));
 }
 
 #[test]
@@ -593,7 +695,7 @@ fn steps_in_order() {
         "incus launch",
         "useradd",
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
-        "/var/lib/industry-concierge/config.json",
+        CONFIG,
         "file push",
         "mv -f /usr/local/bin/.industry-concierge.new /usr/local/bin/industry-concierge",
         "/etc/systemd/system/industry-concierge.service",
@@ -651,7 +753,7 @@ fn secrets_go_by_stdin() {
     assert_eq!(file("INDUSTRY_CONCIERGE_APP_KEY").trim(), APP_KEY.trim());
     for (l, _) in f.inputs.borrow().iter() {
         if l.contains(SECRETS) {
-            assert!(l.contains("concierge:concierge 0600"), "{l}");
+            assert!(l.contains("root:concierge 0640"), "{l}");
             assert!(l.contains(&format!("exec {CONTAINER} --")), "{l}");
         }
     }
@@ -660,29 +762,34 @@ fn secrets_go_by_stdin() {
 }
 
 #[test]
-fn nothing_in_the_services_directories_is_written_as_root() {
+fn the_service_cannot_write_its_config_or_its_secrets() {
+    let w = app_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let config = &ran[position(&ran, &format!(" put {CONFIG} "))];
+    assert!(config.contains("root:concierge 0640"), "{config}");
+    assert!(!config.contains("runuser"), "{config}");
+    for dir in ["/etc/industry-concierge", SECRETS] {
+        let made = format!("install -d -m 0750 -o root -g concierge {dir}");
+        assert!(ran.iter().any(|l| l.ends_with(&made)), "{made}: {ran:#?}");
+    }
+}
+
+#[test]
+fn nothing_in_the_store_is_written_as_root() {
     // A hole in the service can write there: a link it planted must not be
     // followed by root.
     let w = app_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let as_it = format!("exec {CONTAINER} --cwd {STATE} -- runuser -u {USER} -- ");
-    let lines = f
-        .ran()
-        .into_iter()
-        .filter(|l| l.contains("sh -c") || l.contains("-delete"));
-    for l in lines {
-        let path = l.split(" put ").nth(1).unwrap_or(&l);
-        if path.contains("/var/lib/industry-concierge/") {
-            assert!(l.contains(&as_it), "{l}");
-        } else {
-            assert!(
-                path.starts_with("/etc/systemd/")
-                    || path.starts_with("/var/lib/industry-concierge.applied"),
-                "{l}"
-            );
-        }
+    for l in f.ran().iter().filter(|l| !l.contains("runuser")) {
+        assert!(
+            !l.contains(&format!("{STATE}/")),
+            "root touches the store: {l}"
+        );
     }
 }
 
@@ -722,6 +829,7 @@ fn old_secrets_go_last_and_only_those_the_settings_dropped() {
     }
     let line = &ran[cleared];
     assert!(line.contains("-mindepth 1 -maxdepth 1"), "{line}");
+    assert!(!line.contains("runuser"), "the directory is root's: {line}");
     assert!(line.contains("-delete"), "{line}");
     for kept in [
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
@@ -980,6 +1088,8 @@ fn applied_digest_leaves_it_alone() {
         .into_iter()
         .filter(|l| !l.contains("systemctl is-system-running"))
         .filter(|l| !l.contains("tehas panel set"))
+        // Repairs what an upgrade in the container brought back, and no more.
+        .filter(|l| !l.contains("-perm /6000"))
         .collect();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
     assert!(
@@ -1039,7 +1149,6 @@ fn a_new_program_is_applied_again() {
 #[test]
 fn the_unit_runs_serve_as_the_concierge() {
     let units = industry::host::units::concierge_units();
-    assert_eq!(units.len(), 1);
     let (name, unit) = &units[0];
     assert_eq!(name, "industry-concierge.service");
     assert!(unit.contains("\nUser=concierge\n"), "{unit}");
@@ -1049,13 +1158,66 @@ fn the_unit_runs_serve_as_the_concierge() {
     assert!(
         unit.contains(
             "\nExecStart=/usr/local/bin/industry-concierge serve \
-             --config /var/lib/industry-concierge/config.json \
-             --secrets /var/lib/industry-concierge/secrets \
+             --config /etc/industry-concierge/config.json \
+             --secrets /etc/industry-concierge/secrets \
              --state /var/lib/industry-concierge\n"
         ),
         "{unit}"
     );
-    assert!(!unit.contains('@'), "every placeholder is filled: {unit}");
+    for (_, text) in &units {
+        let filled = text.replace("@system-service", "");
+        assert!(!filled.contains('@'), "every placeholder is filled: {text}");
+    }
+}
+
+#[test]
+fn the_unit_lets_the_service_write_its_store_and_nothing_else() {
+    let units = industry::host::units::concierge_units();
+    let unit = &units[0].1;
+    for line in [
+        "ProtectSystem=strict",
+        "ReadWritePaths=/var/lib/industry-concierge",
+        // Its own tmpfs, shared with every service: strict does not cover it.
+        "ReadOnlyPaths=/run/lock",
+        "PrivateTmp=yes",
+        "ProtectHome=yes",
+        "PrivateDevices=yes",
+        "ProtectProc=invisible",
+        "SystemCallFilter=@system-service",
+    ] {
+        assert!(unit.contains(&format!("\n{line}\n")), "{line}: {unit}");
+    }
+}
+
+#[test]
+fn the_sandbox_comes_after_what_the_image_turns_off() {
+    // The image's generator writes service.d/zzz-lxc-service.conf, with
+    // NoNewPrivileges=no for every service. systemd reads drop-ins by file
+    // name, whichever directory they are in, and the last word holds.
+    let units = industry::host::units::concierge_units();
+    let (name, text) = &units[1];
+    let (dir, file) = name.split_once('/').unwrap();
+    assert_eq!(dir, "industry-concierge.service.d");
+    assert!(file > "zzz-lxc-service.conf", "{file}");
+    assert!(text.contains("\nNoNewPrivileges=yes\n"), "{text}");
+    assert!(text.contains("\nProtectProc=invisible\n"), "{text}");
+
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    assert!(
+        position(
+            &ran,
+            "install -d -m 0755 -o root -g root /etc/systemd/system/industry-concierge.service.d"
+        ) < position(&ran, &format!(" put /etc/systemd/system/{name} ")),
+        "{ran:#?}"
+    );
+    assert!(
+        position(&ran, &format!(" put /etc/systemd/system/{name} "))
+            < position(&ran, "systemctl daemon-reload")
+    );
 }
 
 // --- status -----------------------------------------------------------------

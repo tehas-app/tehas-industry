@@ -8,11 +8,13 @@
 //! create` are:
 //!
 //! 1. [`container_steps`]: the container, one CPU and 512 MiB, port isolated,
-//!    no nesting, its user and directories. No package goes in: the program
-//!    is static and holds SQLite and its trusted roots itself.
+//!    no nesting, no setuid file left in it, its user and directories. No
+//!    package goes in: the program is static and holds SQLite and its trusted
+//!    roots itself.
 //! 2. [`steps`], unless the container says it has applied exactly them (a
 //!    digest): the secrets, the config, the program, the unit, a restart, and
-//!    the service's own answer on its port.
+//!    the service's own answer on its port, and a look at the sandbox it runs
+//!    under.
 //! 3. The label on each repository when `[concierge]` has an App.
 //! 4. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
 //!    factory made again has lost it.
@@ -40,15 +42,37 @@ use crate::host::units::concierge_units;
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = "concierge";
 pub const USER: &str = "concierge";
-/// The service's state: its store and `config.json`.
+/// The service's state: its store, the one thing it writes.
 pub const STATE: &str = "/var/lib/industry-concierge";
-/// The secrets, as files of mode 600 named by their variables.
-pub const SECRETS: &str = "/var/lib/industry-concierge/secrets";
+/// What the service reads and cannot write: root's, read through its group.
+const SETTINGS: &str = "/etc/industry-concierge";
+/// What `industry-concierge serve` reads.
+pub const CONFIG: &str = "/etc/industry-concierge/config.json";
+/// The secrets, as files of mode 640 named by their variables.
+pub const SECRETS: &str = "/etc/industry-concierge/secrets";
 /// The digest of what the last run wrote, last of all. It is root's, so it
 /// stays out of the state, which is the service's user's own.
 const APPLIED: &str = "/var/lib/industry-concierge.applied";
 /// The program pushed in from the host.
 pub const PROGRAM: &str = "industry-concierge";
+/// The unit's drop-in directory, under `/etc/systemd/system`.
+const DROP_INS: &str = "/etc/systemd/system/industry-concierge.service.d";
+/// A host with `kernel.apparmor_restrict_unprivileged_userns` gives systemd's
+/// helpers a stacked label, and the profile Incus writes for a container
+/// without nesting denies its own processes signals and reads across it. The
+/// boot then never ends: PID 1's helpers cannot be killed, and the image's
+/// generator cannot read PID 1's environment. These two rules are all it
+/// needs, and they reach no further than what the container's processes can
+/// see. Nesting boots it too, but gives far more.
+const BOOTS: &str = "raw.apparmor=signal (send) peer=**,\nptrace (read) peer=**,";
+/// `systemctl is-system-running --wait` can end at once, before the bus is up,
+/// and at the end of a boot that fails: this asks until it knows.
+const BOOTED_SH: &str = "until s=\"$(systemctl is-system-running 2>/dev/null)\"; \
+    [ \"$s\" = running ] || [ \"$s\" = degraded ]; do sleep 1; done";
+const BOOT_WAIT: &str = "180";
+/// `/proc/<pid>/status` of the running service.
+const STATUS_SH: &str =
+    "cat /proc/$(systemctl show -p MainPID --value industry-concierge.service)/status";
 /// Seconds the service has to answer after a restart. It answers within one
 /// when it is well, and systemd starts a refused one again only after
 /// `RestartSec`, so this ends with no answer from it.
@@ -71,11 +95,45 @@ pub struct ConciergeMachine<'a> {
     pub puts: Vec<Put>,
 }
 
+/// A directory only root writes and the service's group reads.
+fn root_dir(path: &str, group: &str, mode: &str) -> Step {
+    unless(
+        incus(
+            &format!("make {path}"),
+            exec_in(
+                CONTAINER,
+                &["install", "-d", "-m", mode, "-o", "root", "-g", group, path],
+            ),
+        ),
+        exec_in(CONTAINER, &["test", "-d", path]),
+    )
+}
+
 /// The container, its user and its directories. Its user has no shell: only
-/// systemd and `status` start anything as it.
+/// systemd, `status` and the look at its answer start anything as it. No file
+/// stays setuid: the unit's `NoNewPrivileges` is what holds, and this leaves
+/// nothing to win if a change in the image ever undoes it.
 pub fn container_steps(image: &str) -> Vec<Step> {
-    let mut steps = isolated_steps(CONTAINER, image, &["limits.cpu=1", "limits.memory=512MiB"]);
+    let mut steps = isolated_steps(
+        CONTAINER,
+        image,
+        &["limits.cpu=1", "limits.memory=512MiB", BOOTS],
+    );
     steps.extend([
+        incus(
+            "wait for the boot to end",
+            exec_in(CONTAINER, &["timeout", BOOT_WAIT, "sh", "-c", BOOTED_SH]),
+        ),
+        incus(
+            "leave no setuid file in the container",
+            exec_in(
+                CONTAINER,
+                &[
+                    "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
+                    "{}", "+",
+                ],
+            ),
+        ),
         unless(
             incus(
                 "make the concierge's user",
@@ -96,7 +154,8 @@ pub fn container_steps(image: &str) -> Vec<Step> {
             exec_in(CONTAINER, &["id", "-u", USER]),
         ),
         dir_in(CONTAINER, USER, STATE, "0750"),
-        dir_in(CONTAINER, USER, SECRETS, "0700"),
+        root_dir(SETTINGS, USER, "0750"),
+        root_dir(SECRETS, USER, "0750"),
     ]);
     steps
 }
@@ -111,14 +170,16 @@ fn as_service(args: &[&str]) -> Vec<String> {
     out
 }
 
-/// `p`, in a directory of the service's user, written as that user. As root
-/// it would open and chown a name in a directory a hole in the service can
-/// write, and a link planted there would give that hole root's reach.
-fn put_own(p: &Put) -> Step {
-    let owner = format!("{USER}:{USER}");
+/// `p`, root's, read through the service's group: the service cannot change
+/// what it runs on, and a directory it cannot write holds no link it planted.
+fn put_read(p: &Put) -> Step {
+    let owner = format!("{}:{USER}", p.owner);
     incus(
         &format!("write {}", p.path),
-        as_service(&["sh", "-c", PUT_SH, "put", &p.path, &owner, p.mode]),
+        exec_in(
+            CONTAINER,
+            &["sh", "-c", PUT_SH, "put", &p.path, &owner, p.mode],
+        ),
     )
     .input(p.text.clone())
 }
@@ -131,7 +192,10 @@ fn drop_old_secrets(puts: &[Put]) -> Step {
         cmd.extend(["!", "-name", name]);
     }
     cmd.push("-delete");
-    incus("remove the secrets the settings dropped", as_service(&cmd))
+    incus(
+        "remove the secrets the settings dropped",
+        exec_in(CONTAINER, &cmd),
+    )
 }
 
 fn secret_name(path: &str) -> Option<&str> {
@@ -154,8 +218,9 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
         .puts
         .iter()
         .partition(|p| p.path.starts_with("/etc/systemd/"));
-    steps.extend(files.into_iter().map(put_own));
+    steps.extend(files.into_iter().map(put_read));
     steps.extend(push_program(CONTAINER, c.bin, PROGRAM));
+    steps.push(root_dir(DROP_INS, "root", "0755"));
     steps.extend(units.into_iter().map(|p| put_in(CONTAINER, p)));
     steps.extend([
         incus(
@@ -185,7 +250,7 @@ pub fn steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
                 "/usr/local/bin/industry-concierge",
                 "answers",
                 "--config",
-                &format!("{STATE}/config.json"),
+                CONFIG,
                 "--wait",
                 ANSWER_WAIT,
             ]),
@@ -291,15 +356,15 @@ fn puts(config: String, secrets: Vec<(String, String)>) -> Vec<Put> {
         .into_iter()
         .map(|(name, value)| Put {
             path: format!("{SECRETS}/{name}"),
-            owner: USER,
-            mode: "0600",
+            owner: "root",
+            mode: "0640",
             text: format!("{}\n", value.trim_end()),
         })
         .collect();
     out.push(Put {
-        path: format!("{STATE}/config.json"),
-        owner: USER,
-        mode: "0600",
+        path: CONFIG.to_owned(),
+        owner: "root",
+        mode: "0640",
         text: config,
     });
     out.extend(concierge_units().into_iter().map(|(name, text)| Put {
@@ -309,6 +374,21 @@ fn puts(config: String, secrets: Vec<(String, String)>) -> Vec<Put> {
         text,
     }));
     out
+}
+
+/// Whether `/proc/<pid>/status` shows a process that can gain nothing:
+/// `NoNewPrivs` set, and no capability held or to be had. A missing line is a
+/// no.
+pub fn sandbox_holds(status: &str) -> bool {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+            .map(str::trim)
+    };
+    let none =
+        |name: &str| field(name).is_some_and(|v| v.bytes().all(|b| b == b'0') && !v.is_empty());
+    field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
 }
 
 /// The digest of everything [`steps`] writes: the files and the program.
@@ -462,6 +542,29 @@ fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
     }
 }
 
+/// Refused unless the running service has the sandbox the unit asks for. The
+/// image can undo a line of the unit with no word to anyone, so the process is
+/// asked. One that does not hold is stopped: rule 2, it is left off.
+fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
+    let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
+    if status.as_deref().is_some_and(sandbox_holds) {
+        return Ok(());
+    }
+    let stop = incus(
+        "stop the concierge",
+        exec_in(
+            CONTAINER,
+            &["systemctl", "stop", "industry-concierge.service"],
+        ),
+    );
+    run_steps(r, &[stop], say).map_err(Stop::Failed)?;
+    Err(Stop::Failed(
+        "the concierge did not run under its sandbox (NoNewPrivs and no capabilities), \
+         so it is stopped and nothing is recorded as applied"
+            .to_owned(),
+    ))
+}
+
 /// Make the concierge's container or bring it up to date. `repo` is the
 /// settings directory, `secrets` industry's secrets.
 pub fn create<R: Runner>(
@@ -529,6 +632,7 @@ pub fn create<R: Runner>(
     let changed = applied.as_deref() != Some(digest.as_str());
     if changed {
         run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
+        check_sandbox(r, say)?;
         if let (Some(app), Some(pem)) = (&c.app, &pem) {
             let token =
                 crate::github_app::mint(r, app.id, app.installation, pem, github_app::now())

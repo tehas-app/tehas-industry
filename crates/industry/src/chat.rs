@@ -342,8 +342,10 @@ fn put(p: &Put) -> Step {
     put_in(CONTAINER, p)
 }
 
-/// `container` from `image`, port isolated, running, systemd up. `limits`
-/// are its `-c` settings. No nesting: nothing in it runs a container.
+/// `container` from `image`, port isolated, running, systemd up as far as
+/// asking can tell: the wait is bounded, and it can end at once, before the
+/// bus is up. `limits` are its `-c` settings. No nesting: nothing in it runs
+/// a container.
 pub(crate) fn isolated_steps(container: &str, image: &str, limits: &[&str]) -> Vec<Step> {
     let isolation_on = format!(
         "test \"$(incus config device get {container} eth0 security.port_isolation)\" = true"
@@ -366,7 +368,10 @@ pub(crate) fn isolated_steps(container: &str, image: &str, limits: &[&str]) -> V
             wait_only: true,
             ..incus(
                 "wait for systemd",
-                exec_in(container, &["systemctl", "is-system-running", "--wait"]),
+                exec_in(
+                    container,
+                    &["timeout", "180", "systemctl", "is-system-running", "--wait"],
+                ),
             )
         },
         // A container made by hand, or before isolation, gets it too.

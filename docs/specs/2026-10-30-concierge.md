@@ -251,13 +251,33 @@ The full proposal, with field limits, is in the proposal draft.
 
 - One CPU, 512 MiB, no nesting, `security.port_isolation=true` as for the chat.
   An unprivileged user `concierge`.
+- `raw.apparmor` allows `signal (send) peer=**` and `ptrace (read) peer=**`, and
+  no more. On a host with `kernel.apparmor_restrict_unprivileged_userns=1`,
+  `images:ubuntu/26.04` otherwise never finishes booting: systemd's helpers get a
+  stacked label that the container's profile denies. Nesting boots it too, but
+  gives far more, and is not used.
+- No file in the container stays setuid: `concierge create` removes the bits on
+  every run. The unit's `NoNewPrivileges=yes` is what holds, and this leaves
+  nothing to win if a change in the image ever undoes it.
 - No pi, node, bun, gh, git, jq, sqlite3 or ssh is installed. The program is
   static and holds SQLite itself.
 - No clone of the settings repository. `concierge create` writes one
   `config.json` holding what the service needs, and only that. A change in
   settings takes another `concierge create`.
-- State in `/var/lib/industry-concierge`: `concierge.db`, `config.json`,
-  `secrets/` (files of mode 600).
+- State in `/var/lib/industry-concierge`: `concierge.db`, the one thing the
+  service writes.
+- `/etc/industry-concierge`: `config.json` and `secrets/`, root's, mode 640 and
+  read through the service's group, so a hole in the service cannot rewrite what
+  it runs on for its next start.
+- The unit gives it `ProtectSystem=strict` with that one `ReadWritePaths`,
+  `PrivateTmp`, `ProtectHome`, `PrivateDevices`, `ProtectProc=invisible` and
+  `SystemCallFilter=@system-service`. `/tmp`, `/var/tmp` and `/dev/shm` are private
+  to the service and go with it. `/run/lock` is read only.
+- The image's generator writes `service.d/zzz-lxc-service.conf`, with
+  `NoNewPrivileges=no` and `ProtectProc=default` for every service, which beats a
+  line in the unit. The drop-in `zzzz-sandbox.conf` sorts after it and says both
+  again. After each restart `concierge create` reads the running process: no
+  `NoNewPrivs`, or any capability, and it stops the service and records nothing.
 - It reaches the gateway and the factory's `/mcp` through the bridge, and
   GitHub on the internet.
 - Why a container of its own: the chat's holds the millwright App's key, every
@@ -926,8 +946,9 @@ For a factory that is not managed, a person puts the key in that host's
 To stop it: `incus stop concierge` ends it for every visitor at once, and the
 panel then shows a failed frame until `tehas panel clear concierge`.
 
-Secrets, in industry's secrets, as the chat's are, handed to the container as
-files of mode 600:
+Secrets, in industry's secrets, as the chat's are, handed to the container on
+standard input as root's files of mode 640, in a directory the service cannot
+write:
 
 | Variable | Made by | For |
 | --- | --- | --- |
@@ -996,8 +1017,6 @@ first exposure to the internet happens with nothing to steal that can write.
 - The page's layout, in the chat's look, at 360 px wide and in a panel 420 px wide.
 - Fonts: whichever of the chat's the page uses.
 - SQLite's table shapes.
-- Unit sandboxing directives beyond `NoNewPrivileges=yes`, by what starts in an
-  unprivileged container.
 
 ## Open for the owner
 

@@ -30,8 +30,9 @@ const USAGE: &str = "usage: industry-concierge serve --config FILE --secrets DIR
        industry-concierge answers --config FILE --wait SECONDS
   serve   answer visitors on the address the config names
           --config   the config.json of `industry concierge create`
-          --secrets  the secrets as files of mode 600, each named by its
-                     variable: the gateway key and each factory's dashboard key
+          --secrets  the secrets as files of mode 600, or 640 and root's, each
+                     named by its variable: the gateway key and each factory's
+                     dashboard key
           --state    where the store is kept
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests

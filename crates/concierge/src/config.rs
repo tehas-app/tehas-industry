@@ -4,7 +4,7 @@
 //! here. Anything missing or malformed is refused (AGENTS rule 2).
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -119,13 +119,22 @@ fn host(origin: &str) -> &str {
     rest.split(':').next().unwrap_or(rest)
 }
 
+/// Whether a secret's file of mode `mode` and owner `uid` is one to use: nobody
+/// but its owner reads it, or it is root's and only its group reads it, which
+/// is how a service reads a key it cannot write.
+pub fn secret_mode_ok(mode: u32, uid: u32) -> bool {
+    mode & 0o077 == 0 || (uid == 0 && mode & 0o037 == 0)
+}
+
 /// A secret from its file: readable by its owner only, and not empty. The
 /// error names the file, never what is in it.
 pub fn secret(path: &Path) -> Result<String, String> {
     let at = path.display();
     let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{at}: a secret's file must be mode 600"));
+    if !secret_mode_ok(meta.permissions().mode(), meta.uid()) {
+        return Err(format!(
+            "{at}: a secret's file must be mode 600, or 640 and root's"
+        ));
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
     let value = text.trim();

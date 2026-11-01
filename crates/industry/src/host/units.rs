@@ -102,16 +102,23 @@ pub fn chat_units(settings: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-const CONCIERGE: [(&str, &str); 1] = [(
-    "industry-concierge.service",
-    include_str!("../../../../deploy/concierge/industry-concierge.service"),
-)];
+const CONCIERGE: [(&str, &str); 2] = [
+    (
+        "industry-concierge.service",
+        include_str!("../../../../deploy/concierge/industry-concierge.service"),
+    ),
+    (
+        "industry-concierge.service.d/zzzz-sandbox.conf",
+        include_str!("../../../../deploy/concierge/zzzz-sandbox.conf"),
+    ),
+];
 
 /// The units inside the concierge's container, from `deploy/concierge/`, as
-/// (file name, contents).
+/// (file name under `/etc/systemd/system`, contents).
 pub fn concierge_units() -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@STATE@", crate::concierge::STATE)
+            .replace("@CONFIG@", crate::concierge::CONFIG)
             .replace("@SECRETS@", crate::concierge::SECRETS)
     };
     CONCIERGE
