@@ -93,4 +93,9 @@ impl Layout {
     pub fn answers(&self) -> PathBuf {
         self.at("etc/industry/init.toml")
     }
+
+    /// There while the secrets hold what the running gateway has not read.
+    pub fn gateway_stale(&self) -> PathBuf {
+        self.at("etc/industry/gateway-stale")
+    }
 }

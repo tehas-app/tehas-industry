@@ -291,6 +291,14 @@ pub fn new_key() -> Result<String, String> {
     Ok(key)
 }
 
+fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
+    let path = l.gateway_stale();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there.
 fn secrets<R: Runner, P: Prompt>(
@@ -302,6 +310,7 @@ fn secrets<R: Runner, P: Prompt>(
 ) -> Result<Vec<String>, String> {
     let layer = creds::layer(None);
     let before = creds::read(r, l, &layer)?;
+    let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
     // Industry acts as its app when the secrets name one, and needs no user
     // token then; the app's key is asked for once its IDs are set.
@@ -313,6 +322,7 @@ fn secrets<R: Runner, P: Prompt>(
     if let Some(g) = &s.gateway {
         for servers in g.servers.values() {
             asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
+            gateway_reads.extend(servers.iter().filter_map(|v| v.token_env.clone()));
         }
     }
     let mut generated: Vec<String> = s
@@ -366,6 +376,17 @@ fn secrets<R: Runner, P: Prompt>(
         }
     }
     if text != before {
+        let (old, new) = (envfile::parse(&before), envfile::parse(&text));
+        let stale = new.iter().any(|(name, value)| {
+            old.get(name) != Some(value)
+                && (name.starts_with(settings::GATEWAY_KEY_PREFIX) || gateway_reads.contains(name))
+        });
+        // Before the write, so a key is never there unnoticed. init restarts
+        // the gateway only at its end: while a secret is still missing, a
+        // restart could stop a gateway that runs.
+        if stale {
+            mark_gateway_stale(l)?;
+        }
         creds::write(r, l, &layer, &text)?;
         say("the secrets: written");
     }

@@ -61,7 +61,8 @@
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
 //! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
 //! MCP server is industry's to switch on: `TEHAS_MCP` is refused there, and
-//! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` in any factory. A factory's `millwright.env` may set its schedule:
+//! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` in any factory. A
+//! factory's `millwright.env` may set its schedule:
 //! `MW_PASS_MINUTES` (1 to 120, wins over `pass_minutes` for that factory),
 //! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168). Any other value
 //! is refused.
@@ -423,10 +424,13 @@ pub struct Server {
     pub token_env: Option<String>,
 }
 
+/// What every caller's key in industry's secrets is named with.
+pub const GATEWAY_KEY_PREFIX: &str = "INDUSTRY_GATEWAY_KEY_";
+
 /// The variable in industry's secrets holding factory `name`'s key for
 /// the gateway.
 pub fn gateway_key_env(name: &str) -> String {
-    format!("INDUSTRY_GATEWAY_KEY_{}", env_suffix(name))
+    format!("{GATEWAY_KEY_PREFIX}{}", env_suffix(name))
 }
 
 /// The variable in industry's secrets holding the key for factory

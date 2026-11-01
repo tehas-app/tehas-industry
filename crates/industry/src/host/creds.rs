@@ -110,7 +110,7 @@ pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<()
 }
 
 /// The running units that read `layer`, which must start again to see it.
-fn readers(layer: &str) -> &'static [&'static str] {
+pub fn readers(layer: &str) -> &'static [&'static str] {
     match layer {
         "industry.env" => &["industry-gateway.service"],
         _ => &[],
