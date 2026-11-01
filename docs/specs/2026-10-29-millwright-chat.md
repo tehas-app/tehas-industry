@@ -334,8 +334,9 @@ lines above. A turn that dispatched subagents is not over until
 
 A pi process that exits is started again with the transcript's recent
 history summarised into its first prompt, and a quiet note in the chat says
-so. Five restarts within an hour stops the session and shows that in its tab
-(fail closed, AGENTS rule 2).
+so. A stop within a minute of a restart waits a minute for the next one. Five
+restarts within an hour stops the session and shows that in its tab (fail
+closed, AGENTS rule 2).
 
 Besides that, the agent works in shifts: every `shift_hours`, or sooner once
 the context reaches `shift_context_tokens`, it writes a handover and a fresh
