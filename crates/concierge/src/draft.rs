@@ -39,6 +39,11 @@ const TICK: u8 = b'`';
 /// A link to a repository's page under one of these leaves a back-link there.
 const LINKED: [&str; 5] = ["issues", "pull", "discussions", "commit", "commits"];
 
+/// The longest name a fence's language may have.
+const LANGUAGE_BYTES: usize = 20;
+/// Languages GitHub draws in place of showing a fence.
+const DRAWN: [&str; 5] = ["math", "mermaid", "geojson", "topojson", "stl"];
+
 /// `text` as it may be filed on `repo`.
 pub fn neutral(text: &str, repo: &str) -> String {
     // First. What is dropped must be gone before the rest looks, or `<`, a
@@ -67,7 +72,7 @@ pub fn neutral(text: &str, repo: &str) -> String {
         // alone.
         block(&lines, repo, &mut out);
         lines.clear();
-        out.push_str(line);
+        out.push_str(&fence_line(line));
         fence = opens;
     }
     block(&lines, repo, &mut out);
@@ -162,9 +167,13 @@ fn spans(text: &str) -> Option<Vec<Range<usize>>> {
 
 /// One block: its spans as they are, and all the rest made neutral.
 fn block(text: &str, repo: &str, out: &mut String) {
+    let text = &no_tables(&no_drawing(text));
+    // Every `$` counts, in a span too: math can take one before the span does.
+    // One alone in a block forms nothing, so a price stays as it is.
+    let math = text.matches('$').count() >= 2;
     let mut at = 0;
     for span in spans(text).unwrap_or_default() {
-        prose(&text[at..span.start], repo, out);
+        prose(&text[at..span.start], repo, math, out);
         let b = out.as_bytes();
         if b.last() == Some(&TICK) && !escaping(b, b.len() - 1) {
             // A word's closing backtick must not join this opening one.
@@ -173,7 +182,7 @@ fn block(text: &str, repo: &str, out: &mut String) {
         at = span.end;
         out.push_str(&text[span]);
     }
-    prose(&text[at..], repo, out);
+    prose(&text[at..], repo, math, out);
 }
 
 /// What a person cannot see and an agent reads: the controls, Unicode's
@@ -273,6 +282,78 @@ fn no_images(text: &str) -> String {
     out
 }
 
+/// What takes text off the page in Markdown's own syntax. A backslash before
+/// a definition's `]:` makes it the text it looks like, and it still reads the
+/// same. That goes for every `]:`, as a label can be anything and span lines.
+/// A footnote's label takes a backslash as a letter, so its `[` is the one.
+/// A backslash before each `$`, as what math can draw is more than a list of
+/// commands would keep up with: `\phantom`, `\color` and whatever comes next.
+fn no_hiding(text: &str, math: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let rest = &text[at + c.len_utf8()..];
+        let hides = (math && c == '$')
+            || (c == ']' && rest.starts_with(':'))
+            || (c == '[' && rest.starts_with('^'));
+        if hides && !escaping(out.as_bytes(), out.len()) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// [`fence_line`], for each line of `text`.
+fn no_drawing(text: &str) -> String {
+    text.split_inclusive('\n').map(fence_line).collect()
+}
+
+/// `line`, without what follows a fence unless it is one short word that
+/// GitHub shows as code. The rest of a fence's line is on no page, and in a
+/// language GitHub draws, text can be made as hidden as math can.
+fn fence_line(line: &str) -> String {
+    let marks = |c: char| " \t>-+*.)".contains(c) || c.is_ascii_digit();
+    let fence = line.trim_start_matches(marks);
+    let run = |mark: u8| fence.bytes().take_while(|c| *c == mark).count();
+    let (ticks, tildes) = (run(TICK), run(b'~'));
+    let end = ticks.max(tildes);
+    let info = fence[end..].trim_matches([' ', '\t', '\n']);
+    let spare = end < 3 || info.is_empty() || (ticks > 0 && info.contains(TICK as char));
+    if spare || language(info) {
+        return line.to_owned();
+    }
+    let upto = line.len() - fence.len() + end;
+    let ending = if line.ends_with('\n') { "\n" } else { "" };
+    format!("{}{ending}", &line[..upto])
+}
+
+/// `text` with a backslash in each row that would make a table of it. A row
+/// may have more cells than the header, and those are on no page. Counting
+/// cells means reading Markdown; a table costs nothing to show as its text.
+fn no_tables(text: &str) -> String {
+    let divides = |line: &str| {
+        let row = line.trim_start_matches([' ', '\t', '>']);
+        row.contains('-') && row.contains(['|', ':']) && row.chars().all(|c| "|-: \t\n".contains(c))
+    };
+    text.split_inclusive('\n')
+        .map(|line| {
+            if divides(line) {
+                line.replacen('-', "\\-", 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn language(info: &str) -> bool {
+    info.len() <= LANGUAGE_BYTES
+        && info
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"+#._-".contains(&c))
+        && !DRAWN.iter().any(|d| d.eq_ignore_ascii_case(info))
+}
+
 /// A word to keep in code: its bytes, and the two backticks when it has them
 /// already.
 struct Hit {
@@ -284,20 +365,20 @@ struct Hit {
 
 /// Text outside code, neutral. A rewrite leaves its backticks escaped: what
 /// is left of a span here would show `&lt;` and not `<`.
-fn prose(text: &str, repo: &str, out: &mut String) {
+fn prose(text: &str, repo: &str, math: bool, out: &mut String) {
     let plain = no_images(&no_html(&no_entities(text)));
     let hits = hits(&plain, repo);
-    if hits.is_empty() && plain == text {
+    if hits.is_empty() && no_hiding(&plain, math) == text {
         out.push_str(text);
         return;
     }
     let mut at = 0;
     for h in &hits {
-        copy(&plain[at..h.from], out);
+        copy(&no_hiding(&plain[at..h.from], math), out);
         wrap(&plain[h.start..h.end], out);
         at = h.to;
     }
-    copy(&plain[at..], out);
+    copy(&no_hiding(&plain[at..], math), out);
 }
 
 /// Whether what ends at `end` of `b` ends in an unescaped backslash.
@@ -375,7 +456,7 @@ fn hits(text: &str, repo: &str) -> Vec<Hit> {
 }
 
 fn ends_word(c: u8) -> bool {
-    c.is_ascii_whitespace() || b"()[]<>{}\"'`,;|\\".contains(&c)
+    c.is_ascii_whitespace() || b"()[]<>{}\"'`,;|\\$".contains(&c)
 }
 
 fn word_end(b: &[u8], i: usize) -> usize {

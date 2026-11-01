@@ -25,8 +25,12 @@ fn rendered(text: &str) -> String {
 
 /// `html` without its code.
 fn outside_code(html: &str) -> String {
+    outside(html, &[("<code", "</code>"), ("<pre", "</pre>")])
+}
+
+fn outside(html: &str, tags: &[(&str, &str)]) -> String {
     let mut s = html.to_owned();
-    for (open, close) in [("<code", "</code>"), ("<pre", "</pre>")] {
+    for (open, close) in tags {
         while let Some(at) = s.find(open) {
             let Some(len) = s[at..].find(close) else {
                 break;
@@ -38,13 +42,16 @@ fn outside_code(html: &str) -> String {
 }
 
 /// Whether a mention of `@a` would ping once rendered. GitHub looks at one
-/// text at a time, so what ends at a tag does not stand before the `@`.
+/// text at a time, so what ends at a tag does not stand before the `@`, and
+/// it passes over code and links.
 fn pings(text: &str) -> bool {
-    outside_code(&rendered(text)).split(['<', '>']).any(|node| {
-        let b = node.as_bytes();
-        node.match_indices("@a")
-            .any(|(at, _)| at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_'))
-    })
+    outside(&outside_code(&rendered(text)), &[("<a ", "</a>")])
+        .split(['<', '>'])
+        .any(|node| {
+            let b = node.as_bytes();
+            node.match_indices("@a")
+                .any(|(at, _)| at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_'))
+        })
 }
 
 /// Tags comrak writes itself. Any other is HTML that came through the pass.
@@ -460,6 +467,133 @@ fn a_dropped_character_cannot_hide_what_it_stood_in() {
 }
 
 #[test]
+fn a_link_reference_definition_is_shown() {
+    let table = [
+        ("[//]: # (HIDDEN)", "[//\\]: # (HIDDEN)"),
+        ("[comment]: <> (HIDDEN)", "[comment\\]: <> (HIDDEN)"),
+        (
+            "[x]: https://e.example \"HIDDEN\"",
+            "[x\\]: https://e.example \"HIDDEN\"",
+        ),
+        ("[^1]: HIDDEN", "\\[^1\\]: HIDDEN"),
+        ("[^long name]: HIDDEN", "\\[^long name\\]: HIDDEN"),
+        ("[a\nb]: u 'HIDDEN'", "[a\nb\\]: u 'HIDDEN'"),
+        ("[a\\]]: u 'HIDDEN'", "[a\\]\\]: u 'HIDDEN'"),
+        ("> [x]: u 'HIDDEN'", "> [x\\]: u 'HIDDEN'"),
+        ("- [x]: u 'HIDDEN'", "- [x\\]: u 'HIDDEN'"),
+        ("   [x]:\n   u\n   'HIDDEN'", "   [x\\]:\n   u\n   'HIDDEN'"),
+        ("[x]: `u` 'HIDDEN'", "[x\\]: `u` 'HIDDEN'"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+        let html = rendered(&format!("{want}\n\nPlease add dark mode."));
+        assert!(html.contains("HIDDEN"), "{text} rendered as {html}");
+    }
+    assert_eq!(
+        n("`[x]: u`\n\n```\n[x]: u\n```"),
+        "`[x]: u`\n\n```\n[x]: u\n```"
+    );
+    assert_eq!(n("see [1], [2] and a: b"), "see [1], [2] and a: b");
+}
+
+#[test]
+fn math_does_not_form() {
+    let table = [
+        ("$\\phantom{HIDDEN}$", "\\$\\phantom{HIDDEN}\\$"),
+        (
+            "$$\\color{white}\\text{HIDDEN}$$",
+            "\\$\\$\\color{white}\\text{HIDDEN}\\$\\$",
+        ),
+        (
+            "$$\n\\phantom{HIDDEN}\n$$",
+            "\\$\\$\n\\phantom{HIDDEN}\n\\$\\$",
+        ),
+        ("$`\\phantom{HIDDEN}`$", "\\$`\\phantom{HIDDEN}`\\$"),
+        ("$5 and $6", "\\$5 and \\$6"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+        assert!(!rendered(want).contains("data-math"), "{text}");
+    }
+    for text in ["it costs $5", "`$a` and `$b`", "```\n$a$\n```", "\\$a\\$"] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
+fn a_fence_github_would_draw_is_shown_as_code() {
+    let table = [
+        (
+            "```math\n\\phantom{HIDDEN}\n```",
+            "```\n\\phantom{HIDDEN}\n```",
+        ),
+        ("~~~MATH\nx\n~~~", "~~~\nx\n~~~"),
+        ("``` mermaid a\nx\n```", "```\nx\n```"),
+        ("```rust HIDDEN text\nx\n```", "```\nx\n```"),
+        ("~~~ <pre>,HIDDEN\nx\n~~~", "~~~\nx\n~~~"),
+        ("```geojson\nx\n```", "```\nx\n```"),
+        ("```topojson\nx\n```", "```\nx\n```"),
+        ("```stl\nx\n```", "```\nx\n```"),
+        ("  ```math\n  x\n  ```", "  ```\n  x\n  ```"),
+        ("> ```math\n> x\n> ```", "> ```\n> x\n> ```"),
+        ("- ~~~math\n  x\n  ~~~", "- ~~~\n  x\n  ~~~"),
+        ("1. ~~~math\n   x\n   ~~~", "1. ~~~\n   x\n   ~~~"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+    }
+    for text in [
+        "```rust\nx\n```",
+        "~~~ c++\nx\n~~~",
+        "``` a ``` HIDDEN b",
+        "`` a",
+    ] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
+fn a_table_cannot_hide_a_cell() {
+    let table = [
+        (
+            "| a |\n|---|\n| b | HIDDEN |",
+            "| a |\n|\\---|\n| b | HIDDEN |",
+        ),
+        (
+            "a | b\n--|--\nc | d | HIDDEN",
+            "a | b\n\\--|--\nc | d | HIDDEN",
+        ),
+        ("> a\n> :--\n> b | HIDDEN", "> a\n> :\\--\n> b | HIDDEN"),
+        ("a\n:-:\nb | HIDDEN", "a\n:\\-:\nb | HIDDEN"),
+    ];
+    for (text, want) in table {
+        assert_eq!(n(text), want, "{text}");
+        assert_eq!(n(want), want, "{text}");
+        assert!(rendered(want).contains("HIDDEN"), "{text}");
+    }
+    for text in ["a\n---\nb", "---", "- a", "a - b: c"] {
+        assert_eq!(n(text), text);
+    }
+}
+
+#[test]
+fn a_dollar_cannot_take_the_backtick_that_makes_a_span() {
+    for text in [
+        "$x `a$ <img src=x> `",
+        "$a`$ <img src=x> `b`",
+        "$`a`$ <img src=x>",
+    ] {
+        let once = n(text);
+        assert!(!live_html(&once), "{text:?} became {once:?}");
+        assert!(!rendered(&once).contains("data-math"), "{text:?}");
+        assert_eq!(n(&once), once, "{text:?}");
+    }
+}
+
+#[test]
 fn neutral_twice_is_neutral_once() {
     for text in [
         "@alice",
@@ -569,9 +703,47 @@ fn a_rewritten_block_that_cannot_be_read_shows_its_backticks() {
 
 #[test]
 fn noise_never_pings_and_settles_at_once() {
-    const PARTS: [&str; 26] = [
-        "@a", "`", "``", "\\", " ", "\n", "\n\n", "o/r#1", "![", "!", "[", "<!--", "x", "ä", "<",
-        "</", "<a", "&", "&#", ";", "#", "6", "&lt;", "&amp;", "\u{200B}", "\u{202E}",
+    const PARTS: [&str; 40] = [
+        "@a",
+        "`",
+        "``",
+        "\\",
+        " ",
+        "\n",
+        "\n\n",
+        "o/r#1",
+        "![",
+        "!",
+        "[",
+        "<!--",
+        "x",
+        "ä",
+        "<",
+        "</",
+        "<a",
+        "&",
+        "&#",
+        ";",
+        "#",
+        "6",
+        "&lt;",
+        "&amp;",
+        "\u{200B}",
+        "\u{202E}",
+        "_",
+        "*",
+        "$",
+        "```\n",
+        "~~~\n",
+        "  ",
+        "- ",
+        "> ",
+        "|",
+        "](",
+        "]:",
+        "<1",
+        "https://a.b/",
+        "<img>",
     ];
     // A plain generator with a fixed seed: the same strings on every run.
     let mut state: u64 = 0x2545_F491_4F6C_DD1D;

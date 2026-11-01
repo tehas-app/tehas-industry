@@ -553,6 +553,10 @@ the visitor sees exactly what will be sent:
 | `&#` and `&name;`, but not `&amp;` or `&lt;` | `&` becomes `&amp;` | An entity could spell what this table takes out |
 | Control characters, Unicode's default ignorable characters (bidi controls, zero-width characters, variation selectors, tag characters and the like), and characters that draw nothing, such as U+00AD, U+2800, U+3164 and U+FFF9 to U+FFFC | removed first, in code too; a line end becomes one LF | Text a person cannot see and an agent reads |
 | `![text](url)` | `[text](url)` | No tracking image |
+| `]:` and `[^`, so a link reference definition or a footnote, `[//]: # (text)` among them | `\]:` and `\[^` | Text a person does not see. It still reads the same, and is shown |
+| `$`, when a block has two or more | `\$` | No math: `\phantom`, `\color` and the like can hide text, and no list keeps up. A price alone stays |
+| The row under a table's header | a `\` in it, so no table forms | Cells past the header's count are on no page |
+| What follows a fence, unless it is one word of up to 20 letters, digits or `+#._-` and not `math`, `mermaid`, `geojson`, `topojson` or `stl` | removed | GitHub draws those five, and shows the rest of that line nowhere. As code, what is in the fence is shown |
 
 `@login` means any `@` before a login or a team, whatever stands in front of it:
 in `_@login_` or `_a_@login` a `_` is emphasis that closes, and GitHub then reads
