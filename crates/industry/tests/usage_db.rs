@@ -1,0 +1,535 @@
+//! `usage.db`: the totals kept beside the records file, read a piece at a
+//! time, each record counted once whatever happens to a call.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use chrono::{DateTime, TimeZone, Utc};
+use gateway::records::{Record, Tokens};
+use gateway::usage::Usage;
+use industry::usage::Group;
+use industry::usage_db::{self, MAX_READ_BYTES, Store};
+use rusqlite::Connection;
+
+/// A directory of its own, removed when the test is done.
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "industry-usage-db-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+impl Dir {
+    fn records(&self) -> PathBuf {
+        self.0.join("records.jsonl")
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("usage.db")
+    }
+}
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 7).unwrap()
+}
+
+fn line_at(time: DateTime<Utc>, model: &str, input: u64) -> String {
+    let line = serde_json::to_string(&Record {
+        time,
+        caller: "acme-web".to_owned(),
+        pool: "main".to_owned(),
+        model: Some(model.to_owned()),
+        status: 200,
+        stream: false,
+        tokens: Tokens::Counted(Usage {
+            input,
+            output: 1,
+            cached: None,
+        }),
+        ended: None,
+    })
+    .unwrap();
+    format!("{line}\n")
+}
+
+fn line(input: u64) -> String {
+    line_at(now(), "m", input)
+}
+
+fn append(path: &Path, text: &str) {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+fn today(d: &Dir) -> Group {
+    let stored = Store::open(&d.db()).unwrap().stored(now()).unwrap();
+    assert!(stored.days.len() <= 1, "{:?}", stored.days);
+    stored
+        .days
+        .into_iter()
+        .next()
+        .expect("a row for the day")
+}
+
+#[test]
+fn a_first_read_counts_every_whole_line_and_a_second_adds_nothing() {
+    let d = dir();
+    append(&d.records(), &format!("{}{}", line(10), line(20)));
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.behind_bytes, 0);
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let day = today(&d);
+    assert_eq!((day.requests, day.input, day.output), (2, 30, 2));
+}
+
+#[test]
+fn only_the_new_bytes_are_read() {
+    let d = dir();
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.records(), &line(5));
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).input, 15);
+}
+
+#[test]
+fn a_partial_last_line_waits_for_the_next_call() {
+    let d = dir();
+    let second = line(20);
+    let (head, tail) = second.split_at(second.len() / 2);
+    append(&d.records(), &format!("{}{head}", line(10)));
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 0, "half a line is not a bad line");
+    assert_eq!(read.behind_bytes, 0, "a line being written is not catching up");
+    assert_eq!(today(&d).requests, 1);
+
+    append(&d.records(), tail);
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 0);
+    let day = today(&d);
+    assert_eq!((day.requests, day.input), (2, 30));
+}
+
+#[test]
+fn a_line_without_ended_falls_in_the_span_of_its_time() {
+    let d = dir();
+    let earlier = Utc.with_ymd_and_hms(2026, 11, 1, 11, 58, 0).unwrap();
+    let ended = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 1).unwrap();
+    let with = serde_json::to_string(&Record {
+        ended: Some(ended),
+        ..serde_json::from_str(line_at(earlier, "m", 1).trim()).unwrap()
+    })
+    .unwrap();
+    append(
+        &d.records(),
+        &format!("{}{with}\n", line_at(earlier, "m", 1)),
+    );
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let stored = store.stored(now()).unwrap();
+    let hours: Vec<(&str, u64)> = stored
+        .hours
+        .iter()
+        .map(|g| (g.at.as_str(), g.requests))
+        .collect();
+    assert_eq!(hours, [("2026-11-01T11", 1), ("2026-11-01T12", 1)]);
+}
+
+#[test]
+fn unreadable_lines_are_counted_once_and_the_first_is_kept() {
+    let d = dir();
+    append(&d.records(), &format!("not json\n{}", line(1)));
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 1);
+    let first = read.first_error.clone().unwrap();
+    assert!(first.starts_with("byte 0:"), "{first}");
+
+    append(&d.records(), "also not\n");
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 2);
+    assert_eq!(read.first_error, Some(first));
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 2, "kept, not counted again");
+}
+
+// --- One record, one count ----------------------------------------------------
+
+/// The rows go in first: this makes the offset fail after them, as a call
+/// that dies halfway does.
+const DIE_ON_THE_OFFSET: &str = "
+    CREATE TRIGGER die_i BEFORE INSERT ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT RAISE(ABORT, 'died'); END;
+    CREATE TRIGGER die_u BEFORE UPDATE ON kv WHEN NEW.key = 'offset'
+        BEGIN SELECT RAISE(ABORT, 'died'); END;";
+
+#[test]
+fn a_call_that_dies_before_it_commits_counts_nothing() {
+    let d = dir();
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    let side = Connection::open(d.db()).unwrap();
+    side.execute_batch(DIE_ON_THE_OFFSET).unwrap();
+    let e = store
+        .catch_up(&d.records(), MAX_READ_BYTES, now())
+        .unwrap_err();
+    assert!(e.contains("died"), "{e}");
+    assert!(store.stored(now()).unwrap().days.is_empty(), "rows rolled back");
+
+    side.execute_batch("DROP TRIGGER die_i; DROP TRIGGER die_u;")
+        .unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).requests, 1);
+}
+
+#[test]
+fn two_calls_at_once_count_each_record_once() {
+    let d = dir();
+    let lines = 2000;
+    let text: String = (0..lines).map(|_| line(1)).collect();
+    append(&d.records(), &text);
+    let cap = 4096;
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let mut store = Store::open(&d.db()).unwrap();
+                while store
+                    .catch_up(&d.records(), cap, now())
+                    .unwrap()
+                    .behind_bytes
+                    > 0
+                {}
+            });
+        }
+    });
+    let mut store = Store::open(&d.db()).unwrap();
+    while store
+        .catch_up(&d.records(), cap, now())
+        .unwrap()
+        .behind_bytes
+        > 0
+    {}
+    assert_eq!(today(&d).requests, lines);
+}
+
+// --- Catching up --------------------------------------------------------------
+
+#[test]
+fn a_file_far_larger_than_one_call_catches_up() {
+    let d = dir();
+    // Long model names make a big file of few lines, so this tests the real
+    // cap without a million parses.
+    let model = "m".repeat(1024 * 1024);
+    let one = line_at(now(), &model, 1);
+    let lines = (2 * MAX_READ_BYTES + MAX_READ_BYTES / 2) / one.len() as u64;
+    let mut file = std::fs::File::create(d.records()).unwrap();
+    for _ in 0..lines {
+        file.write_all(one.as_bytes()).unwrap();
+    }
+    drop(file);
+    let size = std::fs::metadata(d.records()).unwrap().len();
+    assert!(size > 2 * MAX_READ_BYTES);
+
+    let mut store = Store::open(&d.db()).unwrap();
+    let mut behind = Vec::new();
+    loop {
+        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        behind.push(read.behind_bytes);
+        if read.behind_bytes == 0 {
+            break;
+        }
+        assert!(behind.len() < 5, "{behind:?}");
+    }
+    assert_eq!(behind.len(), 3, "{behind:?}");
+    assert!(behind[0] > behind[1], "{behind:?}");
+    assert!(behind[0] >= size - MAX_READ_BYTES, "{behind:?}");
+    assert_eq!(today(&d).requests, lines);
+}
+
+#[test]
+fn a_call_commits_what_it_read_before_it_answers() {
+    let d = dir();
+    let text: String = (0..100).map(|_| line(1)).collect();
+    append(&d.records(), &text);
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), 1024, now()).unwrap();
+    assert!(read.behind_bytes > 0);
+    let first = today(&d).requests;
+    assert!(first > 0 && first < 100, "{first}");
+    drop(store);
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), 1024, now()).unwrap();
+    assert!(today(&d).requests > first, "the next call starts where it stopped");
+}
+
+#[test]
+fn a_line_longer_than_a_call_cannot_stop_the_read() {
+    let d = dir();
+    let cap = 1024;
+    append(&d.records(), &format!("{}\n{}", "x".repeat(10 * 1024), line(1)));
+    let mut store = Store::open(&d.db()).unwrap();
+    let mut calls = 0;
+    let read = loop {
+        let read = store.catch_up(&d.records(), cap, now()).unwrap();
+        if read.behind_bytes == 0 {
+            break read;
+        }
+        calls += 1;
+        assert!(calls < 100, "stuck at {} behind", read.behind_bytes);
+    };
+    assert!(read.unreadable >= 1);
+    assert_eq!(today(&d).requests, 1);
+}
+
+// --- A replaced file ----------------------------------------------------------
+
+#[test]
+fn a_shorter_records_file_adds_nothing_and_is_reported() {
+    let d = dir();
+    append(&d.records(), &format!("{}{}", line(10), line(20)));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+
+    std::fs::write(d.records(), line(99)).unwrap();
+    for _ in 0..2 {
+        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        let e = read.first_error.expect("reported");
+        assert!(e.contains("usage.db"), "names what the owner decides: {e}");
+        assert_eq!(read.behind_bytes, 0);
+    }
+    let day = today(&d);
+    assert_eq!((day.requests, day.input), (2, 30), "the totals are kept");
+    assert!(d.db().exists(), "never deleted");
+}
+
+#[test]
+fn a_shorter_file_is_reported_over_an_earlier_unreadable_line() {
+    let d = dir();
+    append(&d.records(), &format!("not json\n{}", line(10)));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    std::fs::write(d.records(), "").unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.unreadable, 1);
+    assert!(read.first_error.unwrap().contains("usage.db"));
+}
+
+#[test]
+fn a_records_file_that_went_away_is_a_shorter_one() {
+    let d = dir();
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    std::fs::remove_file(d.records()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert!(read.first_error.unwrap().contains("usage.db"));
+    assert_eq!(today(&d).requests, 1);
+}
+
+#[test]
+fn deleting_the_database_rebuilds_from_the_file_there_is() {
+    let d = dir();
+    append(&d.records(), &format!("{}{}", line(10), line(20)));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    drop(store);
+    std::fs::write(d.records(), line(7)).unwrap();
+    for name in ["usage.db", "usage.db-wal", "usage.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(name));
+    }
+    let mut store = Store::open(&d.db()).unwrap();
+    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(read.first_error, None);
+    assert_eq!(today(&d).input, 7);
+}
+
+#[test]
+fn a_call_that_fails_leaves_the_database_where_it_is() {
+    let d = dir();
+    std::fs::write(d.db(), "this is not a database, and it is the owner's").unwrap();
+    assert!(Store::open(&d.db()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(d.db()).unwrap(),
+        "this is not a database, and it is the owner's"
+    );
+}
+
+// --- What is kept -------------------------------------------------------------
+
+#[test]
+fn minutes_last_a_day_hours_400_days_and_days_for_ever() {
+    let d = dir();
+    let long_ago = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+    let last_year = now() - chrono::TimeDelta::days(399);
+    let two_days = now() - chrono::TimeDelta::days(2);
+    let an_hour = now() - chrono::TimeDelta::hours(1);
+    let text: String = [long_ago, last_year, two_days, an_hour]
+        .map(|t| line_at(t, "m", 1))
+        .concat();
+    append(&d.records(), &text);
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    drop(store);
+
+    let side = Connection::open(d.db()).unwrap();
+    let count = |span: &str| -> i64 {
+        side.query_row("SELECT COUNT(*) FROM totals WHERE span = ?1", [span], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("minute"), 1, "only the last day's");
+    assert_eq!(count("hour"), 3, "not the one of 2024");
+    assert_eq!(count("day"), 4, "every one");
+
+    let later = now() + chrono::TimeDelta::days(2);
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, later).unwrap();
+    assert_eq!(count("minute"), 0, "a call with nothing new still prunes");
+}
+
+#[test]
+fn a_totals_row_reads_past_the_range_of_the_database_as_the_largest_count() {
+    let d = dir();
+    let text = format!("{}{}", line(u64::MAX), line(u64::MAX));
+    append(&d.records(), &text);
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.records(), &line(i64::MAX as u64));
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).input, i64::MAX as u64);
+}
+
+// --- The schema ---------------------------------------------------------------
+
+#[test]
+fn the_database_has_the_designs_tables_wal_and_a_version() {
+    let d = dir();
+    Store::open(&d.db()).unwrap();
+    let side = Connection::open(d.db()).unwrap();
+    let version: i64 = side
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let mode: String = side
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    side.execute(
+        "INSERT INTO totals (span, at, factory, pool, model, requests, unknown, input, output, cached)
+         VALUES ('day', '2026-11-01', 'f', 'p', 'm', 1, 0, 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    side.execute("INSERT INTO kv (key, value) VALUES ('k', 'v')", [])
+        .unwrap();
+}
+
+#[test]
+fn a_database_from_a_later_version_does_not_open() {
+    let d = dir();
+    Store::open(&d.db()).unwrap();
+    Connection::open(d.db())
+        .unwrap()
+        .pragma_update(None, "user_version", 2)
+        .unwrap();
+    let e = Store::open(&d.db()).err().expect("refused");
+    assert!(e.contains("version"), "{e}");
+}
+
+#[test]
+fn a_database_of_something_else_does_not_open() {
+    let d = dir();
+    Connection::open(d.db())
+        .unwrap()
+        .execute_batch("CREATE TABLE totals (x)")
+        .unwrap();
+    assert!(Store::open(&d.db()).is_err());
+}
+
+#[test]
+fn a_broken_offset_fails_rather_than_counting_again() {
+    let d = dir();
+    append(&d.records(), &line(1));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    Connection::open(d.db())
+        .unwrap()
+        .execute("UPDATE kv SET value = 'lots' WHERE key = 'offset'", [])
+        .unwrap();
+    assert!(
+        store
+            .catch_up(&d.records(), MAX_READ_BYTES, now())
+            .is_err()
+    );
+    assert_eq!(today(&d).requests, 1);
+}
+
+// --- The whole call -----------------------------------------------------------
+
+#[test]
+fn an_answer_of_a_state_directory_with_no_records_file_is_empty() {
+    let d = dir();
+    let a = usage_db::answer_at(&d.records(), now()).unwrap();
+    assert_eq!(
+        (a.behind_bytes, a.hours.len(), a.days.len(), a.unreadable),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(a.in_flight, None);
+    assert_eq!(a.first_error, None);
+}
+
+#[test]
+fn an_answer_reads_the_live_file_beside_the_records() {
+    let d = dir();
+    append(&d.records(), &line(10));
+    std::fs::write(
+        d.0.join("live.json"),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#,
+    )
+    .unwrap();
+    let a = usage_db::answer_at(&d.records(), now()).unwrap();
+    assert_eq!(a.live_at.as_deref(), Some("2026-11-01T12:00:05Z"));
+    assert_eq!(a.in_flight.unwrap()[0].requests, 3);
+    assert_eq!(a.last_5m[0].input, 10);
+    assert_eq!(a.hours[0].at, "2026-11-01T12");
+    assert_eq!(a.days[0].at, "2026-11-01");
+}
+
+#[test]
+fn a_missing_state_directory_is_a_failure() {
+    let d = dir();
+    let e = usage_db::answer_at(&d.0.join("gone/records.jsonl"), now()).unwrap_err();
+    assert!(e.contains("gone"), "{e}");
+    assert!(!d.0.join("gone").exists(), "nothing is made in its place");
+}
+
+#[test]
+fn a_records_path_that_is_a_directory_is_a_failure() {
+    let d = dir();
+    std::fs::create_dir(d.records()).unwrap();
+    assert!(usage_db::answer_at(&d.records(), now()).is_err());
+}
