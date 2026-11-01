@@ -80,6 +80,12 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
+/// Remove a directory a writer was running in. An abort does not stop a write
+/// already on the blocking pool, which can put a file back while it goes.
+fn remove(d: &Path) {
+    let _ = std::fs::remove_dir_all(d);
+}
+
 const FAST: Duration = Duration::from_millis(5);
 
 /// Wait for `path` to hold something that passes `check`.
@@ -170,7 +176,7 @@ async fn the_writer_follows_the_count() {
     drop(open);
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
     writer.abort();
-    std::fs::remove_dir_all(&d).unwrap();
+    remove(&d);
 }
 
 #[tokio::test]
@@ -183,7 +189,7 @@ async fn the_writer_outlives_a_write_that_fails() {
     std::fs::create_dir(d.join("not-yet")).unwrap();
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
     writer.abort();
-    std::fs::remove_dir_all(&d).unwrap();
+    remove(&d);
 }
 
 #[tokio::test]

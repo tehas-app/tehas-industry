@@ -32,6 +32,9 @@ use crate::usage::{self, Events, Usage};
 pub const BODY_MAX: usize = 64 << 20;
 /// The most of a JSON answer kept on the side to read its usage.
 const ANSWER_MAX: usize = 8 << 20;
+/// The status of a record whose caller hung up before any server answered,
+/// the number nginx uses for it. It goes in the record only.
+const CALLER_GONE: u16 = 499;
 
 type Out = BoxBody<Bytes, hyper::Error>;
 
@@ -132,7 +135,7 @@ impl Gateway {
         };
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
         // From here, once the model is known. A body that never arrives is
-        // not recorded either.
+        // not recorded either: it reached no model.
         let open = (!cluster).then(|| {
             self.live
                 .open(&caller.name, &caller.pool, prepared.model.as_deref())
@@ -169,7 +172,15 @@ impl Gateway {
                     ));
                 }
             };
-            match self.client.request(out).await {
+            let waiting = Waiting {
+                gateway: &self,
+                caller: &caller,
+                prepared: &prepared,
+                cluster,
+            };
+            let result = self.client.request(out).await;
+            waiting.answered();
+            match result {
                 // A proxy in front of a server that is down: the request
                 // never reached a model, so the next server may serve it.
                 // Busy answers (429, 503) and a timeout (504), which may
@@ -256,6 +267,36 @@ impl Gateway {
             stream: p.stream,
             tokens,
         });
+    }
+}
+
+/// A wait for a server's answer. hyper drops the wait when the caller hangs up,
+/// and nothing after it runs, so the record is sent from here. The request may
+/// have reached a model, so its usage is unknown, not absent.
+struct Waiting<'a> {
+    gateway: &'a Gateway,
+    caller: &'a Caller,
+    prepared: &'a usage::Prepared,
+    cluster: bool,
+}
+
+impl Waiting<'_> {
+    /// The wait ended with the caller still there. It holds only references,
+    /// so nothing is leaked.
+    fn answered(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.gateway.record(
+            self.caller,
+            self.prepared,
+            CALLER_GONE,
+            Tokens::Unknown,
+            self.cluster,
+        );
     }
 }
 

@@ -769,6 +769,37 @@ async fn a_caller_that_hangs_up_before_the_headers_ends_the_count() {
 }
 
 #[tokio::test]
+async fn a_caller_that_hangs_up_before_the_headers_is_unknown() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"stall"}"#;
+    let socket = gw.socket(body.len(), body).await;
+    gw.in_flight(open("stall", 1)).await;
+    drop(socket);
+    let r = gw.record().await;
+    assert_eq!(r.tokens, Tokens::Unknown);
+    assert_eq!(r.status, 499);
+    assert_eq!(r.model.as_deref(), Some("stall"));
+    gw.no_record().await;
+}
+
+#[tokio::test]
+async fn a_caller_that_hangs_up_on_a_read_of_the_cluster_leaves_no_record() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let mut socket = TcpStream::connect(gw.addr).await.unwrap();
+    let head = format!(
+        "GET /main/v1/cluster?stall HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    while up.seen().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(socket);
+    gw.no_record().await;
+}
+
+#[tokio::test]
 async fn a_request_whose_body_never_arrives_is_not_counted() {
     let up = upstream().await;
     let gw = gateway(&[up.addr]).await;
@@ -850,8 +881,8 @@ async fn a_read_of_the_cluster_is_not_counted_even_while_it_is_open() {
 }
 
 /// Run a gateway's traffic beside a writer of `live.json` at `path`, and check
-/// each answer and request byte for byte.
-async fn forward_beside_the_writer(path: std::path::PathBuf) {
+/// each answer and request byte for byte. Answers the writer, still running.
+async fn forward_beside_the_writer(path: std::path::PathBuf) -> tokio::task::JoinHandle<()> {
     let up = upstream().await;
     let mut gw = gateway(&[up.addr]).await;
     let writer = tokio::spawn(gateway::live::write(
@@ -882,7 +913,7 @@ async fn forward_beside_the_writer(path: std::path::PathBuf) {
     assert_eq!(text(resp).await, BUSY_429);
 
     assert!(!writer.is_finished());
-    writer.abort();
+    writer
 }
 
 #[tokio::test]
@@ -890,9 +921,18 @@ async fn forwarding_is_unchanged_beside_the_writer() {
     let dir = std::env::temp_dir().join(format!("gateway-beside-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("live.json");
-    forward_beside_the_writer(path.clone()).await;
-    assert!(path.exists());
-    std::fs::remove_dir_all(&dir).unwrap();
+    let writer = forward_beside_the_writer(path.clone()).await;
+    // The traffic can finish before the writer's first rename.
+    let written = timeout(Duration::from_secs(5), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    assert!(written.await.is_ok(), "{} never written", path.display());
+    writer.abort();
+    // An abort does not stop a write already on the blocking pool, which can
+    // put a file back while the directory goes.
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -900,7 +940,8 @@ async fn a_live_file_that_cannot_be_written_does_not_touch_a_request() {
     let dir = std::env::temp_dir().join(format!("gateway-no-such-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("live.json");
-    forward_beside_the_writer(path.clone()).await;
+    let writer = forward_beside_the_writer(path.clone()).await;
+    writer.abort();
     assert!(!path.exists());
 }
 
