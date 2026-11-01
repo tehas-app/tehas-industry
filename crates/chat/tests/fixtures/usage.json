@@ -1,0 +1,26 @@
+{
+  "at": "2026-11-01T12:00:07Z",
+  "live_at": "2026-11-01T12:00:05Z",
+  "behind_bytes": 0,
+  "in_flight": [
+    {"factory": "acme-web", "pool": "main", "model": "m", "requests": 3},
+    {"factory": "acme-api", "pool": "main", "model": "m", "requests": 1},
+    {"factory": "acme-api", "pool": "main", "model": "large", "requests": 2}
+  ],
+  "last_5m": [
+    {"factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800},
+    {"factory": "acme-api", "pool": "main", "model": "large", "requests": 2, "unknown": 1, "input": 90, "output": 10, "cached": 0}
+  ],
+  "hours": [
+    {"at": "2026-11-01T11", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800},
+    {"at": "2026-11-01T11", "factory": "acme-api", "pool": "main", "model": "large", "requests": 4, "unknown": 2, "input": 500, "output": 100, "cached": 0},
+    {"at": "2026-11-01T12", "factory": "acme-web", "pool": "main", "model": "m", "requests": 1, "unknown": 0, "input": 100, "output": 20, "cached": 0},
+    {"at": "2026-10-31T18", "factory": "millwright", "pool": "main", "model": "-", "requests": 2, "unknown": 2, "input": 0, "output": 0, "cached": 0}
+  ],
+  "days": [
+    {"at": "2026-11-01", "factory": "acme-web", "pool": "main", "model": "m", "requests": 10, "unknown": 0, "input": 1300, "output": 320, "cached": 800},
+    {"at": "2026-10-31", "factory": "acme-api", "pool": "main", "model": "large", "requests": 40, "unknown": 5, "input": 90000, "output": 12000, "cached": 40000}
+  ],
+  "unreadable": 0,
+  "first_error": null
+}
