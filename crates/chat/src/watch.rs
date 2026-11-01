@@ -1,6 +1,6 @@
 //! What runs beside the sessions: the factory's events handed to its
 //! session, its queue kept in step with GitHub, the App's token kept fresh
-//! for pi's `gh`, and industry's status for the landing page.
+//! for pi's `gh`, and industry's status and token use for the landing page.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -165,20 +165,20 @@ pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
     }
 }
 
-/// How to ask industry for its status: through the gate, as
-/// `<program> <args...> status --json`.
+/// How to ask industry for something: through the gate, as
+/// `<program> <args...> <verb> --json`.
 #[derive(Debug, Clone)]
 pub struct Gate {
     pub program: PathBuf,
     pub args: Vec<String>,
 }
 
-/// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+/// What the gate prints for `verb`, once.
+async fn ask(gate: &Gate, verb: &str) -> Result<Value, String> {
     let mut command = tokio::process::Command::new(&gate.program);
     command
         .args(&gate.args)
-        .args(["status", "--json"])
+        .args([verb, "--json"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
@@ -186,9 +186,20 @@ pub async fn status_once(gate: &Gate) -> Result<Value, String> {
         .map_err(|_| "the gate did not answer in time".to_owned())?
         .map_err(|e| format!("{}: {e}", gate.program.display()))?;
     if !out.status.success() {
-        return Err(format!("the gate's status exited {}", out.status));
+        return Err(format!("the gate's {verb} exited {}", out.status));
     }
-    serde_json::from_slice(&out.stdout).map_err(|_| "the gate's status is not JSON".to_owned())
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {verb} is not JSON"))
+}
+
+/// Industry's status once, as the gate prints it.
+pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+    ask(gate, "status").await
+}
+
+/// The token use once, as the gate prints it. An older gate refuses the
+/// verb, which is a failed read like any other.
+pub async fn usage_once(gate: &Gate) -> Result<Value, String> {
+    ask(gate, "usage").await
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
@@ -198,6 +209,21 @@ pub async fn keep_status(app: Arc<App>, gate: Gate) {
         match status_once(&gate).await {
             Ok(v) => app.set_status(v),
             Err(e) => eprintln!("industry-chat: industry status: {e}"),
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
+/// Reads the token use every `STATUS_EVERY` for the landing page, apart from
+/// the status so neither can touch the other. A failed read keeps the last
+/// one, and its age shows it.
+pub async fn keep_usage(app: Arc<App>, gate: Gate) {
+    loop {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let read = usage_once(&gate).await;
+        if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
+            eprintln!("industry-chat: token use: {e}");
+            app.usage_failed();
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }

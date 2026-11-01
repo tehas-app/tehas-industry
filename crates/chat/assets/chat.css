@@ -186,6 +186,73 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing .table-wrap { overflow-x: auto; }
 .noscript { padding: 24px; }
 
+/* The token panel. A model's colour is a class, since the page's policy
+   refuses inline styles. Theme tokens and tints of them: the theme is muted,
+   so the set steps in lightness too, leaves the red and green that read as
+   state to the statuses it can, and leans on the gaps, the legend and the
+   table. Validated at worst CVD delta E 5.3 across all pairs, which is why
+   only six models hold a colour. */
+.usage .m1 { --mark: var(--stage-ship); }
+.usage .m2 { --mark: var(--stage-review); }
+.usage .m3 { --mark: var(--stage-build); }
+.usage .m4 { --mark: color-mix(in srgb, var(--stage-proto) 75%, var(--surface)); }
+.usage .m5 { --mark: color-mix(in srgb, var(--stage-review) 60%, var(--surface)); }
+.usage .m6 { --mark: color-mix(in srgb, var(--stage-build) 60%, var(--surface)); }
+.usage .m0 { --mark: var(--text-faint); }
+.usage rect[class^="m"] { fill: var(--mark); }
+.swatch { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--mark); }
+
+.usage .panel-head > span { color: var(--text-quiet); }
+.usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
+#usage-offline { border-bottom: 0; border-top: var(--edge) solid var(--rule); }
+
+.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
+.usage-now h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-figure { font-size: var(--type-big); font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.usage-none { font-size: max(var(--type-small), 16px); font-weight: 500; line-height: 35px; color: var(--text-quiet); }
+.usage-split { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.usage-split li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.usage-split span:not(.n) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.usage-split .n, .usage-table .n { font-variant-numeric: tabular-nums; }
+.usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
+p.usage-unknown { margin-top: 6px; }
+
+.usage-graph { padding: 14px 20px 16px; display: grid; gap: 10px; min-width: 0; }
+.usage-switch { display: inline-flex; justify-self: start; gap: 0; margin: 0; padding: 2px; min-width: 0; border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); background: var(--surface-quiet); }
+.usage-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.usage-switch label { min-height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: var(--radius); font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); cursor: pointer; }
+.usage-switch label:hover { color: var(--text); }
+.usage-switch label:has(:checked) { color: var(--text-cool); background: var(--surface); box-shadow: var(--shadow-sign); font-weight: 600; }
+.usage-switch label:has(:focus-visible) { outline: var(--focus); outline-offset: 1px; }
+/* Out of sight but not out of the keyboard's way. */
+.usage-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+
+.usage-span { display: grid; gap: 8px; min-width: 0; }
+.usage-graph:has(input[value="days"]:checked) [data-span="hours"],
+.usage-graph:has(input[value="hours"]:checked) [data-span="days"] { display: none; }
+.usage-total { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.usage-total b { color: var(--text); }
+.usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.usage-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+
+.usage-plot { display: flex; min-width: 0; }
+.usage-axis { flex: none; }
+.usage-axis text { fill: var(--text-quiet); font-size: 12px; text-anchor: end; font-variant-numeric: tabular-nums; }
+.usage-bars { flex: 1; min-width: 0; overflow: visible; }
+.usage-bars .tick { fill: var(--text-quiet); font-size: 12px; text-anchor: middle; }
+.usage-bars .grid { stroke: var(--rule); }
+.usage-bars .base { stroke: var(--line); }
+.usage-bars .hit { fill: transparent; }
+.usage-bars .bar { cursor: pointer; outline: 0; }
+.usage-bars .bar:hover .hit, .usage-bars .bar.is-on .hit { fill: var(--accent-soft); }
+.usage-bars .bar:focus-visible .hit { fill: var(--accent-soft); stroke: var(--good); stroke-width: 2; }
+.usage-detail { font-size: max(var(--type-small), 13px); color: var(--text-quiet); white-space: pre-line; overflow-wrap: anywhere; padding: 8px 10px; background: var(--surface-quiet); border-radius: var(--radius); }
+.usage-table summary { cursor: pointer; font-size: max(var(--type-small), 13px); color: var(--text-quiet); padding: 4px 0; width: fit-content; }
+.usage-table summary:hover { color: var(--text); }
+.usage-table summary:focus-visible { outline: var(--focus); outline-offset: 2px; }
+.landing .usage-table th, .landing .usage-table td { padding: 6px 10px; }
+.usage-table .n { text-align: right; }
+
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
   .layout > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
@@ -212,4 +279,11 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
   .landing td > b { display: block; }
   .landing td:first-child { flex-wrap: wrap; }
   .landing .problem { flex-basis: 100%; }
+  .usage-nows { padding: 14px 16px; gap: 14px 20px; }
+  .usage-note { padding: 9px 16px; }
+  .usage-graph { padding: 12px 16px 14px; }
+  .usage-axis { width: 38px; }
+  .landing .usage-table tr { padding: 8px 0; }
+  .landing .usage-table td { padding: 2px 0; }
+  .usage-table .n { text-align: left; }
 }

@@ -1,7 +1,7 @@
 //! The token panel, drawn from answers of the shape `usage --json` prints:
 //! every state of the design's table, what is never shown, and colours.
 
-use chat::usage::{self, Book, Usage, View};
+use chat::usage::{self, Book, Usage, Panel};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -17,7 +17,7 @@ fn draw(v: &Value, age: i64, failed: bool) -> String {
     let u = read(v);
     let mut book = Book::default();
     usage::keep_colours(&mut book, &u);
-    usage::section(&View::Read {
+    usage::section(&Panel::Read {
         usage: &u,
         book: &book,
         age,
@@ -46,14 +46,14 @@ fn legend_class(html: &str, span: &str, model: &str) -> String {
 
 #[test]
 fn no_answer_yet_says_so() {
-    let html = usage::section(&View::Unread);
+    let html = usage::section(&Panel::Unread);
     assert!(html.contains("Token use has not been read yet."), "{html}");
     assert!(!html.contains("<svg"));
 }
 
 #[test]
 fn a_gate_that_cannot_answer_says_not_available() {
-    let html = usage::section(&View::Unavailable);
+    let html = usage::section(&Panel::Unavailable);
     assert!(html.contains("Token use is not available."), "{html}");
     assert!(!html.contains("<svg"));
 }
@@ -278,7 +278,7 @@ fn a_model_keeps_its_colour_when_the_ranks_swap() {
     let draw_now = |v: &Value, book: &mut Book| {
         let u = read(v);
         usage::keep_colours(book, &u);
-        usage::section(&View::Read {
+        usage::section(&Panel::Read {
             usage: &u,
             book,
             age: 3,

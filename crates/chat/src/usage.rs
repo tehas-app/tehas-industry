@@ -147,7 +147,7 @@ pub fn keep_colours(book: &mut Book, u: &Usage) {
 }
 
 /// What the panel has to draw.
-pub enum View<'a> {
+pub enum Panel<'a> {
     /// The gate has not been asked yet.
     Unread,
     /// The gate was asked and gave no answer that reads, and none was kept.
@@ -761,23 +761,23 @@ fn notes(u: &Usage, age: i64, failed: bool) -> String {
 }
 
 /// What goes inside the panel's section; `/usage.json` carries this.
-pub fn body(v: &View<'_>) -> String {
+pub fn body(v: &Panel<'_>) -> String {
     let head = |side: &str| {
         format!("<div class=\"panel-head\"><h2>Token use</h2><span>{side}</span></div>\n")
     };
     match v {
-        View::Unread => format!(
+        Panel::Unread => format!(
             "{}<p class=\"lede pad\">Token use has not been read yet. \
              It is read every 30 seconds.</p>\n",
             head("")
         ),
-        View::Unavailable => format!(
+        Panel::Unavailable => format!(
             "{}<p class=\"lede pad\">Token use is not available. The gate gave no usable \
              answer. If it is older than this chat, <code>sudo industry upgrade</code> \
              brings the verb.</p>\n",
             head("")
         ),
-        View::Read {
+        Panel::Read {
             usage: u,
             book,
             age,
@@ -801,7 +801,7 @@ pub fn body(v: &View<'_>) -> String {
 }
 
 /// The panel as the first page holds it.
-pub fn section(v: &View<'_>) -> String {
+pub fn section(v: &Panel<'_>) -> String {
     format!(
         "<section class=\"panel usage\" id=\"usage\"><div id=\"usage-body\">{}</div>\
          <p class=\"usage-note\" id=\"usage-offline\" hidden>This page cannot reach the server. \

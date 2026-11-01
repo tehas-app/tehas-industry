@@ -229,3 +229,59 @@ async fn gate_status_is_asked_for_as_json() {
     };
     assert!(watch::status_once(&not_json).await.is_err());
 }
+
+#[tokio::test]
+async fn gate_usage_is_asked_for_as_json() {
+    let gate = Gate {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"printf '{"asked":"%s %s"}' "$1" "$2""#.into(),
+            "sh".into(),
+        ],
+    };
+    let v = watch::usage_once(&gate).await.unwrap();
+    assert_eq!(v, json!({"asked": "usage --json"}));
+}
+
+fn gate_running(script: &str) -> Gate {
+    Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.to_owned(), "sh".into()],
+    }
+}
+
+async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
+    let task = tokio::spawn(watch::keep_usage(s.app.clone(), gate));
+    let app = s.app.clone();
+    until(words, move || {
+        app.usage_json()["panel"]
+            .as_str()
+            .is_some_and(|p| p.contains(words))
+    })
+    .await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_gate_that_refuses_usage_reads_as_not_available() {
+    let s = setup(fake_mcp::Script::default());
+    panel_says(&s, gate_running("exit 77"), "Token use is not available.").await;
+}
+
+#[tokio::test]
+async fn a_gate_that_prints_something_else_reads_as_not_available() {
+    let s = setup(fake_mcp::Script::default());
+    let gate = gate_running(r#"echo '{"at":1}'"#);
+    panel_says(&s, gate, "Token use is not available.").await;
+}
+
+#[tokio::test]
+async fn keep_usage_keeps_what_the_gate_printed() {
+    let s = setup(fake_mcp::Script::default());
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    let gate = gate_running(&format!("cat {}", fixture.display()));
+    panel_says(&s, gate, "Through the gateway").await;
+    assert_eq!(s.app.usage_json()["unreadable"], 0);
+}
