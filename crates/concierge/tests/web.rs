@@ -497,6 +497,39 @@ async fn lines_wait_for_the_reply() {
 }
 
 #[tokio::test]
+async fn a_store_error_on_a_read_is_not_a_missing_chat() {
+    let s = Build {
+        model: Fake::held(),
+        options: Options {
+            wait: Duration::from_millis(300),
+            ..Options::default()
+        },
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let got = s.say(None, "first").await;
+    let secret = got.json()["secret"].as_str().unwrap().to_owned();
+    let seq = got.json()["seq"].as_i64().unwrap();
+    s.asks_reach(1).await;
+
+    let port = s.port;
+    let path = format!("/f/{F}/lines?after={seq}");
+    let extra = bearer(&secret);
+    let wait = tokio::spawn(async move { request(port, "GET", &path, &extra, "").await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The read has passed its secret. The store now fails on the second look.
+    rusqlite::Connection::open(s._dir.join("concierge.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE conversations RENAME TO broken")
+        .unwrap();
+    let got = wait.await.unwrap();
+    // 401 tells the page to forget its only key to this chat.
+    assert_eq!(got.status, 500, "{}", got.body);
+    assert!(got.header("www-authenticate").is_none());
+}
+
+#[tokio::test]
 async fn lines_give_up_after_the_wait() {
     let s = Build {
         options: Options {
