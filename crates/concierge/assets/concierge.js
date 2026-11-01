@@ -9,12 +9,22 @@ const PASTE = "This text is too long for the link. Copy it, then paste it on Git
 const ENDED = "This chat has ended. Start a new one to continue.";
 const NOT_KEPT = "This browser will not keep this chat. It lasts until you close this page.";
 const LOST = "The connection was lost. Trying again.";
+const LOST_LONG = "The connection is still lost. This page keeps trying, and you can send again when it is back.";
+const BACK = "The concierge is available again.";
 const NOT_SENT = "The connection was lost. Your message was not sent.";
 const NOT_FILED = "This could not be filed. You can still open it on GitHub.";
 
 const LINES_MAX = 100;
 const RETRIES = 12;
 const RETRY_MS = 5000;
+// After those, an hour of slower tries. A restart that takes a while must not
+// need a reload, and a page left open must stop some day.
+const SLOW_RETRIES = 120;
+const SLOW_MS = 30000;
+// A closed page looks again for an hour. A restart closes every factory for
+// its first round, and a read tells at once.
+const LOOKS = 240;
+const LOOK_MS = 15000;
 const PAUSE_MS = 2000;
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -121,6 +131,8 @@ const Concierge = (() => {
     let following = false;
     let warned = false;
     let tries = 0;
+    let closed = false;
+    let looks = 0;
     // Changes with each chat, so an answer to an old one is dropped.
     let epoch = 0;
 
@@ -147,7 +159,7 @@ const Concierge = (() => {
     const paint = () => {
       thinkingLine.hidden = !thinking;
       send.disabled = thinking || sending;
-      fresh.hidden = secret === null;
+      fresh.hidden = secret === null || closed;
     };
 
     const auth = () => ({ Authorization: "Bearer " + secret });
@@ -160,11 +172,44 @@ const Concierge = (() => {
       }
     };
 
+    const watch = () => {
+      if (looks >= LOOKS) return;
+      looks += 1;
+      env.later(look, LOOK_MS);
+    };
+
     const close = () => {
       form.hidden = true;
       thinking = false;
+      if (!closed) {
+        closed = true;
+        looks = 0;
+        watch();
+      }
       paint();
     };
+
+    // Whether a closed page can open. A read tells with or without a secret:
+    // only a closed gate answers 403 to both.
+    async function look() {
+      let r;
+      let v;
+      try {
+        r = await env.fetch(base + "/lines?after=" + after, secret === null ? {} : { headers: auth() });
+        v = await answerOf(r);
+      } catch {
+        r = null;
+      }
+      if (!r || r.status >= 500 || (r.status === 403 && v.refused === "closed")) {
+        watch();
+        return;
+      }
+      closed = false;
+      form.hidden = false;
+      paint();
+      say(BACK);
+      follow();
+    }
 
     const drop = () => {
       epoch += 1;
@@ -215,8 +260,9 @@ const Concierge = (() => {
             say(ENDED);
           }
           if (!thinking && lines.length < LINES_MAX) return;
-          // A chat has one wait, and another tab may hold it. The server then
-          // answers at once, so reading straight away would spin.
+          // Another tab may hold this chat's one wait, or the bounds on waits
+          // may be met. The server then answers at once, so reading straight
+          // away would spin.
           if (!lines.length) {
             await new Promise((done) => env.later(done, PAUSE_MS));
             if (chat !== epoch) return;
@@ -232,12 +278,22 @@ const Concierge = (() => {
           say(ENDED);
           return;
         }
-        say(LOST);
         tries += 1;
-        if (tries <= RETRIES) {
-          env.later(() => {
-            if (chat === epoch) follow();
-          }, RETRY_MS);
+        if (tries <= RETRIES) say(LOST);
+        if (tries === RETRIES + 1) {
+          // Whether a turn runs cannot be known from here, and the box must
+          // not stay shut on a guess.
+          thinking = false;
+          paint();
+          say(LOST_LONG);
+        }
+        if (tries <= RETRIES + SLOW_RETRIES) {
+          env.later(
+            () => {
+              if (chat === epoch) follow();
+            },
+            tries <= RETRIES ? RETRY_MS : SLOW_MS,
+          );
         }
         return;
       }
@@ -327,6 +383,13 @@ const Concierge = (() => {
         return;
       }
       button.disabled = false;
+      // A press is told closed on a doubt too, with the chat still open. Only
+      // a read says which it is, and a real close then closes the page.
+      if (r && v.refused === "closed") {
+        say(NOT_FILED);
+        follow();
+        return;
+      }
       refused(r && v.text ? v : { text: NOT_FILED });
     }
 
@@ -356,13 +419,13 @@ const Concierge = (() => {
       box.focus();
     });
 
+    const kept = stored((s) => s.getItem(key));
+    secret = kept.value;
     if (!env.open) {
-      form.hidden = true;
+      close();
       return;
     }
-    const kept = stored((s) => s.getItem(key));
     if (!kept.ok) notKept();
-    secret = kept.value;
     paint();
     follow();
   }
