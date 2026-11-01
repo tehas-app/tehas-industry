@@ -330,9 +330,19 @@ One visitor message is one turn:
    wait for a place. Past that the visitor gets the Busy note and the message
    does not count.
 3. Build the messages: the system prompt, then the conversation's visitor and
-   concierge lines, oldest first. **Tool results are not kept between turns**,
-   so a hostile issue body leaves the context when the turn ends, and the
-   context stays small.
+   concierge lines and its drafts, oldest first. **Tool results are not kept
+   between turns**, so a hostile issue body leaves the context when the turn ends,
+   and the context stays small. A draft is the one thing that stays, as a change
+   must edit it and not rewrite it from memory. It comes back where it was made,
+   as a `propose_issue` call with its result. The call holds only the title. The
+   result holds the latest draft's title and body as they were stored, after the
+   neutral pass, so the model sees what the card shows and never what it sent. It
+   is marked untrusted like every result. So text an issue steered into a draft
+   gains nothing: nothing hidden, nothing that pings, and it stays data. An older
+   draft keeps its place and its title, and loses its body. The result also says
+   whether the draft was filed. The latest draft adds about 450 tokens to each
+   call at most, in English. It stays until a later draft replaces it, so a visitor
+   who asks for a draft pays for it on each later call of the chat.
 4. Call the gateway, not streaming, `max_tokens` 3,000, `temperature` 0.2,
    timeout 120 s. Add the usage to the conversation's and the factory's
    counts. An answer without usage counts as 4,000 tokens *(my call: a count
@@ -395,7 +405,7 @@ Four. The repository is never an argument.
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
 | `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
-| `propose_issue` | `title` up to 120 characters, `body` up to 2,000 | "shown to the visitor" | The store: a draft and a card |
+| `propose_issue` | `title` up to 120 characters, `body` up to 2,000 | "shown to the visitor". In a later turn, the stored draft as well (see step 3) | The store: a draft and a card |
 
 - `search_issues` builds its own query, `repo:<repo> is:issue <words>`, after
   keeping only letters, digits and spaces. A qualifier from the model, such as

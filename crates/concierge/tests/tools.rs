@@ -213,7 +213,6 @@ async fn propose_makes_a_card_and_nothing_for_the_model_to_read() {
     let lines = s.store.lines(s.conversation, 0, 100).unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].kind, Kind::Draft);
-    assert!(s.store.history(s.conversation).unwrap().is_empty());
 }
 
 #[tokio::test]

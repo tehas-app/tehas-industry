@@ -197,23 +197,6 @@ fn append_to_no_conversation_is_an_error() {
 }
 
 #[test]
-fn history_has_no_notes_or_drafts() {
-    let (s, _d) = open();
-    let a = conv(&s, "a");
-    s.append(a, Kind::Visitor, "asked", NOW).unwrap();
-    s.append(a, Kind::Note, "a note", NOW).unwrap();
-    s.add_draft(a, "t", "b", NOW).unwrap().unwrap();
-    s.append(a, Kind::Concierge, "said", NOW).unwrap();
-    assert_eq!(
-        s.history(a).unwrap(),
-        [
-            (Kind::Visitor, "asked".to_owned()),
-            (Kind::Concierge, "said".to_owned())
-        ]
-    );
-}
-
-#[test]
 fn a_draft_is_a_line_with_its_text() {
     let (s, _d) = open();
     let a = conv(&s, "a");
