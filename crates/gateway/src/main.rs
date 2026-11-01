@@ -104,6 +104,13 @@ async fn main() -> ExitCode {
     for why in &config.left_out {
         eprintln!("{why}: its model calls are refused until industry init makes the key");
     }
+    let live_path = match gateway::live::path(&config.records) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("records: {e}");
+            return ExitCode::from(78);
+        }
+    };
     // Open the records before listening, so a gateway that cannot count
     // never answers.
     if let Err(e) = std::fs::OpenOptions::new()
@@ -114,13 +121,6 @@ async fn main() -> ExitCode {
         eprintln!("records: cannot open {}: {e}", config.records.display());
         return ExitCode::from(78);
     }
-    let live_path = match gateway::live::path(&config.records) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("records: {e}");
-            return ExitCode::from(78);
-        }
-    };
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
         Ok(l) => l,
         Err(e) => {

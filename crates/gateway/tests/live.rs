@@ -190,7 +190,9 @@ async fn the_writer_outlives_a_write_that_fails() {
 async fn a_reader_part_way_through_keeps_the_whole_of_the_old_file() {
     let d = dir("reader");
     let path = d.join("live.json");
-    live::write_once(&path, "the whole of the first").await.unwrap();
+    live::write_once(&path, "the whole of the first")
+        .await
+        .unwrap();
     let mut reader = std::fs::File::open(&path).unwrap();
     let mut start = [0; 4];
     reader.read_exact(&mut start).unwrap();
