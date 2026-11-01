@@ -697,6 +697,59 @@ test("an_outage_of_hours_ends_the_looking", async () => {
   equal(p.log.children.length <= 2, true, "one note for each state, not one for each try");
 });
 
+// Runs every retry now waiting, and those they leave, until none is left.
+async function drain(p) {
+  for (let i = 0; i < 400 && p.later.length; i += 1) {
+    p.later.shift()();
+    await settle();
+  }
+}
+
+test("a_second_outage_past_the_first_frees_the_box_too", async () => {
+  const p = page(
+    { [MESSAGES]: [202, { seq: 2 }], [LINES]: () => { throw new Error("gone"); } },
+    { seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  for (let i = 0; i < 14; i += 1) {
+    p.later.shift()();
+    await settle();
+  }
+  equal(p.send.disabled, false);
+  press(p, "hello");
+  await settle();
+  equal(p.thinking.hidden, false, "a message taken is a turn to wait for");
+  await drain(p);
+  equal(p.thinking.hidden, true, "it stops saying so");
+  equal(p.send.disabled, false, "and the box works again");
+});
+
+test("a_message_taken_after_the_tries_ran_out_is_read", async () => {
+  let back = false;
+  const p = page(
+    {
+      [MESSAGES]: [202, { seq: 2 }],
+      [LINES]: () => {
+        if (!back) throw new Error("gone");
+        return [200, { lines: [line("the reply")], thinking: false, state: "open" }];
+      },
+    },
+    { seed: { [KEY]: "kept" } },
+  );
+  await settle();
+  await drain(p);
+  equal(p.later.length, 0, "the page has stopped looking");
+  press(p, "hello");
+  await settle();
+  equal(p.later.length, 1, "a message taken starts the tries again");
+  back = true;
+  p.later.shift()();
+  await settle();
+  await settle();
+  assert(texts(p).join("|").includes("the reply"));
+  equal(p.thinking.hidden, true);
+});
+
 test("an_answer_of_another_shape_ends_the_read", async () => {
   const p = page({ [LINES]: [200, {}] }, { seed: { [KEY]: "kept" } });
   await settle();
