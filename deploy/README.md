@@ -662,6 +662,8 @@ again. A run that stopped halfway does all its work again.
   create` again.
 - **`see the concierge answer` fails.** The service did not answer on its port in
   30 seconds. `incus exec concierge -- journalctl -u industry-concierge` says why.
+  The sandbox is asked even so, and a service that stopped has no process left to
+  ask, so the next line follows it. Fix the cause and run `concierge create` again.
 - **`the concierge did not run under its sandbox`.** The service is stopped and
   will not start at boot. Do not start it by hand. Look for what changed in the
   image, see below, and run `concierge create` again.
