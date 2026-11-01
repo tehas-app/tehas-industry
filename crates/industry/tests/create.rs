@@ -7,14 +7,16 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step, app_key,
-    create, endpoint, factory_tokens, fetch_steps, forget_steps, gateway_models, install_steps,
-    instance_env, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
-    release_files, release_steps, restore_steps, run_steps, tokens, with_mcp,
+    Boot, From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step,
+    app_key, boot_state, create, endpoint, factory_tokens, fetch_steps, forget_steps,
+    gateway_models, install_steps, instance_env, keep_steps, machine_extra_steps, machine_steps,
+    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, tokens,
+    with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -340,7 +342,7 @@ fn the_container_is_a_nested_system_container_of_the_factorys_size() {
         steps[3].unless.as_ref().unwrap().join(" "),
         "exec acme-web -- id -u tehas"
     );
-    assert!(steps[2].wait_only, "a degraded systemd still lets it go on");
+    assert_eq!(steps[2].boot_of.as_deref(), Some("acme-web"));
 }
 
 #[test]
@@ -2163,4 +2165,187 @@ fn openssh_named_in_packages_is_not_named_twice() {
     };
     let steps = machine_extra_steps(&machine(), IDS, &extra);
     assert_eq!(args(&steps[1]).matches("openssh-server").count(), 1);
+}
+
+/// A machine's systemd as it boots: each question about its state takes the
+/// next answer, and the last answer stays. Everything else exits 0.
+struct Booting {
+    answers: RefCell<Vec<Output>>,
+    calls: RefCell<Vec<String>>,
+    paused: RefCell<Duration>,
+}
+
+impl Booting {
+    fn new(answers: Vec<Output>) -> Booting {
+        Booting {
+            answers: RefCell::new(answers),
+            calls: RefCell::new(Vec::new()),
+            paused: RefCell::new(Duration::ZERO),
+        }
+    }
+
+    fn call(&self, program: &str, args: &[String]) -> Output {
+        let line = format!("{program} {}", args.join(" "));
+        let state = line.contains("is-system-running");
+        self.calls.borrow_mut().push(line);
+        if !state {
+            return Output {
+                status: Some(0),
+                ..Output::default()
+            };
+        }
+        let mut answers = self.answers.borrow_mut();
+        if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        }
+    }
+
+    fn polls(&self) -> usize {
+        let calls = self.calls.borrow();
+        calls
+            .iter()
+            .filter(|c| c.contains("is-system-running"))
+            .count()
+    }
+
+    fn made_the_user(&self) -> bool {
+        self.calls.borrow().iter().any(|c| c.contains("useradd"))
+    }
+}
+
+impl Runner for Booting {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Ok(self.call(program, args))
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Ok(self.call(program, args))
+    }
+
+    fn pause(&self, time: Duration) {
+        *self.paused.borrow_mut() += time;
+    }
+}
+
+fn state(status: i32, stdout: &str, stderr: &str) -> Output {
+    Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+const NO_BUS: &str =
+    "Failed to connect to system scope bus via local transport: No such file or directory";
+
+/// The wait and the steps after it, none of them skipped.
+fn after_the_wait() -> Vec<Step> {
+    let mut steps = machine_steps(&machine());
+    steps.drain(..2);
+    for step in &mut steps {
+        step.unless = None;
+    }
+    steps
+}
+
+#[test]
+fn a_machine_that_never_boots_stops_create_and_says_where_it_is_stuck() {
+    let boot = Booting::new(vec![state(1, "initializing\n", "")]);
+    let e = run_steps(&boot, &after_the_wait(), &mut |_| {}).unwrap_err();
+    assert!(e.contains("acme-web"), "{e}");
+    assert!(e.contains("initializing"), "{e}");
+    assert!(!boot.made_the_user(), "nothing runs past the wait");
+    assert!(
+        (100..200).contains(&boot.polls()),
+        "{} polls: it gives up, and not at once",
+        boot.polls()
+    );
+    assert!(
+        *boot.paused.borrow() >= Duration::from_secs(240),
+        "it gives the boot minutes, not a burst of questions"
+    );
+}
+
+#[test]
+fn a_bus_that_is_not_up_yet_is_asked_again() {
+    let boot = Booting::new(vec![
+        state(1, "", NO_BUS),
+        state(1, "starting\n", ""),
+        state(0, "running\n", ""),
+    ]);
+    run_steps(&boot, &after_the_wait(), &mut |_| {}).unwrap();
+    assert_eq!(boot.polls(), 3);
+    assert!(boot.made_the_user());
+}
+
+#[test]
+fn a_bus_that_never_comes_up_is_named_in_the_stop() {
+    let boot = Booting::new(vec![state(1, "", NO_BUS)]);
+    let e = run_steps(&boot, &after_the_wait(), &mut |_| {}).unwrap_err();
+    assert!(e.contains("acme-web"), "{e}");
+    assert!(e.contains("system scope bus"), "{e}");
+    assert!(!boot.made_the_user());
+}
+
+#[test]
+fn a_degraded_machine_has_booted_and_goes_on() {
+    let boot = Booting::new(vec![state(1, "degraded\n", "")]);
+    let mut said = Vec::new();
+    run_steps(&boot, &after_the_wait(), &mut |l| said.push(l.to_owned())).unwrap();
+    assert_eq!(boot.polls(), 1);
+    assert!(boot.made_the_user());
+    assert!(said.iter().any(|l| l.contains("degraded")), "{said:#?}");
+}
+
+#[test]
+fn only_running_and_degraded_end_a_boot() {
+    assert_eq!(boot_state(&state(0, "running\n", "")), Boot::Done);
+    assert_eq!(boot_state(&state(1, "degraded\n", "")), Boot::Degraded);
+    for s in [
+        "initializing",
+        "starting",
+        "maintenance",
+        "stopping",
+        "offline",
+        "unknown",
+    ] {
+        assert_eq!(
+            boot_state(&state(1, &format!("{s}\n"), "")),
+            Boot::Waiting(s.to_owned())
+        );
+    }
+    assert_eq!(
+        boot_state(&state(1, "", "Error: Instance is not running")),
+        Boot::Waiting("none, exit 1: Error: Instance is not running".to_owned())
+    );
+    let killed = Output {
+        status: None,
+        ..Output::default()
+    };
+    assert_eq!(
+        boot_state(&killed),
+        Boot::Waiting("none, ended by a signal".to_owned())
+    );
+}
+
+#[test]
+fn each_question_about_the_boot_is_bounded_too() {
+    let steps = machine_steps(&machine());
+    assert_eq!(steps[2].program, "timeout");
+    assert_eq!(
+        args(&steps[2]),
+        "--kill-after=2s 20s incus exec acme-web -- systemctl is-system-running"
+    );
+}
+
+#[test]
+fn a_question_that_timed_out_counts_as_no_answer() {
+    for status in [124, 137] {
+        let boot = Booting::new(vec![state(status, "", "")]);
+        let e = run_steps(&boot, &after_the_wait(), &mut |_| {}).unwrap_err();
+        assert!(e.contains("acme-web"), "{e}");
+        assert!(e.contains("no answer"), "{e}");
+    }
 }
