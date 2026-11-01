@@ -40,7 +40,8 @@ use crate::host::units::chat_units;
 pub const CONTAINER: &str = "millwright";
 pub const USER: &str = "millwright";
 pub const HOME: &str = "/home/millwright";
-/// The chat's state: transcripts, its database, gh's files and the clone.
+/// The chat's state: transcripts, shift records, its database, gh's files and
+/// the clone.
 pub const STATE: &str = "/var/lib/industry-chat";
 /// The read-only clone of the settings repository.
 pub const CLONE: &str = "/var/lib/industry-chat/settings";

@@ -1319,6 +1319,24 @@ fn chat_shift_limit_must_sit_below_the_window() {
 }
 
 #[test]
+fn chat_model_needs_a_window_pi_can_compact_in() {
+    let repo = chat_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nshift_context_tokens = 16000\n",
+    );
+    let at = |window: u64| CHAT_MODELS.replace("262144", &window.to_string());
+    // Accepted before: below pi's keepRecentTokens, and just above them.
+    for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
+        repo.write("models.json", &at(small));
+        refused(&repo, "pi could not make room");
+    }
+    repo.write("models.json", &at(settings::PI_COMPACT_WINDOW_MIN));
+    repo.load().unwrap();
+}
+
+#[test]
 fn chat_model_needs_a_context_window() {
     let repo = chat_repo();
     repo.write(

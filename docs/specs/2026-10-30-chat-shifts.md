@@ -49,7 +49,8 @@ The chat is meant to be autonomous, and speaks only when something is urgent.
   factory's project. Its conversations are short and per visitor, so it may
   not need shifts at all.
 - Changing what an auto restart gives the new agent. A crash still gets the
-  last 30 chat lines.
+  last 30 chat lines. The one addition: a pi that stops before it settles its
+  first prompt leaves that prompt for the next pi.
 - A handover when the service stops. `industry-chat` has no stop hook, and a
   service start gives the last chat lines as it does today.
 - Showing pi's compaction. It comes far above the limit, so a shift is already
@@ -100,6 +101,15 @@ would compact before the shift ever came. A `chat.model` with no
 `contextWindow` in `models.json` refuses too, so an upgrade may need that field
 added.
 
+So does a `contextWindow` below 49491. That is pi's defaults added up: a
+compaction leaves `keepRecentTokens`, 20000, and a summary of up to 0.8 of
+`reserveTokens`, 13107, and that must fit under pi's threshold, the window less
+16384. Below it compaction frees nothing, and pi sends `max_tokens` of 1 until
+the shift ends, with no reply and no note. In real runs on an idle stand-in
+factory a window of 32768 and one of 36400 stuck that way, and 49152 compacted
+normally. The sum comes from reading pi 1.3.0's code, so a pi upgrade should
+check it.
+
 The settings apply to every chat factory. Per-factory overrides are not part
 of this change.
 
@@ -112,6 +122,7 @@ These are constants, not settings. Nothing about them needs tuning per install:
 | `HANDOVER_SECONDS` | 10 minutes | the longest a hold lasts |
 | `HANDOVER_MAX` | 8000 characters | the longest handover kept |
 | `STOP_GRACE_SECONDS` | 5 seconds | how long pi gets to exit once its stdin is closed |
+| `RESTART_WAIT` | 60 seconds | a stop this soon after a restart waits this long for the next one |
 
 ### When a shift ends
 
@@ -167,8 +178,8 @@ The pacer is pure and decides; the keeper carries it out (AGENTS rule 4).
    `new_session`: a new process also clears pi-rukas and node's heap, and the
    restart path is already tested.
 4. The new pi gets one first prompt: the handover, then the same last chat
-   lines an auto restart gets, then any messages held. This goes the way
-   `Input::Resumed` does.
+   lines an auto restart gets, then any messages held, each under a label of
+   its own. This goes the way `Input::Resumed` does.
 
 `stop()` sends SIGKILL today. That skips pi's shutdown, and with it pi-rukas's
 `session_shutdown` hook, which kills subagents still running. Shifts would
@@ -177,10 +188,21 @@ docs give closing stdin as the orderly way, and pi 1.3.0 exits at once that
 way, during a run too.
 
 Every planned change gives this first prompt, even with no handover to put in
-it. It tells the new agent to reply `NOTHING_NEW` unless something in it is
-urgent or a message from the administrator follows. That turn is
-otherwise a normal one, so an urgent reply is not hidden. Its Working line is
-the same as any pass's and says nothing of a shift.
+it. It tells the new agent that the last lines have been dealt with and are not
+answered again, to give each held message a real answer, and otherwise to reply
+`NOTHING_NEW` unless something it read is urgent. That turn is otherwise a
+normal one, so an urgent reply is not hidden. Its Working line is the same as
+any pass's and says nothing of a shift.
+
+A held message has `HELD_LABEL` before it. Bare text after the last lines reads
+as more of the record, and models answered `NOTHING_NEW` to plain statements
+there. If the first prompt held messages and settles with no text or with
+`NOTHING_NEW`, the keeper asks once more, with the same messages under
+`UNANSWERED_PROMPT`. It asks once, so a model that will not answer cannot hold
+the chat in a loop. It cannot tell whether a real reply covered each message:
+that rests on the prompt. The ask goes before events that waited, and the
+messages stay in `unsettled` until it settles. A stop or a shift change before
+that hands them to the next agent under their label.
 
 While the hold lasts, the administrator's messages are not steered to the
 outgoing agent, whose words on them would be lost. The keeper keeps them in
@@ -191,13 +213,19 @@ A steer sent before the hold began may still be unread, or may be read in the
 handover turn, which shows nothing. So nothing is settled during the hold, and
 at the planned stop everything in `unsettled` goes to the new agent. Its stored
 lines are left out of the last chat lines, so it reads each message once. A
-message may rarely be acted on twice. It is never lost. If the new pi stops
-while handling one, that message counts as one that stopped pi twice, as today,
-and the chat says so.
+message may rarely be acted on twice. It is never lost. A planned stop is not a
+stop on a message. Nor is a stop of a pi that took nothing since it last
+settled: pi acknowledges each prompt and steer it takes, so a pi that dies
+before that read none of it. Only a message that two pis stopped on after
+taking it is not sent a third time, as today, and the chat says so. Two
+messages with the same words count apart, so one stop is a first stop on each.
+A pi that keeps dying before it reads is bounded by the five stops.
 
 The prompts tell the agent to start no subagents. If reports are owed at a
 settle anyway, the hold goes on until `jobs` reads zero, and the last non-empty
-reply of those runs is the handover. None of it reaches the chat.
+reply of those runs is the handover, except that a `NOTHING_NEW` does not replace
+a real one: a later run answers a report, not the handover prompt. None of it
+reaches the chat.
 
 The pacer's `last_pass` and `last_report` carry over the change, so the report
 keeps its hour and a pass is not run early. A planned change does not touch
@@ -207,12 +235,13 @@ keeps its hour and a pass is not run early. A planned change does not touch
 
 | Event | What happens |
 | --- | --- |
-| The hold reaches `HANDOVER_SECONDS` | The hold ends. The last reply so far is the handover, if there is one. |
+| The hold reaches `HANDOVER_SECONDS` | The hold ends. The last reply so far is the handover, if there is one. A reply that settled comes first; with none, what the turn still running had said counts, even if it was cut off. pi gets the grace to write its last records, so the whole turn is in the transcript. |
 | pi refuses the prompt, or settles with no text | A failed handover. The refused-message note is not shown. |
 | The reply is `NOTHING_NEW` | Not a failure: there is nothing to hand over. No note, and the first prompt says so. |
 | pi exits | As any exit: a stop counts, the restart note shows, the next agent gets the last chat lines. No shift record. |
 | The pacer gives up on that exit | As today. Nothing is left to time out, because a pacer that gave up ignores ticks. |
-| A new pi will not start | As today: `Down`, a stop counts, and it tries again. The handover is kept until a pi takes it. |
+| A new pi will not start | As any stop: `Down`, a stop counts, and it tries again. A stop within a minute of a restart waits a minute for the next one, so what passes in a moment does not use all five. The handover is kept until a pi takes it. A pi takes it by settling the first prompt, so one that execs and dies leaves it for the next, and a later crash does not give it again. |
+| pi refuses the first prompt | No run read it, so nothing in it counts as read, and the handover is kept. A note shows once a shift. The whole prompt goes again on each tick until pi takes it, or pi stops and the next pi gets it. Nothing goes first, and a message typed meanwhile joins it. |
 | The service stops | Nothing is kept. The next start is a normal service start, and the stored lines include any message typed. |
 | A report falls due | It waits. The new agent writes it after its first prompt settles, from the handover's "since the last report". |
 | Events arrive | They wait, and go to the new agent after its first prompt. |
@@ -254,9 +283,17 @@ chat gets one note: "Millwright changed shift without a handover."
 ### Shifts that come too soon
 
 A fresh agent may start close to the limit, because the system prompt, the
-skill and what it reads on a first pass all count. From the files alone a first
-pass is about 15k to 30k, which leaves 26k to 41k of room at the default limit.
-This is an estimate. A busy spell can use that in a few passes.
+skill and what it reads on a first pass all count. The first estimate from the
+files alone was 15k to 30k. That was far too low. In real runs `start_size` was
+29378 to 67650 across 10 runs, about 42k at the median, and in 4 of them the
+peak passed 56000 within the first shift. So at the default limit there may be
+no room at all, a single pass can reach it, and a change every 30 minutes with
+the note below could be the normal case.
+
+Those numbers came from an idle stand-in factory with a puzzling queue, which
+likely made the agent read more than it would on a real one, so they need
+measuring on a real factory. The default stays 56000 until the owner decides;
+the `start_size` of a real factory's records is what to decide from.
 
 The floor limits the rate to two changes an hour. It does not cure the cause,
 and that is deliberate. A rule based on growth since the start has no limit on
@@ -356,17 +393,22 @@ running it with each review costs almost nothing.
   shift before pass; the floor holds the context trigger but not the hours one;
   a shift due at a settle goes before what waited; the timeout; a change adds no
   stop; an exit during the hold; the clocks carry over; `start_size`; the short
-  shifts' note, once.
+  shifts' note, once; the wait after a stop soon after a restart; the labels.
 - `rpc`: the reading, with zero, error and aborted records skipped, and the sum
   when `totalTokens` is absent.
 - Session, with `fake-pi`: a whole change with no line in the store; the
   handover reaches the new pi's first prompt; an empty reply, a refusal, an exit
   and a timeout; `NOTHING_NEW` gives no note; a message typed in the hold
-  reaches the new agent once; a steer unread at the planned stop reaches the new
-  agent; pi is stopped through its stdin, and killed if it does not go; the
+  reaches the new agent once, under its label, and is asked about once more
+  after a quiet reply, before what waited; such a message survives a stop or a
+  shift change before the ask has settled; two messages with the same words on
+  one stop both reach the next pi; a steer unread at the planned stop reaches
+  the new agent;
+  a new pi that dies at its start leaves the handover and the messages for the
+  next; pi is stopped through its stdin, and killed if it does not go; the
   record is written with mode 600.
 - Settings: each range, the limit against the model's window, a missing
-  `contextWindow`.
+  `contextWindow`, a window pi cannot compact in.
 - `mw-mem lesson stale` and `lesson keep`: other scopes left out, age, retired
   left out, the cap, a kept lesson not listed again until it ages, an older
   memory migrated.

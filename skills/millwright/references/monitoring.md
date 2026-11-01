@@ -3,9 +3,17 @@
 `scripts/factory follow` prints one line per event the adapter thinks a
 person would act on, until the stream ends. It only reads.
 
+## In the chat
+
+Do not run it. The chat reads the factory's events itself and brings each one
+to you as a message, and a watch left in the background outlives you at every
+shift change. With `MW_WATCHED` set, as the chat sets it, `factory follow`
+exits 69. The table below still says what to do with an event.
+
 ## Running it
 
-Any harness: start it in the background and read its output between passes.
+Any harness but the chat: start it in the background and read its output
+between passes.
 
 - With a monitor tool that turns each line into a notification: run
   `MW_FACTORY=<f> skills/millwright/scripts/factory follow` with the longest

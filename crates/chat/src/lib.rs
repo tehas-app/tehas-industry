@@ -10,6 +10,7 @@ pub mod pages;
 pub mod presence;
 pub mod rpc;
 pub mod session;
+pub mod shift;
 pub mod store;
 pub mod watch;
 pub mod web;

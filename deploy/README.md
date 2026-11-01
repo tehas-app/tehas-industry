@@ -394,7 +394,8 @@ container gets a new industry release or a changed secret:
 
 - the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
 - its user `millwright` and the state in `/var/lib/industry-chat`, kept
-  across runs: the chat's database, transcripts, gh's token and the clone;
+  across runs: the chat's database, transcripts, shift records, gh's token
+  and the clone;
 - the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
   packages; node from nodejs.org and bun from its GitHub releases, each
   checked by its sha256, and pi and pi-rukas, all at the versions

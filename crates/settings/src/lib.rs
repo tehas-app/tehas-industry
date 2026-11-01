@@ -73,7 +73,8 @@
 //! pass_minutes = 10              # optional, this is the default; 1 to 120
 //! shift_hours = 8                # optional, this is the default; 1 to 24
 //! shift_context_tokens = 56000   # optional, this is the default; 16000 up,
-//!                                # below the model's contextWindow less 16384
+//!                                # below the model's contextWindow less 16384;
+//!                                # that window must be at least 49491
 //! app_id = 123456                # the chat's GitHub App; its key is a secret
 //! installation = 7890123
 //! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
@@ -209,6 +210,12 @@ pub const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
 /// pi's default `reserveTokens`. pi compacts once the context comes this close
 /// to the window, so a shift must end before that.
 pub const PI_RESERVE_TOKENS: u64 = 16384;
+/// The least `contextWindow` of the chat's model. A compaction leaves pi's
+/// `keepRecentTokens`, 20000, and a summary of up to 0.8 of `reserveTokens`,
+/// 13107. Below this that does not fit under pi's threshold, so compaction
+/// frees nothing, pi sends `max_tokens` of 1, and no reply comes and no note
+/// says why.
+pub const PI_COMPACT_WINDOW_MIN: u64 = 20000 + 13107 + PI_RESERVE_TOKENS;
 /// The longest interval of a slower job in the chat, in hours.
 pub const HOURS_MAX: u32 = 168;
 
@@ -1708,6 +1715,12 @@ fn chat(
                         c.model
                     )),
                     Some(window) => {
+                        if window < PI_COMPACT_WINDOW_MIN {
+                            problems.push(format!(
+                                "industry.toml: chat model {:?}'s contextWindow {window} is below {PI_COMPACT_WINDOW_MIN}: pi could not make room in it",
+                                c.model
+                            ));
+                        }
                         let limit = window.saturating_sub(PI_RESERVE_TOKENS);
                         if shift_context_tokens >= limit {
                             problems.push(format!(
