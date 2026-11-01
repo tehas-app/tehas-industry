@@ -397,6 +397,109 @@ async fn a_call_written_as_text_with_rounds_left_gets_another_go() {
     assert_eq!(s.last().1, "It asks for a night mode.");
 }
 
+#[test]
+fn what_claims_a_card_and_what_does_not() {
+    for claim in [
+        "Draft shown: \"Docs: document the renderer\"",
+        "Draft ready: \"Add a health line\"",
+        "The draft is on the card.",
+        "Here is the draft: a night mode.",
+        "Here\u{2019}s  a draft for you.",
+        "It is on the card above.",
+        "I made a new draft for you",
+        "Luonnos on kortilla.",
+    ] {
+        assert!(turn::claims_card(claim), "{claim}");
+    }
+    for plain in [
+        "Shall I draft an issue for this?",
+        "What should the issue say?",
+        "The draft asks for a night mode.",
+        "I can discard that.",
+        "#12 waits for a person.",
+    ] {
+        assert!(!turn::claims_card(plain), "{plain}");
+    }
+}
+
+#[tokio::test]
+async fn the_model_is_told_each_call_what_cards_exist() {
+    let s = setup();
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![draft_call("a")])),
+        Ok(text("It asks for a night mode.")),
+        Ok(text("ok")),
+    ]);
+    let facts = FakeFacts::default();
+    s.turn(&model, &facts).await;
+    assert!(system_of(&model, 0).contains("No card has been shown in this turn."));
+    assert!(system_of(&model, 0).contains("Cards in this chat so far: 0."));
+    assert!(system_of(&model, 1).contains("A card was shown in this turn."));
+    s.visitor("thanks");
+    s.turn(&model, &facts).await;
+    assert!(system_of(&model, 2).contains("No card has been shown in this turn."));
+    assert!(system_of(&model, 2).contains("Cards in this chat so far: 1."));
+}
+
+#[tokio::test]
+async fn a_claim_with_no_card_gets_one_more_go() {
+    let s = setup();
+    let model = Scripted::saying(vec![
+        Ok(text("Draft shown: \"A night mode\".")),
+        Ok(calling(vec![draft_call("a")])),
+        Ok(text("It asks for a night mode.")),
+    ]);
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert!(system_of(&model, 1).contains("no card was shown"));
+    assert_eq!(s.drafts(), 1);
+    let replies = s.lines().iter().filter(|l| l.0 == Kind::Concierge).count();
+    assert_eq!(replies, 1, "the claim was never stored");
+    assert_eq!(s.last().1, "It asks for a night mode.");
+}
+
+#[tokio::test]
+async fn a_claim_that_stands_gets_a_note_after_it() {
+    let s = setup();
+    let model = Scripted::always(text("Draft shown: \"A night mode\"."));
+    assert_eq!(
+        s.turn(&model, &FakeFacts::default()).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.asks(), 2, "one more go, and no more");
+    assert_eq!(s.drafts(), 0);
+    assert_eq!(s.last(), (Kind::Note, turn::NO_CARD.to_owned()));
+    assert_eq!(s.count().messages, 1, "it was a reply");
+}
+
+#[tokio::test]
+async fn a_claim_on_the_last_call_gets_a_note_after_it() {
+    let s = setup();
+    let mut answers = three_searches();
+    answers.push(Ok(text("Draft ready: \"A night mode\".")));
+    let model = Scripted::saying(answers);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(model.asks(), 4);
+    assert_eq!(s.last(), (Kind::Note, turn::NO_CARD.to_owned()));
+}
+
+#[tokio::test]
+async fn a_true_claim_needs_nothing() {
+    let s = setup();
+    let model = Scripted::saying(vec![
+        Ok(calling(vec![draft_call("a")])),
+        Ok(text("Draft shown: \"A night mode\".")),
+    ]);
+    s.turn(&model, &FakeFacts::default()).await;
+    assert_eq!(model.asks(), 2);
+    assert_eq!(
+        s.last(),
+        (Kind::Concierge, "Draft shown: \"A night mode\".".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn a_card_made_is_not_undone_by_a_bad_last_answer() {
     for last in [cut(text("thinking")), text(WRITTEN_CALL), text("  ")] {
@@ -586,10 +689,12 @@ async fn history_is_oldest_first_and_starts_with_the_prompt() {
     s.turn(&model, &facts).await;
     s.visitor("and then?");
     s.turn(&model, &facts).await;
+    let m = model.messages(1);
+    assert_eq!(m[0]["role"], "system");
+    assert!(system_of(&model, 1).starts_with(PROMPT));
     assert_eq!(
-        model.messages(1),
+        m[1..],
         [
-            json!({"role": "system", "content": PROMPT}),
             json!({"role": "user", "content": "why is 12 stuck?"}),
             json!({"role": "assistant", "content": "first answer"}),
             json!({"role": "user", "content": "and then?"}),

@@ -33,6 +33,30 @@ pub const ON_THE_CARD: &str = "The draft is on the card. Tell me if anything sho
 /// The reply to a last draft the service would not take.
 pub const NOT_SHOWN: &str = "I could not show that draft. Please ask me again, more briefly.";
 
+/// Phrases that say a card is there, in the words this model has used.
+const CLAIMS: [&str; 18] = [
+    "draft shown",
+    "draft ready",
+    "draft is ready",
+    "draft is shown",
+    "draft is up",
+    "draft is on",
+    "draft is above",
+    "draft is below",
+    "here is the draft",
+    "here is a draft",
+    "here's the draft",
+    "here's a draft",
+    "new draft",
+    "on the card",
+    "on a card",
+    "the card shows",
+    "kortilla",
+    "luonnos on valmis",
+];
+/// The note after a reply that says a card exists when none was made.
+pub const NO_CARD: &str = "No draft was made in that reply.";
+
 /// The system prompt of `project`. It holds no secret, so a model that shows
 /// it gives nothing away.
 pub fn prompt(project: &str, repo: &str) -> String {
@@ -45,12 +69,24 @@ pub fn prompt(project: &str, repo: &str) -> String {
 enum Trouble {
     Cut,
     WroteCall,
+    Claimed,
 }
 
 /// Facts of this turn, at the end of the system prompt: a visitor cannot write
 /// there, and no role but the first takes a system message on every model.
-fn state(last: bool, trouble: Option<Trouble>) -> String {
-    let mut facts = Vec::new();
+/// `chat` is the cards of the chat before this turn, and `cards` this turn's.
+fn state(last: bool, chat: usize, cards: usize, trouble: Option<Trouble>) -> String {
+    let shown = if cards > 0 {
+        "A card was shown in this turn."
+    } else {
+        "No card has been shown in this turn."
+    };
+    let shown = format!(
+        "{shown} Cards in this chat so far: {}. A card exists only when propose_issue says it \
+         was shown. Saying so shows nothing.",
+        chat + cards,
+    );
+    let mut facts = vec![shown.as_str()];
     match trouble {
         None => {}
         Some(Trouble::Cut) => facts.push(
@@ -61,15 +97,17 @@ fn state(last: bool, trouble: Option<Trouble>) -> String {
             "Your last answer wrote a tool call as text, which does nothing, and it was thrown \
              away. Make a real call, or answer in words.",
         ),
+        Some(Trouble::Claimed) => facts.push(
+            "Your last answer said a draft was there, but no card was shown, and that answer \
+             was thrown away. If the visitor wants a draft or a change, call propose_issue now. \
+             If not, answer without saying one is there.",
+        ),
     }
     if last {
         facts.push(
             "This is your last answer in this turn, and you can read nothing more. Answer in \
              words from what you have. If the visitor asked for a draft, call propose_issue now.",
         );
-    }
-    if facts.is_empty() {
-        return String::new();
     }
     format!("\n\n## This turn\n\n{}", facts.join("\n\n"))
 }
@@ -82,6 +120,16 @@ fn spoken(text: &str) -> (&str, bool) {
         Some(at) => (text[..at].trim(), true),
         None => (text.trim(), false),
     }
+}
+
+/// Whether `text` says a card is there. The cost of a word missed is the note
+/// not shown, and the model has been told the truth anyway. It reads a few
+/// phrases of a few languages, as a reply may be in any. A phrase of a reply
+/// about an old draft costs one more call and a note that is true.
+pub fn claims_card(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = words.join(" ").to_lowercase().replace('\u{2019}', "'");
+    CLAIMS.iter().any(|claim| plain.contains(claim))
 }
 
 /// `reply` as it is stored. Past the limit it is cut, and shows as cut.
@@ -167,7 +215,7 @@ fn reply(store: &Store, scope: &Scope<'_>, text: &str) -> Outcome {
 
 /// Ends a turn whose last answer can be used for nothing. A card it made
 /// stands, and the visitor is told of it.
-fn nothing_to_say(store: &Store, scope: &Scope<'_>, cards: u32) -> Outcome {
+fn nothing_to_say(store: &Store, scope: &Scope<'_>, cards: usize) -> Outcome {
     if cards > 0 {
         reply(store, scope, ON_THE_CARD)
     } else {
@@ -193,7 +241,9 @@ pub async fn run<M: Model, F: Facts>(
     let mut round = 0;
     let mut trouble = None;
     let mut results = 0;
+    let chat = messages.iter().filter(|m| m["role"] == "tool").count();
     let mut cards = 0;
+    let mut claimed = false;
     loop {
         // The address is not read here, so it does not matter which is given.
         let Ok(count) = store.count(scope.factory, Some(scope.conversation), "", scope.now) else {
@@ -203,7 +253,7 @@ pub async fn run<M: Model, F: Facts>(
             return stop(store, scope, why);
         }
         let last = round >= TOOL_ROUNDS;
-        messages[0]["content"] = json!(format!("{prompt}{}", state(last, trouble)));
+        messages[0]["content"] = json!(format!("{prompt}{}", state(last, chat, cards, trouble)));
         trouble = None;
         let offered = if last { &last_schemas } else { &schemas };
         let Ok(answer) = model.ask(&messages, offered).await else {
@@ -271,6 +321,19 @@ pub async fn run<M: Model, F: Facts>(
         if words.is_empty() {
             return nothing_to_say(store, scope, cards);
         }
-        return reply(store, scope, words);
+        // What the reply says can be false, so it never stands for a card. A
+        // card is a line of the store, which only the tool writes.
+        let false_claim = cards == 0 && claims_card(words);
+        if false_claim && !last && !claimed {
+            claimed = true;
+            trouble = Some(Trouble::Claimed);
+            round += 1;
+            continue;
+        }
+        let outcome = reply(store, scope, words);
+        if false_claim && outcome == Outcome::Replied {
+            let _ = store.append(scope.conversation, Kind::Note, NO_CARD, scope.now);
+        }
+        return outcome;
     }
 }
