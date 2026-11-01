@@ -101,14 +101,23 @@ pub enum Outcome {
 }
 
 fn opening(store: &Store, scope: &Scope<'_>, prompt: &str) -> Result<Vec<Value>, String> {
+    let lines = store.lines(scope.conversation, 0, u32::MAX)?;
+    let latest = lines.iter().filter_map(|l| l.draft.as_ref()).last();
+    let latest = latest.map(|d| d.id);
     let mut messages = vec![json!({"role": "system", "content": prompt})];
-    for (kind, content) in store.history(scope.conversation)? {
-        let role = match kind {
-            Kind::Visitor => "user",
-            Kind::Concierge => "assistant",
-            Kind::Note | Kind::Draft => continue,
-        };
-        messages.push(json!({"role": role, "content": content}));
+    for line in &lines {
+        match (line.kind, &line.draft) {
+            (Kind::Visitor, _) => {
+                messages.push(json!({"role": "user", "content": line.text}));
+            }
+            (Kind::Concierge, _) => {
+                messages.push(json!({"role": "assistant", "content": line.text}));
+            }
+            (Kind::Draft, Some(draft)) => {
+                messages.extend(tools::card(draft, Some(draft.id) == latest));
+            }
+            (Kind::Note | Kind::Draft, _) => {}
+        }
     }
     Ok(messages)
 }

@@ -13,11 +13,13 @@ use crate::draft::{self, BODY_CHARS, TITLE_CHARS};
 use crate::github::clean_words;
 use crate::model::Call;
 use crate::reach::Facts;
-use crate::store::Store;
+use crate::store::{Draft, Store};
 
 const ISSUE_MAX: u64 = 999_999_999;
 pub const PROPOSE: &str = "propose_issue";
 const SOURCE: &str = "concierge";
+const SHOWN: &str = "shown to the visitor";
+const BODY_IN_RESULT: &str = "(in the result)";
 const UNREAD: &str = "that could not be read just now";
 const UNKEPT: &str = "the draft could not be kept just now";
 const NO_TOOL: &str = "there is no such tool";
@@ -98,6 +100,35 @@ pub fn last_schemas() -> Vec<Value> {
     all
 }
 
+/// A draft of an earlier turn as the context gives it back: the call that made
+/// it and that call's result, so the model sees what it did and not only what
+/// it said about it. The text is what was stored, after the neutral pass, and
+/// only the result holds it: there it is data, as everything a tool gives is.
+/// A draft replaced by a later one needs no more than its title.
+pub fn card(draft: &Draft, latest: bool) -> [Value; 2] {
+    let id = format!("draft-{}", draft.id);
+    let args = json!({"title": draft.title, "body": BODY_IN_RESULT});
+    let mut shown = said("result", SHOWN);
+    shown["filed"] = json!(draft.filed.is_some());
+    if latest {
+        shown["draft"] = json!({"title": draft.title, "body": draft.body});
+    } else {
+        shown["replaced"] = json!(true);
+    }
+    [
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": id,
+                "type": "function",
+                "function": {"name": PROPOSE, "arguments": args.to_string()},
+            }],
+        }),
+        json!({"role": "tool", "tool_call_id": id, "content": shown.to_string()}),
+    ]
+}
+
 /// Whether a result of `propose_issue` means a card now exists.
 pub fn shown(value: &Value) -> bool {
     value.get("error").is_none()
@@ -141,7 +172,7 @@ fn propose(store: &Store, scope: &Scope<'_>, args: &Value) -> Value {
         return error(BAD_DRAFT);
     }
     match store.add_draft(scope.conversation, &title, &body, scope.now) {
-        Ok(Some(_)) => said("result", "shown to the visitor"),
+        Ok(Some(_)) => said("result", SHOWN),
         Ok(None) => error(NO_MORE_DRAFTS),
         Err(_) => error(UNKEPT),
     }

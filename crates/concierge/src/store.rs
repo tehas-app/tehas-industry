@@ -489,30 +489,6 @@ impl Store {
         Ok(out)
     }
 
-    /// What the model is told of `conversation`, oldest first: what was
-    /// said, and nothing else.
-    pub fn history(&self, conversation: i64) -> Result<Vec<(Kind, String)>, String> {
-        let db = self.db();
-        let mut q = db
-            .prepare(
-                "SELECT kind, text FROM lines
-                 WHERE conversation = ?1 AND kind IN ('visitor', 'concierge')
-                 ORDER BY seq",
-            )
-            .map_err(sqlerr)?;
-        let rows = q
-            .query_map(params![conversation], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(sqlerr)?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (kind, text) = row.map_err(sqlerr)?;
-            out.push((Kind::of(&kind)?, text));
-        }
-        Ok(out)
-    }
-
     /// Keeps a draft and its line, and gives its id. None past the fifth.
     pub fn add_draft(
         &self,
