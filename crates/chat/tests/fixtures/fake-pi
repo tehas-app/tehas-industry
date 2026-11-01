@@ -17,7 +17,8 @@
 # and a second run for that report that says NOTHING_NEW. A prompt "cut off"
 # says CUT OFF, starts a tool and never settles, and the fake writes a TAIL
 # record when its stdin closes. A prompt holding "wait-for-go" settles with
-# NOTHING_NEW only once $FAKE_PI_LOG/go exists.
+# NOTHING_NEW only once $FAKE_PI_LOG/go exists. While $FAKE_PI_LOG/refuse-quiet
+# exists, a prompt holding "reply-quiet" is refused.
 #
 # A prompt that is taken is acknowledged first, as pi does once its preflight
 # passed. A start numbered in $FAKE_PI_LOG/die-at exits at once, before it reads
@@ -75,7 +76,10 @@ while IFS= read -r record; do
   fi
   # The key order of a record is not fixed, so each part is matched alone.
   [[ $record == *'"type":"prompt"'* ]] || continue
-  [[ $record == *'"message":"refuse"'* ]] ||
+  refuse=0
+  [[ $record == *'"message":"refuse"'* ]] && refuse=1
+  [[ $record == *reply-quiet* && -e $log/refuse-quiet ]] && refuse=1
+  ((refuse)) ||
     echo '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
   grep -qx "$n" "$log/die-reading" 2>/dev/null && exit 1
   [[ $record == *'Your last reply showed'* && -e $log/die-ask ]] && exit 1
@@ -86,11 +90,12 @@ while IFS= read -r record; do
     queued=()
     echo '{"type":"queue_update","steering":[],"followUp":[]}'
   fi
+  if ((refuse)); then
+    echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
+    continue
+  fi
   case "$record" in
     *'"message":"die"'* | *'\n\ndie"'*) exit 1 ;;
-    *'"message":"refuse"'*)
-      echo '{"type":"response","command":"prompt","success":false,"error":"Agent is busy"}'
-      ;;
     *'"message":"strand"'*) strand=1 ;;
     *'"message":"stubborn"'*)
       stubborn=1

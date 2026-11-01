@@ -325,6 +325,50 @@ fn resumed_alone_is_one_prompt() {
 }
 
 #[test]
+fn a_refused_first_prompt_goes_again_on_the_next_tick_before_what_waited() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Down(100)), vec![Action::Restart]);
+    p.on(Input::Resumed("the handover".into()));
+    assert!(p.on(Input::Refused("the handover".into())).is_empty());
+    // At once it would refuse again, and nothing may go before it.
+    assert!(p.on(Input::Admin("hi".into())).is_empty());
+    assert!(p.on(Input::Event("run 7 parked".into())).is_empty());
+    assert!(p.on(Input::Stranded).is_empty());
+    assert_eq!(
+        p.on(Input::Tick(7 * HOUR)),
+        vec![prompt(&format!("the handover\n\n{HELD_LABEL}\n\nhi"))]
+    );
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt("run 7 parked")]);
+}
+
+#[test]
+fn a_refused_first_prompt_can_be_refused_again() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(100));
+    p.on(Input::Resumed("the handover".into()));
+    for t in [200, 230] {
+        p.on(Input::Refused("the handover".into()));
+        assert_eq!(p.on(Input::Tick(t)), vec![prompt("the handover")]);
+    }
+}
+
+#[test]
+fn a_stop_ends_a_refused_first_prompt_and_what_joined_it() {
+    let mut p = idle_at(0);
+    p.on(Input::Down(100));
+    p.on(Input::Resumed("the handover".into()));
+    p.on(Input::Refused("the handover".into()));
+    p.on(Input::Admin("hi".into()));
+    assert_eq!(p.on(Input::Down(2 * HOUR)), vec![Action::Restart]);
+    // The keeper tells the next pi: where it left off, and the message, once.
+    assert!(p.on(Input::Admin("hi".into())).is_empty());
+    assert_eq!(
+        p.on(Input::Resumed("the handover".into())),
+        vec![prompt(&format!("the handover\n\n{HELD_LABEL}\n\nhi"))]
+    );
+}
+
+#[test]
 fn a_stranded_steer_starts_a_turn_when_idle() {
     let mut p = idle_at(0);
     assert_eq!(

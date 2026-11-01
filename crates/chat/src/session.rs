@@ -49,6 +49,10 @@ const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your messa
 /// The note for a message pi answered with a failure.
 const REFUSED: &str =
     "Millwright could not take the last message. If it was yours, please send it again.";
+/// The note for a first prompt pi refused. Shown once a shift: it goes again
+/// on each tick until pi takes it.
+const FIRST_REFUSED: &str =
+    "Millwright could not take the first prompt of its shift, and will try again.";
 
 /// How to run one factory's pi.
 #[derive(Debug, Clone)]
@@ -188,6 +192,8 @@ impl Session {
             handing_over: false,
             handover: None,
             first: None,
+            first_out: None,
+            first_refused: false,
             unsettled: Vec::new(),
             stopped_on: Vec::new(),
             heard: false,
@@ -253,8 +259,14 @@ struct Keeper {
     /// The last thing the outgoing agent said in that turn.
     handover: Option<String>,
     /// What a new pi is told before the last chat lines, kept until a pi
-    /// settles it: one that dies before that leaves it for the next.
+    /// settles it: one that dies or refuses before that leaves it for the
+    /// next try.
     first: Option<String>,
+    /// The whole prompt `first` went in, from its sending until pi answers
+    /// for it. Only that prompt's settle takes `first`.
+    first_out: Option<String>,
+    /// This shift's chat has the note on a refused first prompt.
+    first_refused: bool,
     /// The administrator's messages no pi has settled, whether a pi has them
     /// yet or not. A pi that stops before settling may not have read them,
     /// so they go to the next one (spec: a message is never dropped). One the
@@ -404,6 +416,7 @@ impl Keeper {
         self.child = Some(child);
         self.stdin = Some(stdin);
         self.turn = Turn::default();
+        self.first_out = None;
         self.steers.clear();
         self.queue.clear();
         self.heard = false;
@@ -486,6 +499,7 @@ impl Keeper {
         self.record(
             &serde_json::json!({ "industry-chat": "shift ended", "why": end.why.as_str() }),
         );
+        self.first_refused = false;
         self.first = Some(match (&said, kept) {
             (None, _) => self.first_prompt.to_string(),
             (Some(_), body) => format!(
@@ -548,8 +562,12 @@ impl Keeper {
         let Some(stdin) = self.stdin.as_mut() else {
             return;
         };
-        if let ToPi::Steer(text) = m {
-            self.steers.push((text.clone(), false));
+        match m {
+            ToPi::Steer(text) => self.steers.push((text.clone(), false)),
+            ToPi::Prompt(text) if self.first.as_ref().is_some_and(|f| text.starts_with(f)) => {
+                self.first_out = Some(text.clone());
+            }
+            ToPi::Prompt(_) => {}
         }
         let mut wire = m.wire();
         wire.push('\n');
@@ -612,6 +630,9 @@ impl Keeper {
             self.heard = true;
         }
         if refused(&raw) {
+            if self.first_back().await {
+                return;
+            }
             if !self.handing_over {
                 self.note(REFUSED);
             }
@@ -643,6 +664,9 @@ impl Keeper {
             return;
         }
         if handled(&raw) {
+            if self.first_back().await {
+                return;
+            }
             // No run started, so no settle will come.
             self.feed(Input::TurnEnd).await;
             return;
@@ -668,7 +692,11 @@ impl Keeper {
                     // once more, as any turn would answer it. The pacer hears
                     // this before the settle, so nothing that waited goes
                     // first and the settle leaves the message unsettled.
-                    if self.first.take().is_some() && turn.reply().is_none_or(rpc::is_quiet) {
+                    let first = self.first_out.take().is_some();
+                    if first {
+                        self.first = None;
+                    }
+                    if first && turn.reply().is_none_or(rpc::is_quiet) {
                         let steers = &self.steers;
                         let unanswered: Vec<String> = self
                             .unsettled
@@ -699,6 +727,21 @@ impl Keeper {
             }
             e => self.turn.push(e),
         }
+    }
+
+    /// When no run started for the first prompt, gives it back to the pacer,
+    /// messages and all: nothing in it was read, so nothing in it settles.
+    /// Says whether it did.
+    async fn first_back(&mut self) -> bool {
+        let Some(prompt) = self.first_out.take() else {
+            return false;
+        };
+        self.heard = false;
+        if !std::mem::replace(&mut self.first_refused, true) {
+            self.note(FIRST_REFUSED);
+        }
+        self.feed(Input::Refused(prompt)).await;
+        true
     }
 
     async fn reap(&mut self) -> Option<ExitStatus> {

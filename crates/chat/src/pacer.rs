@@ -85,6 +85,11 @@ pub enum Input {
     /// pi is running again, and this is where it left off: it goes before
     /// anything that waited.
     Resumed(String),
+    /// pi refused a new agent's first prompt, this one, so no run read it. It
+    /// goes again on the next tick and not at once, as what made pi refuse
+    /// may last. Nothing goes before it: until then the new agent has read
+    /// no handover.
+    Refused(String),
     /// pi exited, at this time in seconds.
     Down(i64),
     /// pi settled: it will not continue on its own.
@@ -162,6 +167,8 @@ pub struct Pacer {
     /// pi was down, which follow it.
     resume: Option<String>,
     admin: Vec<String>,
+    /// The first prompt pi refused, until the next tick sends it again.
+    refused: Option<String>,
     /// Messages a new agent gave no answer to.
     unanswered: Vec<String>,
     /// `done` events, each a turn of its own.
@@ -212,6 +219,7 @@ impl Pacer {
             last_report: None,
             resume: None,
             admin: Vec::new(),
+            refused: None,
             unanswered: Vec::new(),
             done: VecDeque::new(),
             waiting: Vec::new(),
@@ -254,6 +262,10 @@ impl Pacer {
                     s.last.get_or_insert(now);
                 }
                 self.last_report.get_or_insert(now);
+                if let Some(first) = self.refused.take() {
+                    let m = labelled(first, self.admin.drain(..));
+                    actions.push(self.prompt(m));
+                }
                 if self
                     .holding
                     .is_some_and(|(since, _)| now - since >= HANDOVER_SECONDS)
@@ -267,7 +279,7 @@ impl Pacer {
                 }
             }
             Input::Admin(m) => {
-                if !self.up {
+                if !self.up || self.refused.is_some() {
                     self.admin.push(m);
                 } else if self.holding.is_some() {
                     // The outgoing agent's words on it would be lost. The
@@ -288,11 +300,20 @@ impl Pacer {
                 self.up();
                 self.resume = Some(summary);
             }
+            Input::Refused(first) => {
+                self.running = false;
+                self.refused = Some(first);
+            }
             Input::Down(now) => {
                 self.up = false;
                 self.running = false;
                 self.jobs = 0;
                 self.holding = None;
+                // The keeper starts the next pi on them both: `first` as
+                // ever, and the messages because they are still unsettled.
+                if self.refused.take().is_some() {
+                    self.admin.clear();
+                }
                 while self.stops.front().is_some_and(|&t| t <= now - STOP_WINDOW) {
                     self.stops.pop_front();
                 }
@@ -457,7 +478,11 @@ impl Pacer {
     }
 
     fn idle(&self) -> bool {
-        self.up && !self.running && self.jobs == 0 && self.holding.is_none()
+        self.up
+            && !self.running
+            && self.jobs == 0
+            && self.holding.is_none()
+            && self.refused.is_none()
     }
 
     fn prompt(&mut self, m: String) -> Action {

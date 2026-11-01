@@ -802,6 +802,89 @@ impl Running {
     }
 }
 
+/// What the note on a refused first prompt says.
+const GOES_AGAIN: &str = "could not take the first prompt of its shift";
+
+impl Running {
+    /// Has pi refuse the new agent's first prompt until `accept_first`.
+    fn refuse_first(&self) {
+        std::fs::write(self.dir.0.join("log/refuse-quiet"), "").unwrap();
+    }
+
+    fn accept_first(&self) {
+        std::fs::remove_file(self.dir.0.join("log/refuse-quiet")).unwrap();
+    }
+
+    /// Ends the shift, and waits until the new pi has refused its first prompt.
+    async fn refused_change(&self) {
+        self.pass().await;
+        self.refuse_first();
+        self.session.input(Input::Tick(T0 + 1801));
+        self.until("the note on the refusal", |l| {
+            notes(l).iter().any(|n| n.text.contains(GOES_AGAIN))
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_first_prompt_goes_again_with_the_handover() {
+    let r = start_shifting("hand over");
+    r.refused_change().await;
+    // No turn may take the handover's place while it waits for the next tick.
+    r.say("in the wait");
+    r.accept_first();
+    r.session.input(Input::Tick(T0 + 1831));
+    // The quiet settle then asks about the message once more.
+    let records = r.log_until("records-2", |t| t.lines().count() >= 2).await;
+    let resent = records.lines().nth(1).unwrap();
+    assert!(resent.contains(QUIET_FIRST), "{resent}");
+    assert!(resent.contains(REPLY), "{resent}");
+    assert!(resent.contains("in the wait"), "{resent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_prompt_refused_twice_is_noted_once_and_settled_once() {
+    let r = start_shifting("hand over");
+    r.refused_change().await;
+    r.session.input(Input::Tick(T0 + 1831));
+    r.log_until("records-2", |t| t.lines().count() == 2).await;
+    r.accept_first();
+    r.session.input(Input::Tick(T0 + 1861));
+    r.log_until("records-2", |t| t.lines().count() == 3).await;
+    // It settled, so a later stop does not give the handover again.
+    r.session.input(Input::Admin("die".into()));
+    let next = r.log_until("records-3", |t| !t.is_empty()).await;
+    assert!(!next.contains(QUIET_FIRST), "{next}");
+    assert_eq!(
+        r.lines()
+            .iter()
+            .filter(|l| l.kind == Kind::Note && l.text.contains(GOES_AGAIN))
+            .count(),
+        1,
+        "{:?}",
+        r.lines()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_that_stops_after_refusing_leaves_the_first_prompt_for_the_next() {
+    let r = start_shifting("hand over");
+    r.refused_change().await;
+    r.say("in the wait");
+    r.accept_first();
+    let pid = r.log("pid-2");
+    process::Command::new("kill")
+        .arg(pid.trim())
+        .status()
+        .unwrap();
+    let records = r.log_until("records-3", |t| !t.is_empty()).await;
+    let first = records.lines().next().unwrap();
+    assert!(first.contains(QUIET_FIRST), "{first}");
+    assert!(first.contains(REPLY), "{first}");
+    assert_eq!(first.matches("in the wait").count(), 1, "{first}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_adds_no_line() {
     let r = start_shifting("hand over");

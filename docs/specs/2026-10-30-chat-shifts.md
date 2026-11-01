@@ -241,6 +241,7 @@ keeps its hour and a pass is not run early. A planned change does not touch
 | pi exits | As any exit: a stop counts, the restart note shows, the next agent gets the last chat lines. No shift record. |
 | The pacer gives up on that exit | As today. Nothing is left to time out, because a pacer that gave up ignores ticks. |
 | A new pi will not start | As any stop: `Down`, a stop counts, and it tries again. A stop within a minute of a restart waits a minute for the next one, so what passes in a moment does not use all five. The handover is kept until a pi takes it. A pi takes it by settling the first prompt, so one that execs and dies leaves it for the next, and a later crash does not give it again. |
+| pi refuses the first prompt | No run read it, so nothing in it counts as read, and the handover is kept. A note shows once a shift. The whole prompt goes again on each tick until pi takes it, or pi stops and the next pi gets it. Nothing goes first, and a message typed meanwhile joins it. |
 | The service stops | Nothing is kept. The next start is a normal service start, and the stored lines include any message typed. |
 | A report falls due | It waits. The new agent writes it after its first prompt settles, from the handover's "since the last report". |
 | Events arrive | They wait, and go to the new agent after its first prompt. |
