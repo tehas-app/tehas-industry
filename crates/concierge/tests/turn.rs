@@ -1208,6 +1208,22 @@ fn prompt_explains_every_label() {
 }
 
 #[test]
+fn prompt_asks_for_plain_short_replies_in_the_visitor_s_language() {
+    let p = turn::prompt("acme-web", "acme/web");
+    assert!(p.contains("Write a reply in plain text"));
+    assert!(p.contains("no bold, no backticks"));
+    assert!(p.contains("the language of the visitor's last message"));
+    assert!(p.contains("one to three plain sentences"));
+}
+
+#[test]
+fn prompt_gives_the_draft_s_limit_and_the_turn_s_room() {
+    let p = turn::prompt("acme-web", "acme/web");
+    assert!(p.contains("at most 2,000 characters"));
+    assert!(p.contains("Search once before you draft"));
+}
+
+#[test]
 fn prompt_keeps_the_style() {
     assert!(!turn::prompt("acme-web", "acme/web").contains('\u{2014}'));
 }
