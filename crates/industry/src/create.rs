@@ -1392,6 +1392,38 @@ fn mcp_key(all: &str, name: &str, section: &str, key_env: &str) -> Result<String
     }
 }
 
+/// Whether `[chat]` and `[concierge]` read factory `name` through its MCP
+/// server, each with a key of its own.
+fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
+    let chat = settings
+        .chat
+        .as_ref()
+        .is_some_and(|c| c.factories.iter().any(|f| f == name));
+    let concierge = settings
+        .concierge
+        .as_ref()
+        .and_then(|c| c.factories.get(name))
+        .is_some_and(|f| f.managed);
+    (chat, concierge)
+}
+
+/// Refused unless factory `name` has the MCP keys an install will write. A
+/// command that drains or moves a factory before it installs asks this first
+/// (AGENTS.md rule 2).
+pub fn check_mcp_keys(
+    settings: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    name: &str,
+) -> Result<(), String> {
+    let (chat, concierge) = mcp_readers(settings, name);
+    if chat || concierge {
+        let all = tokens(secrets, repo, name)?;
+        with_mcp("", &all, name, chat, concierge)?;
+    }
+    Ok(())
+}
+
 /// The tokens of a factory that is in `[chat]`, or is a managed factory of
 /// `[concierge]`: `tokens` with its MCP server switched on and given the
 /// factory's keys from industry's secrets (`all`), a full key that the chat
@@ -1615,15 +1647,7 @@ pub fn install<R: Runner>(
     if app.is_some() {
         tokens = without_github_token(&tokens);
     }
-    let chat = settings
-        .chat
-        .as_ref()
-        .is_some_and(|c| c.factories.iter().any(|f| f == name));
-    let concierge = settings
-        .concierge
-        .as_ref()
-        .and_then(|c| c.factories.get(name))
-        .is_some_and(|f| f.managed);
+    let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name, chat, concierge)?;

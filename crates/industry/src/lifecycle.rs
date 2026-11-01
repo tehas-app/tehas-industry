@@ -221,6 +221,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if no_drain && !matches!(source, settings::Source::Release { .. }) {
         return Err("--no-drain needs a factory installed from a release".to_owned());
     }
+    // The install writes the keys, after the drain and the move. --no-drain
+    // has no install, and leaves the env as it is.
+    if !no_drain {
+        create::check_mcp_keys(settings, repo, secrets, name)?;
+    }
     let stays = if no_drain {
         ""
     } else {

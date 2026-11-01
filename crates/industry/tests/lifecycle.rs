@@ -784,3 +784,95 @@ async fn no_drain_upgrade_refuses_a_checkout_source() {
     assert!(r.unwrap_err().contains("from a release"));
     assert!(f.calls().iter().all(|c| !c.contains("git clone")));
 }
+
+// --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
+
+fn with_concierge(d: &mut Dirs) {
+    d.settings.concierge = Some(settings::Concierge {
+        listen: "127.0.0.1:8088".parse().unwrap(),
+        url: "https://concierge.example.org".to_owned(),
+        address_header: "X-Forwarded-For".to_owned(),
+        label: "Ask".to_owned(),
+        model: "m".to_owned(),
+        pool: "main".to_owned(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: BTreeMap::from([(
+            "a".to_owned(),
+            settings::ConciergeFactory {
+                repo: "acme/a".to_owned(),
+                dashboard: "https://a.example.org".to_owned(),
+                mcp_url: "https://a.example.org/mcp".to_owned(),
+                managed: true,
+            },
+        )]),
+    });
+}
+
+/// Nothing that changes the factory ran.
+fn untouched(f: &Fake) {
+    for c in f.calls() {
+        for changes in [
+            "drain --wait",
+            "tehas update --to",
+            "tehas setup",
+            " clone ",
+        ] {
+            assert!(!c.contains(changes), "{c}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn upgrade_with_no_key_stops_before_the_drain() {
+    for mut d in [Dirs::release("v0.9.0"), Dirs::new("v0.9.0")] {
+        with_concierge(&mut d);
+        let f = upgradable("v0.8.0", "v0.9.0");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let why = r.unwrap_err();
+        assert!(why.contains("INDUSTRY_CONCIERGE_MCP_KEY_A"), "{why}");
+        assert!(!why.contains("drained"), "nothing was drained: {why}");
+        untouched(&f);
+    }
+}
+
+#[tokio::test]
+async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    std::fs::write(
+        d.secrets.join("a.env"),
+        "GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A=short\n",
+    )
+    .unwrap();
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    assert!(r.unwrap_err().contains("at least 32"));
+    untouched(&f);
+}
+
+#[tokio::test]
+async fn upgrade_with_a_good_key_goes_on() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    let key = "k".repeat(40);
+    std::fs::write(
+        d.secrets.join("a.env"),
+        format!("GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A={key}\n"),
+    )
+    .unwrap();
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(f.ran("tehas@a drain --wait"));
+    assert!(f.ran("tehas@a limit clear"));
+}
+
+#[tokio::test]
+async fn no_drain_writes_no_env_so_it_needs_no_key() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+}
