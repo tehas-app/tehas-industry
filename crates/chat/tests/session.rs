@@ -616,6 +616,32 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
 }
 
 #[test]
+fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
+    let d = dir();
+    let reach = Reach {
+        mcp_url: "https://acme-web.example.com/mcp".into(),
+        mcp_key_file: d.0.join("acme-web.mcp-key"),
+        instance_env: d.0.join("instance.env"),
+        gh_config_dir: d.0.join("gh"),
+    };
+    let own = |env: Vec<(String, String)>| {
+        env.into_iter()
+            .find(|(k, _)| k == "MW_MILLWRIGHT_LOGIN")
+            .map(|(_, v)| v)
+    };
+    assert_eq!(own(pi_env(FACTORY, &reach)), None);
+    std::fs::write(
+        &reach.instance_env,
+        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        own(pi_env(FACTORY, &reach)).as_deref(),
+        Some("acme-millwright[bot]")
+    );
+}
+
+#[test]
 fn pi_env_has_the_feed_from_instance_env() {
     let d = dir();
     let instance_env = d.0.join("instance.env");

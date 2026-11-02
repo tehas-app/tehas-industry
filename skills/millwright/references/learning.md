@@ -29,6 +29,12 @@ them apart: the database holds install-specific facts and is never committed.
   a pull request. Not "it looked flaky".
 - **Actions as data.** `mw-mem act` for every label, body edit, block and
   comment. It is the audit trail when something goes wrong.
+- **Decisions as data.** Each choice the millwright took for the owner
+  (`millwright-brainstorm`) is `mw-mem act <issue> decide "<the decision>"`,
+  and the case's outcome says whether it held. A decision the owner
+  overruled is a lesson about where the line sits. A conflict takeover is a
+  case with the signal `takeover-conflict`; an abandoned ticket picked up
+  from `factory stale` carries `stale` in the case's evidence.
 
 ## Scope
 

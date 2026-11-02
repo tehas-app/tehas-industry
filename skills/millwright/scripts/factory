@@ -66,6 +66,17 @@
 #                          differs #<pr> <title>   the factory's to write
 #                        exit 0 read, 2 GitHub not read, 3 the factory's
 #                        features not read, so nothing written, 78 a setting
+#   stale                the stopped or questioned issues with no open pull
+#                        request, and the factory's pull requests, that
+#                        nobody but MW_MILLWRIGHT_LOGIN has touched for
+#                        MW_STALE_HOURS (12 unset), oldest first:
+#                          stale issue #<n> last=<ISO> by=<login> for=<age> <title>
+#                          stale pull #<n> issue=<n> last=<ISO> by=<login>
+#                            for=<age> draft=<yes|no> conflict=<yes|no>
+#                            takeover=<yes|no> <title>
+#                        takeover=yes: it conflicts and the factory's
+#                        refresh will not take it.
+#                        exit 0 read, 2 GitHub not read, 78 a setting
 #   disk [--full]        the disk: free and total per file system, and with
 #                        --full where the space went
 #   clean [--dry-run]    one run of the factory's own cleaner, or what it
@@ -77,8 +88,8 @@ set -uo pipefail
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
-  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | disk | clean) ;;
-  *) sed -n '2,74p' "$0" >&2; exit 64 ;;
+  status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | stale | disk | clean) ;;
+  *) sed -n '2,85p' "$0" >&2; exit 64 ;;
 esac
 # The chat reads the factory's events itself, and a watch started in the
 # background outlives the agent at every shift change.

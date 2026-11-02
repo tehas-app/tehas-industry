@@ -118,8 +118,12 @@ fn feed(instance_env: &Path) -> &'static str {
 /// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
 /// that need it stop.
 fn bot_login(instance_env: &Path) -> Option<String> {
+    login_in(instance_env, "TEHAS_BOT_LOGIN")
+}
+
+fn login_in(instance_env: &Path, var: &str) -> Option<String> {
     let text = std::fs::read_to_string(instance_env).ok()?;
-    settings::env_value(&text, "TEHAS_BOT_LOGIN").filter(|l| !l.is_empty())
+    settings::env_value(&text, var).filter(|l| !l.is_empty())
 }
 
 /// Where the install puts pi's skills, under pi's home.
@@ -150,6 +154,10 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     ];
     if let Some(login) = bot_login(&reach.instance_env) {
         env.push(("MW_FACTORY_LOGIN".to_string(), login));
+    }
+    // The millwright's own touches do not keep a ticket from going stale.
+    if let Some(login) = login_in(&reach.instance_env, "TEHAS_MILLWRIGHT_LOGIN") {
+        env.push(("MW_MILLWRIGHT_LOGIN".to_string(), login));
     }
     env
 }
