@@ -421,6 +421,8 @@ fn factory(name: &str) -> industry::status::Factory {
     industry::status::Factory {
         name: name.to_owned(),
         priority: "high".to_owned(),
+        tag: "v0.9.0".to_owned(),
+        installed: Some("v0.9.0".to_owned()),
         running: 0,
         cycles: Some(1),
         plan: Some(true),

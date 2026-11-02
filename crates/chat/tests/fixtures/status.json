@@ -9,6 +9,8 @@
         {
           "name": "acme-web",
           "priority": "high",
+          "tag": "v0.10.2",
+          "installed": "v0.10.2",
           "running": 1,
           "cycles": 2,
           "plan": true,
@@ -20,6 +22,8 @@
         {
           "name": "acme-api",
           "priority": "low",
+          "tag": "v0.9.0",
+          "installed": null,
           "running": 0,
           "cycles": 0,
           "plan": false,
@@ -38,6 +42,8 @@
         {
           "name": "acme-docs",
           "priority": "normal",
+          "tag": "v0.10.1",
+          "installed": "v0.10.0",
           "running": 0,
           "cycles": null,
           "plan": null,
