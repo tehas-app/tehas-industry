@@ -69,8 +69,7 @@ fn bridge() -> Ipv4Addr {
 
 /// The bridge's network: `bridge()`'s address with the bridge's prefix.
 fn bridge_net() -> Ipv4Addr {
-    let o = bridge().octets();
-    Ipv4Addr::new(o[0], o[1], o[2], 0)
+    "192.0.2.0".parse().unwrap()
 }
 
 /// Whether `s` carries the bridge refusal.
@@ -177,7 +176,7 @@ fn the_refused_network_is_the_bridge_prefix() {
     );
     let c = caddyfile("tehas", bridge(), 16, Some(&chat()));
     let s = site(&c, CHAT_SITE);
-    assert!(s.contains("remote_ip 192.0.2.0/16"), "{s}");
+    assert!(s.contains("remote_ip 192.0.0.0/16"), "{s}");
     assert!(!s.contains("/24"), "{s}");
 }
 
@@ -241,4 +240,19 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
     std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn the_refused_network_follows_the_prefix() {
+    let ip: Ipv4Addr = "198.51.100.77".parse().unwrap();
+    for (prefix, net) in [
+        (24, "198.51.100.0/24"),
+        (16, "198.51.0.0/16"),
+        (20, "198.51.96.0/20"),
+        (28, "198.51.100.64/28"),
+    ] {
+        let s = site(&caddyfile("tehas", ip, prefix, Some(&chat())), CHAT_SITE).to_owned();
+        assert!(s.contains(&format!("remote_ip {net}\n")), "{prefix}: {s}");
+        assert!(s.contains("not remote_ip 198.51.100.77\n"), "{prefix}: {s}");
+    }
 }

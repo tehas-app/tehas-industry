@@ -65,10 +65,10 @@ pub const REFUSED: &str = "refused";
 /// `pad` is the site's indentation, the 4 `proxy` uses.
 fn refuse_bridge(ip: Ipv4Addr, prefix: u8, pad: usize) -> String {
     let p = " ".repeat(pad);
-    // The network of the bridge, not a /24: with a prefix that is not 24 the
-    // host bits are Caddy's to ignore, and the text stays the pair it was given.
-    let o = ip.octets();
-    let net = Ipv4Addr::new(o[0], o[1], o[2], 0);
+    // The network is the address masked by the prefix, whatever the prefix,
+    // so the door covers exactly the bridge's addresses.
+    let mask = !u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+    let net = Ipv4Addr::from(u32::from(ip) & mask);
     format!(
         "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{p}}}\n\
          {p}respond @denied \"{REFUSED}\" 403\n"
