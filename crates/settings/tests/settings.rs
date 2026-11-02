@@ -452,6 +452,111 @@ fn factory_toml_values() {
 
 const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@teddy";
 
+/// A token budget (spec, "Limits, later"): a factory or a pool spends at
+/// most this many tokens of industry's models in one UTC day, or in one
+/// calendar month, and starts no new cycle once it has.
+#[test]
+fn a_budget_per_factory_and_per_pool_loads() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert!(
+        s.factories["acme-web"].budget.is_none()
+            && s.pools["main"].budget.is_none()
+            && s.pools["slow"].budget.is_none(),
+        "none by default"
+    );
+
+    repo.write(
+        "industry.toml",
+        &INDUSTRY.replacen(
+            "ceiling = 4\n",
+            "ceiling = 4\n[pool.main.budget]\ntokens_per_day = 4000000\n",
+            1,
+        ),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.pools["main"].budget,
+        settings::Budget {
+            tokens_per_day: Some(4_000_000),
+            tokens_per_month: None,
+        }
+    );
+    assert!(
+        s.pools["slow"].budget.is_none(),
+        "a pool beside it is untouched"
+    );
+
+    repo.write(
+        "industry.toml",
+        &INDUSTRY.replacen(
+            "ceiling = 1\nmax_wait = 3600\n",
+            "ceiling = 1\nmax_wait = 3600\n[pool.slow.budget]\ntokens_per_month = 50000000\n",
+            1,
+        ),
+    );
+    assert_eq!(
+        repo.load().unwrap().pools["slow"].budget,
+        settings::Budget {
+            tokens_per_day: None,
+            tokens_per_month: Some(50_000_000),
+        },
+        "the month is the other span"
+    );
+
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[budget]\ntokens_per_day = 500000\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"].budget,
+        settings::Budget {
+            tokens_per_day: Some(500_000),
+            tokens_per_month: None,
+        },
+        "a factory's own budget, whatever its pool's says"
+    );
+}
+
+#[test]
+fn a_malformed_budget_is_refused() {
+    let cases = [
+        ("tokens_per_day = 0", "budget of 0 tokens starts nothing"),
+        ("tokens_per_month = 0", "budget of 0 tokens starts nothing"),
+        (
+            "tokens_per_day = 100\ntokens_per_month = 100",
+            "a budget is one of them",
+        ),
+        ("tokens_per_day = -1", "tokens_per_day"),
+        ("tokens_per_day = \"a lot\"", "tokens_per_day"),
+        ("tokens_per_week = 100", "unknown field"),
+        ("tokens_per_day = 1.5", "tokens_per_day"),
+    ];
+    for (body, says) in cases {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[budget]\n{body}\n"),
+        );
+        refused(&repo, says);
+
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &INDUSTRY.replacen(
+                "ceiling = 4\n",
+                &format!("ceiling = 4\n[pool.main.budget]\n{body}\n"),
+                1,
+            ),
+        );
+        refused(&repo, says);
+    }
+}
+
 #[test]
 fn the_machine_table_is_optional_and_carries_packages_and_keys() {
     let repo = Repo::new();

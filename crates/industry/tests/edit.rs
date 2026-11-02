@@ -89,6 +89,18 @@ fn change(
         pool: pool.map(str::to_owned),
         size: size.map(str::to_owned),
         priority: prio.map(str::to_owned),
+        budget: None,
+    }
+}
+
+/// A change with a budget of `day` tokens per UTC day, or `None` for none.
+fn budget_change(day: Option<u64>) -> FactoryChange {
+    FactoryChange {
+        budget: Some(day.map(|n| settings::Budget {
+            tokens_per_day: Some(n),
+            tokens_per_month: None,
+        })),
+        ..FactoryChange::default()
     }
 }
 
@@ -109,19 +121,45 @@ fn a_factory_edit_keeps_comments_and_other_keys() {
 
 #[test]
 fn a_pool_edit_keeps_comments_and_a_new_pool_needs_a_ceiling() {
-    let out = edit_pool(INDUSTRY, "main", None, Some(3600)).unwrap();
+    let out = edit_pool(INDUSTRY, "main", None, Some(3600), None).unwrap();
     assert!(
         out.contains("ceiling = 4 # model servers allow four\nmax_wait = 3600"),
         "{out}"
     );
     assert!(out.starts_with("# The pools and the sizes."));
     assert!(
-        edit_pool(INDUSTRY, "slow", None, Some(60))
+        edit_pool(INDUSTRY, "slow", None, Some(60), None)
             .unwrap_err()
             .contains("--ceiling")
     );
-    let out = edit_pool(INDUSTRY, "slow", Some(1), None).unwrap();
+    let out = edit_pool(INDUSTRY, "slow", Some(1), None, None).unwrap();
     assert!(out.contains("[pool.slow]\nceiling = 1"), "{out}");
+}
+
+/// A budget set on a pool keeps the comments and the other keys, and the
+/// span it does not name is not written: settings refuses a budget with both.
+#[test]
+fn a_pool_budget_edit_writes_one_span_and_loads() {
+    let out = edit_pool(
+        INDUSTRY,
+        "main",
+        None,
+        None,
+        Some(Some(settings::Budget {
+            tokens_per_day: Some(4_000_000),
+            tokens_per_month: None,
+        })),
+    )
+    .unwrap();
+    assert!(
+        out.contains("ceiling = 4 # model servers allow four"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[pool.main.budget]\ntokens_per_day = 4000000"),
+        "{out}"
+    );
+    assert!(!out.contains("tokens_per_month"), "{out}");
 }
 
 // --- factory set ------------------------------------------------------------
@@ -144,6 +182,72 @@ fn set_changes_the_factory() {
         r.read("repo/factories/acme-web/factory.toml")
             .starts_with("# acme's web shop")
     );
+}
+
+#[test]
+fn a_set_of_a_factory_budget_writes_the_table_and_loads() {
+    let r = Repo::new();
+    set(&r.repo(), "acme-web", &budget_change(Some(500_000))).unwrap();
+    let f = &loads(&r.repo()).factories["acme-web"];
+    assert_eq!(
+        f.budget,
+        settings::Budget {
+            tokens_per_day: Some(500_000),
+            tokens_per_month: None,
+        }
+    );
+    let text = r.read("repo/factories/acme-web/factory.toml");
+    assert!(text.starts_with("# acme's web shop"), "{text}");
+    assert!(text.contains("[budget]\ntokens_per_day = 500000"), "{text}");
+
+    // Cleared: the loop holds the factory by priority alone again.
+    set(&r.repo(), "acme-web", &budget_change(None)).unwrap();
+    assert!(loads(&r.repo()).factories["acme-web"].budget.is_none());
+    assert!(
+        !r.read("repo/factories/acme-web/factory.toml")
+            .contains("tokens_per_day"),
+        "the table is gone: {}",
+        r.read("repo/factories/acme-web/factory.toml")
+    );
+}
+
+#[test]
+fn a_budget_that_would_leave_the_settings_malformed_is_put_back() {
+    let r = Repo::new();
+    // A budget of 0 tokens starts nothing: settings refuses it, so the file
+    // keeps what it had.
+    let e = set(&r.repo(), "acme-web", &budget_change(Some(0))).unwrap_err();
+    assert!(e.contains("not changed"), "{e}");
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+}
+
+#[test]
+fn a_pool_budget_is_set_and_cleared_through_pool_set() {
+    let r = Repo::new();
+    pool_set(
+        &r.repo(),
+        "main",
+        None,
+        None,
+        Some(Some(settings::Budget {
+            tokens_per_day: None,
+            tokens_per_month: Some(50_000_000),
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        loads(&r.repo()).pools["main"].budget,
+        settings::Budget {
+            tokens_per_day: None,
+            tokens_per_month: Some(50_000_000),
+        }
+    );
+    pool_set(&r.repo(), "main", None, None, Some(None)).unwrap();
+    assert!(loads(&r.repo()).pools["main"].budget.is_none());
+    assert!(!r.read("repo/industry.toml").contains("tokens_per_month"));
+
+    let e = pool_set(&r.repo(), "main", Some(0), None, None).unwrap_err();
+    assert!(e.contains("not changed"), "{e}");
 }
 
 #[test]
@@ -266,8 +370,8 @@ fn an_add_with_a_secret_is_taken_back() {
 #[test]
 fn pool_set_changes_and_adds_pools() {
     let r = Repo::new();
-    pool_set(&r.repo(), "main", Some(2), Some(3600)).unwrap();
-    pool_set(&r.repo(), "slow", Some(1), None).unwrap();
+    pool_set(&r.repo(), "main", Some(2), Some(3600), None).unwrap();
+    pool_set(&r.repo(), "slow", Some(1), None, None).unwrap();
     let s = loads(&r.repo());
     assert_eq!(
         (s.pools["main"].ceiling, s.pools["main"].max_wait),
@@ -283,8 +387,8 @@ fn pool_set_changes_and_adds_pools() {
 #[test]
 fn a_pool_set_that_would_leave_the_settings_malformed_is_put_back() {
     let r = Repo::new();
-    let e = pool_set(&r.repo(), "main", Some(0), None).unwrap_err();
+    let e = pool_set(&r.repo(), "main", Some(0), None, None).unwrap_err();
     assert!(e.contains("not changed"), "{e}");
     assert_eq!(r.read("repo/industry.toml"), INDUSTRY);
-    assert!(pool_set(&r.repo(), "main", None, None).is_err());
+    assert!(pool_set(&r.repo(), "main", None, None, None).is_err());
 }

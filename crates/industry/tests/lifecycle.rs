@@ -448,6 +448,7 @@ impl Dirs {
                 settings::Pool {
                     ceiling: 1,
                     max_wait: 86_400,
+                    budget: settings::Budget::default(),
                 },
             )]),
             sizes: BTreeMap::from([(
@@ -468,6 +469,7 @@ impl Dirs {
                     size: "small".to_owned(),
                     priority: decision::Priority::Normal,
                     machine: settings::FactoryMachine::default(),
+                    budget: settings::Budget::default(),
                 },
             )]),
             gateway: None,

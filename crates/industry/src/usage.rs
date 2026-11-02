@@ -191,6 +191,136 @@ fn starts_in_span(line: &str, day: &str, hour: &str) -> bool {
     stamp.starts_with(day) || stamp.starts_with(hour)
 }
 
+// --- What a factory or a pool has spent (spec, "Limits, later") --------------
+
+/// The `"YYYY-MM"` of `when`, the span a month budget is read over. The
+/// gateway keeps no month rows (its spans are the minute, the hour and the
+/// day), so a month is the day rows of its calendar month, in UTC, which is
+/// also what `industry status` names a day by.
+pub fn month(when: &DateTime<Utc>) -> String {
+    span_at(when, Span::Day)[..7].to_owned()
+}
+
+/// The day the loop's clock names, or the month above it, for a budget's
+/// span: `YYYY-MM-DD` or `YYYY-MM`, as `span_at` names one. An empty span
+/// is no span at all, which is no record of anything, and so nothing spent.
+fn stamp_of(now: decision::Seconds, month: bool) -> String {
+    let Some(when) = utc(now) else {
+        return String::new();
+    };
+    let day = day(&when);
+    if month { day[..7].to_owned() } else { day }
+}
+
+/// The day of the loop's own clock, as `read` names one: the gateway stamps
+/// its records in UTC and the spans are cut in UTC. The loop's own turn
+/// checks the clock before it reads any totals, so the empty span of a
+/// clock outside chrono's range is never charged to a budget (see
+/// `tick`'s budget read).
+pub fn day_of(now: decision::Seconds) -> String {
+    stamp_of(now, false)
+}
+
+/// The month of the loop's own clock, as `month` names one. See `day_of`.
+pub fn month_of(now: decision::Seconds) -> String {
+    stamp_of(now, true)
+}
+
+/// The loop's seconds as a UTC instant, when it has one.
+fn utc(now: decision::Seconds) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp(now, 0)
+}
+
+/// The day of `when`, as `span_at` names one: the shape a day budget's span
+/// has (`YYYY-MM-DD`). A budget is a day or a month and never the hour
+/// between (settings refuses a budget that is both), so nothing asks a spent
+/// total for a span narrower than a day.
+pub fn day(when: &DateTime<Utc>) -> String {
+    span_at(when, Span::Day)
+}
+
+/// Whether `stamp` names the budget span `at`: the day (`YYYY-MM-DD`) or the
+/// month above it (`YYYY-MM`). A span of none is no span of anything, so it
+/// matches no record rather than every record of an empty prefix.
+fn stamp_in_span(stamp: &str, at: &str) -> bool {
+    !at.is_empty() && stamp.starts_with(at)
+}
+
+/// What `name` has spent of its token budget in the span `at`, read from the
+/// records file the same way `read` reads the day's totals: line by line, in
+/// one pass, with the same bound on the file's size. `as_pool` says which of
+/// the two name spaces `name` lives in: a record of a pool is one whose
+/// `pool` is `name`, a record of a factory is one whose `caller` is it.
+///
+/// The kind is asked for because the two name spaces are not kept apart
+/// anywhere: `settings::is_name` checks a factory's directory and a pool's
+/// name with the same grammar, and nothing compares the two, so a mesh can
+/// hold `factories/other/` and `[pool.other]` together. A record whose
+/// `caller` is that factory and whose `pool` is that pool would answer to
+/// either budget, so only the kind asked for decides.
+///
+/// Tokens are what the model server reported: input plus output. Cached
+/// tokens are input the server did not do again, and requests whose usage
+/// could not be read are not counted as zero: a budget the gateway cannot
+/// see through is held by the loop, which fails closed (`tick`).
+pub fn spent(path: &Path, name: &str, at: &str, as_pool: bool) -> Result<u64, String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if size.len() > MAX_RECORDS_BYTES {
+        return Err(format!(
+            "{}: {} bytes is more than {}",
+            path.display(),
+            size.len(),
+            MAX_RECORDS_BYTES,
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A directory reads as nothing at all, which would be a spent total of
+    // zero: the budget would never spend.
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
+        return Err(format!("{}: not a file", path.display()));
+    }
+    Ok(spent_from(lines_of(file), name, at, as_pool))
+}
+
+/// The same over any source of lines, so `spent` streams and the loop's
+/// caller can be tested with the text in hand.
+pub fn spent_from(
+    lines: impl Iterator<Item = impl AsRef<str>>,
+    name: &str,
+    at: &str,
+    as_pool: bool,
+) -> u64 {
+    let mut spent = 0u64;
+    for line in lines {
+        let line = line.as_ref();
+        if line.trim().is_empty() {
+            continue;
+        }
+        // The name and both stamps are read out of the parsed record, as
+        // `starts_in_span` reads the time: a model that happens to look like
+        // a factory cannot spend that factory's budget.
+        let Ok(r) = serde_json::from_str::<Record>(line) else {
+            continue;
+        };
+        // The tokens were spent when the answer ended, and that is the
+        // moment the gateway's own totals and the dashboard bucket by
+        // (`rows_of`, spec `2026-11-01-token-dashboard.md`, "Which time
+        // counts"). A line whose `ended` is absent reads as its `time`, as
+        // `Record::finished` says it does.
+        if !stamp_in_span(&day(&r.finished()), at) {
+            continue;
+        }
+        let mine = if as_pool { &r.pool } else { &r.caller };
+        if mine != name {
+            continue;
+        }
+        if let Tokens::Counted(u) = r.tokens {
+            spent = spent.saturating_add(u.input).saturating_add(u.output);
+        }
+    }
+    spent
+}
+
 /// A parse message, kept to a line: it names a schema mismatch, and is not
 /// given the whole of a bad line to repeat.
 fn bound(e: &str) -> String {

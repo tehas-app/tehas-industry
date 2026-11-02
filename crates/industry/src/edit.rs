@@ -17,6 +17,10 @@ pub struct FactoryChange {
     pub pool: Option<String>,
     pub size: Option<String>,
     pub priority: Option<String>,
+    /// The factory's token budget, written as `[budget]`. `Some(None)` clears
+    /// it: a factory with no budget is not held by the loop (spec, "Limits,
+    /// later").
+    pub budget: Option<Option<settings::Budget>>,
 }
 
 impl FactoryChange {
@@ -59,7 +63,41 @@ pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String
             put(doc.as_table_mut(), key, v.as_str());
         }
     }
+    if let Some(budget) = &change.budget {
+        match budget {
+            None => {
+                doc.as_table_mut().remove("budget");
+            }
+            Some(b) => {
+                let table = doc
+                    .as_table_mut()
+                    .entry("budget")
+                    .or_insert_with(|| Item::Table(Table::new()))
+                    .as_table_mut()
+                    .ok_or("factory.toml: budget is not a table")?;
+                put_budget(table, b);
+            }
+        }
+    }
     Ok(doc.to_string())
+}
+
+/// A `[budget]` table with the budget's one span, and the other gone. A
+/// budget is one span or the other; settings refuses the pair, and a change
+/// that left it would be put back by the load `set` and `pool_set` do.
+fn put_budget(table: &mut dyn TableLike, b: &settings::Budget) {
+    match b.tokens_per_day {
+        Some(n) => put(table, "tokens_per_day", n as i64),
+        None => {
+            table.remove("tokens_per_day");
+        }
+    }
+    match b.tokens_per_month {
+        Some(n) => put(table, "tokens_per_month", n as i64),
+        None => {
+            table.remove("tokens_per_month");
+        }
+    }
 }
 
 /// `industry.toml` with pool `name` set. A new pool needs its ceiling.
@@ -68,6 +106,7 @@ pub fn edit_pool(
     name: &str,
     ceiling: Option<u32>,
     max_wait: Option<i64>,
+    budget: Option<Option<settings::Budget>>,
 ) -> Result<String, String> {
     let mut doc = parse(text, "industry.toml")?;
     let pools = doc
@@ -92,6 +131,21 @@ pub fn edit_pool(
     }
     if let Some(w) = max_wait {
         put(pool, "max_wait", w);
+    }
+    if let Some(b) = budget {
+        match b {
+            None => {
+                pool.remove("budget");
+            }
+            Some(b) => {
+                let table = pool
+                    .entry("budget")
+                    .or_insert_with(|| Item::Table(Table::new()))
+                    .as_table_mut()
+                    .ok_or(format!("industry.toml: pool.{name}.budget is not a table"))?;
+                put_budget(table, &b);
+            }
+        }
     }
     Ok(doc.to_string())
 }
@@ -124,7 +178,7 @@ fn write_checked(repo: &Path, path: &Path, text: &str) -> Result<(), String> {
 /// Change factory `name`'s `factory.toml`.
 pub fn set(repo: &Path, name: &str, change: &FactoryChange) -> Result<PathBuf, String> {
     if change.is_empty() {
-        return Err("nothing to set: --tag, --pool, --size or --priority".to_owned());
+        return Err("nothing to set: --tag, --pool, --size, --priority or a budget".to_owned());
     }
     load_before(repo)?;
     if !settings::is_name(name) {
@@ -198,9 +252,10 @@ pub fn pool_set(
     name: &str,
     ceiling: Option<u32>,
     max_wait: Option<i64>,
+    budget: Option<Option<settings::Budget>>,
 ) -> Result<PathBuf, String> {
-    if ceiling.is_none() && max_wait.is_none() {
-        return Err("nothing to set: --ceiling or --max-wait".to_owned());
+    if ceiling.is_none() && max_wait.is_none() && budget.is_none() {
+        return Err("nothing to set: --ceiling, --max-wait or a budget".to_owned());
     }
     load_before(repo)?;
     if !settings::is_name(name) {
@@ -208,6 +263,10 @@ pub fn pool_set(
     }
     let path = repo.join("industry.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    write_checked(repo, &path, &edit_pool(&text, name, ceiling, max_wait)?)?;
+    write_checked(
+        repo,
+        &path,
+        &edit_pool(&text, name, ceiling, max_wait, budget)?,
+    )?;
     Ok(path)
 }

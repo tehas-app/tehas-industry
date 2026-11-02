@@ -28,13 +28,20 @@ pub enum Answer<'a> {
 /// or could not say whether it is all-hands: unknown must not read as "not
 /// all-hands", or a factory that is would lose the pool. A down factory
 /// keeps what runs and starts nothing.
-pub fn observe(name: &str, priority: Priority, answer: Answer<'_>, known_running: u32) -> Factory {
+pub fn observe(
+    name: &str,
+    priority: Priority,
+    answer: Answer<'_>,
+    known_running: u32,
+    budget_spent: bool,
+) -> Factory {
     let Answer::Status(s) = answer else {
         return Factory {
             name: name.to_owned(),
             priority,
             running: known_running,
             report: None,
+            budget_spent,
         };
     };
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
@@ -56,6 +63,7 @@ pub fn observe(name: &str, priority: Priority, answer: Answer<'_>, known_running
         priority,
         running,
         report,
+        budget_spent,
     }
 }
 
@@ -96,5 +104,6 @@ pub fn reason(why: Why) -> &'static str {
         Why::WaitingLimit => "industry: room given after the waiting limit",
         Why::Priority => "industry: held for a higher-priority project",
         Why::PoolFull => "industry: the pool is full",
+        Why::BudgetSpent => "industry: token budget spent",
     }
 }

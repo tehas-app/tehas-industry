@@ -135,6 +135,39 @@ fn the_json_carries_usage_only_with_the_records() {
     assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
 }
 
+/// A factory held at its token budget says the spec's reason (`limits,
+/// later`), and the command prints it: the snapshot the loop wrote is what
+/// the report shows, so the words are the loop's own.
+#[test]
+fn the_status_says_a_factory_has_spent_its_token_budget() {
+    let d = dir();
+    write(
+        &d.0,
+        "status.json",
+        r#"{"at":1763000000,"pools":[{"name":"main","ceiling":4,"max_wait":86400,
+            "factories":[{"name":"acme-web","priority":"normal","running":2,
+              "cycles":2,"plan":true,"why":"token budget spent","held":0,
+              "problem":null,"limit_at":1763000000}]}]}"#,
+    );
+    let (code, out, err) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("allowed 2, plan on: token budget spent"),
+        "{out}"
+    );
+
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    assert_eq!(v["pools"][0]["factories"][0]["why"], "token budget spent");
+    assert_eq!(v["pools"][0]["factories"][0]["cycles"], 2, "what runs");
+}
+
 /// A directory of its own, removed when the test is done.
 struct Dir(PathBuf);
 
