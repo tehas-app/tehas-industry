@@ -240,23 +240,32 @@ a stop takes one of three paths:
 - A cycle's pull request opens as a draft and is marked ready only when its
   review ends cleanly. When the review's fix step fails (`lens-fix-*`,
   `step-failed:lens-fix`), it stays a draft, though CI and the adversarial
-  gate may be green (#748, #749, #753). The refresh never takes a draft
-  (`lib/refresh.sh`: "it is a draft"), so a draft that conflicts after
-  other merges stays conflicting (#759). A review lane that ends at its
+  gate may be green (#748, #749, #753). Before tehas#821 the refresh never
+  took a draft, so a draft that conflicted after other merges stayed
+  conflicting (#759). A review lane that ends at its
   30-min bound with no verdict (`review-incomplete`) leaves it a draft too.
   Flag it to the owner: mark it ready, or rebase it. Where the factory's
   notes let the millwright mark such a draft ready itself, the caps in
   SKILL.md ("Feed the line") decide which drafts it may take.
-- `tehas:question` hides an issue from refine and plan, and drops the refresh
-  of its PR ("drop the refresh of #n: it carries tehas:question"). A handoff
-  applies it with `needs-human-attention`, so until #817 ships no handed-off
-  pull request is refreshed, and no draft is either. Taking `tehas:question`
-  off an issue in review is the owner's call (the auto mode refused it).
-- So the refresh will not take a conflicting pull request that is a draft,
-  or whose issue carries `tehas:question`, unless `tehas:refreshing` says one
-  is queued. `factory stale` marks those `takeover=yes` once nobody has
-  touched them for `MW_STALE_HOURS`, and `millwright-brainstorm` resolves
-  their conflicts on a new branch. It reads the stopped
+- `tehas:question` hides an issue from refine and plan. A handoff applies it
+  with `needs-human-attention`. Taking `tehas:question` off an issue in
+  review is the owner's call (the auto mode refused it).
+- The refresh takes a draft and a handed-off pull request alike since
+  tehas#821 (fixes tehas#817, 2026-10-26), and its start takes
+  `needs-human-attention` and `tehas:question` off the issue. It runs every
+  hour, on the bot's pull requests whose issue carries `tehas:awaiting-merge`
+  or `needs-human-attention` and no `tehas:running`, and only when the pull
+  request is the one open pull request that closes the issue. The dispatcher
+  then drops it for reasons GitHub mostly does not show: a refresh of it
+  that parked (never retried on its own), its cap, a changed body, the
+  setting off.
+- So a conflict that stays untouched for `MW_STALE_HOURS` is one the refresh
+  declined. `factory stale` marks it `takeover=yes` unless `tehas:refreshing`
+  says a refresh is queued or another open pull request closes the issue
+  (`also=`), and `millwright-brainstorm` resolves its conflicts on a new
+  branch. Once that branch's pull request is open the refresh leaves the old
+  one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
+  `factory stale` reads the stopped
   (`needs-human-attention`) and questioned (`tehas:question`) issues with no
   open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
   an issue with `tehas:running` is never stale.

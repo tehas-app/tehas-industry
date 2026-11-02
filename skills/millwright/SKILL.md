@@ -24,7 +24,7 @@ hold the slower work:
 - `../millwright-brainstorm/SKILL.md`: the first tool whenever work does not
   move: checks an issue against what stops a run, settles its open questions
   with the safest choice instead of waiting, takes on abandoned tickets, and
-  resolves a conflict the refresh will not.
+  resolves a conflict the refresh declined.
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
   filing a finding.
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what
@@ -206,7 +206,8 @@ For each factory:
 5. **Stuck pull requests** (below).
 6. **Abandoned work.** `factory stale` and `mw-mem ask stale`, then
    `../millwright-brainstorm/SKILL.md`, "Abandoned work", for each line.
-   Run it every pass, not only when the sweep says `stale`.
+   Run it every pass, not only when the sweep says `stale`. A line with
+   `mw=<ISO>` you acted on already: report it, do not act again.
 7. **Feed the line** (below) when queued startable work is below free slots
    plus one.
 8. **Report** (below).
@@ -371,7 +372,7 @@ When the owner asks how an epic is doing, answer from `chain`: what is done,
 what runs, what the next part waits for.
 
 A pull request in review that conflicts and that the factory's refresh
-will not take (the adapter says when) is the millwright's to take over once
+declined (the adapter says how to tell) is the millwright's to take over once
 it has gone `MW_STALE_HOURS` untouched: `factory stale` marks it
 `takeover=yes`, and `millwright-brainstorm`, "Conflict takeover", says how,
 conflicts only. Where the login cannot push (the chat), name it in the
