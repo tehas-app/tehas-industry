@@ -12,11 +12,11 @@ use std::time::Duration;
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Boot, From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step,
-    app_key, boot_state, create, endpoint, factory_tokens, fetch_steps, forget_steps,
-    gateway_models, install_steps, instance_env, keep_steps, machine_extra_steps, machine_steps,
-    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, tokens,
-    with_mcp,
+    Boot, From, Ids, InstancePush, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup,
+    Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
+    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
+    release_files, release_steps, restore_steps, run_steps, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -386,6 +386,229 @@ fn checkout<'a>() -> From<'a> {
         platform: Path::new("/tmp/x/platform"),
         replace: false,
     }
+}
+
+/// The machine's container-side instance directory.
+fn instance_dir() -> String {
+    instance_on_machine("tehas")
+}
+
+#[test]
+fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
+    // Both lists come from settings' FACTORY_FILES, so a fifth factory file
+    // reaches the machine on the upgrade as it does on the install: the bug
+    // issue 133 was opened for is a factory that built its image on files
+    // industry never pushed.
+    let d = Dirs::new();
+    let dir = d.repo.join("factories/acme-web");
+    std::fs::write(dir.join("settings.json"), "{}").unwrap();
+    let f = settings::Factory {
+        name: "acme-web".to_owned(),
+        dir: dir.clone(),
+        tag: "v0.8.0".to_owned(),
+        pool: "main".to_owned(),
+        size: "small".to_owned(),
+        priority: Priority::Normal,
+        machine: settings::FactoryMachine::default(),
+        budget: settings::Budget::default(),
+    };
+    let size = settings::Size {
+        cpus: 4,
+        memory_gib: 8,
+        concurrency: 3,
+    };
+    let src = upgrade_files(&f, &size).unwrap();
+    let steps = src.push_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+    );
+    let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        what,
+        [
+            "push instance.env",
+            "push models.json",
+            "push settings.json"
+        ],
+        "FACTORY_FILES less factory.toml, the three tehas reads"
+    );
+    // The copy with the size's concurrency, in the directory the guard owns:
+    // the steps name it only while `src` is alive.
+    assert!(
+        steps[0].args[2].starts_with("/tmp/industry-create-acme-web-"),
+        "{}",
+        steps[0].args.join(" ")
+    );
+    let sized = std::fs::read_to_string(&steps[0].args[2]).unwrap();
+    assert!(
+        sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n") && sized.starts_with(ENV),
+        "the factory's file with the size's line: {sized:?}"
+    );
+    // A file the factory does not have is not pushed, and a symlink out of
+    // its directory is not followed into the instance.
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
+    let what: Vec<String> = upgrade_files(&f, &size)
+        .unwrap()
+        .push_steps(&machine(), Ids { uid: 1, gid: 1 })
+        .iter()
+        .map(|s| s.what.clone())
+        .collect();
+    assert_eq!(
+        what,
+        ["push instance.env", "push models.json"],
+        "a symlink is not a file of the factory's"
+    );
+}
+
+#[test]
+fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
+    // The copy goes to the factory before `tehas update`, which builds its
+    // image on it and sources it as shell. Whatever industry did not write
+    // there must stop the upgrade rather than reach the machine first.
+    let d = Dirs::new();
+    let dir = d.repo.join("factories/acme-web");
+    let f = settings::Factory {
+        name: "acme-web".to_owned(),
+        dir: dir.clone(),
+        tag: "v0.8.0".to_owned(),
+        pool: "main".to_owned(),
+        size: "small".to_owned(),
+        priority: Priority::Normal,
+        machine: settings::FactoryMachine::default(),
+        budget: settings::Budget::default(),
+    };
+    let size = settings::Size {
+        cpus: 4,
+        memory_gib: 8,
+        concurrency: 3,
+    };
+    // The one line industry appends is allowed, and is the whole of what it
+    // adds.
+    upgrade_files(&f, &size).expect("the plain case");
+    // A file that sets the variable itself: the size sets it, so settings
+    // would refuse the factory in the end, but the copy reaches the machine
+    // first and tehas sources it as shell.
+    std::fs::write(
+        dir.join("instance.env"),
+        format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
+    )
+    .unwrap();
+    let e = match upgrade_files(&f, &size) {
+        Ok(_) => panic!("a file that sets the size's own variable is refused"),
+        Err(e) => e,
+    };
+    assert!(
+        e.contains("TEHAS_TICKET_CONCURRENCY") && e.contains("take it out"),
+        "named as the size's variable: {e}"
+    );
+    // The copy itself is checked too, from the file that would be pushed:
+    // whatever the reader, the last line of the copy must be the size's.
+    let sized = instance_env(&format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"), 3);
+    assert!(
+        sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n"),
+        "the last line wins for the shell: {sized:?}"
+    );
+}
+
+#[test]
+fn the_push_targets_the_instance_with_the_sized_copy_of_instance_env() {
+    let files: Vec<String> = ["instance.env", "models.json", "settings.json"]
+        .iter()
+        .map(|f| (*f).to_owned())
+        .collect();
+    let steps = instance_push_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &InstancePush {
+            dir: Path::new("/repo/factories/acme-web"),
+            files: &files,
+            instance_env: Path::new("/tmp/x/instance.env"),
+            models: None,
+        },
+    );
+    let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        what,
+        [
+            "push instance.env",
+            "push models.json",
+            "push settings.json"
+        ]
+    );
+    let instance = instance_dir();
+    for (step, file) in steps.iter().zip(files.iter()) {
+        assert_eq!(step.program, "incus");
+        let at = step.args.iter().position(|a| a == "push").unwrap();
+        assert!(
+            step.args[at + 2] == format!("acme-web{instance}/{file}"),
+            "the instance directory tehas reads: {}",
+            step.args.join(" ")
+        );
+        assert!(
+            step.args[at + 3..] == ["--uid", "1001", "--gid", "1002", "--mode", "0600"],
+            "the factory's own user and mode: {}",
+            step.args.join(" ")
+        );
+    }
+    // The pushed source of each: the sized copy for instance.env, the
+    // factory's own file for the rest.
+    assert_eq!(
+        steps[0].args[2], "/tmp/x/instance.env",
+        "the copy with the size's concurrency, not the repository's"
+    );
+    assert_eq!(steps[1].args[2], "/repo/factories/acme-web/models.json");
+    assert_eq!(steps[2].args[2], "/repo/factories/acme-web/settings.json");
+}
+
+#[test]
+fn a_name_that_is_not_an_instance_file_is_never_pushed() {
+    // The names reach an `incus file push` destination, so an absolute path
+    // or a `../` would write outside the instance. The function keeps its
+    // own list, whatever a caller passes.
+    let files: Vec<String> = [
+        "instance.env",
+        "env",
+        "instance-dir",
+        "../../secrets/a.env",
+        "/home/tehas/.config/tehas/env",
+        "--target=other",
+        "millwright.env",
+        "factory.toml",
+    ]
+    .iter()
+    .map(|f| (*f).to_owned())
+    .collect();
+    let steps = instance_push_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &InstancePush {
+            dir: Path::new("/repo/factories/acme-web"),
+            files: &files,
+            instance_env: Path::new("/tmp/x/instance.env"),
+            models: None,
+        },
+    );
+    let what: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        what,
+        ["push instance.env"],
+        "only the names the instance reads: {}",
+        steps
+            .iter()
+            .map(|s| s.args.join(" "))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
 }
 
 fn setup() -> Setup {
@@ -897,6 +1120,9 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
     assert!(fake.calls().is_empty(), "checked before the clone");
 }
 
+/// The factory's `instance.env` with the size's concurrency appended: what
+/// The factory's `instance.env` with the size's concurrency appended: what
+/// the instance gets, and what the upgrade pushes before `tehas update`.
 #[test]
 fn instance_env_gets_the_size_concurrency_last() {
     assert_eq!(

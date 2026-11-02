@@ -883,6 +883,192 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
     [p.prepare, p.apply, p.finish].concat()
 }
 
+/// The instance files tehas reads, and where each is taken from. Only what
+/// a push needs is here: a name with nowhere to come from cannot be built,
+/// which is what rules out the dummy paths a full install needs besides
+/// these.
+pub struct InstancePush<'a> {
+    /// `factories/<project>/`: where a file the factory holds itself is read
+    /// from. Not pushed as a directory.
+    pub dir: &'a Path,
+    /// The names tehas reads in its instance directory: `instance.env`,
+    /// `models.json`, `settings.json`, and nothing else. `settings` gates
+    /// the names a factory's directory may hold when the command reads it;
+    /// this is the last gate before they reach a command line.
+    pub files: &'a [String],
+    /// `instance.env` as pushed, with the size's concurrency.
+    pub instance_env: &'a Path,
+    /// `models.json` as industry wrote it, for a factory on the gateway;
+    /// none when the factory has its own, which `dir` then holds.
+    pub models: Option<&'a Path>,
+}
+
+/// The file of a factory's directory tehas reads in its instance, by name.
+const INSTANCE_NAMES: [&str; 3] = ["instance.env", settings::MODELS, "settings.json"];
+
+/// The pushes of the instance files tehas reads: the files the image is
+/// built on. `install` pushes them inside its own steps; an upgrade from a
+/// release pushes them before `tehas update`, so the new release builds its
+/// image on what the factory's files say now and not on what they said
+/// before. A name outside [`INSTANCE_NAMES`] pushes nothing: it would be an
+/// absolute path or a `../` on the destination of an `incus file push`.
+pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -> Vec<Step> {
+    let uid = ids.uid.to_string();
+    let gid = ids.gid.to_string();
+    let instance = instance_on_machine(m.user);
+    let incus = |what: &str, args: Vec<String>| Step::new(what, "incus", args);
+    let push_step = |from: &Path, to: &str, mode: &str| {
+        vec![
+            "file".into(),
+            "push".into(),
+            from.display().to_string(),
+            format!("{}{to}", m.name),
+            "--uid".into(),
+            uid.clone(),
+            "--gid".into(),
+            gid.clone(),
+            "--mode".into(),
+            mode.into(),
+        ]
+    };
+    push.files
+        .iter()
+        .filter(|f| INSTANCE_NAMES.contains(&f.as_str()))
+        .map(|f| {
+            let from = match (f.as_str(), push.models) {
+                ("instance.env", _) => push.instance_env.to_path_buf(),
+                (settings::MODELS, Some(models)) => models.to_path_buf(),
+                _ => push.dir.join(f),
+            };
+            incus(
+                &format!("push {f}"),
+                push_step(&from, &format!("{instance}/{f}"), "0600"),
+            )
+        })
+        .collect()
+}
+
+/// The files an upgrade from a release pushes before `tehas update`, chosen
+/// where the install chooses them ([`instance_files`]): the same set, minus
+/// industry's gateway `models.json`, which is built from industry's own
+/// models and the pool's servers, and no cycle runs between the two pushes
+/// to read the old one.
+pub struct UpgradeFiles {
+    /// The scratch file the `instance.env` step names, whose directory this
+    /// owns. No method hands its steps out: a caller reaches them only
+    /// through [`UpgradeFiles::run`], which takes the pushes, so it cannot
+    /// hold one after the directory it names is gone.
+    work: Scratch,
+    dir: PathBuf,
+    files: Vec<String>,
+}
+
+/// What the upgrade pushes, in the same steps the install uses (see
+/// [`instance_push_steps`]). An `instance.env` industry cannot read stops
+/// the upgrade here, as it does before `create` touches a machine.
+pub fn upgrade_files(f: &settings::Factory, size: &settings::Size) -> Result<UpgradeFiles, String> {
+    let repo_env = f.dir.join("instance.env");
+    let text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let sized = instance_env(&text, size.concurrency);
+    let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
+    let env_file = work.0.join("instance.env");
+    std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
+    // The copy goes to the factory before `tehas update`, which builds its
+    // image on it and sources it as shell, so this is the only check it gets
+    // before the machine reads it: the install's own comes after. The size
+    // sets the variable, so the factory's file must not, and the file that
+    // would be pushed must set it exactly once, to the size's value
+    // (AGENTS.md rule 2).
+    if settings::envfile::value_of(&text, "TEHAS_TICKET_CONCURRENCY").is_some() {
+        return Err(format!(
+            "{}: TEHAS_TICKET_CONCURRENCY is set by the factory's size in industry.toml; take it out",
+            repo_env.display(),
+        ));
+    }
+    let on_disk =
+        std::fs::read_to_string(&env_file).map_err(|e| format!("{}: {e}", env_file.display()))?;
+    let got: Vec<(String, String)> = settings::envfile::parse(&on_disk)
+        .into_iter()
+        .filter(|(name, _)| name == "TEHAS_TICKET_CONCURRENCY")
+        .collect();
+    let want = [(
+        "TEHAS_TICKET_CONCURRENCY".to_owned(),
+        size.concurrency.to_string(),
+    )];
+    if got != want {
+        return Err(format!(
+            "{}: industry appends one line, TEHAS_TICKET_CONCURRENCY={}, and the copy it would push holds {got:?}",
+            repo_env.display(),
+            size.concurrency,
+        ));
+    }
+    Ok(UpgradeFiles {
+        work,
+        dir: f.dir.clone(),
+        files: instance_files(f, false),
+    })
+}
+
+impl UpgradeFiles {
+    /// Run the pushes, as the install's are: the copy with the size's
+    /// concurrency for `instance.env`, the factory's own copy of the rest,
+    /// each mode 0600 and owned by the factory's user. The steps are made
+    /// and run here, while this holds the scratch file they read from.
+    pub fn run<R: Runner>(
+        &self,
+        runner: &R,
+        m: &Machine<'_>,
+        ids: Ids,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        let instance = InstancePush {
+            dir: &self.dir,
+            files: &self.files,
+            instance_env: &self.work.0.join("instance.env"),
+            models: None,
+        };
+        run_steps(runner, &instance_push_steps(m, ids, &instance), say)
+    }
+
+    /// The pushes themselves, for a test that names each step. A caller that
+    /// runs them runs them with [`run_steps`] while holding `self`: steps
+    /// outliving `self` name a file that is gone, so production goes through
+    /// [`UpgradeFiles::run`], which keeps them in one statement.
+    pub fn push_steps(&self, m: &Machine<'_>, ids: Ids) -> Vec<Step> {
+        let instance = InstancePush {
+            dir: &self.dir,
+            files: &self.files,
+            instance_env: &self.work.0.join("instance.env"),
+            models: None,
+        };
+        instance_push_steps(m, ids, &instance)
+    }
+}
+
+/// The files of `f.dir` tehas reads as its instance: `FACTORY_FILES` less
+/// `factory.toml`, each present one by its own name, and `models.json` by
+/// industry's copy when the factory runs on the gateway. `instance.env` is
+/// required by settings, so a factory without one never reaches here.
+fn instance_files(f: &settings::Factory, via_gateway: bool) -> Vec<String> {
+    let mut files: Vec<String> = settings::FACTORY_FILES
+        .into_iter()
+        .filter(|file| *file != "factory.toml" && regular_in(&f.dir, file))
+        .map(str::to_owned)
+        .collect();
+    if via_gateway {
+        files.push(settings::MODELS.to_owned());
+    }
+    files
+}
+
+/// A regular file `name` in `dir`: not missing, and not a symlink out of it.
+/// A settings checkout is moved by root's pull, but reading a host file into
+/// a factory's instance is not something to allow on trust (AGENTS.md rule 2).
+fn regular_in(dir: &Path, name: &str) -> bool {
+    std::fs::symlink_metadata(dir.join(name)).is_ok_and(|md| md.is_file())
+}
+
 /// [`install_steps`], in its [`Parts`].
 pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
     let home = m.home();
@@ -1025,17 +1211,13 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             ),
         ],
     );
-    for f in src.instance_files {
-        let from = match (f.as_str(), src.models) {
-            ("instance.env", _) => src.instance_env.to_path_buf(),
-            (settings::MODELS, Some(models)) => models.to_path_buf(),
-            _ => src.instance.join(f),
-        };
-        steps.push(incus(
-            &format!("push {f}"),
-            push(&from, &format!("{instance}/{f}"), "0600"),
-        ));
-    }
+    let instance = InstancePush {
+        dir: src.instance,
+        files: src.instance_files,
+        instance_env: src.instance_env,
+        models: src.models,
+    };
+    steps.extend(instance_push_steps(m, ids, &instance));
     steps.extend([
         incus(
             "point tehas at the instance",
@@ -1733,14 +1915,7 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name)?;
     }
-    let mut instance_files: Vec<String> = settings::FACTORY_FILES
-        .into_iter()
-        .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
-        .map(str::to_owned)
-        .collect();
-    if via_gateway {
-        instance_files.push(settings::MODELS.to_owned());
-    }
+    let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,
         user,
@@ -1932,12 +2107,18 @@ fn fetch_release<R: Runner>(
     run_steps(runner, &[check], say)
 }
 
-/// A directory of this run's own, removed when dropped.
-struct Scratch(PathBuf);
+/// A directory of this run's own, removed when dropped: the copy of
+/// `instance.env` an upgrade pushes before `tehas update` is written here.
+/// Only `create` mints one, so only `create` deletes a directory it made.
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> io::Result<Scratch> {
+    pub(crate) fn new(name: &str) -> io::Result<Scratch> {
         static N: AtomicU32 = AtomicU32::new(0);
+        // A factory's name is what callers pass; keep the name out of the
+        // path if it is not one, so the recursive delete cannot be pointed
+        // at a path a caller composed.
+        let name = if settings::is_name(name) { name } else { "-" };
         let dir = std::env::temp_dir().join(format!(
             "industry-create-{name}-{}-{}",
             std::process::id(),

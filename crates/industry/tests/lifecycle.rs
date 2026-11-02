@@ -444,7 +444,7 @@ impl Dirs {
             format!(
                 "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
-                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n"
+                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
             ),
         )
         .unwrap();
@@ -460,6 +460,7 @@ impl Dirs {
             r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"unused"}}}"#,
         )
         .unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let env = secrets.join("a.env");
         std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -482,7 +483,7 @@ impl Dirs {
                 settings::Size {
                     cpus: 4,
                     memory_gib: 8,
-                    concurrency: 1,
+                    concurrency: 3,
                 },
             )]),
             factories: BTreeMap::from([(
@@ -835,6 +836,149 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     );
     assert!(!f.ran("tehas@a limit clear"));
     assert!(!f.calls().iter().any(|c| c.contains("tehas setup")));
+}
+
+/// The instance files pushed before `tehas update`, as the fake recorded
+/// them: each `incus file push` line naming a file of the instance directory.
+fn early_pushes(calls: &[String]) -> Vec<String> {
+    let at = calls
+        .iter()
+        .position(|c| c.contains("tehas update --to"))
+        .expect("tehas update");
+    calls[..at]
+        .iter()
+        .filter(|c| c.starts_with("incus file push ") && c.contains(".config/tehas/instance/"))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    // The image is built by `tehas update`, on the files it finds on the
+    // machine: they have to be pushed first (issue 133).
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "instance/instance.env",
+            "tehas update --to v0.9.0",
+        ],
+    );
+    let instance = industry::create::instance_on_machine("tehas");
+    let dir = d.repo.join("factories/a");
+    let pushed = early_pushes(&calls);
+    // `incus file push <from> <to> --uid ...`: the machine's name is glued
+    // to the destination, so compare the two paths on their own.
+    let parts = |line: &str| {
+        let a: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(a[..3], ["incus", "file", "push"], "{line}");
+        assert_eq!(
+            a[5..],
+            ["--uid", "1001", "--gid", "1001", "--mode", "0600"],
+            "{line}"
+        );
+        (a[3].to_owned(), a[4].to_owned())
+    };
+    // The push of `instance.env` is the only one industry reads from a
+    // directory of its own: the copy with the size's concurrency, which is
+    // gone once the run ends. Its contents are the install's tests.
+    let copy = parts(&pushed[0]).0;
+    assert!(
+        copy.starts_with("/tmp/industry-create-a-") && copy.ends_with("/instance.env"),
+        "industry's own copy of instance.env: {copy}"
+    );
+    let dir_name = dir.display().to_string();
+    let want = [
+        (copy, format!("a{instance}/instance.env")),
+        (
+            format!("{dir_name}/models.json"),
+            format!("a{instance}/models.json"),
+        ),
+        (
+            format!("{dir_name}/settings.json"),
+            format!("a{instance}/settings.json"),
+        ),
+    ];
+    let got: Vec<(String, String)> = pushed.iter().map(|c| parts(c)).collect();
+    assert_eq!(
+        got, want,
+        "every file of the factory's directory, the repository's own copy, \
+         to the instance tehas builds its image on"
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_pushes_only_the_files_the_factory_has() {
+    let d = Dirs::release("v0.9.0");
+    std::fs::remove_file(d.repo.join("factories/a/settings.json")).unwrap();
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let pushed: Vec<String> = early_pushes(&f.calls())
+        .iter()
+        .map(|c| {
+            c.split_whitespace()
+                .nth(3)
+                .unwrap()
+                .split('/')
+                .next_back()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        pushed,
+        ["instance.env", "models.json"],
+        "a file the factory does not have is not pushed"
+    );
+}
+
+#[tokio::test]
+async fn no_drain_upgrade_pushes_no_instance_file() {
+    // deploy/README.md: --no-drain runs only `tehas update --to <tag>`, so a
+    // change to the instance still needs `industry factory create`.
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+    let calls = f.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("incus file push ") && c.contains(".config/tehas/")),
+        "--no-drain writes nothing to the machine: {calls:#?}"
+    );
+    assert!(calls.iter().any(|c| c.contains("tehas update --to v0.9.0")));
+}
+
+#[tokio::test]
+async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        "incus file push",
+        &[out(1, "", "incus: the container is read only")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("push instance.env"), "{e}");
+    assert!(e.contains("stays drained"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas update")),
+        "no update after a push that failed: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas setup")),
+        "{calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
 }
 
 #[tokio::test]
