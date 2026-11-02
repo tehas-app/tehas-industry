@@ -197,6 +197,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         chat: None,
         concierge: None,
         archive: None,
+        developers: Default::default(),
     }
 }
 
@@ -501,5 +502,71 @@ fn the_secrets_file_is_the_only_source() {
         gateway::config::secrets_file(&dir.join("none")).is_err(),
         "a missing file is refused, not an empty set"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn developer(name: &str, project: &str) -> settings::Developer {
+    settings::Developer {
+        name: name.to_owned(),
+        project: project.to_owned(),
+        pool: "main".to_owned(),
+    }
+}
+
+const KEY_PERSON: &str = "person-key-0123456789abcdef0123456789";
+
+#[test]
+fn a_person_is_a_caller_whose_calls_count_toward_their_project() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.developers
+        .insert("alice".to_owned(), developer("alice", "acme-web"));
+    let c = Config::from_settings(&s, |var| match var {
+        "INDUSTRY_GATEWAY_KEY_DEV_ALICE" => Some(KEY_PERSON.into()),
+        v => industry_env(v),
+    })
+    .unwrap();
+    let caller = c.caller(KEY_PERSON).unwrap();
+    assert_eq!(
+        (
+            caller.name.as_str(),
+            caller.project.as_deref(),
+            caller.pool.as_str()
+        ),
+        ("alice", Some("acme-web"), "main")
+    );
+    assert_eq!(c.caller(KEY_A).unwrap().project, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_person_without_a_key_is_left_out_and_the_factories_still_run() {
+    // `industry developer key` makes the key after the settings name the
+    // person, so a restart in between must not stop the factories' models.
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.developers
+        .insert("alice".to_owned(), developer("alice", "acme-web"));
+    let c = Config::from_settings(&s, industry_env).unwrap();
+    assert_eq!(
+        c.left_out,
+        ["caller alice: INDUSTRY_GATEWAY_KEY_DEV_ALICE is not set"]
+    );
+    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_persons_short_key_stops_the_gateway() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.developers
+        .insert("alice".to_owned(), developer("alice", "acme-web"));
+    let e = Config::from_settings(&s, |var| match var {
+        "INDUSTRY_GATEWAY_KEY_DEV_ALICE" => Some("short".into()),
+        v => industry_env(v),
+    })
+    .unwrap_err();
+    assert!(e.contains("shorter than"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

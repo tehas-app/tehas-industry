@@ -16,5 +16,6 @@ pub mod model;
 pub mod overlap;
 pub mod pulls;
 pub mod run;
+pub mod stale;
 pub mod takeover;
 pub mod tickets;

@@ -32,6 +32,8 @@ use tokio::time::timeout;
 
 const KEY: &str = "factory-a-key-0123456789abcdef0123";
 const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
+/// A person's key, whose calls count toward factory-a.
+const PERSON_KEY: &str = "person-key-0123456789abcdef0123456";
 const TOKEN: &str = "the-pool-token";
 
 // --- A fake model server ------------------------------------------------------
@@ -313,6 +315,11 @@ key_env = "KEY"
 name = "factory-b"
 pool = "other"
 key_env = "OTHER"
+[[caller]]
+name = "alice"
+project = "factory-a"
+pool = "main"
+key_env = "PERSON"
 "#,
         list.join(", "),
         closed().await
@@ -320,6 +327,7 @@ key_env = "OTHER"
     let config = Config::parse(&text, |v| match v {
         "KEY" => Some(KEY.into()),
         "OTHER" => Some(OTHER_POOL_KEY.into()),
+        "PERSON" => Some(PERSON_KEY.into()),
         "TOKEN" => Some(TOKEN.into()),
         _ => None,
     })
@@ -401,6 +409,37 @@ async fn busy_answers_pass_through_unchanged_and_once() {
         let r = gw.record().await;
         assert_eq!((r.status, r.tokens), (status, Tokens::None));
     }
+}
+
+#[tokio::test]
+async fn a_persons_call_is_recorded_toward_their_project() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"m","messages":[]}"#;
+    let resp = send(
+        &gw,
+        "POST",
+        "/main/v1/chat/completions",
+        Some(PERSON_KEY),
+        body,
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let r = gw.record().await;
+    assert_eq!(
+        (r.caller.as_str(), r.project.as_deref()),
+        ("alice", Some("factory-a"))
+    );
+    let resp = chat(&gw, body).await;
+    assert_eq!(resp.status(), 200);
+    let r = gw.record().await;
+    assert_eq!((r.caller.as_str(), r.project), ("factory-a", None));
+    assert!(
+        up.seen()
+            .iter()
+            .all(|s| !format!("{s:?}").contains(PERSON_KEY)),
+        "a person's key never reaches a server"
+    );
 }
 
 #[tokio::test]
@@ -733,6 +772,7 @@ async fn the_query_string_goes_on() {
 fn open(model: &str, requests: u64) -> Vec<Row> {
     vec![Row {
         caller: "factory-a".into(),
+        project: None,
         pool: "main".into(),
         model: model.into(),
         requests,
@@ -1021,6 +1061,7 @@ async fn records_are_written_as_lines() {
     let r = Record {
         time: chrono::Utc::now(),
         caller: "a".into(),
+        project: None,
         pool: "main".into(),
         model: None,
         status: 200,

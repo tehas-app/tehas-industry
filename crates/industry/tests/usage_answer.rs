@@ -31,6 +31,7 @@ fn record(time: &str, ended: Option<&str>, model: Option<&str>, tokens: Tokens) 
     Record {
         time: at(time),
         caller: "acme-web".to_owned(),
+        project: None,
         pool: "main".to_owned(),
         model: model.map(str::to_owned),
         status: 200,
@@ -48,6 +49,7 @@ fn group(stamp: &str, model: &str, requests: u64, input: u64) -> Group {
     Group {
         at: stamp.to_owned(),
         factory: "acme-web".to_owned(),
+        person: "-".to_owned(),
         pool: "main".to_owned(),
         model: model.to_owned(),
         requests,
@@ -71,7 +73,7 @@ fn a_record_adds_to_its_minute_hour_and_day() {
     let rows = usage::rows_of(&r);
     let spans: Vec<(&str, &str)> = rows
         .iter()
-        .map(|(span, key, _)| (usage::span_name(*span), key.at.as_str()))
+        .map(|(span, key, _, _)| (usage::span_name(*span), key.at.as_str()))
         .collect();
     assert_eq!(
         spans,
@@ -82,7 +84,8 @@ fn a_record_adds_to_its_minute_hour_and_day() {
         ],
         "on when the answer ended, not when it started"
     );
-    for (_, key, total) in rows {
+    for (_, key, person, total) in rows {
+        assert_eq!(person, "-", "a factory's own");
         assert_eq!(
             key,
             Key {
@@ -116,14 +119,56 @@ fn a_line_without_ended_falls_back_to_its_time() {
 #[test]
 fn a_record_with_no_model_is_a_dash_and_unknown_is_not_zero() {
     let r = record("2026-11-01T11:58:00Z", None, None, Tokens::Unknown);
-    let (_, key, total) = &usage::rows_of(&r)[0];
+    let (_, key, _, total) = &usage::rows_of(&r)[0];
     assert_eq!(key.model, "-");
     assert_eq!((total.requests, total.unknown), (1, 1));
 
     let empty = record("2026-11-01T11:58:00Z", None, Some(""), Tokens::None);
-    let (_, key, total) = &usage::rows_of(&empty)[0];
+    let (_, key, _, total) = &usage::rows_of(&empty)[0];
     assert_eq!(key.model, "-");
     assert_eq!((total.requests, total.unknown), (1, 0));
+}
+
+#[test]
+fn a_persons_record_goes_under_their_project() {
+    let r = Record {
+        caller: "alice".to_owned(),
+        project: Some("acme-web".to_owned()),
+        ..record(
+            "2026-11-01T11:58:00Z",
+            None,
+            Some("m"),
+            counted(10, 2, None),
+        )
+    };
+    for (_, key, person, total) in usage::rows_of(&r) {
+        assert_eq!(
+            (key.caller.as_str(), person.as_str()),
+            ("acme-web", "alice")
+        );
+        assert_eq!(total.input, 10);
+    }
+}
+
+#[test]
+fn a_persons_record_and_the_factorys_are_kept_apart() {
+    let own = record(
+        "2026-11-01T11:58:00Z",
+        None,
+        Some("m"),
+        counted(10, 2, None),
+    );
+    let theirs = Record {
+        caller: "alice".to_owned(),
+        project: Some("acme-web".to_owned()),
+        ..own.clone()
+    };
+    let t = usage::tally(format!("{}{}", line(&own), line(&theirs)).as_bytes(), 0);
+    assert_eq!(t.rows.len(), 6, "two rows in each span");
+    let people: std::collections::BTreeSet<&str> =
+        t.rows.keys().map(|(_, _, p)| p.as_str()).collect();
+    assert_eq!(people, ["-", "alice"].into());
+    assert!(t.rows.keys().all(|(_, k, _)| k.caller == "acme-web"));
 }
 
 // --- Whole lines --------------------------------------------------------------
@@ -191,6 +236,21 @@ fn no_live() -> Live {
 }
 
 #[test]
+fn a_persons_request_in_flight_is_under_their_project() {
+    let live = usage::read_live(
+        Some(
+            r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"alice","project":"acme-web","pool":"main","model":"m","requests":2}]}"#,
+        ),
+        now(),
+    );
+    let f = &live.in_flight.unwrap()[0];
+    assert_eq!(
+        (f.factory.as_str(), f.person.as_str(), f.requests),
+        ("acme-web", "alice", 2)
+    );
+}
+
+#[test]
 fn the_answer_is_the_shape_the_design_gives() {
     let live = usage::read_live(
         Some(
@@ -211,7 +271,7 @@ fn the_answer_is_the_shape_the_design_gives() {
     };
     let a = usage::answer(now(), live, 0, &stored, 0, None);
     let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800"#;
-    let who = r#""factory":"acme-web","pool":"main","model":"m""#;
+    let who = r#""factory":"acme-web","person":"-","pool":"main","model":"m""#;
     assert_eq!(
         serde_json::to_string(&a).unwrap(),
         format!(

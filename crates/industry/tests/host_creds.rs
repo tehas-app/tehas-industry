@@ -180,3 +180,50 @@ fn a_factory_layer_must_be_a_project_name() {
     assert!(e.contains("not a project"), "{e}");
     assert!(r.argv.borrow().is_empty(), "nothing ran");
 }
+
+fn developers() -> std::collections::BTreeMap<String, settings::Developer> {
+    std::collections::BTreeMap::from([(
+        "alice".to_owned(),
+        settings::Developer {
+            name: "alice".to_owned(),
+            project: "acme-web".to_owned(),
+            pool: "main".to_owned(),
+        },
+    )])
+}
+
+#[test]
+fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
+    let r = Fake::default();
+    let key =
+        industry::host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
+            .unwrap();
+    assert!(key.len() >= settings::GATEWAY_KEY_MIN, "{key}");
+    assert_eq!(
+        settings::envfile::value_of(&r.stored.borrow(), "INDUSTRY_GATEWAY_KEY_DEV_ALICE")
+            .as_deref(),
+        Some(key.as_str())
+    );
+    assert!(r.argv.borrow().iter().all(|a| !a.contains(&key)));
+    assert!(
+        r.argv
+            .borrow()
+            .iter()
+            .any(|a| a == "systemctl try-restart industry-gateway.service"),
+        "{:?}",
+        r.argv.borrow()
+    );
+    let again =
+        industry::host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
+            .unwrap();
+    assert_ne!(again, key, "a new key replaces the old one");
+}
+
+#[test]
+fn a_key_for_someone_the_settings_do_not_name_is_not_made() {
+    let r = Fake::default();
+    let e = industry::host::creds::developer_key(&r, &host(), &developers(), "eve", &mut |_| {})
+        .unwrap_err();
+    assert!(e.contains("not a developer"), "{e}");
+    assert!(r.argv.borrow().is_empty(), "nothing touched");
+}

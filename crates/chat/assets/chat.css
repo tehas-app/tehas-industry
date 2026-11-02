@@ -57,7 +57,7 @@ code { font: 0.92em var(--font-code); background: var(--surface-quiet); border: 
 a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 /* The two panels */
-.layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px); height: calc(100dvh - 56px); }
+.layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px - var(--foot-slim)); height: calc(100dvh - 56px - var(--foot-slim)); }
 .layout > .panel { display: flex; flex-direction: column; min-height: 0; }
 .who-here { display: flex; align-items: center; gap: 12px; }
 .take { font: inherit; font-size: max(var(--type-small), 12px); font-weight: 500; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 4px 10px; cursor: pointer; }
@@ -171,9 +171,20 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }
 
 /* The landing page */
+/* From business.css: the foot, which names the release. Under the landing
+   page it lines up with the panels; under the chat it is one short line, so
+   the chat still fits the screen with it. */
+:root { --foot-slim: 32px; }
+.foot { margin-inline: max(clamp(16px, 2.4vw, 32px), calc((100% - 1100px) / 2 + clamp(16px, 2.4vw, 32px))); padding-block: 18px 40px; border-top: var(--edge) solid var(--rule); color: var(--text-faint); font-size: max(var(--type-small), 12px); }
+.foot.slim { margin-inline: clamp(16px, 2.4vw, 32px); padding-block: 0; height: var(--foot-slim); line-height: calc(var(--foot-slim) - var(--edge)); }
+
 .landing { max-width: 1100px; margin: 0 auto; padding: 28px clamp(16px, 2.4vw, 32px) 56px; display: grid; gap: 20px; }
 .landing .lede { color: var(--text-quiet); }
 .landing .pad { padding: 16px 20px; }
+.endpoints dl { margin: 0; }
+.endpoints dt { font-weight: 600; }
+.endpoints dd { margin: 2px 0 12px; color: var(--text-quiet); }
+.endpoints dd code { color: var(--text); overflow-wrap: anywhere; }
 .landing table { width: 100%; border-collapse: collapse; }
 .landing th { text-align: left; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding: 11px 20px; border-bottom: var(--edge) solid var(--rule); }
 .landing td { padding: 12px 20px; font-size: max(var(--type-small), 13px); border-bottom: var(--edge) solid var(--rule); vertical-align: top; }

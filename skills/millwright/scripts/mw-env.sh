@@ -23,6 +23,11 @@
 #                          what the millwright may start: what an owner's
 #                          account may, or only what tehas's millwright
 #                          grant lets its own login do (owner unset)
+#   MW_STALE_HOURS=<1-720>  how long a ticket goes untouched before it is
+#                          abandoned (12 unset)
+#   MW_MILLWRIGHT_LOGIN=<login>
+#                          the millwright's own login, <name> or <slug>[bot];
+#                          its touches do not keep a ticket from going stale
 #   MW_FEED=0|1            whether tehas's feed is on, so that the grant lets
 #                          the millwright give an issue a person wrote its
 #                          first ready (0 unset). The chat sets it from the
@@ -147,6 +152,15 @@ mw_load() {
     *m) MW_DISK_FLOOR_BYTES=$((10#${floor%m} * 1048576)) ;;
   esac
   export MW_DISK_FLOOR_BYTES
+  if ! [[ ${MW_STALE_HOURS:-12} =~ ^[1-9][0-9]{0,2}$ ]] || [ "${MW_STALE_HOURS:-12}" -gt 720 ]; then
+    echo "millwright: MW_STALE_HOURS is whole hours, 1 to 720, not ${MW_STALE_HOURS}" >&2
+    return 78
+  fi
+  if [ -n "${MW_MILLWRIGHT_LOGIN:-}" ] &&
+    ! [[ $MW_MILLWRIGHT_LOGIN =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})(\[bot\])?$ ]]; then
+    echo "millwright: MW_MILLWRIGHT_LOGIN is <name> or <slug>[bot], not ${MW_MILLWRIGHT_LOGIN}" >&2
+    return 78
+  fi
   MW_ADAPTER_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/adapters/$MW_ADAPTER/factory.sh"
   if [ ! -x "$MW_ADAPTER_SH" ]; then
     echo "millwright: no adapter at $MW_ADAPTER_SH" >&2

@@ -16,8 +16,12 @@ pub struct Record {
     /// When the answer's headers arrived, or the failure, for a request with
     /// no answer.
     pub time: DateTime<Utc>,
-    /// The factory, or millwright, whose key it was.
+    /// The factory, millwright, the concierge or the person whose key it was.
     pub caller: String,
+    /// The project a person's call counts toward. Absent for every other
+    /// caller, and in lines an older gateway wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub pool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

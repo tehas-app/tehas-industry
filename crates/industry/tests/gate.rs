@@ -401,6 +401,7 @@ fn record_line(when: DateTime<Utc>, input: u64) -> String {
     let line = serde_json::to_string(&Record {
         time: when,
         caller: "acme-web".to_owned(),
+        project: None,
         pool: "main".to_owned(),
         model: Some("m".to_owned()),
         status: 200,

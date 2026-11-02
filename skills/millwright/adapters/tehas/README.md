@@ -90,6 +90,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `overlap` | unchanged: `industry-millwright` reads only GitHub |
 | `takeover` | exits 69: the factory would open the pull request itself, tehas-app/tehas#1131 |
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
+| `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3 |
 
 The server does not say how many slots are free. The sweep's `free` is 0
@@ -251,6 +252,14 @@ a stop takes one of three paths:
   applies it with `needs-human-attention`, so until #817 ships no handed-off
   pull request is refreshed, and no draft is either. Taking `tehas:question`
   off an issue in review is the owner's call (the auto mode refused it).
+- So the refresh will not take a conflicting pull request that is a draft,
+  or whose issue carries `tehas:question`, unless `tehas:refreshing` says one
+  is queued. `factory stale` marks those `takeover=yes` once nobody has
+  touched them for `MW_STALE_HOURS`, and `millwright-brainstorm` resolves
+  their conflicts on a new branch. It reads the stopped
+  (`needs-human-attention`) and questioned (`tehas:question`) issues with no
+  open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
+  an issue with `tehas:running` is never stale.
 - A question asked by an account whose comments are hidden is invisible to
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning

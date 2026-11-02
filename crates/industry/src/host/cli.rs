@@ -26,6 +26,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
        industry upgrade [--version vX.Y.Z] [--force]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets list [--factory PROJECT]
+       industry developer key NAME
        industry settings check --repo DIR
 
   init            set this host up, or bring it up to date: Incus, the
@@ -42,6 +43,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
                   check fails. Factories and the chat's container are not
                   touched: chat create after it gives the chat the new ones
   secrets         set one secret, or list the names of a layer
+  developer key   a new gateway key for a [[developer]] of the settings,
+                  printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, and chat create as root
@@ -367,6 +370,39 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+fn developer(args: &[String]) -> Option<ExitCode> {
+    let [sub, name] = args else { return None };
+    if sub != "key" {
+        return None;
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let (l, r) = (Layout::system(), System);
+    let s = match answers::load(&l) {
+        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)),
+        Ok(None) => Err("init has not run on this host".to_owned()),
+        Err(e) => Err(e),
+    };
+    let s = match s {
+        Ok(s) => s,
+        Err(e) => {
+            e.lines().for_each(say);
+            return code(78);
+        }
+    };
+    match creds::developer_key(&r, &l, &s.developers, name, &mut say) {
+        Ok(key) => {
+            println!("{key}");
+            code(0)
+        }
+        Err(e) => {
+            say(&e);
+            code(1)
+        }
+    }
+}
+
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let [flag, dir] = args else { return None };
     if flag != "--repo" {
@@ -520,6 +556,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             Some(doctor())
         }
         "secrets" => secrets(rest),
+        "developer" => developer(rest),
         "settings" if rest.first().map(String::as_str) == Some("check") => {
             check_settings(&rest[1..])
         }

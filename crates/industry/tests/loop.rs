@@ -170,6 +170,7 @@ fn settings_with(
         chat: None,
         concierge: None,
         archive: None,
+        developers: Default::default(),
     }
 }
 

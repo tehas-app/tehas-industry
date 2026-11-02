@@ -30,12 +30,24 @@ const DAYS: i64 = 30;
 /// A model's name when its records have none, as `usage::Group` keeps it.
 const NO_MODEL: &str = "-";
 
+impl Row {
+    /// Someone's work on their own machine, not a factory's (spec
+    /// `2026-11-02-developer-callers.md`).
+    fn local(&self) -> bool {
+        !self.person.is_empty() && self.person != "-"
+    }
+}
+
 /// One row of `last_5m`, `hours` or `days`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Row {
     /// The bucket; `last_5m` has none.
     #[serde(default)]
     pub at: String,
+    /// The person whose local work it is, or "-" for the factory's own. An
+    /// older gate has none, which is the factory's own too.
+    #[serde(default)]
+    pub person: String,
     pub model: String,
     pub requests: u64,
     pub unknown: u64,
@@ -296,6 +308,8 @@ struct Bar {
     when: String,
     tick: Option<String>,
     models: BTreeMap<String, Sum>,
+    /// The tokens of each person's local work in it, already in `models`.
+    people: BTreeMap<String, u64>,
 }
 
 impl Bar {
@@ -328,6 +342,14 @@ impl Bar {
                 } else {
                     String::new()
                 },
+            );
+        }
+        for (person, tokens) in &self.people {
+            let _ = write!(
+                out,
+                "\nof which local work, {}: {} tokens",
+                escape(person),
+                full(*tokens)
             );
         }
         out
@@ -363,12 +385,17 @@ fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
                 when,
                 tick,
                 models: BTreeMap::new(),
+                people: BTreeMap::new(),
             }
         })
         .collect();
     for r in rows {
         if let Some(b) = out.iter_mut().find(|b| b.key == r.at) {
             b.models.entry(r.model.clone()).or_default().add(r.into());
+            if r.local() {
+                let t = b.people.entry(r.person.clone()).or_default();
+                *t = t.saturating_add(tokens(r));
+            }
         }
     }
     out
@@ -648,6 +675,15 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
             plural(sum.unknown, "request")
         );
     }
+    // Said apart, so a person's local work never reads as a factory's.
+    let local = total_of_local(&bars);
+    if local > 0 {
+        let _ = write!(
+            total,
+            " Of these, <b>{}</b> tokens were local work through the gateway.",
+            full(local)
+        );
+    }
     format!(
         "<div class=\"usage-span\" data-span=\"{key}\"><p class=\"usage-total\">{total}</p>\
          {}{}<p class=\"usage-detail\" aria-live=\"polite\" hidden></p>{}</div>\n",
@@ -655,6 +691,10 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
         chart(&bars, &parts, name),
         table(&bars, days),
     )
+}
+
+fn total_of_local(bars: &[Bar]) -> u64 {
+    total(bars.iter().flat_map(|b| b.people.values().copied()))
 }
 
 /// A list of models and numbers beside a figure: the first six named, the

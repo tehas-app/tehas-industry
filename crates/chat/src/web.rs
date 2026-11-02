@@ -638,7 +638,7 @@ impl App {
     }
 
     fn chat_page(&self) -> Response<Out> {
-        page(pages::CHAT_HTML.to_owned())
+        page(pages::chat())
     }
 
     fn factories(&self) -> Response<Out> {

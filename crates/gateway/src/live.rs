@@ -18,11 +18,14 @@ const FILE: &str = "live.json";
 /// The model of a request that named none, as the totals write it.
 const NO_MODEL: &str = "-";
 
-type Key = (String, String, String);
+type Key = (String, Option<String>, String, String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub caller: String,
+    /// A person's project, as in a record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub pool: String,
     pub model: String,
     pub requests: u64,
@@ -39,9 +42,16 @@ pub struct Open {
 }
 
 impl InFlight {
-    pub fn open(&self, caller: &str, pool: &str, model: Option<&str>) -> Open {
+    pub fn open(
+        &self,
+        caller: &str,
+        project: Option<&str>,
+        pool: &str,
+        model: Option<&str>,
+    ) -> Open {
         let key = (
             caller.to_owned(),
+            project.map(str::to_owned),
             pool.to_owned(),
             model.unwrap_or(NO_MODEL).to_owned(),
         );
@@ -55,8 +65,9 @@ impl InFlight {
     pub fn rows(&self) -> Vec<Row> {
         self.counts()
             .iter()
-            .map(|((caller, pool, model), requests)| Row {
+            .map(|((caller, project, pool, model), requests)| Row {
                 caller: caller.clone(),
+                project: project.clone(),
                 pool: pool.clone(),
                 model: model.clone(),
                 requests: *requests,
