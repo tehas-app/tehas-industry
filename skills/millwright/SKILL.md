@@ -444,23 +444,10 @@ settings, restart services or pause anything yourself: write the exact
 command, say what it does and what it checks, and ask the owner to run it.
 Then confirm the factory polls again.
 
-#### When the factory's MCP URL does not answer
-
-That is not a factory that is down: the section above is for a factory that
-reports nothing at all. The chat's watch produces this failure, so a pass
-gets here from the watch's line, not from `factory status`, which it cannot
-read over MCP. With `MW_REACH=mcp`, when `industry-mcp` fails,
-report the URL as `MW_MCP_URL` in `millwright.env` holds it (or, with none
-set, the `http://<TEHAS_DOMAIN>/mcp` the chat derives) and quote the first
-line of the error it gave, up to about 200 characters, with any credential in
-a URL left out. Say nothing else about the host or the machine: the host and
-the factory can both be up while the URL is wrong. Three readings, and each
-points somewhere else: a URL that did not answer, such as
-`initialize: the MCP server: client error (Connect)` or `no answer in 20
-seconds`, is the name, the scheme or the port; `the MCP server refused the
-request: 401` is the key; `MW_MCP_URL: the MCP URL is not a URL` (exit 78) is
-a setting to fix. The watch's own line names the event it asked for, and
-carries the same error. Which URL it is, the adapter's README says.
+A failed connection to a factory's MCP URL is not a factory that is down.
+Name the URL and the error, with any credential in the URL left out, and say
+only that this URL did not answer: the host and the factory can both be up
+while the URL is wrong.
 
 ## Hard rules
 
