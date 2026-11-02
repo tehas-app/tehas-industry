@@ -191,6 +191,149 @@ fn starts_in_span(line: &str, day: &str, hour: &str) -> bool {
     stamp.starts_with(day) || stamp.starts_with(hour)
 }
 
+// --- What a factory or a pool has spent (spec, "Limits, later") --------------
+
+/// The `"YYYY-MM"` of `when`, the span a month budget is read over. The
+/// gateway keeps no month rows (its spans are the minute, the hour and the
+/// day), so a month is the day rows of its calendar month, in UTC, which is
+/// also what `industry status` names a day by.
+pub fn month(when: &DateTime<Utc>) -> String {
+    span_at(when, Span::Day)[..7].to_owned()
+}
+
+/// The day the loop's clock names, or the month above it, for a budget's
+/// span: `YYYY-MM-DD` or `YYYY-MM`, as `span_at` names one. An empty span
+/// is no span at all, which is no record of anything, and so nothing spent.
+fn stamp_of(now: decision::Seconds, month: bool) -> String {
+    let Some(when) = utc(now) else {
+        return String::new();
+    };
+    let day = day(&when);
+    if month { day[..7].to_owned() } else { day }
+}
+
+/// The day of the loop's own clock, as `read` names one: the gateway stamps
+/// its records in UTC and the spans are cut in UTC. The loop's own turn
+/// checks the clock before it reads any totals, so the empty span of a
+/// clock outside chrono's range is never charged to a budget (see
+/// `tick`'s budget read).
+pub fn day_of(now: decision::Seconds) -> String {
+    stamp_of(now, false)
+}
+
+/// The month of the loop's own clock, as `month` names one. See `day_of`.
+pub fn month_of(now: decision::Seconds) -> String {
+    stamp_of(now, true)
+}
+
+/// The loop's seconds as a UTC instant, when it has one.
+fn utc(now: decision::Seconds) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp(now, 0)
+}
+
+/// The day of `when`, as `span_at` names one: the shape a day budget's span
+/// has (`YYYY-MM-DD`). A budget is a day or a month and never the hour
+/// between (settings refuses a budget that is both), so nothing asks a spent
+/// total for a span narrower than a day.
+pub fn day(when: &DateTime<Utc>) -> String {
+    span_at(when, Span::Day)
+}
+
+/// Whether `stamp` names the budget span `at`: the day (`YYYY-MM-DD`) or the
+/// month above it (`YYYY-MM`). A span of none is no span of anything, so it
+/// matches no record rather than every record of an empty prefix.
+fn stamp_in_span(stamp: &str, at: &str) -> bool {
+    !at.is_empty() && stamp.starts_with(at)
+}
+
+/// What the records say was spent, per factory and per pool, per day. A factory
+/// and a pool can share a name (`settings::is_name` keeps nothing apart), so
+/// the kind is part of the key: one's spending is never read as the other's.
+#[derive(Debug, Default)]
+pub struct Spending {
+    days: BTreeMap<(bool, String, String), u64>,
+}
+
+impl Spending {
+    /// What `name` spent in the span `at`, as a pool when `as_pool`, else as
+    /// a factory.
+    pub fn of(&self, name: &str, as_pool: bool, at: &str) -> u64 {
+        self.days
+            .iter()
+            .filter(|((pool, n, day), _)| *pool == as_pool && n == name && stamp_in_span(day, at))
+            .fold(0, |spent, (_, tokens)| spent.saturating_add(*tokens))
+    }
+
+    fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64) {
+        let spent = self
+            .days
+            .entry((as_pool, name.to_owned(), day))
+            .or_default();
+        *spent = spent.saturating_add(tokens);
+    }
+}
+
+/// Everything spent, in one pass over the records file, so a turn reads it
+/// once however many budgets there are. The same size bound as `read`.
+pub fn spending(path: &Path) -> Result<Spending, String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if size.len() > MAX_RECORDS_BYTES {
+        return Err(format!(
+            "{}: {} bytes is more than {}",
+            path.display(),
+            size.len(),
+            MAX_RECORDS_BYTES,
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A directory reads as nothing at all, which would be a spent total of
+    // zero: the budget would never spend.
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
+        return Err(format!("{}: not a file", path.display()));
+    }
+    spending_from(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The same over any source of lines.
+///
+/// Tokens are what the model server reported, input plus output: cached tokens
+/// are input the server did not do again. A request whose usage could not be
+/// read adds nothing, because one cut-off answer must not hold a factory for
+/// the rest of a month.
+///
+/// A total that may be short is no total, so a failed read or a line that does
+/// not parse is an error, and the loop holds what has a budget. The one
+/// exception is a last line with no newline, which is an append in flight.
+pub fn spending_from(mut lines: impl BufRead) -> Result<Spending, String> {
+    let mut spending = Spending::default();
+    let mut line = String::new();
+    let mut number = 0u64;
+    loop {
+        line.clear();
+        if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Ok(spending);
+        }
+        number += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let r = match serde_json::from_str::<Record>(&line) {
+            Ok(r) => r,
+            Err(_) if !line.ends_with('\n') => return Ok(spending),
+            Err(e) => return Err(format!("line {number}: {}", bound(&e.to_string()))),
+        };
+        if let Tokens::Counted(u) = r.tokens {
+            // The tokens were spent when the answer ended, which is the moment
+            // the gateway's own totals and the dashboard count by (`rows_of`,
+            // spec `2026-11-01-token-dashboard.md`, "Which time counts").
+            let tokens = u.input.saturating_add(u.output);
+            let day = day(&r.finished());
+            spending.add(false, &r.caller, day.clone(), tokens);
+            spending.add(true, &r.pool, day, tokens);
+        }
+    }
+}
+
 /// A parse message, kept to a line: it names a schema mismatch, and is not
 /// given the whole of a bad line to repeat.
 fn bound(e: &str) -> String {

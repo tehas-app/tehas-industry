@@ -156,6 +156,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             size: "small".to_owned(),
             priority: decision::Priority::Normal,
             machine: settings::FactoryMachine::default(),
+            budget: settings::Budget::default(),
         }
     };
     let web = factory("acme-web");
@@ -174,6 +175,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             settings::Pool {
                 ceiling: 1,
                 max_wait: 86_400,
+                budget: settings::Budget::default(),
             },
         )]),
         sizes: BTreeMap::new(),

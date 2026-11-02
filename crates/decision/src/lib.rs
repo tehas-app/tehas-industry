@@ -39,6 +39,11 @@ pub struct Factory {
     pub running: u32,
     /// None when the factory did not answer or answered `stale`.
     pub report: Option<Report>,
+    /// The factory has spent its token budget, or cannot be shown it has
+    /// not: the loop read the gateway's totals (or failed to, with a budget
+    /// set) and passes the answer in. A factory at its budget starts nothing
+    /// new; what runs keeps running.
+    pub budget_spent: bool,
 }
 
 /// What a factory that answered says about itself.
@@ -113,6 +118,9 @@ pub enum Why {
     Priority,
     /// Wanted more, and the pool had no room left.
     PoolFull,
+    /// At its token budget: no new cycle, and what runs keeps running
+    /// (spec, "Limits, later").
+    BudgetSpent,
 }
 
 /// Decide the allowances of one pool's factories at `now`.
@@ -146,11 +154,13 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         .iter()
         .any(|f| f.report.as_ref().is_some_and(|r| r.all_hands));
 
-    // How many slots each factory could use now, whoever gets them.
+    // How many slots each factory could use now, whoever gets them. None at
+    // its budget: what runs still counts against the ceiling, and no new
+    // cycle may start, so it asks for nothing and no slot is wasted on it.
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused => r.waiting.min(r.room.unwrap_or(u32::MAX)),
+            Some(r) if !r.paused && !f.budget_spent => r.waiting.min(r.room.unwrap_or(u32::MAX)),
             _ => 0,
         })
         .collect();
@@ -220,6 +230,11 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         let why = match &f.report {
             None => Why::Down,
             Some(r) if r.paused => Why::Paused,
+            // All-hands already took the slots, and an escalation nobody asked
+            // for is the fact to show. Otherwise the budget, which is the
+            // reason the owner set.
+            Some(r) if f.budget_spent && all_hands && !r.all_hands => Why::AllHands,
+            _ if f.budget_spent => Why::BudgetSpent,
             Some(r) if r.waiting == 0 => Why::NothingWaiting,
             Some(r) if r.room == Some(0) => Why::AtOwnLimit,
             Some(r) if all_hands && !r.all_hands => Why::AllHands,

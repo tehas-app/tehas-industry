@@ -110,6 +110,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
+  --tokens-per-day N / --tokens-per-month N
+                  the token budget of a factory (factory set) or a pool
+                  (pool set): what it may spend of industry's models in a
+                  UTC day or in a calendar month, one of the two. At it the
+                  loop starts no new cycle; what runs keeps running
+  --no-budget     the budget is gone: the loop holds the factory by priority
+                  alone, as it does when no budget is set
   --repo          the settings directory: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
                   For millwright, a directory for its own lock
@@ -151,6 +158,7 @@ enum Edit {
         name: String,
         ceiling: Option<u32>,
         max_wait: Option<i64>,
+        budget: Option<Option<settings::Budget>>,
     },
 }
 
@@ -344,6 +352,9 @@ fn edit_args(
 ) -> Option<Args> {
     let mut change = industry::edit::FactoryChange::default();
     let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
+    // A budget, as the flags gave it: `Some(..)` means the person asked for
+    // one to be set or cleared. `none` says it was cleared.
+    let (mut day, mut month, mut none) = (None, None, false);
     let factory = sub.is_some();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -357,9 +368,34 @@ fn edit_args(
             "--priority" if factory => change.priority = Some(it.next()?),
             "--ceiling" if !factory => ceiling = Some(it.next()?.parse().ok()?),
             "--max-wait" if !factory => max_wait = Some(it.next()?.parse().ok()?),
+            "--tokens-per-day" => day = Some(it.next()?.parse().ok()?),
+            "--tokens-per-month" => month = Some(it.next()?.parse().ok()?),
+            "--no-budget" => none = true,
             _ => return None,
         }
     }
+    // One span, or none: settings refuses a budget with both, and the
+    // command says so with the same words rather than a parse failure.
+    let budget = if none {
+        if day.is_some() || month.is_some() {
+            return None;
+        }
+        Some(None)
+    } else {
+        match (day, month) {
+            (None, None) => None,
+            (Some(n), None) => Some(Some(settings::Budget {
+                tokens_per_day: Some(n),
+                tokens_per_month: None,
+            })),
+            (None, Some(n)) => Some(Some(settings::Budget {
+                tokens_per_day: None,
+                tokens_per_month: Some(n),
+            })),
+            (Some(_), Some(_)) => return None,
+        }
+    };
+    let change = industry::edit::FactoryChange { budget, ..change };
     let edit = match sub.as_deref() {
         Some("add") => Edit::Add {
             name,
@@ -370,6 +406,7 @@ fn edit_args(
             name,
             ceiling,
             max_wait,
+            budget,
         },
     };
     Some(Args::Edit {
@@ -830,7 +867,8 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
             name,
             ceiling,
             max_wait,
-        } => industry::edit::pool_set(repo, name, *ceiling, *max_wait)
+            budget,
+        } => industry::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
     };
     match done {

@@ -24,6 +24,24 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
             waiting,
             ..Report::default()
         }),
+        budget_spent: false,
+    }
+}
+
+/// `f` at its token budget, whatever else it has to say about itself.
+fn at_budget(mut f: Factory) -> Factory {
+    f.budget_spent = true;
+    f
+}
+
+/// A factory that did not answer.
+fn down(name: &str, priority: Priority, running: u32) -> Factory {
+    Factory {
+        name: name.into(),
+        priority,
+        running,
+        report: None,
+        budget_spent: false,
     }
 }
 
@@ -137,12 +155,7 @@ fn paused_nothing_waiting_and_down_keep_what_runs_and_start_nothing() {
     let fs = [
         with(up("paused", High, 1, 5), |r| r.paused = true),
         up("idle", High, 1, 0),
-        Factory {
-            name: "down".into(),
-            priority: High,
-            running: 1,
-            report: None,
-        },
+        down("down", High, 1),
         up("low", Low, 0, 5),
     ];
     let d = decide(&pool(6), &fs, &State::default(), T0);
@@ -156,6 +169,107 @@ fn paused_nothing_waiting_and_down_keep_what_runs_and_start_nothing() {
     }
     // The down factory's cycle still counts against the ceiling.
     assert_eq!(get(&d, "low").slots, 3);
+}
+
+// --- The token budget (spec, "Limits, later") -------------------------------
+
+#[test]
+fn a_factory_at_its_budget_keeps_what_runs_and_starts_nothing() {
+    let fs = [at_budget(up("spent", High, 2, 5))];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "spent").cycles, 2, "what runs, and nothing more");
+    assert_eq!(get(&d, "spent").slots, 0);
+    assert_eq!(get(&d, "spent").why, Why::BudgetSpent);
+}
+
+#[test]
+fn a_factory_at_its_budget_does_not_stop_another_one() {
+    // The pool has the room; only the spent factory is held.
+    let fs = [at_budget(up("spent", High, 0, 5)), up("free", Low, 0, 5)];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "spent").cycles, 0);
+    assert_eq!(get(&d, "spent").why, Why::BudgetSpent);
+    assert_eq!(get(&d, "free").slots, 4, "the spent one asks for none");
+    assert_eq!(
+        get(&d, "free").why,
+        Why::PoolFull,
+        "it wanted more than the pool had"
+    );
+}
+
+#[test]
+fn a_factory_with_room_and_no_budget_is_unchanged() {
+    let fs = [up("a", High, 1, 2), up("b", Low, 0, 1)];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").slots, 2);
+    assert_eq!(get(&d, "a").why, Why::Given);
+    assert_eq!(get(&d, "b").slots, 1);
+    assert_eq!(get(&d, "b").why, Why::Given);
+}
+
+#[test]
+fn a_paused_factory_at_its_budget_is_still_paused() {
+    // The reasons that hold a factory at what runs say so first; the budget
+    // is not what a person paused it for.
+    let fs = [at_budget(with(up("paused", High, 1, 5), |r| {
+        r.paused = true
+    }))];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "paused").why, Why::Paused);
+    assert_eq!(get(&d, "paused").cycles, 1);
+}
+
+#[test]
+fn a_down_factory_at_its_budget_says_it_did_not_answer() {
+    // Nothing was read from the factory, so "down" is the whole of what the
+    // loop knows, and it holds what runs the same way.
+    let mut f = down("gone", High, 1);
+    f.budget_spent = true;
+    let d = decide(&pool(4), &[f], &State::default(), T0);
+    assert_eq!(get(&d, "gone").why, Why::Down);
+    assert_eq!(get(&d, "gone").cycles, 1);
+}
+
+#[test]
+fn a_factory_with_no_budget_keeps_its_reason_under_all_hands() {
+    let fs = [
+        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
+        up("idle", High, 0, 0),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "idle").why, Why::NothingWaiting);
+}
+
+#[test]
+fn an_all_hands_factory_at_its_budget_says_another_is_all_hands() {
+    // The all-hands gate took the slots before the budget was asked, so the
+    // budget says nothing the operator would act on and the escalation is
+    // what the reason has to carry.
+    let fs = [
+        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
+        at_budget(up("spent", High, 0, 5)),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "spent").why, Why::AllHands);
+    assert_eq!(get(&d, "spent").cycles, 0);
+    assert_eq!(get(&d, "crisis").slots, 1, "and the pool is still its");
+}
+
+#[test]
+fn a_factory_at_its_budget_says_so_when_no_one_is_all_hands() {
+    // The same factory, with no escalation in the pool: the budget is the
+    // reason, which is what the test above gives up to name it.
+    let fs = [at_budget(up("spent", High, 0, 5))];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "spent").why, Why::BudgetSpent);
+}
+
+#[test]
+fn the_held_clock_stops_while_a_factory_is_at_its_budget() {
+    assert_eq!(
+        stopped_by(at_budget(up("low", Low, 0, 5)), false),
+        30 + HOUR
+    );
 }
 
 #[test]
@@ -210,6 +324,7 @@ fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
             priority: High,
             running: 0,
             report: None,
+            budget_spent: false,
         },
         up("other", Normal, 0, 5),
     ];
@@ -376,6 +491,7 @@ fn the_clock_stops_while_down() {
         priority: Low,
         running: 0,
         report: None,
+        budget_spent: false,
     };
     assert_eq!(stopped_by(down, false), 30 + HOUR);
 }
