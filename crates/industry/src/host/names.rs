@@ -16,12 +16,9 @@
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
 //!
-//! That chat site refuses the bridge (spec `2026-11-01-chat-messages.md`,
-//! "The door"): a request from a factory, a cycle's container or the
-//! millwright container answers 403. Only the bridge's own address is
-//! excluded, so a tailnet client, which arrives through the subnet route as
-//! its own address, is unaffected. The factories' own sites and the wildcards
-//! carry no such rule.
+//! With `[chat]` the chat's site refuses a client on the bridge; the rule,
+//! its one exception and its limits are written once in `deploy/README.md`,
+//! "The door".
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -51,23 +48,30 @@ impl From<&settings::Chat> for ChatNames {
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
 
-/// The chat's site refuses a client on the bridge, other than the bridge
+/// The body of the refusal: for a human at a terminal with `curl`, nothing
+/// matches on it.
+pub const REFUSED: &str = "refused";
+
+/// The chat's site refuses a client on the bridge's network, other than `ip`
 /// itself: a factory, a cycle's container or the millwright container are on
 /// the bridge, and a tailnet client is not (spec
-/// `2026-11-01-chat-messages.md`, "The door").
-fn refuse_bridge(ip: Ipv4Addr, pad: usize) -> String {
+/// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
+/// `deploy/README.md`).
+///
+/// `ip` and `prefix` are the pair `settings_phase::bridge` reports, so the
+/// refused network is the one the bridge is actually built with. Passing any
+/// other pair writes a door that refuses the wrong addresses: `settings_phase`
+/// checks the bridge is at `{ip}/{prefix}` before `init` gets here.
+/// `pad` is the site's indentation, the 4 `proxy` uses.
+fn refuse_bridge(ip: Ipv4Addr, prefix: u8, pad: usize) -> String {
     let p = " ".repeat(pad);
-    let octets = ip.octets();
-    let net = format!(
-        "{}.{}.{}.0/{}",
-        octets[0],
-        octets[1],
-        octets[2],
-        super::settings_phase::PREFIX
-    );
+    // The network of the bridge, not a /24: with a prefix that is not 24 the
+    // host bits are Caddy's to ignore, and the text stays the pair it was given.
+    let o = ip.octets();
+    let net = Ipv4Addr::new(o[0], o[1], o[2], 0);
     format!(
-        "{p}@denied {{\n{p}    remote_ip {net}\n{p}    not remote_ip {ip}\n{p}}}\n\
-         {p}respond @denied \"refused\" 403\n"
+        "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{p}}}\n\
+         {p}respond @denied \"{REFUSED}\" 403\n"
     )
 }
 
@@ -81,7 +85,7 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
     )
 }
 
-pub fn caddyfile(domain: &str, ip: Ipv4Addr, chat: Option<&ChatNames>) -> String {
+pub fn caddyfile(domain: &str, ip: Ipv4Addr, prefix: u8, chat: Option<&ChatNames>) -> String {
     let site = |pattern: &str, port: u16| {
         format!(
             "http://{pattern}.{domain} {{\n{}}}\n",
@@ -99,7 +103,7 @@ pub fn caddyfile(domain: &str, ip: Ipv4Addr, chat: Option<&ChatNames>) -> String
             "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
-            refuse_bridge(ip, 4),
+            refuse_bridge(ip, prefix, 4),
             proxy(CONTAINER, c.port, ip, 4)
         ));
         for f in &c.factories {
@@ -136,6 +140,7 @@ pub fn apply<R: Runner>(
     l: &Layout,
     domain: &str,
     ip: Ipv4Addr,
+    prefix: u8,
     chat: Option<&ChatNames>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
@@ -151,7 +156,7 @@ pub fn apply<R: Runner>(
     run_steps(r, &[install], say)?;
     let file = put(
         &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile(domain, ip, chat),
+        &caddyfile(domain, ip, prefix, chat),
     )?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();

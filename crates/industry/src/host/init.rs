@@ -115,9 +115,9 @@ pub fn run<R: Runner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        let (ip, _) = settings_phase::bridge(&s).map_err(Stop::Settings)?;
+        let (ip, prefix) = settings_phase::bridge(&s).map_err(Stop::Settings)?;
         let chat = s.chat.as_ref().map(names::ChatNames::from);
-        names::apply(r, l, domain, ip, chat.as_ref(), say).map_err(Stop::Failed)?;
+        names::apply(r, l, domain, ip, prefix, chat.as_ref(), say).map_err(Stop::Failed)?;
     }
 
     let stale = l.gateway_stale();

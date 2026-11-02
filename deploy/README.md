@@ -50,19 +50,24 @@ and the host must advertise the bridge's subnet route; both are the
 machine's, not `init`'s.
 
 With `[chat]`, Caddy's site for `chat.<suffix>` and `industry.<suffix>`
-answers 403 to a client on the bridge, other than the bridge's own address
-(spec `2026-11-01-chat-messages.md`, "The door"): no factory, cycle or the
-millwright container reaches the chat site or the landing page. A tailnet
-client arrives through the subnet route as its own address, so it is not on
-that range and is answered as before. `init` writes the rule; the check is:
+answers 403 to a client whose address Caddy sees on the bridge, other than
+the bridge's own address (spec `2026-11-01-chat-messages.md`, "The door"):
+no factory, cycle or the millwright container reaches the chat site or the
+landing page. The refused range is the bridge's own `/24`, from `[gateway]
+listen`. A tailnet client arrives through the subnet route as its own
+address, so it is not on that range and is answered as before. The rule
+refuses an address, not a client: the senders of `[chat.senders]` stay the
+real gate. `init` writes it; the check is:
 
 ```sh
-# from a cycle's container or a factory: 403
- incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
-# from a tailnet client: not 403
+# from a cycle's container or a factory: expect 403
+incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
+# from a tailnet client: expect anything but 403
+curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
 ```
 
-The factories' own sites and the two wildcards carry no such rule.
+The `403` case needs the container to resolve the name through the bridge's
+dnsmasq.
 
 ## Units
 
@@ -510,12 +515,10 @@ gateway key, and it then stays in the old transcripts in
 `incus exec millwright -- journalctl -u industry-chat` shows the chat, and
 `journalctl _COMM=sshd` on the host the gate's logins.
 
-The chat's site and the landing page are for the tailnet. Caddy refuses the
-bridge there, so a factory, a cycle's container or the millwright container
-gets 403 from `chat.<suffix>` and `industry.<suffix>`, and only a tailnet
-client is answered (see the names, near the top). The sites of the factories
-answer as they always did, since the chat reads each factory's MCP server
-over the bridge.
+The chat's site and the landing page are for the tailnet: Caddy refuses the
+bridge there, as the names say near the top, and only a tailnet client is
+answered. The sites of the factories answer as they always did, since the
+chat reads each factory's MCP server over the bridge.
 
 ### A factory's token use
 
