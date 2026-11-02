@@ -115,12 +115,25 @@ impl Backend for Fake {
     }
 }
 
+/// The settings of one pool. `budgets` names the factories with a token
+/// budget of their own, in tokens per UTC day; the pool has none.
 fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
+    settings_with(ceiling, factories, None, &[])
+}
+
+/// The same, with a day budget on the pool and on each name in `spent`.
+fn settings_with(
+    ceiling: u32,
+    factories: &[(&str, Priority)],
+    pool_budget: Option<u64>,
+    spent: &[&str],
+) -> Settings {
     let pools = BTreeMap::from([(
         "main".to_owned(),
         settings::Pool {
             ceiling,
             max_wait: 86_400,
+            budget: budget(pool_budget),
         },
     )]);
     let factories = factories
@@ -136,6 +149,7 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
                     size: "small".to_owned(),
                     priority: *priority,
                     machine: settings::FactoryMachine::default(),
+                    budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                 },
             )
         })
@@ -156,6 +170,505 @@ fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
         chat: None,
         concierge: None,
     }
+}
+
+/// What a day budget of `tokens`, or none.
+fn budget(tokens: Option<u64>) -> settings::Budget {
+    settings::Budget {
+        tokens_per_day: tokens,
+        tokens_per_month: None,
+    }
+}
+
+/// A month budget of `tokens`, or none: the other span, for a mesh where a
+/// budget is read over the month rather than the day.
+fn month_budget(tokens: Option<u64>) -> settings::Budget {
+    settings::Budget {
+        tokens_per_day: None,
+        tokens_per_month: tokens,
+    }
+}
+
+/// What a factory with a budget in a test is allowed per day. The records
+/// files the tests write are over and under it by a known amount.
+const BUDGET_TOKENS: u64 = 1_000;
+
+/// A gateway whose records file is `path`: the loop reads the budgets from
+/// there and nowhere else.
+fn gateway(path: &std::path::Path) -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: Some(path.to_path_buf()),
+        servers: BTreeMap::new(),
+        models: "{}".to_owned(),
+    }
+}
+
+/// One line of the gateway's records file: `name` spent `tokens` of input
+/// and none of output, in the moment `time`.
+fn record(time: &str, name: &str, tokens: u64) -> String {
+    format!(
+        "{{\"time\":\"{time}\",\"caller\":\"{name}\",\"pool\":\"main\",\"status\":200,\"stream\":false,\"usage\":\"counted\",\"input\":{tokens},\"output\":0}}\n"
+    )
+}
+
+/// One record of the gateway's shape, in the pool `pool`.
+fn record_in(time: &str, name: &str, pool: &str, tokens: u64) -> String {
+    format!(
+        "{{\"time\":\"{time}\",\"caller\":\"{name}\",\"pool\":\"{pool}\",\"status\":200,\"stream\":false,\"usage\":\"counted\",\"input\":{tokens},\"output\":0}}\n"
+    )
+}
+
+/// Today, as the gateway stamps a record: the day the loop reads the budget
+/// over is the day of the clock it is given, so the record is stamped by the
+/// same clock, not by the machine's.
+fn today(now: i64) -> String {
+    chrono::DateTime::from_timestamp(now, 0)
+        .expect("the test clock is in chrono's range")
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The token budgets (spec, "Limits, later"): a factory at its budget is
+/// limited to what runs, and one whose totals cannot be read is held the
+/// same way, because industry starts nothing it cannot pay for.
+#[tokio::test]
+async fn a_factory_over_its_budget_is_limited_to_what_runs() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", BUDGET_TOKENS - 1)).unwrap();
+
+    let fake = Fake::default()
+        .with("spent", machine())
+        .with("free", machine());
+    let mut s = settings_with(
+        4,
+        &[("spent", Priority::High), ("free", Priority::Normal)],
+        None,
+        &["spent"],
+    );
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    // One token below the budget: the factory wants a slot and takes it.
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l == "spent: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+    assert!(
+        !fake
+            .take()
+            .iter()
+            .any(|c| c.starts_with("spent: limit set --cycles 0")),
+        "under its budget, so not held"
+    );
+
+    // At the budget: the limit says what runs, which here is nothing, and
+    // the reason is the spec's own words.
+    std::fs::write(&records, record(&today(T), "spent", BUDGET_TOKENS)).unwrap();
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c == "spent: limit set --cycles 0 --plan on --for 90 --reason industry: token budget spent"),
+        "the limit is what runs"
+    );
+    assert!(
+        !log.iter().any(|l| l.starts_with("free:")),
+        "the other factory is untouched: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    // The file is not there: the totals cannot be read, so it is not a total
+    // of zero and the factory starts nothing.
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l.contains("token totals") && l.contains("records.jsonl")),
+        "said once: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("a: limit set --cycles 0 --plan on")),
+        "fails closed"
+    );
+
+    // Said once while it lasts, as any other problem of a factory is.
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        !log.iter().any(|l| l.contains("token totals")),
+        "logged once: {log:?}"
+    );
+
+    // And when the totals read again, the factory is given its room.
+    std::fs::write(&records, record(&today(T), "a", 7)).unwrap();
+    let log = tick(&fake, &s, &mut m, T + 60).await;
+    assert!(log.iter().any(|l| l.contains("read again")), "{log:?}");
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+}
+
+/// The hold is said once, and it does not overwrite the factory's one standing
+/// problem, which only the status read sets and clears.
+#[tokio::test]
+async fn a_pool_hold_is_said_once_and_leaves_the_factory_s_problem_alone() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "someone-else", BUDGET_TOKENS)).unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], Some(BUDGET_TOKENS), &[]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+    const HELD: &str = "a: main's token budget spent: no new cycle";
+
+    let first = tick(&fake, &s, &mut m, T).await;
+    assert!(first.iter().any(|l| l == HELD), "{first:?}");
+    assert!(m.problem.is_empty(), "{:?}", m.problem);
+
+    let second = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(!second.iter().any(|l| l == HELD), "{second:?}");
+    assert!(
+        !second.iter().any(|l| l.contains("answers again")),
+        "{second:?}"
+    );
+
+    std::fs::write(&records, "").unwrap();
+    let freed = tick(&fake, &s, &mut m, T + 60).await;
+    assert!(
+        freed
+            .iter()
+            .any(|l| l == "a: main's token budget no longer holds it"),
+        "{freed:?}"
+    );
+}
+
+/// One bad line and the totals may be short, so the budget holds.
+#[tokio::test]
+async fn a_records_file_with_a_bad_line_holds_what_has_a_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, "not a record\n").unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    s.gateway = Some(gateway(&records));
+    let log = tick(&fake, &s, &mut Memory::default(), T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("token totals") && l.contains("line 1")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pool_over_its_budget_holds_a_factory_under_its_own() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    // The factory is well inside its own budget; the pool's total is over.
+    std::fs::write(
+        &records,
+        [
+            record(&today(T), "a", 10),
+            record(&today(T), "someone-else", BUDGET_TOKENS),
+        ]
+        .join(""),
+    )
+    .unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], Some(BUDGET_TOKENS), &["a"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: main's token budget spent: no new cycle"),
+        "which of the two budgets held it: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+}
+
+/// A factory and a pool of one name in one mesh: `settings::is_name` checks
+/// a factory's directory and a pool's name with the same grammar and nothing
+/// compares the two, so the loop has to keep their budgets apart itself. A
+/// request `a` makes in the pool named `other` spends that pool's budget, not
+/// the budget of the factory also called `other`.
+#[tokio::test]
+async fn a_factory_and_a_pool_of_the_same_name_do_not_spend_each_other_s_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    // `a` is well inside its own budget and spends the whole of the pool
+    // named `other`; the factory `other` has spent nothing of its own.
+    std::fs::write(
+        &records,
+        [
+            record_in(&today(T), "a", "other", BUDGET_TOKENS),
+            record_in(&today(T), "other", "main", 0),
+        ]
+        .join(""),
+    )
+    .unwrap();
+    let fake = Fake::default()
+        .with("a", machine())
+        .with("other", machine());
+    let mut s = settings_with(
+        4,
+        &[("a", Priority::Normal), ("other", Priority::Normal)],
+        None,
+        &["other"],
+    );
+    // The pool named `other` has a budget and its own servers; no factory of
+    // it is in this test, so only the two factories of `main` decide.
+    s.pools.insert(
+        "other".to_owned(),
+        settings::Pool {
+            ceiling: 4,
+            max_wait: 86_400,
+            budget: budget(Some(BUDGET_TOKENS)),
+        },
+    );
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    // The pool of that name is charged with the records made in it: its own
+    // budget is spent, and the factory called `other`, which made none of
+    // them, is not held by them.
+    assert!(
+        log.iter().any(|l| l == "other: 1 cycles, plan on, given"),
+        "a pool's tokens are not its namesake factory's: {log:?}"
+    );
+    assert!(
+        !fake
+            .take()
+            .iter()
+            .any(|c| c.starts_with("other: limit set --cycles 0")),
+        "not held at zero by a pool's records"
+    );
+}
+
+/// A record before today, for a month budget whose day is clean: the
+/// gateway's stamp of a moment in the day before the loop's clock's own.
+fn yesterday() -> String {
+    today(T - 86_400)
+}
+
+/// The same mesh, but the namesake factory has a budget of its own. The two
+/// budgets are two reads: if one entry answered both, the factory would be
+/// enumerated first and the pool's total would never be asked, which is the
+/// pool's limit switching itself off the moment any factory anywhere takes
+/// the pool's name.
+#[tokio::test]
+async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    // Nothing was spent by the factory named `x` in any pool; everything was
+    // spent in the pool named `x`, by a factory of another pool.
+    std::fs::write(
+        &records,
+        [record_in(&today(T), "q", "x", BUDGET_TOKENS)].join(""),
+    )
+    .unwrap();
+    let fake = Fake::default().with("x", machine()).with("q", machine());
+    // Factory `x` of pool `work`, factory `q` of pool `x`: the mesh settings
+    // accept, since one grammar checks a directory and a pool's name.
+    let mut s = settings_with(
+        4,
+        &[("x", Priority::Normal), ("q", Priority::Normal)],
+        None,
+        &["x"],
+    );
+    s.factories.get_mut("q").unwrap().pool = "x".to_owned();
+    s.pools.insert(
+        "work".to_owned(),
+        settings::Pool {
+            ceiling: 4,
+            max_wait: 86_400,
+            budget: budget(None),
+        },
+    );
+    s.pools.insert(
+        "x".to_owned(),
+        settings::Pool {
+            ceiling: 4,
+            max_wait: 86_400,
+            budget: budget(Some(BUDGET_TOKENS)),
+        },
+    );
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    // The pool's own budget holds its factory, whatever the namesake factory
+    // has spent of its own.
+    assert!(
+        log.iter()
+            .any(|l| l == "q: 0 cycles, plan on, token budget spent"),
+        "the pool's budget holds its own factories: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "q: x's token budget spent: no new cycle"),
+        "and says which of the two budgets held it: {log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l == "x: 1 cycles, plan on, given"),
+        "the factory of that name spent nothing of its own: {log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("q: limit set --cycles 0 --plan on")),
+        "and the limit says so"
+    );
+}
+
+/// The same mesh one step down: the pool has a month budget and its factory
+/// a day one, so the two budgets of one mesh are read over two spans. A
+/// single read under one name could only take one of them, which is a day
+/// budget measured against a month total: the factory is held although it
+/// spent nothing today.
+#[tokio::test]
+async fn a_day_budget_is_not_measured_against_its_pool_s_month_total() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    s.pools.get_mut("main").unwrap().budget = month_budget(Some(BUDGET_TOKENS));
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    // Nothing spent anywhere, with the two budgets in place: the factory
+    // takes its slot, so what follows is the month's doing and not the shape
+    // of the settings.
+    std::fs::write(
+        &records,
+        record_in(&yesterday(), "a", "other", BUDGET_TOKENS),
+    )
+    .unwrap();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "a month's tokens of another pool are nobody's budget here: {log:?}"
+    );
+
+    // The whole month spent, none of it today: the factory's day budget is
+    // clean and the pool's month budget is spent. A single read under one
+    // name could only take one of the two spans, so one of these two answers
+    // would be wrong.
+    std::fs::write(
+        &records,
+        record_in(&yesterday(), "a", "main", BUDGET_TOKENS),
+    )
+    .unwrap();
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "the month's total is the pool's own span: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: main's token budget spent: no new cycle"),
+        "the pool's budget held it, not its own: {log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("a: limit set --cycles 0 --plan on")),
+        "and the limit says so"
+    );
+}
+
+/// The day the loop reads a budget over comes from its own clock, and a
+/// clock chrono cannot name is no day at all. Reading anyway would ask for
+/// the records of no span and report them as a budget not spent, so every
+/// factory with a budget is held instead (AGENTS.md rule 2).
+#[tokio::test]
+async fn a_clock_out_of_range_with_a_budget_set_holds_the_factory() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "a", 7)).unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    // A clock past what chrono can name as a second.
+    let log = tick(&fake, &s, &mut m, i64::MAX).await;
+    assert!(
+        log.iter()
+            .any(|l| l.contains("token totals") && l.contains("out of range")),
+        "the read that could not name a span is said: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    assert!(
+        fake.take()
+            .iter()
+            .any(|c| c.starts_with("a: limit set --cycles 0 --plan on")),
+        "fails closed"
+    );
+
+    // The clock of the tests reads the same file as a total, and the factory
+    // is given its room again.
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_factory_under_its_budget_and_a_mesh_with_no_budget_read_nothing() {
+    // No budget anywhere: the loop asks the records file for nothing, and a
+    // path that could not be read stops no decision.
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("token totals")),
+        "no budget, no totals read: {log:?}"
+    );
 }
 
 fn limit(cycles: u32, reason: &str) -> String {
@@ -611,6 +1124,31 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
          \x20 high   high    0 running  allowed 1, plan on: given\n\
          \x20 lowly  low     0 running  allowed 0, plan on: down\n\
          \x20        no status: exit 78: tehas: no instance"
+    );
+}
+
+#[tokio::test]
+async fn the_status_shows_a_factory_at_its_token_budget() {
+    // The reason is the spec's own words ("Limits, later"), and it reaches
+    // `industry status` through the snapshot the loop writes.
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", BUDGET_TOKENS)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::Normal)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+
+    let snap = industry::status::snapshot(&s, &m, T);
+    assert_eq!(
+        snap.pools[0].factories[0].why.as_deref(),
+        Some("token budget spent")
+    );
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains("allowed 0, plan on: token budget spent"),
+        "{text}"
     );
 }
 

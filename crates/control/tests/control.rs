@@ -20,7 +20,7 @@ fn unix(t: &str) -> i64 {
 #[test]
 fn a_fresh_status_is_a_report() {
     let s = status(|_| {});
-    let f = observe("acme", Priority::High, Answer::Status(&s), 9);
+    let f = observe("acme", Priority::High, Answer::Status(&s), 9, false);
     assert_eq!(f.name, "acme");
     assert_eq!(f.priority, Priority::High);
     assert_eq!(f.running, 1, "from the answer, not the last known");
@@ -37,7 +37,7 @@ fn paused_and_all_hands_reach_the_report() {
         v["paused"]["label"] = json!(true);
         v["allHands"] = json!(true);
     });
-    let r = observe("a", Priority::Normal, Answer::Status(&s), 0)
+    let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();
     assert!(r.paused && r.all_hands);
@@ -46,7 +46,7 @@ fn paused_and_all_hands_reach_the_report() {
 #[test]
 fn a_limit_until_cleared_starts_nothing_like_a_pause() {
     let s = status(|v| v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false}));
-    let r = observe("a", Priority::Normal, Answer::Status(&s), 0)
+    let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();
     assert!(r.paused);
@@ -54,7 +54,7 @@ fn a_limit_until_cleared_starts_nothing_like_a_pause() {
         v["limit"] =
             json!({"state": "ok", "cycles": 1, "plan": true, "until": "2026-10-17T14:05:00Z"});
     });
-    let r = observe("a", Priority::Normal, Answer::Status(&s), 0)
+    let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();
     assert!(!r.paused, "industry's own limit expires");
@@ -62,7 +62,7 @@ fn a_limit_until_cleared_starts_nothing_like_a_pause() {
 
 #[test]
 fn no_answer_is_down_with_the_last_known_running() {
-    let f = observe("a", Priority::Low, Answer::None, 3);
+    let f = observe("a", Priority::Low, Answer::None, 3, false);
     assert_eq!(f.running, 3);
     assert!(f.report.is_none());
 }
@@ -70,7 +70,7 @@ fn no_answer_is_down_with_the_last_known_running() {
 #[test]
 fn stale_is_down_but_its_running_cycles_count() {
     let s = status(|v| v["stale"] = json!(true));
-    let f = observe("a", Priority::Normal, Answer::Status(&s), 0);
+    let f = observe("a", Priority::Normal, Answer::Status(&s), 0, false);
     assert!(f.report.is_none());
     assert_eq!(f.running, 1);
 }
@@ -81,7 +81,7 @@ fn unknown_all_hands_is_down() {
         v.as_object_mut().unwrap().remove("allHands");
     });
     assert!(
-        observe("a", Priority::Normal, Answer::Status(&s), 0)
+        observe("a", Priority::Normal, Answer::Status(&s), 0, false)
             .report
             .is_none()
     );
@@ -94,10 +94,33 @@ fn an_unread_queue_is_nothing_waiting_and_unread_room_no_cap() {
         v["room"] = Value::Null;
         v["running"] = json!([]);
     });
-    let f = observe("a", Priority::Normal, Answer::Status(&s), 5);
+    let f = observe("a", Priority::Normal, Answer::Status(&s), 5, false);
     assert_eq!(f.running, 0);
     let r = f.report.unwrap();
     assert_eq!((r.waiting, r.room, r.last_start), (0, None, None));
+}
+
+#[test]
+fn the_budget_answer_reaches_the_factory_whether_it_answered_or_not() {
+    // The loop read the totals for a factory that did not answer: it is both
+    // down and at its budget, and the decision says down, which holds what
+    // runs the same way.
+    let s = status(|_| {});
+    let f = observe("a", Priority::Normal, Answer::Status(&s), 0, true);
+    assert!(f.budget_spent, "a factory that answered");
+    let f = observe("a", Priority::Normal, Answer::None, 2, true);
+    assert!(f.budget_spent, "one that did not");
+    assert_eq!(f.running, 2);
+}
+
+#[test]
+fn a_factory_at_its_budget_is_held_with_the_spec_s_reason() {
+    let mut a = allowance(2, true);
+    a.why = Why::BudgetSpent;
+    let l = limit_to_send(&a, None, 0).unwrap();
+    assert_eq!(l.reason.as_deref(), Some("industry: token budget spent"));
+    assert_eq!(reason(Why::BudgetSpent), "industry: token budget spent");
+    assert!(l.args().is_some(), "tehas would take it");
 }
 
 fn allowance(cycles: u32, plan: bool) -> Allowance {
@@ -166,6 +189,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
         Why::WaitingLimit,
         Why::Priority,
         Why::PoolFull,
+        Why::BudgetSpent,
     ] {
         let mut a = allowance(1, true);
         a.why = why;

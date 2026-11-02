@@ -433,6 +433,286 @@ fn factory(name: &str) -> industry::status::Factory {
     }
 }
 
+/// `records` without the line that does not read, which a budget refuses.
+fn readable_records() -> String {
+    records().replace("not JSON at all\n", "")
+}
+
+/// The token budgets (spec, "Limits, later"): what one factory or one pool
+/// has spent, read the same way the day's totals are, over the span its
+/// budget names.
+#[test]
+fn a_factory_s_spent_tokens_are_input_and_output_of_its_day() {
+    let text = readable_records();
+    // alpha: 100+20, 5+5 and 1+1 of the day; the cached 40 is input the
+    // server did not do again, and the hour before the hour still counts
+    // for the day.
+    assert_eq!(
+        spent_in(&text, "alpha", "2026-10-17", false),
+        132,
+        "input plus output, not cached"
+    );
+    assert_eq!(
+        spent_in(&text, "beta", "2026-10-17", false),
+        10,
+        "its other day is not this one's"
+    );
+}
+
+#[test]
+fn a_pool_s_spent_tokens_are_every_request_of_its_pool() {
+    let text = readable_records();
+    // Both factories are of a pool named here, so the pool's total is the
+    // two of them together: a record's `pool` is what the settings name.
+    assert_eq!(
+        spent_in(&text, "main", "2026-10-17", true),
+        132,
+        "alpha's requests, all of them of pool main"
+    );
+    assert_eq!(
+        spent_in(&text, "slow", "2026-10-17", true),
+        10,
+        "beta's of pool slow"
+    );
+}
+
+#[test]
+fn a_name_only_the_records_carry_spends_nothing() {
+    let text = readable_records();
+    assert_eq!(spent_in(&text, "other", "2026-10-17", false), 0);
+    assert_eq!(spent_in(&text, "", "2026-10-17", true), 0);
+}
+
+/// A factory's name and a pool's name are checked by the same grammar and
+/// nothing compares the two, so `factories/other/` and `[pool.other]` can
+/// stand in one mesh. The kind asked for is what decides whose budget a
+/// record spends.
+#[test]
+fn a_name_that_is_a_factory_and_a_pool_spends_only_the_budget_asked_for() {
+    // One record: `other` is the caller and `other` is also its pool, the
+    // shape a mesh with both names can produce.
+    let one = counted(
+        "2026-10-17T13:05:00Z",
+        "other",
+        "other",
+        "gpt",
+        700,
+        0,
+        None,
+    );
+    assert_eq!(
+        spent_in(&one, "other", "2026-10-17", false),
+        700,
+        "the factory's own budget"
+    );
+    assert_eq!(
+        spent_in(&one, "other", "2026-10-17", true),
+        700,
+        "and the pool's, when it really is both"
+    );
+    // The records of a factory that merely spends in a pool of that name do
+    // not answer to the factory's budget, nor the other way about.
+    let in_pool = counted("2026-10-17T13:05:00Z", "a", "other", "gpt", 700, 0, None);
+    assert_eq!(
+        spent_in(&in_pool, "other", "2026-10-17", false),
+        0,
+        "a factory named other spends nothing of a request it did not make"
+    );
+    let of_factory = counted("2026-10-17T13:05:00Z", "other", "main", "gpt", 700, 0, None);
+    assert_eq!(
+        spent_in(&of_factory, "other", "2026-10-17", true),
+        0,
+        "and a pool named other spends nothing of a request outside it"
+    );
+}
+
+/// The gateway buckets its totals on `ended`, the moment the answer ended,
+/// and so does the budget: a long answer that began before midnight is
+/// charged to the day it was spent, which is the day `industry status` and
+/// `usage --json` show it under.
+#[test]
+fn a_long_answer_is_charged_to_the_day_its_answer_ended() {
+    let crossed = serde_json::to_string(&Record {
+        time: DateTime::parse_from_rfc3339("2026-10-17T23:59:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+        ended: Some(
+            DateTime::parse_from_rfc3339("2026-10-18T01:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        ),
+        caller: "alpha".to_owned(),
+        pool: "main".to_owned(),
+        model: Some("gpt".to_owned()),
+        status: 200,
+        stream: true,
+        tokens: Tokens::Counted(Usage {
+            input: 4_000_000,
+            output: 0,
+            cached: None,
+        }),
+    })
+    .unwrap();
+    assert_eq!(
+        spent_in(&crossed, "alpha", "2026-10-17", false),
+        0,
+        "not the day its headers arrived"
+    );
+    assert_eq!(
+        spent_in(&crossed, "alpha", "2026-10-18", false),
+        4_000_000,
+        "the day its answer ended, as the totals name it"
+    );
+    // And across a month the same way: the budget the day before a month
+    // end does not swallow the first hours of the next one.
+    assert_eq!(spent_in(&crossed, "alpha", "2026-10", false), 4_000_000);
+    let last = serde_json::to_string(&Record {
+        time: DateTime::parse_from_rfc3339("2026-09-30T23:59:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+        ended: Some(
+            DateTime::parse_from_rfc3339("2026-10-01T00:30:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        ),
+        caller: "alpha".to_owned(),
+        pool: "main".to_owned(),
+        model: None,
+        status: 200,
+        stream: true,
+        tokens: Tokens::Counted(Usage {
+            input: 10,
+            output: 5,
+            cached: None,
+        }),
+    })
+    .unwrap();
+    assert_eq!(spent_in(&last, "alpha", "2026-09", false), 0);
+    assert_eq!(
+        spent_in(&last, "alpha", "2026-10", false),
+        15,
+        "October's, not September's"
+    );
+}
+
+#[test]
+fn a_model_that_looks_like_a_factory_does_not_spend_its_budget() {
+    // The name is read out of the record, not searched for in the line.
+    let named = counted(
+        "2026-10-17T13:05:00Z",
+        "someone",
+        "pool",
+        "alpha",
+        900,
+        900,
+        None,
+    );
+    assert_eq!(
+        spent_in(&named, "alpha", "2026-10-17", false),
+        0,
+        "the model is not the caller"
+    );
+    assert_eq!(
+        spent_in(&named, "pool", "2026-10-17", true),
+        1800,
+        "the pool is"
+    );
+}
+
+#[test]
+fn the_month_is_a_span_too() {
+    let text = readable_records();
+    // The month is the day rows of the calendar month, so the record of the
+    // day before the 17th counts as well, and the one of the 16th does not.
+    let month = format!(
+        "{}\n",
+        counted("2026-10-01T09:00:00Z", "alpha", "main", "gpt", 6, 6, None)
+    );
+    let text = format!("{text}{month}");
+    assert_eq!(spent_in(&text, "alpha", "2026-10", false), 144);
+    assert_eq!(spent_in(&text, "alpha", "2026-09", false), 0);
+    assert_eq!(usage::month(&now()), "2026-10");
+}
+
+#[test]
+fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
+    // The module's own rule, kept here too: an answer that should have said
+    // how many tokens it used adds nothing. The loop holds such a factory by
+    // what the totals do say, not by what they cannot.
+    let text = line(
+        "2026-10-17T13:06:00Z",
+        "alpha",
+        "main",
+        Some("gpt"),
+        200,
+        UNKNOWN,
+    );
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 0);
+    let counted = counted(
+        "2026-10-17T13:06:00Z",
+        "alpha",
+        "main",
+        "gpt",
+        3,
+        4,
+        Some(9),
+    );
+    assert_eq!(spent_in(&counted, "alpha", "2026-10-17", false), 7);
+}
+
+fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
+    usage::spending_from(text.as_bytes())
+        .unwrap()
+        .of(name, as_pool, at)
+}
+
+/// A total that may be short is no total: the loop must hold what has a budget.
+#[test]
+fn a_line_that_does_not_parse_is_an_error_not_a_short_total() {
+    let e = usage::spending_from("{\"not\": \"a record\"}\n".as_bytes()).unwrap_err();
+    assert!(e.starts_with("line 1: "), "{e}");
+}
+
+/// A line with no newline yet is the gateway's append in flight, not a fault.
+#[test]
+fn a_torn_last_line_is_an_append_in_flight() {
+    let whole = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    let text = format!("{whole}\n{{\"time\": \"2026-10");
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 7);
+}
+
+/// The spent read of a file on disk: the same size bound as the totals, and
+/// a file that cannot be read is said, not a total of zero.
+#[test]
+fn the_spent_read_of_a_file_says_what_did_not_read() {
+    let d = Dir(std::env::temp_dir().join(format!(
+        "industry-usage-spent-{}-{}",
+        std::process::id(),
+        {
+            static N: AtomicU32 = AtomicU32::new(0);
+            N.fetch_add(1, Ordering::SeqCst)
+        }
+    )));
+    std::fs::create_dir_all(&d.0).unwrap();
+    let path = d.join("records.jsonl");
+    std::fs::write(&path, readable_records()).unwrap();
+    assert_eq!(
+        usage::spending(&path)
+            .unwrap()
+            .of("alpha", false, "2026-10-17"),
+        132
+    );
+
+    let missing = d.join("nope.jsonl");
+    let e = usage::spending(&missing).unwrap_err();
+    assert!(e.contains("nope.jsonl"), "{e}");
+
+    // A directory reads as nothing at all, which would be a budget that
+    // never spends: it is said instead.
+    let e = usage::spending(&d.0).unwrap_err();
+    assert!(e.contains("not a file"), "{e}");
+}
+
 /// A row of the totals: what one factory used of one model in one pool.
 fn group(
     at: &str,

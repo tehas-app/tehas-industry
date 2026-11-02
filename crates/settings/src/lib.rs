@@ -31,6 +31,11 @@
 //!                        # industry's models, the chat, millwright and the
 //!                        # concierge each need at least one
 //!
+//! [pool.main.budget]     # optional: none by default. What the pool may
+//! tokens_per_day = 4000000 # spend on industry's models in a UTC day or in a
+//!                        # calendar month, one of the two. A factory at it
+//!                        # starts no new cycle (spec, "Limits, later")
+//!
 //! [size.small]
 //! cpus = 4
 //! memory_gib = 8
@@ -42,6 +47,12 @@
 //! size = "small"
 //! priority = "high"      # high, normal or low; optional, normal by default
 //! public = true          # optional; the dashboard without the login (front)
+//!
+//! [budget]               # optional: none by default. What this factory may
+//! tokens_per_day = 500000 # spend on industry's models in a UTC day or in a
+//!                        # calendar month, one of the two. Both it and its
+//!                        # pool's budget hold: at either it starts no new
+//!                        # cycle (spec, "Limits, later")
 //!
 //! [machine]              # optional; what the image lacks, kept over a rebuild
 //! packages = ["sqlite3"] # apt packages installed on the machine
@@ -151,6 +162,45 @@ use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
 pub const MAX_WAIT_DEFAULT: i64 = 86_400;
+
+/// What a factory or a pool may spend on industry's models before industry
+/// stops starting its cycles (spec, "Limits, later"). `None` everywhere is
+/// no budget: nothing is refused.
+///
+/// A budget of 0 is refused at load, as a ceiling of 0 is: it would hold a
+/// factory the gateway cannot serve, so drain it instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Budget {
+    /// Tokens spent in the UTC day. `Some` only when this is the day budget.
+    pub tokens_per_day: Option<u64>,
+    /// Tokens spent in the UTC calendar month. `Some` only when this is the
+    /// month budget.
+    pub tokens_per_month: Option<u64>,
+}
+
+impl Budget {
+    /// Neither span set: the budgets of a factory or a pool that has none.
+    pub fn is_none(&self) -> bool {
+        self.tokens_per_day.is_none() && self.tokens_per_month.is_none()
+    }
+}
+
+/// What `budget` is malformed about, if anything: one of the two spans, and
+/// the tokens it names more than 0. `where_` names it in the problem.
+fn budget_problems(where_: &str, budget: &Budget) -> Vec<String> {
+    let mut problems = Vec::new();
+    match (budget.tokens_per_day, budget.tokens_per_month) {
+        (None, None) => return problems,
+        (Some(_), Some(_)) => problems.push(format!(
+            "{where_}: budget sets both tokens_per_day and tokens_per_month; a budget is one of them"
+        )),
+        (Some(0), _) | (_, Some(0)) => problems.push(format!(
+            "{where_}: budget of 0 tokens starts nothing; drain the factory instead"
+        )),
+        _ => {}
+    }
+    problems
+}
 
 /// The files a factory's directory may hold.
 pub const FACTORY_FILES: [&str; 4] = [
@@ -545,6 +595,8 @@ pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
 pub struct Pool {
     pub ceiling: u32,
     pub max_wait: i64,
+    /// What the pool may spend; [`Budget::is_none`] when it sets none.
+    pub budget: Budget,
 }
 
 impl Pool {
@@ -574,6 +626,9 @@ pub struct Factory {
     pub size: String,
     pub priority: Priority,
     pub machine: FactoryMachine,
+    /// What the factory may spend, beside its pool's; [`Budget::is_none`]
+    /// when it sets none.
+    pub budget: Budget,
 }
 
 /// What a factory's `[machine]` adds to the image.
@@ -712,6 +767,7 @@ struct PoolFile {
     max_wait: Option<i64>,
     #[serde(default)]
     servers: Vec<Server>,
+    budget: Option<BudgetFile>,
 }
 
 #[derive(Deserialize)]
@@ -724,6 +780,26 @@ struct FactoryFile {
     public: Option<bool>,
     #[serde(default)]
     machine: FactoryMachine,
+    budget: Option<BudgetFile>,
+}
+
+/// A `[budget]` table, in a pool or in a factory. Both keys are optional so
+/// that a good table can say what it is malformed about; the pair is
+/// checked by [`budget_problems`], which is what keeps `0` out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BudgetFile {
+    tokens_per_day: Option<u64>,
+    tokens_per_month: Option<u64>,
+}
+
+impl BudgetFile {
+    fn budget(self) -> Budget {
+        Budget {
+            tokens_per_day: self.tokens_per_day,
+            tokens_per_month: self.tokens_per_month,
+        }
+    }
 }
 
 /// A Debian package name. Each goes on apt-get's command line, so nothing it
@@ -1648,12 +1724,18 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         for server in &p.servers {
             problems.extend(server_problems(&name, server));
         }
+        let budget = p.budget.map(|b| b.budget()).unwrap_or_default();
+        problems.extend(budget_problems(
+            &format!("industry.toml: pool {name}:"),
+            &budget,
+        ));
         servers.insert(name.clone(), p.servers);
         pools.insert(
             name,
             Pool {
                 ceiling: p.ceiling,
                 max_wait,
+                budget,
             },
         );
     }
@@ -1941,6 +2023,8 @@ fn factory(
     for k in file.machine.ssh_keys.iter().filter(|k| !is_ssh_key(k)) {
         problems.push(format!("{at}/factory.toml: {k:?} is not one public key"));
     }
+    let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
+    problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1952,6 +2036,7 @@ fn factory(
         size: file.size,
         priority: prio,
         machine: file.machine,
+        budget,
     })
 }
 
