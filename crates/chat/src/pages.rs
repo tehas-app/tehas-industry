@@ -5,7 +5,7 @@
 //! Every value the landing page shows goes through `escape`: a factory's
 //! problem is text from a log, and must not become markup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -15,14 +15,15 @@ pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 
-/// What the settings say of the factories, for the pages: each factory's
-/// tag, the repository of each factory with a chat, for its GitHub links,
-/// and the dashboard origin of each factory that gets a panel, which alone
-/// may frame its page. `industry status --json` has none of them. `tags`
-/// has every factory, so it says which names are factories.
+/// What the settings say of the factories, for the pages: which names are
+/// factories, the repository of each factory with a chat, for its GitHub
+/// links, and the dashboard origin of each factory that gets a panel, which
+/// alone may frame its page. A factory's tag is not here: it comes from
+/// `industry status --json`, which the loop refreshes every 30 seconds and
+/// which holds what factory.toml says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
-    pub tags: BTreeMap<String, String>,
+    pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
     pub panels: BTreeMap<String, String>,
 }
@@ -111,10 +112,20 @@ fn allowance(f: &Value) -> String {
 fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
     let name = text(f, "name").unwrap_or("");
     let e = escape(name);
-    let tag = known.tags.get(name).map_or_else(
-        || "<span class=\"quiet\">unknown</span>".to_owned(),
-        |t| format!("<span class=\"tag\">{}</span>", escape(t)),
-    );
+    // The tag is what the loop enforces. A machine that reports another one
+    // is drift, and says so beside it.
+    let tag = match text(f, "tag") {
+        None => "<span class=\"quiet\">unknown</span>".to_owned(),
+        Some(t) => {
+            let at = format!("<span class=\"tag\">{}</span>", escape(t));
+            match text(f, "installed") {
+                Some(runs) if runs != t => {
+                    format!("{at}<span class=\"problem\">at {}</span>", escape(runs))
+                }
+                _ => at,
+            }
+        }
+    };
     let problem = text(f, "problem").map_or_else(String::new, |p| {
         format!("<span class=\"problem\">{}</span>", escape(p))
     });
@@ -129,7 +140,7 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
             let _ = write!(links, "<a href=\"//chat.{d}/#{e}\">chat</a>");
         }
     }
-    if known.tags.contains_key(name) {
+    if known.factories.contains(name) {
         let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
     }
     format!(
