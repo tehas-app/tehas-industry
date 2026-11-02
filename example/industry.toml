@@ -38,6 +38,14 @@ concurrency = 1
 listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
 
+# Where a factory's archive is copied: the directory industry writes the
+# export of tehas export into (docs/specs/2026-10-17-industry.md, "Backends",
+# the archive row). Optional, and read by nothing until the command that copies
+# it exists, which is the only one that will refuse without it; when the section
+# is here, dir must be an absolute path.
+# [archive]
+# dir = "/var/lib/industry/archive"
+
 # People who call the gateway from their own machines over the tailnet, at
 # gateway.<suffix>. Optional. What each uses counts toward one project, and
 # against no budget. A person's key is made by `sudo industry developer key

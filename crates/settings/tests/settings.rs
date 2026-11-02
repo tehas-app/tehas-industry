@@ -1798,6 +1798,32 @@ fn the_examples_commented_servers_load() {
     assert_eq!(main[1].url, "https://backup.models.example.org/v1");
 }
 
+/// The example's `industry.toml` with the commented section that starts at
+/// `header` in use: that line and the commented keys under it, each with its
+/// `#` dropped. The run takes the comments under the header up to the blank
+/// line that ends them, which is where the next section's note begins.
+fn example_with_section(text: &str, header: &str) -> String {
+    let anchor = format!("# {header}\n");
+    assert_eq!(
+        text.matches(anchor.as_str()).count(),
+        1,
+        "the example names the {header:?} section once"
+    );
+    let (before, after) = text
+        .split_once(anchor.as_str())
+        .expect("example/industry.toml has a commented section with this header");
+    let lines: Vec<&str> = after.lines().collect();
+    let end = lines
+        .iter()
+        .position(|l| l.trim().is_empty() || !l.trim_start().starts_with('#'))
+        .unwrap_or(lines.len());
+    let section: String = lines[..end]
+        .iter()
+        .map(|l| format!("{}\n", l.trim_start_matches('#').trim_start()))
+        .collect();
+    format!("{before}{header}\n{section}{after}")
+}
+
 /// The example's `industry.toml` with its commented servers in use.
 fn example_with_servers(text: &str) -> String {
     let (before, after) = text.split_once("# servers = [\n").unwrap();
@@ -2528,14 +2554,9 @@ fn concierge_env(repo: &Repo, more: &str) {
 fn the_examples_commented_concierge_loads() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
-    let text = example_with_servers(&read("industry.toml"));
-    let (head, section) = text.split_once("# [concierge]\n").unwrap();
-    let section: String = section
-        .lines()
-        .map(|l| format!("{}\n", l.trim_start_matches('#').trim_start()))
-        .collect();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[concierge]");
     let repo = Repo::new();
-    repo.write("industry.toml", &format!("{head}[concierge]\n{section}"));
+    repo.write("industry.toml", &text);
     repo.write("models.json", &read("models.json"));
     repo.write(
         "factories/acme-web/factory.toml",
@@ -3173,6 +3194,129 @@ fn concierge_round_trips_as_json() {
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["extra"] = serde_json::Value::Bool(true);
     assert!(serde_json::from_value::<settings::Concierge>(v).is_err());
+}
+
+// --- The archive ------------------------------------------------------------
+
+const ARCHIVE: &str = "\n[archive]\ndir = \"/var/lib/industry/archive\"\n";
+
+/// A file without `[archive]` loads, and gives no archive.
+#[test]
+fn archive_is_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().archive, None);
+}
+
+/// An absolute `dir` loads unchanged.
+#[test]
+fn archive_loads_an_absolute_dir() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
+    assert_eq!(
+        repo.load().unwrap().archive,
+        Some(settings::Archive {
+            dir: PathBuf::from("/var/lib/industry/archive")
+        })
+    );
+}
+
+/// A relative `dir` is a problem of the file, said as `millwright tickets` is
+/// (`is not an absolute path`).
+#[test]
+fn archive_refuses_a_relative_dir() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[archive]\ndir = \"archive\"\n"),
+    );
+    refused(
+        &repo,
+        "industry.toml: archive dir \"archive\" is not an absolute path",
+    );
+}
+
+/// `deny_unknown_fields`: a key the section does not have is refused, and is
+/// the only thing the file is wrong about. The wording is serde's, naming both
+/// the key and the one the section has.
+#[test]
+fn archive_refuses_an_unknown_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}keep = 30\n"));
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].contains("unknown field `keep`"),
+        "{problems:#?}"
+    );
+}
+
+/// `dir` is a path string and a required key: anything else is refused, with
+/// serde's wording since there is nothing of ours to say here.
+#[test]
+fn archive_refuses_a_dir_that_is_not_a_path() {
+    for (key, says) in [
+        ("dir = 30\n", "invalid type"),
+        ("dir = [\"/srv/a\"]\n", "invalid type"),
+        ("", "missing field `dir`"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[archive]\n{key}"));
+        refused(&repo, says);
+    }
+}
+
+/// The fail-closed arm: a `dir` that is not absolute is a problem, and is
+/// listed with the rest of the file's rather than the section loading as none
+/// (AGENTS.md rule 2).
+#[test]
+fn archive_problems_are_all_listed() {
+    let repo = millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[archive]\ndir = \"archive\"\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("archive dir \"archive\" is not an absolute path")),
+        "{problems:#?}"
+    );
+    let clean = millwright_repo();
+    let clean_problems = clean.load().err().unwrap_or_default();
+    assert_eq!(
+        problems.len(),
+        clean_problems.len() + 1,
+        "the archive's own problem, and no other: {problems:#?}"
+    );
+}
+
+/// The commented `[archive]` of `example/industry.toml` loads once uncommented:
+/// the header, `dir`, and nothing else.
+#[test]
+fn the_examples_commented_archive_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[archive]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let a = repo.load().unwrap().archive.unwrap();
+    assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
 
 // --- People who call the gateway from their own machines ------------------------

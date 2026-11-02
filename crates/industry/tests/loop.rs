@@ -169,6 +169,7 @@ fn settings_with(
         millwright: None,
         chat: None,
         concierge: None,
+        archive: None,
         developers: Default::default(),
     }
 }
