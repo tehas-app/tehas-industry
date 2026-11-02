@@ -1,7 +1,7 @@
 //! The pages: the chat page and its files, and the landing page drawn on the
 //! server from `industry status --json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process;
@@ -55,10 +55,10 @@ fn status() -> Value {
 
 fn known() -> Known {
     Known {
-        tags: BTreeMap::from([
-            ("acme-web".to_owned(), "v0.10.2".to_owned()),
-            ("acme-api".to_owned(), "v0.9.0".to_owned()),
-            ("acme-docs".to_owned(), "v0.10.1".to_owned()),
+        factories: BTreeSet::from([
+            "acme-web".to_owned(),
+            "acme-api".to_owned(),
+            "acme-docs".to_owned(),
         ]),
         repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
         panels: BTreeMap::from([("acme-web".to_owned(), "http://acme-web.tehas".to_owned())]),
@@ -261,8 +261,75 @@ async fn landing_lists_factories_from_status() {
         !html.contains("chat.example.org/#acme-api"),
         "acme-api has no chat"
     );
+    // acme-docs runs what it reports, not what factory.toml says.
+    assert!(
+        html.contains(
+            "<span class=\"tag\">v0.10.1</span><span class=\"problem\">at v0.10.0</span>"
+        ),
+        "{html}"
+    );
+    // A factory that never reported a tag is not drift, and acme-web runs
+    // its tag.
+    for clean in [
+        "<span class=\"tag\">v0.9.0</span>",
+        "<span class=\"tag\">v0.10.2</span>",
+    ] {
+        assert!(
+            !html.contains(&format!("{clean}<span class=\"problem\">")),
+            "{html}"
+        );
+    }
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!html.contains("<script>alert"));
+}
+
+/// The Tag column is what the loop enforces, read from `status.json` every
+/// 30 seconds. The settings held v0.10.2 for acme-web when the chat process
+/// started; a merged change to factory.toml reaches the page without a
+/// restart of the chat.
+#[test]
+fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
+    let mut s = status();
+    s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.21.0");
+    s["pools"][0]["factories"][0]["installed"] = serde_json::json!("v0.21.0");
+    let html = pages::landing(
+        Some(&s),
+        &known(),
+        &[FACTORY.to_owned()],
+        Some("example.org"),
+        1793280030,
+        "",
+    );
+    assert!(html.contains("v0.21.0"), "{html}");
+    assert!(
+        !html.contains("v0.10.2"),
+        "not the startup settings: {html}"
+    );
+}
+
+/// A reported tag is text from a factory, and it goes through `escape` like
+/// everything else on the page.
+#[test]
+fn a_reported_tag_is_escaped() {
+    let mut s = status();
+    s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.20.0");
+    s["pools"][0]["factories"][0]["installed"] =
+        serde_json::json!("v0.20.1<script>alert(1)</script>");
+    let html = pages::landing(
+        Some(&s),
+        &known(),
+        &[FACTORY.to_owned()],
+        Some("example.org"),
+        1793280030,
+        "",
+    );
+    assert!(
+        html.contains(
+            "<span class=\"problem\">at v0.20.1&lt;script&gt;alert(1)&lt;/script&gt;</span>"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("<script>alert"), "{html}");
 }
 
 #[test]
