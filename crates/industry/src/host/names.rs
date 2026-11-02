@@ -15,6 +15,13 @@
 //! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
+//!
+//! That chat site refuses the bridge (spec `2026-11-01-chat-messages.md`,
+//! "The door"): a request from a factory, a cycle's container or the
+//! millwright container answers 403. Only the bridge's own address is
+//! excluded, so a tailnet client, which arrives through the subnet route as
+//! its own address, is unaffected. The factories' own sites and the wildcards
+//! carry no such rule.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -44,6 +51,26 @@ impl From<&settings::Chat> for ChatNames {
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
 
+/// The chat's site refuses a client on the bridge, other than the bridge
+/// itself: a factory, a cycle's container or the millwright container are on
+/// the bridge, and a tailnet client is not (spec
+/// `2026-11-01-chat-messages.md`, "The door").
+fn refuse_bridge(ip: Ipv4Addr, pad: usize) -> String {
+    let p = " ".repeat(pad);
+    let octets = ip.octets();
+    let net = format!(
+        "{}.{}.{}.0/{}",
+        octets[0],
+        octets[1],
+        octets[2],
+        super::settings_phase::PREFIX
+    );
+    format!(
+        "{p}@denied {{\n{p}    remote_ip {net}\n{p}    not remote_ip {ip}\n{p}}}\n\
+         {p}respond @denied \"refused\" 403\n"
+    )
+}
+
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
 /// `port`, found by the bridge's dnsmasq, indented by `pad` spaces.
 fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
@@ -69,9 +96,10 @@ pub fn caddyfile(domain: &str, ip: Ipv4Addr, chat: Option<&ChatNames>) -> String
     );
     if let Some(c) = chat {
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
+            refuse_bridge(ip, 4),
             proxy(CONTAINER, c.port, ip, 4)
         ));
         for f in &c.factories {

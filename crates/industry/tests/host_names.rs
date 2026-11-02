@@ -1,10 +1,13 @@
 //! The factories' names on the tailnet: Caddy on the bridge address picks
 //! the factory by the name's second label from the right, and with `[chat]`
 //! sends the chat's names to its container and each chat factory's `/mcp`
-//! to that factory's MCP server.
+//! to that factory's MCP server. The chat's site refuses the bridge, other
+//! than the bridge's own address (spec `2026-11-01-chat-messages.md`,
+//! "The door"); no other site carries that rule.
 
 mod common;
 
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -39,6 +42,8 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
         "{c}"
     );
     assert!(!c.contains("/mcp") && !c.contains("8082"), "{c}");
+    // The refusal is the chat's site alone, so without [chat] there is none.
+    assert!(!c.contains("@denied") && !c.contains("403"), "{c}");
 }
 
 fn chat() -> ChatNames {
@@ -70,6 +75,38 @@ fn with_chat_its_names_go_to_the_container() {
     );
     // The wildcards are still there for every other factory.
     assert!(c.contains("http://*.tehas {") && c.contains("http://*.*.tehas {"));
+}
+
+#[test]
+fn the_chats_site_refuses_the_bridge_except_its_own_address() {
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let s = site(&c, "http://chat.tehas, http://industry.tehas {");
+    // Both names are one site, so the rule is written once for the site.
+    assert_eq!(s.matches("@denied {").count(), 1, "{s}");
+    assert!(s.contains("remote_ip 192.0.2.0/24"), "{s}");
+    assert!(s.contains("not remote_ip 192.0.2.1"), "{s}");
+    assert!(s.contains("respond @denied \"refused\" 403"), "{s}");
+    // A tailnet client arrives as its own address through the subnet route,
+    // so it is on no range the rule refuses. (The tailnet's own range cannot
+    // appear in a tracked file; 203.0.113.0/24 stands in for it.)
+    let client: Ipv4Addr = "203.0.113.9".parse().unwrap();
+    let net: Ipv4Addr = "192.0.2.0".parse().unwrap();
+    let mask: u32 = u32::MAX << (32 - u32::from(industry::host::settings_phase::PREFIX));
+    let (client, net) = (u32::from(client), u32::from(net));
+    assert_ne!(client & mask, net & mask, "{client} is on the bridge");
+    assert_eq!(u32::from(Ipv4Addr::new(192, 0, 2, 77)) & mask, net & mask);
+}
+#[test]
+fn no_other_site_refuses_the_bridge() {
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    for head in ["http://*.tehas {", "http://*.*.tehas {"] {
+        let s = site(&c, head);
+        assert!(!s.contains("@denied") && !s.contains("403"), "{s}");
+    }
+    for f in ["acme-web", "acme-api"] {
+        let s = site(&c, &format!("http://{f}.tehas {{"));
+        assert!(!s.contains("@denied") && !s.contains("403"), "{s}");
+    }
 }
 
 #[test]
