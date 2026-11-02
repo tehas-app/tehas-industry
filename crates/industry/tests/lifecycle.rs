@@ -502,6 +502,7 @@ impl Dirs {
             millwright: None,
             chat: None,
             concierge: None,
+            archive: None,
         };
         Dirs {
             root,

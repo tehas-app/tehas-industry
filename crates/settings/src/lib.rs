@@ -145,6 +145,17 @@
 //! mcp_url = "https://acme.example.org/mcp"
 //! ```
 //!
+//! The archive's part is optional too: the directory a factory's archive is
+//! copied into, read by `factory archive` (spec `2026-10-17-industry.md`,
+//! "The archive", and epic #244). Nothing else reads it, so a file without
+//! `[archive]` loads as today; only `factory archive` will refuse without it.
+//! When the section is here, `dir` must be an absolute path.
+//!
+//! ```toml
+//! [archive]
+//! dir = "/var/lib/industry/archive"     # where a factory's archive lands
+//! ```
+//!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
@@ -234,6 +245,16 @@ pub struct Settings {
     pub chat: Option<Chat>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
+    /// Where a factory's archive is copied, when `industry.toml` says.
+    pub archive: Option<Archive>,
+}
+
+/// Where a factory's archive is copied: `[archive]` in industry.toml
+/// (spec `2026-10-17-industry.md`, "The archive"). Nothing reads it until
+/// `factory archive`; when the section is here, `dir` must be absolute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Archive {
+    pub dir: PathBuf,
 }
 
 /// The chat's settings (spec `2026-10-29-millwright-chat.md`, "Settings"):
@@ -669,6 +690,13 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     chat: Option<ChatFile>,
     concierge: Option<ConciergeFile>,
+    archive: Option<ArchiveFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveFile {
+    dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -1852,6 +1880,17 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let concierge = file
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
+    let archive = file.archive.and_then(|a| {
+        if a.dir.is_absolute() {
+            Some(Archive { dir: a.dir })
+        } else {
+            problems.push(format!(
+                "industry.toml: archive dir {:?} is not an absolute path",
+                a.dir
+            ));
+            None
+        }
+    });
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -1863,6 +1902,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             millwright,
             chat,
             concierge,
+            archive,
         }),
         _ => Err(Problems(problems)),
     }

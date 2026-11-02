@@ -3156,3 +3156,107 @@ fn concierge_round_trips_as_json() {
     v["extra"] = serde_json::Value::Bool(true);
     assert!(serde_json::from_value::<settings::Concierge>(v).is_err());
 }
+
+// --- The archive ------------------------------------------------------------
+
+/// A file without `[archive]` loads, and gives no archive: every command but
+/// `factory archive` works with no such section.
+#[test]
+fn archive_is_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().archive, None);
+}
+
+/// An absolute `dir` loads as it stands.
+#[test]
+fn archive_loads_an_absolute_dir() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{}\n[archive]\ndir = \"/var/lib/industry/archive\"\n",
+            INDUSTRY
+        ),
+    );
+    assert_eq!(
+        repo.load().unwrap().archive,
+        Some(settings::Archive {
+            dir: PathBuf::from("/var/lib/industry/archive")
+        })
+    );
+}
+
+/// A relative `dir` is a problem of the file, said as `millwright tickets` is
+/// (`is not an absolute path`).
+#[test]
+fn archive_refuses_a_relative_dir() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{}\n[archive]\ndir = \"archive\"\n", INDUSTRY),
+    );
+    refused(
+        &repo,
+        "industry.toml: archive dir \"archive\" is not an absolute path",
+    );
+}
+
+#[test]
+fn archive_refuses_an_unknown_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{}\n[archive]\ndir = \"/var/lib/industry/archive\"\nkeep = 30\n",
+            INDUSTRY
+        ),
+    );
+    refused(&repo, "unknown field `keep`");
+}
+
+/// The commented `[archive]` of `example/industry.toml` loads once uncommented:
+/// the example's value is the one koala uses.
+#[test]
+fn the_examples_commented_archive_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_servers(&read("industry.toml"));
+
+    // The commented block, uncommented: `# [archive]` and the commented keys
+    // under it, each with its `#` dropped.
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim() == "# [archive]")
+        .unwrap();
+    let mut block = vec![lines[at].trim_start_matches('#').trim_start().to_owned()];
+    block.extend(
+        lines[at + 1..]
+            .iter()
+            .take_while(|l| l.trim().starts_with('#'))
+            .map(|l| l.trim_start_matches('#').trim_start().to_owned()),
+    );
+    let (_, tail) = text.split_once("# [archive]\n").unwrap();
+    let (before, _) = text.split_at(text.len() - tail.len());
+
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{before}\n{}\n", block.join("\n")),
+    );
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let a = repo.load().unwrap().archive.unwrap();
+    assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
+}

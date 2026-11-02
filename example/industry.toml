@@ -38,6 +38,14 @@ concurrency = 1
 listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
 
+# Where a factory's archive is copied: the directory `industry factory
+# archive` puts a factory's exported history and analytics in. Optional, and
+# read by nothing until that command exists, which is the only command that
+# will refuse without it; when the section is here, dir must be an absolute
+# path. On koala it is /var/lib/industry/archive.
+# [archive]
+# dir = "/var/lib/industry/archive"
+
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN; one this industry
