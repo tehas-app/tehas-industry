@@ -62,9 +62,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
   stale    the stopped or questioned issues with no open pull request, and the
            factory's pull requests, that nobody but the --ignore logins has
            touched for H hours (1 to 720), oldest first, one a line:
-             stale issue #<n> last=<ISO> by=<login> for=<age> <title>
-             stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> draft=<yes|no> conflict=<yes|no> takeover=<yes|no> <title>
-           takeover=yes: it conflicts and the refresh will not take it. An
+             stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
+             stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no> also=<n,...|-> takeover=<yes|no> <title>
+           mw=: an --ignore login's touch since the last other one, so it has
+           acted already. also=: the other open pull requests that close the
+           issue. takeover=yes: it conflicts, no refresh is queued and no
+           other pull request closes the issue, so the refresh declined it. An
            issue a run owns, or one whose last touch cannot be known, is left
            out.
   exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or

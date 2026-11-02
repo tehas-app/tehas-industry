@@ -10,8 +10,7 @@ use serde_json::Value;
 
 use crate::pulls::{STOP_LABEL, ago};
 
-/// The label a handoff puts on an issue; its pull request is then not
-/// refreshed (adapter README, "Facts that drive everything").
+/// The label a handoff puts on an issue beside [`STOP_LABEL`].
 pub const QUESTION: &str = "tehas:question";
 /// A refresh is queued or running.
 pub const REFRESHING: &str = "tehas:refreshing";
@@ -56,6 +55,8 @@ pub struct Item {
     pub issue: Option<u64>,
     pub draft: bool,
     pub conflicting: bool,
+    /// For a pull request: the other open pull requests that close its issue.
+    pub others: Vec<u64>,
 }
 
 /// One login, as GraphQL and REST both name it: `<slug>[bot]` and `<slug>`
@@ -93,23 +94,46 @@ impl Item {
         newest
     }
 
-    /// The refresh will not take it, so a conflict is the millwright's to
-    /// resolve: a draft, or one whose issue carries [`QUESTION`].
-    pub fn refresh_skips(&self) -> bool {
-        self.kind == Kind::Pull && (self.draft || self.has(QUESTION)) && !self.has(REFRESHING)
+    /// The millwright's newest touch, when it is newer than `last`: it has
+    /// acted since anyone else did, and the ticket waits on someone else.
+    pub fn acted(&self, ignore: &[String], last: &Touch) -> Option<&Touch> {
+        let after = seconds(&last.at)?;
+        self.touches
+            .iter()
+            .filter(|t| ignore.iter().any(|i| same(i, &t.who)))
+            .filter_map(|t| seconds(&t.at).map(|s| (s, t)))
+            .filter(|(s, _)| *s > after)
+            .max_by_key(|(s, _)| *s)
+            .map(|(_, t)| t)
+    }
+
+    /// A conflict that is the millwright's to resolve. The factory's refresh
+    /// runs every hour and takes a draft and a handed-off pull request alike
+    /// (tehas#821), so one that still conflicts after the hours untouched is
+    /// one the refresh declined, for a reason GitHub does not show: a refresh
+    /// that parked, its cap, a changed body. Not while a refresh is queued,
+    /// and not when another open pull request closes the issue: that one
+    /// carries the work, a takeover's or a person's.
+    pub fn takeover(&self) -> bool {
+        self.kind == Kind::Pull
+            && self.conflicting
+            && !self.has(REFRESHING)
+            && self.others.is_empty()
     }
 }
 
 /// The items stale at `now`, one line each, oldest first:
 ///
 /// ```text
-/// stale issue #<n> last=<ISO> by=<login> for=<age> <title>
-/// stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> draft=<yes|no> conflict=<yes|no> takeover=<yes|no> <title>
+/// stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
+/// stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no> also=<n,...|-> takeover=<yes|no> <title>
 /// ```
 ///
-/// An issue a run owns is not stale. `takeover=yes` is a conflicting pull
-/// request the refresh skips, whose issue no run owns. An item whose last
-/// touch cannot be known is left out: a wrong `stale` would act on it.
+/// An issue a run owns is not stale. `mw=` is the millwright's touch since
+/// the last one by anyone else: it has acted, and acting again only repeats
+/// it. `also=` the other open pull requests that close the issue.
+/// `takeover=yes` is [`Item::takeover`]. An item whose last touch cannot be
+/// known is left out: a wrong `stale` would act on it.
 pub fn stale(items: &[Item], ignore: &[String], hours: u64, now: i64) -> Vec<String> {
     let bound = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     let mut found: Vec<(i64, String)> = Vec::new();
@@ -127,21 +151,31 @@ pub fn stale(items: &[Item], ignore: &[String], hours: u64, now: i64) -> Vec<Str
             continue;
         }
         let age = ago(&last.at, now).unwrap_or_else(|| "-".to_owned());
+        let mw = it.acted(ignore, last).map_or("-", |t| t.at.as_str());
         let yes = |b: bool| if b { "yes" } else { "no" };
         let line = match it.kind {
             Kind::Issue => format!(
-                "stale issue #{} last={} by={} for={age} {}",
+                "stale issue #{} last={} by={} for={age} mw={mw} {}",
                 it.number, last.at, last.who, it.title
             ),
             Kind::Pull => format!(
-                "stale pull #{} issue={} last={} by={} for={age} draft={} conflict={} takeover={} {}",
+                "stale pull #{} issue={} last={} by={} for={age} mw={mw} draft={} conflict={} also={} takeover={} {}",
                 it.number,
                 it.issue.map_or("-".to_owned(), |n| n.to_string()),
                 last.at,
                 last.who,
                 yes(it.draft),
                 yes(it.conflicting),
-                yes(it.conflicting && it.refresh_skips()),
+                if it.others.is_empty() {
+                    "-".to_owned()
+                } else {
+                    it.others
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                },
+                yes(it.takeover()),
                 it.title
             ),
         };
@@ -190,7 +224,8 @@ pub fn query() -> String {
       number title isDraft mergeable headRefName createdAt lastEditedAt
       author {{ login }} editor {{ login }}
       labels(first: 50) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 50) {{ nodes {{ name }} }} }} }}
+      closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 50) {{ nodes {{ name }} }}
+        closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {{ nodes {{ number }} }} }} }}
       {pull}
         ... on PullRequestCommit {{ commit {{ committedDate author {{ user {{ login }} }} }} }}
         ... on PullRequestReview {{ createdAt author {{ login }} }}
@@ -267,6 +302,7 @@ fn base(v: &Value, kind: Kind) -> Option<Item> {
         issue: None,
         draft: false,
         conflicting: false,
+        others: Vec::new(),
     })
 }
 
@@ -322,6 +358,11 @@ pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
             .find(|i| i["number"].as_u64() == Some(number))
         {
             it.labels.extend(names(issue));
+            it.others = nodes(&issue["closedByPullRequestsReferences"])
+                .iter()
+                .filter_map(|o| o["number"].as_u64())
+                .filter(|o| *o != it.number)
+                .collect();
         }
         it.issue = Some(number);
         it.draft = p["isDraft"].as_bool().unwrap_or(false);

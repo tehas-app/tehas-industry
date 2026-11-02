@@ -120,9 +120,16 @@ in `mw-mem act`, so the case's outcome later says whether it held.
 
 When: the pull request has had no activity for 12 hours, no run owns the
 issue, it conflicts with the default branch, and the refresh does not take it
-and is not queued to. In tehas that is a draft or a pull request carrying
-`tehas:question` (adapter README, "Facts that drive everything"). Check all of
-it again right before pushing.
+and is not queued to. In tehas the refresh runs every hour and takes drafts
+and handed-off pull requests alike (tehas#821), so hours of quiet on a
+conflict say it declined (adapter README, "Facts that drive everything").
+Not when another open pull request closes the issue: that one carries the
+work. Check all of it again right before pushing.
+
+Once only (#337): `factory stale` says on each line whether the millwright
+acted since anyone else touched the ticket (`mw=`). Such a ticket waits on
+someone else. The pass lists it and does not act again, and the sweep does
+not count it as a reason for a pass.
 
 How: the route that already worked (#857 for #852), since pushing to a
 cycle's branch has been refused by the harness. It is called a conflict

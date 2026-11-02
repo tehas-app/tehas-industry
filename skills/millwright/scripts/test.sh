@@ -460,10 +460,11 @@ check "an unreadable disk records nothing but what was read" "/srv=53687091200" 
 # Abandoned work: what factory stale names, less the reserved and the asked,
 # and asks as old.
 printf 'health pass\nfree 0\nqueued 1\n' >"$STUB/f1.sweep"
-printf '%s\n' 'stale issue #21 last=2026-01-01T00:00:00Z by=o for=1d0h t' \
-  'stale pull #40 issue=22 last=2026-01-01T00:00:00Z by=o for=1d0h draft=yes conflict=yes takeover=yes t' \
-  'stale issue #14 last=2026-01-01T00:00:00Z by=o for=1d0h held by an ask' >"$STUB/f1.stale"
-check "a stale ticket: stale" "f1 stale | free 0, queued 1; stale #21 #40" "$(ind status | grep '^f1')"
+printf '%s\n' 'stale issue #21 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- t' \
+  'stale pull #40 issue=22 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- draft=yes conflict=yes also=- takeover=yes t' \
+  'stale issue #14 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- held by an ask' \
+  'stale issue #23 last=2026-01-01T00:00:00Z by=o for=1d0h mw=2026-01-01T05:00:00Z acted on' >"$STUB/f1.stale"
+check "a stale ticket: stale, less one the millwright acted on since" "f1 stale | free 0, queued 1; stale #21 #40" "$(ind status | grep '^f1')"
 echo 'MW_RESERVED="22"' >>"$tmp/.config/millwright/f1.env"
 check "a pull request of a reserved issue is not stale work" "f1 stale | free 0, queued 1; stale #21" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"

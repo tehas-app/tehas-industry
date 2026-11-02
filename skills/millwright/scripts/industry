@@ -88,10 +88,13 @@ for f in "$dir"/*.env; do
   fi
   case "$health" in pass*) ;; *) reasons+=" health" detail+="; $health" ;; esac
   # Abandoned work: what `factory stale` names, less what is reserved or an
-  # open ask holds, and the asks themselves once they are as old.
+  # open ask holds, and the asks themselves once they are as old. A line the
+  # millwright acted on since anyone else touched it (`mw=` a time) waits on
+  # someone else: the report lists it, the sweep does not ask for a pass.
   if st=$(as_factory "$f" "$factory_cmd" stale 2>/dev/null); then
     old=""
     while read -r kind n rest; do
+      case " $rest " in *" mw=- "*) ;; *" mw="*) continue ;; esac
       n=${n#\#} held=${n#\#}
       [ "$kind" = pull ] && held=$(sed -n 's/^issue=\([0-9]*\) .*/\1/p' <<<"$rest")
       grep -qxF "$held" <<<"$asked" && continue

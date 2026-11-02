@@ -23,6 +23,7 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
         issue: None,
         draft: false,
         conflicting: false,
+        others: Vec::new(),
     }
 }
 
@@ -75,7 +76,7 @@ fn a_ticket_untouched_for_the_hours_is_stale_with_who_and_how_long() {
     let old = issue(7, vec![t("owner", "2026-11-01T10:00:00Z")]);
     assert_eq!(
         stale::stale(&[old], &mw(), 12, NOW),
-        ["stale issue #7 last=2026-11-01T10:00:00Z by=owner for=1d2h issue 7"]
+        ["stale issue #7 last=2026-11-01T10:00:00Z by=owner for=1d2h mw=- issue 7"]
     );
 }
 
@@ -93,6 +94,21 @@ fn the_millwrights_own_touches_do_not_reset_the_clock() {
     let lines = stale::stale(&[touched], &mw(), 12, NOW);
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("by=owner"), "{lines:?}");
+    // It has acted since: the line says when, so a pass does not act again.
+    assert!(lines[0].contains(" mw=2026-11-02T11:30:00Z "), "{lines:?}");
+}
+
+#[test]
+fn the_millwrights_touch_before_the_last_other_one_is_not_an_act_since() {
+    let answered = issue(
+        7,
+        vec![
+            t("to-millwright", "2026-10-31T10:00:00Z"),
+            t("owner", "2026-11-01T10:00:00Z"),
+        ],
+    );
+    let lines = stale::stale(&[answered], &mw(), 12, NOW);
+    assert!(lines[0].contains(" mw=- "), "{lines:?}");
 }
 
 #[test]
@@ -119,13 +135,19 @@ fn an_issue_a_run_owns_is_never_stale() {
 }
 
 #[test]
-fn takeover_only_for_a_conflict_the_refresh_will_not_take() {
+fn takeover_for_a_conflict_the_refresh_declined_draft_or_not() {
+    // The refresh takes drafts and handed-off pull requests (tehas#821), so
+    // neither decides: hours of quiet on a conflict say it declined.
+    let mut taken = pull(206, false, true, &[]);
+    taken.others = vec![300];
     let cases = [
-        (pull(201, true, true, &[]), "takeover=yes"),
+        (pull(201, true, true, &[]), "also=- takeover=yes"),
         (pull(202, false, true, &["tehas:question"]), "takeover=yes"),
-        (pull(203, false, true, &[]), "takeover=no"),
+        (pull(203, false, true, &[]), "takeover=yes"),
         (pull(204, true, false, &[]), "takeover=no"),
         (pull(205, true, true, &["tehas:refreshing"]), "takeover=no"),
+        // Taken over already, or a person's pull request carries it.
+        (taken, "also=300 takeover=no"),
     ];
     for (p, want) in cases {
         let lines = stale::stale(std::slice::from_ref(&p), &mw(), 12, NOW);
@@ -198,7 +220,8 @@ fn items_reads_only_the_factorys_cycle_pull_requests() {
         json!({"number": n, "title": "t", "isDraft": true, "mergeable": "CONFLICTING",
                "headRefName": head, "createdAt": "2026-10-01T00:00:00Z", "author": {"login": who},
                "labels": {"nodes": []},
-               "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": [{"name": "tehas:question"}]}}]},
+               "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": [{"name": "tehas:question"}]},
+                   "closedByPullRequestsReferences": {"nodes": [{"number": n}]}}]},
                "timelineItems": {"totalCount": 1, "nodes": [
                   {"__typename": "PullRequestCommit", "commit": {"committedDate": "2026-10-02T00:00:00Z", "author": {"user": {"login": "tehas-bot"}}}}]}})
     };
@@ -212,7 +235,8 @@ fn items_reads_only_the_factorys_cycle_pull_requests() {
     assert_eq!(pull.len(), 1);
     assert_eq!(pull[0].number, 10);
     assert_eq!(pull[0].issue, Some(34));
-    assert!(pull[0].refresh_skips() && pull[0].conflicting);
+    assert!(pull[0].takeover());
+    assert!(pull[0].others.is_empty());
     assert_eq!(pull[0].last(&[]).unwrap().at, "2026-10-02T00:00:00Z");
 }
 
@@ -222,4 +246,19 @@ fn a_list_past_one_page_is_an_error_not_half_an_answer() {
     a["data"]["repository"]["pullRequests"]["totalCount"] = json!(101);
     assert!(stale::items(&a, "tehas-bot").is_err());
     assert!(stale::items(&json!({"data": {"repository": null}}), "tehas-bot").is_err());
+}
+
+#[test]
+fn items_reads_the_other_open_pull_requests_of_the_issue() {
+    let pulls = json!({"totalCount": 1, "nodes": [
+        {"number": 10, "title": "t", "isDraft": false, "mergeable": "CONFLICTING",
+         "headRefName": "feature/issue-34-x", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": "tehas-bot"},
+         "labels": {"nodes": []},
+         "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": []},
+             "closedByPullRequestsReferences": {"nodes": [{"number": 10}, {"number": 41}]}}]},
+         "timelineItems": {"totalCount": 0, "nodes": []}}]});
+    let items = stale::items(&answer(pulls), "tehas-bot").unwrap();
+    let pull = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert_eq!(pull.others, [41]);
+    assert!(!pull.takeover());
 }
