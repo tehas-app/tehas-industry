@@ -391,11 +391,33 @@ has `[chat]` (see `crates/settings`).
    five minutes after the merge: `incus exec millwright -- systemctl restart
    industry-chat`, after the `factory create` that puts it on the factory.
 
-   The same rule covers every factory setting, not just that one: `serve`
-   reads `instance.env` and `millwright.env` for each factory once, when it
-   starts, and keeps what it read. `industry-chat-pull.timer` refreshes the
-   clone, not the running chat. So `MW_MCP_URL` in `millwright.env` reaches
-   a running chat only after the same restart.
+   The same rule covers the settings of a factory in the settings checkout.
+   The chat reads `instance.env` and `millwright.env` for each factory once,
+   when it starts, before it listens, and keeps what it read; so does it fix
+   the settings in `industry.toml`, its list of factories, each one's `tag`
+   and its panels. The skill reads the rest of both files itself, every
+   time one of its scripts runs, and the factory's local
+   `~/.config/millwright/<project>.env` is sourced last, so
+   a value there wins over the clone. `industry-chat-pull.timer` refreshes
+   the clone, not the running chat.
+
+   So `MW_MCP_URL` in the clone's `millwright.env` reaches a running
+   `industry-chat.service` only after a restart of it: the `incus exec`
+   above, or the one `industry chat create` ends with, after it has pulled
+   the settings into the clone. A restart of the two is not enough on its
+   own: that `chat create`, or a run of `industry-chat-pull.service`, has
+   to bring the merged value into the clone first. With no `MW_MCP_URL`
+   set, the URL comes from `TEHAS_DOMAIN` in
+   `instance.env`, and the same restart covers that. An MCP key is not read
+   from the clone at all: `industry secrets set` and `industry chat create`
+   put it in the chat's secret directory, and the chat reads it when it
+   starts, so a rotated key needs a restart and not a pull. One
+   setting is silent in this path: `TEHAS_MILLWRIGHT_FEED`, whose file the
+   chat cannot open leaves `MW_FEED` at `0` with no line in the journal.
+   A malformed value elsewhere stops the chat at start, with one line per
+   problem naming `factories/<project>/<file>`; a `MW_MCP_URL` that is not
+   an http(s) URL is the exception, reported without that prefix a moment
+   later, on the line that names the factory.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
    millwright's gateway key, which the chat shares. Or set the App's key
