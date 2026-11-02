@@ -394,9 +394,15 @@ has `[chat]` (see `crates/settings`).
    refuses them there. Optional, on tehas v0.18.0 or later:
    `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
    an issue a person wrote. The chat reads it from its clone of the settings
-   when `industry-chat` starts and tells the session as `MW_FEED`. What a
-   settings change needs, to reach a running chat or to reach its clone
-   first, is under "What a settings change needs" below, after step 6.
+   when `industry-chat` starts and tells the session as `MW_FEED`. So a
+   change takes a restart once the container's clone has pulled it, up to
+   five minutes after the merge: `incus exec millwright -- systemctl restart
+   industry-chat`, after the `factory create` that puts it on the factory.
+   The chat process reads every factory's settings this way, only when it
+   starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
+   clone has pulled it. `industry chat create` does not restart the chat for
+   a settings merge. The tag on the landing page needs no restart: it comes
+   from `industry status --json`.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
    millwright's gateway key, which the chat shares. Or set the App's key
@@ -432,78 +438,6 @@ has `[chat]` (see `crates/settings`).
    `tehas-mcp.service` on as the factory's user. Then `sudo industry chat
    create`.
 
-### What a settings change needs
-
-`industry-chat.service` reads the settings once, when it starts, and keeps
-what it read: `industry.toml`, the factories of `[chat]`, each factory's
-`instance.env` and `millwright.env`, each factory's `tag` from its
-`factory.toml`, and the Tokens panels derived from them. A change to any of
-them reaches the running chat only through a restart of it:
-
-```
-incus exec millwright -- systemctl restart industry-chat
-```
-
-The restart reads the container's clone, so first the merged value has to be
-in it: `industry-chat-pull.timer` pulls the clone every five minutes, and
-`industry chat create` runs the same pull (`industry-chat-pull.service`) and
-restarts the chat after it, but only when something it writes changed, which
-a settings merge is not. So restart after the pull has landed. A pull that
-fails leaves the clone behind, and `chat create` starts the pull without
-stopping when it fails. A change to the panels is the one settings change
-`industry chat create` restarts the chat for on its own.
-
-A value the chat reads at start is not read again until then.
-`MW_MCP_URL` is such a value: `industry-chat` takes it from
-`millwright.env` of the factory in the clone, and `TEHAS_DOMAIN` of
-`instance.env` gives the URL when no `MW_MCP_URL` is set. Both belong in the
-settings pull request, beside the other settings of that factory. Of the two,
-`MW_MCP_URL` is the one value the chat cannot check before it starts: only
-http or https with a host is accepted, and a URL with a user, a query or a
-fragment is not refused here, the way the `mcp_url` of `factory.toml` is. The
-chat still stops with 78, but on the line that names the factory, not the one
-that names the file. The next paragraph shows how a local `MW_MCP_URL` can
-hide this one.
-
-Three readers do not wait for a restart. The skill's own scripts read
-`millwright.env` of the clone afresh on every run, from the folder
-`chat create` points them at with `MW_SETTINGS_DIR`; it never reads
-`instance.env`. The factory's local
-`~/.config/millwright/<project>.env` is sourced last, so a value there wins
-over the clone: `MW_MCP_URL` is one of its settings, as the adapter's
-README shows, and a value there hides the clone's. `chat create` rewrites
-that file, so a value set there lasts only to the next `chat create`. The
-two millwright verbs of `industry-mcp` reach the clone only through that same
-`MW_SETTINGS_DIR`, which the chat passes in its own environment; a run
-without it reads no clone at all, and a local `MW_SETTINGS_DIR` reaches only
-them, not the chat, whose `MW_MCP_URL` comes from the clone alone. `industry
-millwright` reads `instance.env` on each run. Keep `MW_RESERVED` short: the
-loader expands every range once per script, and a range of ten thousand
-numbers is ten thousand `seq` runs.
-
-`MW_FEED` and `MW_WATCHED` belong in neither file: the chat passes them to
-its sessions. So do `MW_MCP_URL` and `MW_MCP_KEY_FILE`, taken from the clone
-and not from the local file. `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and
-`MW_TRIAGE_HOURS` are the chat's too: the scripts do not read them.
-
-An MCP key is not read from the clone at all. `industry secrets set` puts it
-in industry's secrets and restarts no unit of the container; `industry chat
-create` writes it as a file of mode 600 into the chat's secret directory and
-restarts the chat. So a rotated key needs `chat create`, and not a pull.
-
-`industry settings check --repo /var/lib/industry/settings` reads the
-schedule settings the same way the chat does, so run it on the checkout
-before opening the pull request. A malformed value stops the chat at start, with 78 and one line per
-problem, each naming `factories/<project>/<file>`. The unit is
-`Restart=always` with a 30-second pause, so `journalctl -u industry-chat`
-repeats the same lines, and a fix that arrives with the next pull is picked
-up on its own. Three settings are silent in this path:
-`TEHAS_MILLWRIGHT_FEED`, which leaves `MW_FEED` at `0`, with no line, when
-the file is missing, unreadable, or sets anything but `1`; the Tokens panel
-of a factory whose `instance.env` cannot be read, which simply does not
-appear; and `MW_FACTORY_LOGIN`, unset by the same unreadable file, which
-leaves the verbs that need it to stop with 78 at run time.
-
 `chat create` stops with 78, before it touches anything, when `[chat]` or a
 secret it needs is missing. It is safe to run again, and it is how the
 container gets a new industry release or a changed secret:
@@ -531,8 +465,7 @@ container gets a new industry release or a changed secret:
   relay's user `chat-relay`. A key an earlier release left in the chat's
   secrets is deleted;
 - a read-only clone of the settings, pulled every five minutes by
-  `industry-chat-pull.timer` in the container, and read by
-  `industry-chat.service` only when it starts;
+  `industry-chat-pull.timer` in the container;
 - pi's `models.json`, pointed at the relay for the gateway's `[chat] pool`.
   pi holds no key: `industry-chat-relay.service` adds it (spec
   `2026-10-29-millwright-chat.md`, "Models");
