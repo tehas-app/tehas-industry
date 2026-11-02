@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::create::{Ids, Machine, Runner, Step, as_user, ids, run_steps};
+use crate::create::{Ids, Machine, Runner, Step, as_user, ids, quote, run_steps};
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.
@@ -32,10 +32,6 @@ pub fn valid_source(from: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     };
     part(user) && part(host)
-}
-
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// The units tehas's own procedure stops before a restore. No glob matches

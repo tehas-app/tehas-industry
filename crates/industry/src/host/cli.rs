@@ -169,9 +169,14 @@ fn chat(rest: &[String]) -> Option<ExitCode> {
     })
 }
 
-const OPS: [&str; 7] = [
-    "create", "upgrade", "drain", "undrain", "start", "stop", "destroy",
-];
+/// The factory commands a host's `industry factory …` may run: the names
+/// `main.rs` parses, taken from the one list in [`industry::ops`](crate::ops)
+/// so the two cannot drift apart. A name added to `Op` is the host's name
+/// too; a hand-kept array here would be a command the host refused and no
+/// test noticed.
+pub fn factory_ops() -> [&'static str; 9] {
+    crate::ops::Op::NAMES
+}
 
 fn code(c: u8) -> Option<ExitCode> {
     Some(ExitCode::from(c))
@@ -422,7 +427,7 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
 
 /// A factory command on a host init set up: run as root, without `--repo`.
 fn factory(rest: &[String]) -> Option<ExitCode> {
-    if !OPS.contains(&rest.first()?.as_str()) || rest.iter().any(|a| a == "--repo") {
+    if !factory_ops().contains(&rest.first()?.as_str()) || rest.iter().any(|a| a == "--repo") {
         return None;
     }
     let l = Layout::system();
