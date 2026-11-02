@@ -670,6 +670,29 @@ async fn no_server_reached_is_the_gateways_502() {
     assert_eq!((r.status, r.tokens), (502, Tokens::None));
 }
 
+#[tokio::test]
+async fn a_pool_with_no_server_is_the_gateways_503() {
+    let mut gw = gateway(&[]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    assert_eq!(resp.status(), 503);
+    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(v["error"]["type"], "gateway");
+    assert_eq!(
+        v["error"]["message"],
+        "the pool has no model server configured"
+    );
+    let r = gw.record().await;
+    assert_eq!((r.status, r.tokens), (503, Tokens::None));
+    assert_eq!(r.model.as_deref(), Some("chat"));
+}
+
+#[tokio::test]
+async fn a_pool_with_no_server_still_wants_a_key() {
+    let gw = gateway(&[]).await;
+    let resp = send(&gw, "POST", "/main/v1/chat/completions", None, "{}").await;
+    assert_eq!(resp.status(), 401);
+}
+
 // --- The energy panel -----------------------------------------------------------
 
 #[tokio::test]
@@ -687,6 +710,14 @@ async fn cluster_is_passed_through_read_only_and_not_counted() {
     let resp = send(&gw, "GET", "/main/v1/cluster", None, "").await;
     assert_eq!(resp.status(), 401);
     assert_eq!(up.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn cluster_on_a_pool_with_no_server_is_503_and_not_counted() {
+    let mut gw = gateway(&[]).await;
+    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
+    assert_eq!(resp.status(), 503);
+    gw.no_record().await;
 }
 
 #[tokio::test]

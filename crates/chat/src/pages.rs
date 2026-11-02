@@ -5,7 +5,7 @@
 //! Every value the landing page shows goes through `escape`: a factory's
 //! problem is text from a log, and must not become markup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -13,14 +13,19 @@ use serde_json::Value;
 /// The chat page. Its script draws everything else.
 pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
+const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 
-/// What the settings say of the factories, for the pages: the repository of
-/// each factory with a chat, for its links. A factory's tag is not here: it
-/// comes from `industry status --json`, which the loop refreshes every 30
-/// seconds and which holds what factory.toml says.
+/// What the settings say of the factories, for the pages: which names are
+/// factories, the repository of each factory with a chat, for its GitHub
+/// links, and the dashboard origin of each factory that gets a panel, which
+/// alone may frame its page. A factory's tag is not here: it comes from
+/// `industry status --json`, which the loop refreshes every 30 seconds and
+/// which holds what factory.toml says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
+    pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
+    pub panels: BTreeMap<String, String>,
 }
 
 /// A file the pages load, by its path: its type and its bytes.
@@ -104,7 +109,7 @@ fn allowance(f: &Value) -> String {
     }
 }
 
-fn factory_row(f: &Value, chat: &[String], domain: Option<&str>) -> String {
+fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
     let name = text(f, "name").unwrap_or("");
     let e = escape(name);
     // The tag is what the loop enforces. A machine that reports another one
@@ -135,6 +140,9 @@ fn factory_row(f: &Value, chat: &[String], domain: Option<&str>) -> String {
             let _ = write!(links, "<a href=\"//chat.{d}/#{e}\">chat</a>");
         }
     }
+    if known.factories.contains(name) {
+        let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+    }
     format!(
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
          <td data-label=\"Priority\">{}</td><td data-label=\"Running\">{}</td>\
@@ -145,13 +153,13 @@ fn factory_row(f: &Value, chat: &[String], domain: Option<&str>) -> String {
     )
 }
 
-fn pool_panel(p: &Value, chat: &[String], domain: Option<&str>) -> String {
+fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
     let factories = p["factories"].as_array().map_or(&[][..], Vec::as_slice);
     let running: u64 = factories.iter().filter_map(|f| number(f, "running")).sum();
     let ceiling = number(p, "ceiling").unwrap_or(0);
     let rows: String = factories
         .iter()
-        .map(|f| factory_row(f, chat, domain))
+        .map(|f| factory_row(f, known, chat, domain))
         .collect();
     let rows = if rows.is_empty() {
         "<tr><td colspan=\"6\" class=\"quiet\">No factory in this pool.</td></tr>\n".to_owned()
@@ -169,6 +177,16 @@ fn pool_panel(p: &Value, chat: &[String], domain: Option<&str>) -> String {
     )
 }
 
+/// One factory's page: its name and `usage`, the token panel, drawn already
+/// from what that factory may see. No link: it opens in a frame on the
+/// factory's own dashboard, where no other page of this site can show.
+pub fn factory(name: &str, usage: &str) -> String {
+    // The body goes in last, so nothing in it is read as a placeholder.
+    FACTORY_HTML
+        .replace("{{name}}", &escape(name))
+        .replace("{{body}}", usage)
+}
+
 /// The landing page: the pools and their ceilings, and each factory with
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
@@ -176,6 +194,7 @@ fn pool_panel(p: &Value, chat: &[String], domain: Option<&str>) -> String {
 /// `usage` is the token panel, drawn already, above the factories.
 pub fn landing(
     status: Option<&Value>,
+    known: &Known,
     chat: &[String],
     domain: Option<&str>,
     now: i64,
@@ -201,7 +220,7 @@ pub fn landing(
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
-                body.push_str(&pool_panel(p, chat, domain));
+                body.push_str(&pool_panel(p, known, chat, domain));
             }
         }
     }

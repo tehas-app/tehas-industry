@@ -3,7 +3,7 @@
 //! The other cases change one field of those examples, as agreed with the
 //! session building tehas #299 to #301.
 
-use factory_api::{Api, Drain, Error, LimitSet, LimitShow, LimitState, Status};
+use factory_api::{Api, Drain, Error, LimitSet, LimitShow, LimitState, Status, panel_set};
 use serde_json::{Value, json};
 
 const API_JSON: &str = include_str!("fixtures/api.json");
@@ -476,4 +476,46 @@ fn status_room_below_zero_is_no_room() {
     let room = s.room.unwrap();
     assert_eq!((room.cycles, room.max_awaiting), (Some(0), Some(0)));
     assert_eq!(room.least(), Some(0));
+}
+
+#[test]
+fn panel_set_is_the_shape_of_tehas_panel_set() {
+    assert_eq!(
+        panel_set("tokens", "Tokens", "http://industry.tehas/factory/acme-web").unwrap(),
+        [
+            "panel",
+            "set",
+            "tokens",
+            "--label",
+            "Tokens",
+            "--url",
+            "http://industry.tehas/factory/acme-web",
+        ]
+    );
+}
+
+#[test]
+fn panel_set_refuses_what_tehas_would_refuse() {
+    let url = "https://x.example.org/a";
+    let long = format!("https://x.example.org/{}", "a".repeat(512));
+    for (id, label, url) in [
+        ("", "Label", url),
+        ("Tokens", "Label", url),
+        ("to_kens", "Label", url),
+        ("-tokens", "Label", url),
+        (&"a".repeat(33), "Label", url),
+        ("tokens", "", url),
+        ("tokens", "-Label", url),
+        ("tokens", "two\nlines", url),
+        ("tokens", &"l".repeat(25), url),
+        ("tokens", "Label", ""),
+        ("tokens", "Label", "x.example.org"),
+        ("tokens", "Label", "ftp://x.example.org"),
+        ("tokens", "Label", "http://"),
+        ("tokens", "Label", "https://user:pass@x.example.org/a"),
+        ("tokens", "Label", "http://x.example.org/a b"),
+        ("tokens", "Label", &long),
+    ] {
+        assert_eq!(panel_set(id, label, url), None, "{id:?} {label:?} {url:?}");
+    }
 }

@@ -1,5 +1,5 @@
 use chat::session::SYSTEM;
-use chat::shift::{HANDOVER_MAX, ShiftEnd, Why, cut, millwright, record};
+use chat::shift::{HANDOVER_MAX, ShiftEnd, Why, cut, millwright, record, skills_commit};
 use serde_json::Value;
 
 fn end() -> ShiftEnd {
@@ -32,7 +32,7 @@ fn cut_never_splits_a_character() {
 
 #[test]
 fn a_record_is_one_line_of_json() {
-    let line = record(&end(), 1_793_281_522, Some("line one\nline two"));
+    let line = record(&end(), 1_793_281_522, Some("line one\nline two"), None);
     assert!(!line.contains('\n'), "{line}");
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["ended"], 1_793_281_522);
@@ -50,7 +50,7 @@ fn a_record_without_a_handover_says_null() {
         start_size: None,
         ..end()
     };
-    let v: Value = serde_json::from_str(&record(&shift_end, 1, None)).unwrap();
+    let v: Value = serde_json::from_str(&record(&shift_end, 1, None, None)).unwrap();
     assert_eq!(v["why"], "context");
     assert_eq!(v["start_size"], Value::Null);
     assert_eq!(v["handover"], Value::Null);
@@ -116,4 +116,26 @@ fn system_says_how_to_regain_the_skill() {
     assert!(SYSTEM.contains("handover"), "{SYSTEM}");
     assert!(SYSTEM.contains("predecessor"), "{SYSTEM}");
     assert!(!SYSTEM.contains("skill is loaded"), "{SYSTEM}");
+}
+
+#[test]
+fn a_record_names_the_skills_of_its_shift() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, Some(commit))).unwrap();
+    assert_eq!(v["skills"], commit);
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, None)).unwrap();
+    assert_eq!(v["skills"], Value::Null);
+}
+
+#[test]
+fn only_a_full_commit_counts_as_the_skills_commit() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        skills_commit(&format!("{commit}\n")).as_deref(),
+        Some(commit)
+    );
+    assert_eq!(skills_commit(""), None);
+    assert_eq!(skills_commit("0123456"), None);
+    assert_eq!(skills_commit(&commit.to_uppercase()), None);
+    assert_eq!(skills_commit(&format!("x{commit}")), None);
 }

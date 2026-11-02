@@ -3,10 +3,10 @@
 //! controls.
 //!
 //! The site is chosen by the `Host` header's first label: `chat` for the
-//! chat, `industry` for the landing page, anything else is not found. Every
-//! window of a factory sees the same lines and queue; only the window at the
-//! controls may send a message or move the queue, and the server, not the
-//! page, decides that.
+//! chat, `industry` for the landing page and each factory's token page,
+//! anything else is not found. Every window of a factory sees the same lines
+//! and queue; only the window at the controls may send a message or move the
+//! queue, and the server, not the page, decides that.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -226,15 +226,25 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
 }
 
 /// A page: no script, style or connection but the site's own, and no frame.
+const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
+     font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'";
+
 fn page(body: String) -> Response<Out> {
+    framed_by(body, None)
+}
+
+/// `page`, with `origin` the one site that may frame it. An origin that
+/// cannot go in a header gives no frame, not a wider one.
+fn framed_by(body: String, origin: Option<&str>) -> Response<Out> {
+    let framed = origin.and_then(|o| {
+        let policy = POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {o}"));
+        HeaderValue::from_str(&policy).ok()
+    });
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
-             font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-             form-action 'none'; frame-ancestors 'none'",
-        ),
+        framed.unwrap_or(HeaderValue::from_static(POLICY)),
     );
     r
 }
@@ -461,6 +471,33 @@ impl App {
         }
     }
 
+    /// `then`, on the panel of `factory` alone: the kept answer narrowed,
+    /// with a copy of the colours, so a model looks as it does on the landing
+    /// page, a factory with few models never gets `other`, and nothing is
+    /// stored. If the narrowed answer does not read it is not available: the
+    /// whole answer is never the way out.
+    fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
+        let k = lock(&self.usage);
+        let Some((answer, _, at)) = &k.last else {
+            return then(if k.failed {
+                &Panel::Unavailable
+            } else {
+                &Panel::Unread
+            });
+        };
+        let Ok(read) = Usage::read(&usage::narrow(answer, factory)) else {
+            return then(&Panel::Unavailable);
+        };
+        let mut book = k.book.clone();
+        usage::keep_colours(&mut book, &read);
+        then(&Panel::Read {
+            usage: &read,
+            book: &book,
+            age: now().saturating_sub(*at).max(0),
+            failed: k.failed,
+        })
+    }
+
     /// What `/usage.json` answers: the gate's answer, how long ago it was
     /// read, and the panel drawn from them, which the page swaps in.
     pub fn usage_json(&self) -> Value {
@@ -527,6 +564,11 @@ impl App {
             return Ok(match (&method, path.as_str()) {
                 (&Method::GET, "/") => self.landing(domain.as_deref()),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
+                (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
+                    ["", "factory", name] => self.factory_page(name),
+                    ["", "factory", name, "usage.json"] => self.factory_usage(name),
+                    _ => not_found(),
+                },
                 _ => not_found(),
             });
         }
@@ -558,14 +600,41 @@ impl App {
 
     fn landing(&self, domain: Option<&str>) -> Response<Out> {
         let status = self.status();
+        let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         page(pages::landing(
             status.as_ref(),
+            &known,
             &chat,
             domain,
             now(),
             &self.usage_view(|view, _| usage::section(view)),
         ))
+    }
+
+    /// `name`'s page, when the settings have such a factory. A name that is
+    /// only in the usage rows gets no page.
+    fn factory_page(&self, name: &str) -> Response<Out> {
+        let origin = {
+            let known = lock(&self.known);
+            if !known.factories.contains(name) {
+                return not_found();
+            }
+            known.panels.get(name).cloned()
+        };
+        framed_by(
+            pages::factory(name, &self.factory_view(name, usage::section)),
+            origin.as_deref(),
+        )
+    }
+
+    /// What `name`'s page polls: the panel, and no rows.
+    fn factory_usage(&self, name: &str) -> Response<Out> {
+        if !lock(&self.known).factories.contains(name) {
+            return not_found();
+        }
+        let panel = self.factory_view(name, usage::body);
+        json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
     fn chat_page(&self) -> Response<Out> {

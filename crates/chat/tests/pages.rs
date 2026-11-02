@@ -1,7 +1,7 @@
 //! The pages: the chat page and its files, and the landing page drawn on the
 //! server from `industry status --json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process;
@@ -55,7 +55,13 @@ fn status() -> Value {
 
 fn known() -> Known {
     Known {
+        factories: BTreeSet::from([
+            "acme-web".to_owned(),
+            "acme-api".to_owned(),
+            "acme-docs".to_owned(),
+        ]),
         repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
+        panels: BTreeMap::from([("acme-web".to_owned(), "http://acme-web.tehas".to_owned())]),
     }
 }
 
@@ -91,6 +97,7 @@ struct Answer {
     status: u16,
     kind: String,
     cache: String,
+    csp: String,
     body: Bytes,
 }
 
@@ -123,11 +130,13 @@ impl Server {
         let status = resp.status().as_u16();
         let kind = header("content-type");
         let cache = header("cache-control");
+        let csp = header("content-security-policy");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         Answer {
             status,
             kind,
             cache,
+            csp,
             body,
         }
     }
@@ -285,6 +294,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
     s["pools"][0]["factories"][0]["installed"] = serde_json::json!("v0.21.0");
     let html = pages::landing(
         Some(&s),
+        &known(),
         &[FACTORY.to_owned()],
         Some("example.org"),
         1793280030,
@@ -307,6 +317,7 @@ fn a_reported_tag_is_escaped() {
         serde_json::json!("v0.20.1<script>alert(1)</script>");
     let html = pages::landing(
         Some(&s),
+        &known(),
         &[FACTORY.to_owned()],
         Some("example.org"),
         1793280030,
@@ -333,7 +344,14 @@ fn escape_escapes() {
 
 #[test]
 fn landing_without_a_domain_has_no_links() {
-    let html = pages::landing(Some(&status()), &[FACTORY.to_owned()], None, 1793280030, "");
+    let html = pages::landing(
+        Some(&status()),
+        &known(),
+        &[FACTORY.to_owned()],
+        None,
+        1793280030,
+        "",
+    );
     assert!(html.contains("acme-web"));
     assert!(!html.contains("href=\"//"), "{html}");
 }
@@ -500,4 +518,179 @@ fn colours_survive_a_restart() {
         panel.contains("<li><i class=\"swatch m1\"></i>z</li>"),
         "{panel}"
     );
+}
+
+const OTHER_MODEL: &str = "large";
+const OTHER_FACTORY: &str = "acme-api";
+const HIDDEN_ERROR: &str = "the text of a line nobody here should read";
+
+fn with_error() -> Value {
+    let mut v = usage();
+    v["first_error"] = serde_json::json!(HIDDEN_ERROR);
+    v["unreadable"] = serde_json::json!(1);
+    v
+}
+
+/// The last directive of a page's policy, the one that says who may frame it.
+fn frame_ancestors(csp: &str) -> &str {
+    csp.rsplit(';').next().unwrap().trim()
+}
+
+#[tokio::test]
+async fn a_factorys_page_shows_only_that_factory() {
+    let s = server().await;
+    s.app.set_status(status());
+    s.app.set_usage(with_error(), seconds_now()).unwrap();
+    let page = s.get("/factory/acme-web", "industry.example.org").await;
+    assert_eq!(page.status, 200);
+    assert!(page.kind.starts_with("text/html"), "{}", page.kind);
+    let html = page.text();
+    assert!(html.contains("<script src=\"/landing.js\" defer></script>"));
+    assert!(html.contains("id=\"usage-body\""), "{html}");
+    assert!(html.contains("Through the gateway"), "{html}");
+    assert!(html.contains("acme-web"), "{html}");
+    for never in [OTHER_FACTORY, OTHER_MODEL, HIDDEN_ERROR, "millwright"] {
+        assert!(!html.contains(never), "{never} in {html}");
+    }
+}
+
+#[tokio::test]
+async fn a_factorys_page_has_no_link_to_anything_else() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let html = s
+        .get("/factory/acme-web", "industry.example.org")
+        .await
+        .text();
+    assert!(!html.contains("<a "), "{html}");
+}
+
+#[tokio::test]
+async fn a_factorys_usage_json_is_the_panel_and_nothing_else() {
+    let s = server().await;
+    s.app.set_usage(with_error(), seconds_now()).unwrap();
+    let a = s
+        .get("/factory/acme-web/usage.json", "industry.example.org")
+        .await;
+    assert_eq!(a.status, 200);
+    assert!(a.kind.starts_with("application/json"), "{}", a.kind);
+    let v: Value = serde_json::from_slice(&a.body).unwrap();
+    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["panel"]);
+    let text = a.text();
+    for never in [OTHER_FACTORY, OTHER_MODEL, HIDDEN_ERROR, "\"factory\""] {
+        assert!(!text.contains(never), "{never} in {text}");
+    }
+    assert!(v["panel"].as_str().unwrap().contains("usage-graph"));
+}
+
+#[tokio::test]
+async fn a_factorys_panel_says_when_nothing_has_been_read() {
+    let s = server().await;
+    let v: Value = serde_json::from_slice(
+        &s.get("/factory/acme-web/usage.json", "industry.example.org")
+            .await
+            .body,
+    )
+    .unwrap();
+    assert!(v["panel"].as_str().unwrap().contains("not been read yet"));
+    s.app.usage_failed();
+    let html = s
+        .get("/factory/acme-web", "industry.example.org")
+        .await
+        .text();
+    assert!(html.contains("not available"), "{html}");
+}
+
+#[tokio::test]
+async fn a_factory_with_no_rows_reads_as_idle() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let html = s
+        .get("/factory/acme-docs", "industry.example.org")
+        .await
+        .text();
+    assert!(html.contains("No requests through the gateway"), "{html}");
+    assert!(!html.contains(OTHER_FACTORY), "{html}");
+}
+
+#[tokio::test]
+async fn a_name_outside_the_settings_is_not_found_even_with_rows() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    // The fixture has rows for millwright, which is no factory of `known`.
+    for path in [
+        "/factory/millwright",
+        "/factory/millwright/usage.json",
+        "/factory/nobody",
+        "/factory/nobody/usage.json",
+        "/factory/acme-web/",
+        "/factory/acme-web/other",
+        "/factory/",
+        "/factory",
+    ] {
+        let a = s.get(path, "industry.example.org").await;
+        assert_eq!(a.status, 404, "{path}");
+        assert_eq!(a.text(), "Not found.\n", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_factorys_page_is_only_on_the_landing_site() {
+    let s = server().await;
+    assert_eq!(
+        s.get("/factory/acme-web", "chat.example.org").await.status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn only_a_factory_with_a_panel_can_be_framed_and_only_by_its_dashboard() {
+    let s = server().await;
+    s.app.set_status(status());
+    let with = s.get("/factory/acme-web", "industry.example.org").await;
+    assert_eq!(
+        frame_ancestors(&with.csp),
+        "frame-ancestors http://acme-web.tehas"
+    );
+    let without = s.get("/factory/acme-api", "industry.example.org").await;
+    assert_eq!(frame_ancestors(&without.csp), "frame-ancestors 'none'");
+    let rest = |csp: &str| csp.rsplit_once(';').unwrap().0.to_owned();
+    assert_eq!(rest(&with.csp), rest(&without.csp));
+    assert!(with.csp.contains("connect-src 'self'"), "{}", with.csp);
+
+    let landing = s.get("/", "industry.example.org").await;
+    assert_eq!(frame_ancestors(&landing.csp), "frame-ancestors 'none'");
+    let chat = s.get("/", "chat.example.org").await;
+    assert_eq!(frame_ancestors(&chat.csp), "frame-ancestors 'none'");
+}
+
+#[tokio::test]
+async fn each_known_factorys_row_links_to_its_page() {
+    let s = server().await;
+    s.app.set_status(status());
+    let html = s.get("/", "industry.example.org").await.text();
+    for name in ["acme-web", "acme-api"] {
+        let link = format!("<a href=\"/factory/{name}\">tokens</a>");
+        assert!(html.contains(&link), "{link} not in {html}");
+    }
+}
+
+#[tokio::test]
+async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
+    let s = server().await;
+    let mut v = status();
+    v["pools"][0]["factories"][0]["name"] = serde_json::json!("stranger");
+    s.app.set_status(v);
+    let html = s.get("/", "industry.example.org").await.text();
+    assert!(html.contains("stranger"), "{html}");
+    assert!(!html.contains("/factory/stranger"), "{html}");
+}
+
+#[tokio::test]
+async fn the_script_polls_beside_its_own_page() {
+    let s = server().await;
+    let script = s.get("/landing.js", "industry.example.org").await.text();
+    assert!(!script.contains("\"/usage.json\""), "{script}");
+    assert!(script.contains("location.pathname"), "{script}");
 }

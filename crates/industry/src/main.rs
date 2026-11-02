@@ -103,7 +103,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   industry. Settings without [chat], a secret it needs
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
-                  missing program or skill exits 1. Safe to run again
+                  missing program or skill exits 1. Safe to run again.
+                  With [chat] url, ends by setting each factory's Tokens
+                  panel; a panel that fails is said and changes no exit
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is

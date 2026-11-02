@@ -47,8 +47,9 @@
 #   observe <key> <value>                   a measurement worth comparing later
 #   observed <key> [n]                      this factory's last n values of
 #                                           key, newest first (default 1)
-#   stats [--by-trait]                      outcomes per signal and per
-#                                           action; or per trait, industry-wide
+#   stats [--by-trait|--by-skills]          outcomes per signal and per
+#                                           action; or per trait, industry-wide;
+#                                           or per skills commit of this factory
 #   widen                                   factory lessons that held in
 #                                           another factory, with the traits
 #                                           the two share
@@ -71,10 +72,17 @@ mkdir -p "$(dirname "$db")" || exit 1
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,56p' "$0" >&2; exit 64; }
+usage() { sed -n '6,57p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+# The skills this run is on: what the chat says, else the commit of a hand-run
+# session's checkout, else nothing known.
+skills_commit() {
+  [ -n "${MW_SKILLS_COMMIT:-}" ] && { echo "$MW_SKILLS_COMMIT"; return; }
+  git -C "$(dirname "$0")" rev-parse HEAD 2>/dev/null
+}
 
 # The lessons table, by name: a migration builds it beside the old one.
 lessons_ddl() {
@@ -114,7 +122,8 @@ CREATE TABLE IF NOT EXISTS cases (
   outcome_at TEXT,
   pr INTEGER,
   note TEXT NOT NULL DEFAULT '',
-  traits TEXT NOT NULL DEFAULT ''
+  traits TEXT NOT NULL DEFAULT '',
+  skills TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS cases_signal ON cases (signal);
 CREATE INDEX IF NOT EXISTS cases_issue ON cases (industry, factory, issue);
@@ -130,7 +139,8 @@ CREATE TABLE IF NOT EXISTS actions (
   factory TEXT NOT NULL,
   issue INTEGER NOT NULL,
   verb TEXT NOT NULL,
-  detail TEXT NOT NULL
+  detail TEXT NOT NULL,
+  skills TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS observations (
   at TEXT NOT NULL,
@@ -143,14 +153,17 @@ SQL
 }
 
 # What an older memory lacks: cases.traits, lessons.trait, the trait scope in
-# the lessons CHECK, and lessons.reviewed_at. Prints four 0/1 flags.
+# the lessons CHECK, lessons.reviewed_at, cases.skills and actions.skills.
+# Prints six 0/1 flags.
 schema_flags() {
   sql -separator ' ' "SELECT
     (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'traits'),
     (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'trait'),
     (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lessons'
       AND sql LIKE '%''trait''%'),
-    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'reviewed_at')"
+    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'reviewed_at'),
+    (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'skills'),
+    (SELECT count(*) FROM pragma_table_info('actions') WHERE name = 'skills')"
 }
 
 # Brings an older memory up to date in place; every row stays. A column is
@@ -207,9 +220,13 @@ migrate() {
   sql "$asks_ddl" || return 1
   sql "$audits_ddl" || return 1
   sql "$triage_ddl" || return 1
-  local has_traits has_trait has_scope has_reviewed steps=""
-  read -r has_traits has_trait has_scope has_reviewed < <(schema_flags) || return 1
-  [ "$has_traits$has_trait$has_scope$has_reviewed" = 1111 ] && return 0
+  local has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills steps=""
+  read -r has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills \
+    < <(schema_flags) || return 1
+  [ "$has_traits$has_trait$has_scope$has_reviewed$has_case_skills$has_action_skills" = 111111 ] &&
+    return 0
+  [ "$has_case_skills" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN skills TEXT NOT NULL DEFAULT '';"
+  [ "$has_action_skills" = 1 ] || steps+="ALTER TABLE actions ADD COLUMN skills TEXT NOT NULL DEFAULT '';"
   [ "$has_traits" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN traits TEXT NOT NULL DEFAULT '';"
   [ "$has_trait" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN trait TEXT;"
   [ "$has_reviewed" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN reviewed_at TEXT;"
@@ -224,7 +241,7 @@ migrate() {
   fi
   if ! sql "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; $steps COMMIT;" 2>/dev/null; then
     # Another run may have migrated it first.
-    [ "$(schema_flags | tr -d ' ')" = 1111 ] && return 0
+    [ "$(schema_flags | tr -d ' ')" = 111111 ] && return 0
     echo "millwright: could not bring $db up to date" >&2
     return 1
   fi
@@ -254,9 +271,9 @@ case "${1:-}" in
       add)
         [ $# -ge 6 ] || usage
         num "$3"
-        sql "INSERT INTO cases (at, industry, factory, issue, signal, cause, action, evidence, traits)
+        sql "INSERT INTO cases (at, industry, factory, issue, signal, cause, action, evidence, traits, skills)
           VALUES ($now, $I, $F, $3, $(q "$4"), $(q "$5"), $(q "$6"), $(q "${7:-}"),
-            $(q "$case_traits"));
+            $(q "$case_traits"), $(q "$(skills_commit)"));
           SELECT last_insert_rowid();"
         ;;
       outcome)
@@ -518,7 +535,8 @@ case "${1:-}" in
   act)
     [ $# -ge 4 ] || usage
     num "$2"
-    sql "INSERT INTO actions VALUES ($now, $I, $F, $2, $(q "$3"), $(q "$4"))"
+    sql "INSERT INTO actions (at, industry, factory, issue, verb, detail, skills)
+      VALUES ($now, $I, $F, $2, $(q "$3"), $(q "$4"), $(q "$(skills_commit)"))"
     ;;
   observe)
     [ $# -ge 3 ] || usage
@@ -548,6 +566,24 @@ case "${1:-}" in
       sql -header -column "$words SELECT word AS trait, signal, count(*) AS cases,
           sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again
         FROM split WHERE word != '' GROUP BY word, signal ORDER BY cases DESC, word LIMIT 40"
+      exit
+    fi
+    if [ "${2:-}" = --by-skills ]; then
+      # A question to look into, not a verdict: commits saw different issues.
+      echo "== outcomes per skills commit, this factory"
+      sql -header -column "SELECT substr(skills, 1, 10) AS commit_, count(*) AS cases,
+          sum(outcome = 'shipped') AS shipped, sum(outcome = 'parked-again') AS again,
+          sum(outcome = 'pending') AS pending, min(at) AS first, max(at) AS last
+        FROM cases WHERE industry = $I AND factory = $F AND skills != ''
+        GROUP BY skills ORDER BY first"
+      if [ -r "${MW_CHAT_DB:-}" ]; then
+        echo "== shifts per skills commit, this factory"
+        sqlite3 -readonly -header -column -cmd '.timeout 5000' "$MW_CHAT_DB" \
+          "SELECT substr(skills, 1, 10) AS commit_, count(*) AS shifts,
+              sum(ended IS NULL) AS unended, round(sum(minutes) / 60.0, 1) AS hours
+            FROM shifts WHERE factory = $F AND skills IS NOT NULL
+            GROUP BY skills ORDER BY min(started)"
+      fi
       exit
     fi
     [ $# -eq 1 ] || usage

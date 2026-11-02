@@ -83,12 +83,24 @@ struct Setup {
     port: u16,
 }
 
+/// The example's pool, which ships with no servers, with one: `[chat]` needs it.
+fn with_a_server(toml: &Path) {
+    let text = std::fs::read_to_string(toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    std::fs::write(toml, text).unwrap();
+}
+
 /// The example settings with `[chat]` for acme-web, its MCP at `mcp_url`.
 fn setup(mcp_url: &str) -> Setup {
     let d = dir();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.0.join("repo");
     copy_tree(&example, &repo);
+    with_a_server(&repo.join("industry.toml"));
     let port = free_port();
     append(
         &repo.join("industry.toml"),

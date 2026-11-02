@@ -31,6 +31,8 @@ grep -v '^#' "$root/crates/industry/src/chat-skills" | grep . | while read -r s;
   [ -f "$root/skills/$s/SKILL.md" ] || { echo "skills/$s: no SKILL.md" >&2; exit 1; }
   cp -R "$root/skills/$s" "$stage/skills/"
 done
+# Which skills these are, so a shift can say so.
+git -C "$root" rev-parse HEAD >"$stage/skills/COMMIT"
 mkdir -p "$dist"
 name=industry-$tag-linux-$arch.tar.gz
 # Owned by root and not writable by others whatever the checkout's umask,

@@ -12,6 +12,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::line::Line;
+use crate::shift::ShiftEnd;
 use crate::usage::Book;
 
 const SCHEMA: &str = "
@@ -26,6 +27,22 @@ CREATE TABLE IF NOT EXISTS kv (
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (factory, key)
+);
+CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    started INTEGER NOT NULL,
+    ended INTEGER,
+    why TEXT,
+    minutes INTEGER,
+    peak INTEGER,
+    skills TEXT
+);
+CREATE TABLE IF NOT EXISTS skill_reads (
+    shift INTEGER NOT NULL REFERENCES shifts (id),
+    path TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (shift, path)
 );
 ";
 
@@ -54,6 +71,57 @@ impl Store {
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Store { db: Mutex::new(db) })
+    }
+
+    /// A new pi's shift, which runs the skills of `skills`. Its row stays
+    /// open when pi crashes: no `ended` is how a crash shows.
+    pub fn open_shift(
+        &self,
+        factory: &str,
+        started: i64,
+        skills: Option<&str>,
+    ) -> Result<i64, String> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO shifts (factory, started, skills) VALUES (?1, ?2, ?3)",
+            params![factory, started, skills],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn close_shift(&self, id: i64, end: &ShiftEnd, ended: i64) -> Result<(), String> {
+        let peak = i64::try_from(end.peak).unwrap_or(i64::MAX);
+        self.db()
+            .execute(
+                "UPDATE shifts SET ended = ?2, why = ?3, minutes = ?4, peak = ?5 WHERE id = ?1",
+                params![id, ended, end.why.as_str(), end.minutes, peak],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    pub fn add_skill_read(&self, shift: i64, path: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO skill_reads (shift, path, count) VALUES (?1, ?2, 1)
+                 ON CONFLICT (shift, path) DO UPDATE SET count = count + 1",
+                params![shift, path],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// What `shift` read, by path, with how many times.
+    pub fn skill_reads(&self, shift: i64) -> Result<Vec<(String, i64)>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT path, count FROM skill_reads WHERE shift = ?1 ORDER BY path")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![shift], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sqlerr)?;
+        rows.collect::<Result<_, _>>().map_err(sqlerr)
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {

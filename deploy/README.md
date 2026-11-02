@@ -23,6 +23,24 @@ nothing: it finishes what needs no person and says what it waits for.
 
 `industry doctor` runs the same checks and changes nothing.
 
+A new industry has no model endpoints. `[pool.main]` in the example ships with
+`servers = []`, and the gateway starts with a pool like that and answers 503
+to every call. `industry factory create` stops on a factory that uses
+industry's models until its pool has a server, so fill them in first:
+
+1. In a pull request on the settings repository, set `servers` under
+   `[pool.main]` to the two entries the comment there shows: the main endpoint,
+   then the backup. The gateway tries them in that order. A factory calls the
+   gateway, never the endpoints.
+2. Once the merge has reached the host, `sudo industry init` asks for each
+   token the servers name.
+3. `sudo systemctl restart industry-gateway`. The gateway reads its servers
+   only when it starts.
+4. `sudo industry factory create <project>`.
+
+The chat, millwright and the concierge are refused by the settings while their
+pool has no servers.
+
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
 edge router (previews, prototypes). The bridge's dnsmasq answers the suffix
@@ -306,6 +324,10 @@ call of the pool. Set the key right with `industry secrets set`.
 **A change to `[pool.*] servers` has no effect.** The gateway reads its
 servers only when it starts. Run `sudo systemctl restart industry-gateway`.
 
+**Every call fails with 503 and says the pool has no model server
+configured.** The pool's `servers` are empty, or the gateway has not been
+restarted since they were filled in. See the steps at the top.
+
 **Token use reports that the records file was replaced.** The records file
 was shorter than what `usage.db` had read from it, so adding to the totals could
 count requests twice or lose them. The gate keeps the totals and adds nothing,
@@ -417,7 +439,8 @@ container gets a new industry release or a changed secret:
 
 - the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
 - its user `millwright` and the state in `/var/lib/industry-chat`, kept
-  across runs: the chat's database, transcripts, shift records, gh's token
+  across runs: the chat's database, with which skills commit each shift ran and
+  which skill files it read, transcripts, shift records, gh's token
   and the clone;
 - the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
   packages; node from nodejs.org and bun from its GitHub releases, each
@@ -466,3 +489,43 @@ gateway key, and it then stays in the old transcripts in
 
 `incus exec millwright -- journalctl -u industry-chat` shows the chat, and
 `journalctl _COMM=sshd` on the host the gate's logins.
+
+### A factory's token use
+
+The landing site has a page for each factory of the settings,
+`/factory/<project>`, with that factory's requests in flight, tokens per minute
+and graphs, and nothing of any other factory (spec
+`docs/specs/2026-11-01-factory-token-view.md`). Each factory's row on the landing
+page links to it. It shows what goes through the gateway, so a factory with its
+own `models.json` that points straight at a server has no rows.
+
+To also open the page from the factory's dashboard, as a **Tokens** item, set
+where a browser reaches the landing site and run `chat create`:
+
+```toml
+[chat]
+url = "http://industry.tehas"
+```
+
+It is an origin, and its first label must be `industry`. A factory's dashboard
+origin is that URL with `industry` replaced by the factory's name, which is what
+`names` gives every factory. Only a factory whose `TEHAS_DOMAIN` is that host,
+`acme-web.tehas` here, gets the item, and only that origin may frame its page.
+Every other page of the site refuses any frame.
+
+The page is for the tailnet only. It has no login, and the tailnet is what keeps
+strangers out. So a factory whose dashboard is on a public name gets no item,
+since a public page would have a menu item that opens nothing for most who see
+it. Its page still opens from the landing page.
+
+`chat create` restarts the chat when the URL changes, after pulling the settings
+into its clone, and then runs `tehas panel set tokens --label Tokens --url
+<url>/factory/<project>` on each factory that qualifies. The URL is public, as
+all of a factory's `live/` is, and holds no secret. A set that fails is said in
+the output and changes nothing else, neither the exit nor the other factories.
+A tehas without panels (tehas#1145) fails this way.
+
+A factory added later, or one that first gains panels from an upgrade, has the
+item after the next `chat create`, and the chat, which reads the settings when it
+starts, answers 404 for a new factory until then. Removing the setting leaves the
+item on the dashboard until a person runs `tehas panel clear tokens`.

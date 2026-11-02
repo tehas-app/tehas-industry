@@ -7,6 +7,11 @@ Two stores, two speeds.
 | `memory.db` (local SQLite) | Cases, outcomes, actions, lessons, observations, scoped to industry, factory and trait | The millwright, every pass | As it happens |
 | This skill (committed) | Lessons that held, in prose | A person reviews a pull request | When a lesson has proved itself |
 
+Each case and action carries the skills commit it was made on, from
+`MW_SKILLS_COMMIT` in the chat or the checkout's commit by hand. `mw-mem stats
+--by-skills` lists outcomes per commit. Commits see different issues, so a
+difference is a question to look into, not a verdict.
+
 The database is the field record. The skill is the curated knowledge. Keep
 them apart: the database holds install-specific facts and is never committed.
 

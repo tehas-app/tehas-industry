@@ -337,7 +337,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     secret(GATE_KEY, &mut problems);
     let listen = config::loopback(chat.listen).to_string();
 
-    let mut known = Known::default();
+    let mut known = Known {
+        factories: settings.factories.keys().cloned().collect(),
+        repos: BTreeMap::new(),
+        panels: settings::panels(&settings),
+    };
     let mut factories = Vec::new();
     for name in &chat.factories {
         let Some(f) = settings.factories.get(name) else {
@@ -377,12 +381,17 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         };
         let mut env = session::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
+        env.push((
+            "MW_CHAT_DB".to_owned(),
+            s.state.join("chat.db").display().to_string(),
+        ));
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
             args: session::pi_args(&s.state, &chat.model),
             env,
             state: s.state.clone(),
+            skills: session::skills_dir(),
             scrub: scrub.clone(),
         };
         factories.push((c, spec, schedule, mcp_key));
