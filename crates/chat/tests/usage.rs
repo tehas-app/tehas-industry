@@ -674,3 +674,45 @@ fn a_narrowed_model_keeps_its_landing_colour_and_never_goes_to_other() {
     });
     assert!(!html.contains(">other<"), "{html}");
 }
+
+#[test]
+fn local_work_is_said_apart_and_names_its_person_only_in_the_detail() {
+    let mut v = fixture();
+    let mut theirs = row("2026-11-01T11", "m", 70);
+    theirs["person"] = json!("alice");
+    v["hours"].as_array_mut().unwrap().push(theirs);
+    let html = draw(&v, 3, false);
+    let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
+    let hours = &hours[..hours.find("data-span=\"days\"").unwrap()];
+    let total = &hours[..hours.find("</p>").unwrap()];
+    assert!(
+        total.contains("Of these, <b>70</b> tokens were local work"),
+        "{total}"
+    );
+    assert!(!total.contains("alice"), "no name in the total: {total}");
+    assert!(
+        hours.contains("of which local work, alice: 70 tokens"),
+        "{hours}"
+    );
+}
+
+#[test]
+fn a_factorys_own_work_says_nothing_of_local_work() {
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("local work"), "{html}");
+    let mut v = fixture();
+    let mut own = row("2026-11-01T11", "m", 70);
+    own["person"] = json!("-");
+    v["hours"].as_array_mut().unwrap().push(own);
+    assert!(!draw(&v, 3, false).contains("local work"));
+}
+
+#[test]
+fn a_persons_name_is_escaped() {
+    let mut v = fixture();
+    let mut theirs = row("2026-11-01T11", "m", 5);
+    theirs["person"] = json!("<b>x</b>");
+    v["hours"].as_array_mut().unwrap().push(theirs);
+    let html = draw(&v, 3, false);
+    assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+}

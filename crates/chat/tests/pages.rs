@@ -62,6 +62,7 @@ fn known() -> Known {
         ]),
         repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
         panels: BTreeMap::from([("acme-web".to_owned(), "http://acme-web.tehas".to_owned())]),
+        endpoints: Vec::new(),
     }
 }
 
@@ -729,4 +730,28 @@ async fn every_page_names_the_release_in_its_foot() {
         assert!(html[at..].contains(&release), "{host}{path}: {html}");
         assert!(!html.contains("{{foot}}"), "{host}{path}");
     }
+}
+
+#[test]
+fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
+    let html = pages::endpoints(&[settings::Endpoint {
+        pool: "main".to_owned(),
+        url: "http://gateway.tehas/main/v1".to_owned(),
+        models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
+    }]);
+    assert!(html.contains("<h2>Endpoints</h2>"), "{html}");
+    assert!(
+        html.contains("<code>http://gateway.tehas/main/v1</code>"),
+        "{html}"
+    );
+    assert!(html.contains("qwen3.8-flash-next, &lt;x&gt;"), "{html}");
+    assert!(html.contains("sudo industry developer key"), "{html}");
+    assert!(!html.to_lowercase().contains("bearer"), "{html}");
+}
+
+#[test]
+fn no_endpoints_draw_nothing() {
+    assert_eq!(pages::endpoints(&[]), "");
+    let html = pages::landing(Some(&status()), &known(), &[], None, seconds_now(), "");
+    assert!(!html.contains("Endpoints"), "{html}");
 }

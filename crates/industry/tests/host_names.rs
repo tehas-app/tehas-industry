@@ -26,7 +26,7 @@ fn root() -> PathBuf {
 
 #[test]
 fn the_caddyfile_routes_dashboards_and_edges_by_name() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), None);
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), None, None);
     assert!(c.contains("default_bind 192.0.2.1"), "{c}");
     assert!(c.contains("auto_https off") && c.contains("admin off"));
     let dash = c.find("http://*.tehas {").unwrap();
@@ -60,7 +60,7 @@ fn site<'a>(c: &'a str, head: &str) -> &'a str {
 
 #[test]
 fn with_chat_its_names_go_to_the_container() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()), None);
     let s = site(&c, "http://chat.tehas, http://industry.tehas {");
     assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
     assert_eq!(CONTAINER, "millwright");
@@ -74,7 +74,7 @@ fn with_chat_its_names_go_to_the_container() {
 
 #[test]
 fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
-    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()));
+    let c = caddyfile("tehas", "192.0.2.1".parse().unwrap(), Some(&chat()), None);
     for f in ["acme-web", "acme-api"] {
         let s = site(&c, &format!("http://{f}.tehas {{"));
         let mcp = s.find("handle /mcp {").unwrap_or_else(|| panic!("{s}"));
@@ -111,7 +111,7 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     h.answer("sh -c command -v caddy", 1, "");
     h.answer("systemctl is-enabled --quiet caddy", 1, "");
     let ip = "192.0.2.1".parse().unwrap();
-    assert!(apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
+    assert!(apply(&h, &l, "tehas", ip, None, None, &mut |_| {}).unwrap());
     assert!(h.ran("apt-get install -y -q caddy"));
     assert!(h.ran("systemctl daemon-reload"));
     assert!(h.ran("systemctl restart caddy"));
@@ -122,14 +122,32 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(dropin.contains("StartLimitIntervalSec=0") && dropin.contains("Restart=on-failure"));
 
     let h = Host::default();
-    assert!(!apply(&h, &l, "tehas", ip, None, &mut |_| {}).unwrap());
+    assert!(!apply(&h, &l, "tehas", ip, None, None, &mut |_| {}).unwrap());
     assert!(!h.ran("systemctl restart caddy") && !h.ran("apt-get") && !h.ran("systemctl enable"));
 
     // [chat] added: the file changes and Caddy is restarted for it.
     let h = Host::default();
-    assert!(apply(&h, &l, "tehas", ip, Some(&chat()), &mut |_| {}).unwrap());
+    assert!(apply(&h, &l, "tehas", ip, Some(&chat()), None, &mut |_| {}).unwrap());
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
     std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn the_gateway_has_a_name_only_when_someone_is_to_call_it() {
+    let ip = "192.0.2.1".parse().unwrap();
+    let without = caddyfile("tehas", ip, None, None);
+    assert!(!without.contains("gateway.tehas"), "{without}");
+    let with = caddyfile("tehas", ip, None, Some("192.0.2.1:8480".parse().unwrap()));
+    let g = site(&with, "http://gateway.tehas {");
+    assert!(g.contains("reverse_proxy 192.0.2.1:8480"), "{g}");
+    assert!(
+        g.contains("flush_interval -1"),
+        "streams go on as they come: {g}"
+    );
+    assert!(
+        with.contains("default_bind 192.0.2.1"),
+        "the bridge's address only"
+    );
 }

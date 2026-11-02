@@ -115,6 +115,7 @@ fn record(hour: u32, caller: &str, tokens: Tokens) -> Record {
     Record {
         time: Utc.with_ymd_and_hms(2026, 10, 17, hour, 5, 0).unwrap(),
         caller: caller.into(),
+        project: None,
         pool: "main".into(),
         model: Some("m".into()),
         status: 200,

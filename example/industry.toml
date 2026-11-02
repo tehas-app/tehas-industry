@@ -38,6 +38,16 @@ concurrency = 1
 listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
 
+# People who call the gateway from their own machines over the tailnet, at
+# gateway.<suffix>. Optional. What each uses counts toward one project, and
+# against no budget. A person's key is made by `sudo industry developer key
+# <name>` (docs/specs/2026-11-02-developer-callers.md).
+#
+# [[developer]]
+# name = "alice"
+# project = "acme-web"
+# pool = "main"
+
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN; one this industry
