@@ -338,11 +338,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let listen = config::loopback(chat.listen).to_string();
 
     let mut known = Known {
-        tags: settings
-            .factories
-            .iter()
-            .map(|(n, f)| (n.clone(), f.tag.clone()))
-            .collect(),
+        factories: settings.factories.keys().cloned().collect(),
         repos: BTreeMap::new(),
         panels: settings::panels(&settings),
     };

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
-use industry::tick::{Memory, Saved, tick};
+use industry::tick::{API_EVERY, Memory, Saved, tick};
 use serde_json::{Value, json};
 use settings::Settings;
 
@@ -449,7 +449,9 @@ async fn no_container_is_no_answer() {
     assert_eq!(
         log,
         [
-            "gone: not managed: no such container",
+            // A factory industry has never read is not made managed by a
+            // failure to read it.
+            "gone: no api answer: no such container",
             "gone: 0 cycles, plan on, down"
         ]
     );
@@ -510,6 +512,18 @@ fn a_malformed_saved_file_is_refused() {
     std::fs::write(d.join(industry::SAVED), "{not json").unwrap();
     let e = industry::load(&d).unwrap_err();
     assert!(e.contains("move it away"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A loop upgraded in place keeps the file its last run wrote, which says
+/// nothing about what the factories run.
+#[test]
+fn a_saved_file_without_the_reports_loads() {
+    let d = dir();
+    std::fs::write(d.join(industry::SAVED), r#"{"pools":{},"running":{"a":1}}"#).unwrap();
+    let saved = industry::load(&d).unwrap();
+    assert_eq!(saved.running["a"], 1, "the held clocks survive");
+    assert!(saved.installed.is_empty() && saved.asked.is_empty());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -631,4 +645,468 @@ async fn the_snapshot_is_saved_and_read_back() {
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap(), snap);
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+// --- What each factory runs -------------------------------------------------
+
+/// `tehas api --json` reporting it runs `tag`.
+fn api_at(tag: &str) -> Output {
+    let mut v: Value = serde_json::from_str(API).unwrap();
+    v["tehas"] = json!(tag);
+    ok(&v)
+}
+
+/// The same from an untagged checkout install: no tag at all.
+fn api_without_tag() -> Output {
+    let mut v: Value = serde_json::from_str(API).unwrap();
+    v.as_object_mut().unwrap().remove("tehas");
+    ok(&v)
+}
+
+const DRIFT: &str =
+    "a: last reported running v0.9.9, factory.toml says v0.8.0: industry factory upgrade a";
+
+#[tokio::test]
+async fn a_managed_factory_is_asked_what_it_runs_again_every_api_every() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked when it is first managed"
+    );
+
+    tick(&fake, &s, &mut m, T + API_EVERY - 30).await;
+    let calls = fake.take();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("a: api")),
+        "not before its time: {calls:?}"
+    );
+
+    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked again once its answer is old"
+    );
+    assert_eq!(m.saved.asked["a"], T + API_EVERY);
+}
+
+#[tokio::test]
+async fn a_factory_that_runs_another_tag_is_said_once() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+
+    for at in [T + 30, T + API_EVERY, T + API_EVERY + 30] {
+        let log = tick(&fake, &s, &mut m, at).await;
+        assert!(!log.iter().any(|l| l.contains("v0.9.9")), "once: {log:?}");
+    }
+    assert_eq!(m.saved.installed["a"], "v0.9.9");
+}
+
+#[tokio::test]
+async fn no_drift_is_said_when_the_tags_match() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        !log.iter().any(|l| l.contains("factory.toml says")),
+        "{log:?}"
+    );
+    assert_eq!(m.saved.installed["a"], "v0.8.0");
+}
+
+#[tokio::test]
+async fn a_factory_that_reports_no_tag_is_not_drift() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_without_tag());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        !log.iter().any(|l| l.contains("factory.toml says")),
+        "{log:?}"
+    );
+    assert!(m.saved.installed.is_empty(), "nothing reported");
+}
+
+/// A report that is more than one line, or longer than 64 characters, would
+/// forge a journal line and a row of `industry status`.
+const FORGED: &str = "v0.9.9\na: 9 cycles, plan on, given";
+const CANNOT_USE: &str = "a: reports a tag industry cannot use";
+
+#[tokio::test]
+async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at(FORGED));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert_eq!(
+        log.iter().filter(|l| l.as_str() == CANNOT_USE).count(),
+        1,
+        "said once: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("factory.toml says")),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("9 cycles, plan on, given")),
+        "the forged line is never logged: {log:?}"
+    );
+    assert!(m.saved.installed.is_empty(), "kept out of what is saved");
+
+    let snap = industry::status::snapshot(&s, &m, T);
+    assert_eq!(snap.pools[0].factories[0].installed, None);
+    let text = industry::status::render(&snap, T, None);
+    assert!(!text.contains("factory.toml says"), "{text}");
+    assert!(!text.contains("9 cycles, plan on, given"), "{text}");
+}
+
+#[tokio::test]
+async fn a_reported_tag_of_200_characters_is_refused() {
+    let fake = Fake::default().with("a", machine());
+    let long = "x".repeat(200);
+    fake.set("a", |m| m.api = api_at(&long));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&CANNOT_USE.to_owned()), "{log:?}");
+    assert!(
+        !log.iter().any(|l| l.contains(&long)),
+        "not stored: {log:?}"
+    );
+    assert!(m.saved.installed.is_empty(), "kept out of what is saved");
+
+    let snap = industry::status::snapshot(&s, &m, T);
+    assert_eq!(snap.pools[0].factories[0].installed, None);
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        !text.contains(&long) && !text.contains("factory.toml says"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_reported_commit_is_kept_and_is_drift() {
+    // A factory installed from a checkout reports a commit. It is not
+    // refused for not being shaped like a release tag: the difference from
+    // `factory.toml` is drift worth seeing.
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("cb6912ab"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.contains(
+            &"a: last reported running cb6912ab, factory.toml says v0.8.0: industry factory upgrade a"
+                .to_owned(),
+        ),
+        "{log:?}"
+    );
+    assert_eq!(m.saved.installed["a"], "cb6912ab");
+}
+
+#[tokio::test]
+async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+    industry::save(&d, &m.saved).unwrap();
+    assert_eq!(industry::load(&d).unwrap(), m.saved);
+
+    // A loop that starts again knows what the factory last reported, and
+    // says the drift again because it has not said it before.
+    let mut again = Memory {
+        saved: industry::load(&d).unwrap(),
+        ..Memory::default()
+    };
+    let log = tick(&fake, &s, &mut again, T + 30).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+
+    // A factory that does not answer keeps its last reported tag, and
+    // nothing new is said about it.
+    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
+    let log = tick(&fake, &s, &mut again, T + API_EVERY).await;
+    assert_eq!(again.saved.installed["a"], "v0.9.9", "kept");
+    assert!(!log.iter().any(|l| l.contains("v0.9.9")), "{log:?}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
+    let fake = Fake::default()
+        .with("drifty", machine())
+        .with("steady", machine());
+    fake.set("drifty", |m| m.api = api_at("v0.9.9"));
+    let s = settings(
+        2,
+        &[("drifty", Priority::Normal), ("steady", Priority::Normal)],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T);
+    let both = &snap.pools[0].factories;
+    assert_eq!(
+        (both[0].tag.as_str(), both[1].tag.as_str()),
+        ("v0.8.0", "v0.8.0")
+    );
+    assert_eq!(both[0].installed.as_deref(), Some("v0.9.9"));
+    assert_eq!(both[1].installed.as_deref(), Some("v0.8.0"));
+
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains(
+            "  last reported running v0.9.9, factory.toml says v0.8.0: industry factory upgrade drifty"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().count(),
+        5,
+        "the header, the pool, one line per factory, and the drift: {text}"
+    );
+}
+
+// --- Being off its tag ------------------------------------------------------
+
+#[tokio::test]
+async fn a_factory_off_its_tag_is_asked_again_the_next_turn() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert_eq!(m.saved.asked["a"], T);
+    fake.take();
+
+    // Well within API_EVERY: what the machine runs is what drift is about,
+    // so it is asked again at once.
+    tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked every turn while it is off its tag"
+    );
+    assert_eq!(m.saved.asked["a"], T + 30);
+}
+
+#[tokio::test]
+async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+
+    // `industry factory upgrade a` has run: the machine now runs the tag its
+    // factory.toml names.
+    fake.set("a", |m| m.api = api_at("v0.8.0"));
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        !log.iter().any(|l| l.contains("factory.toml says")),
+        "no drift: {log:?}"
+    );
+    assert!(m.drift.is_empty(), "{:?}", m.drift);
+    assert_eq!(m.saved.installed["a"], "v0.8.0");
+
+    let snap = industry::status::snapshot(&s, &m, T + 30);
+    assert_eq!(
+        snap.pools[0].factories[0].installed.as_deref(),
+        Some("v0.8.0")
+    );
+    let text = industry::status::render(&snap, T + 30, None);
+    assert!(!text.contains("factory.toml says"), "{text}");
+}
+
+#[tokio::test]
+async fn a_factory_at_its_tag_is_not_asked_again_before_api_every() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert_eq!(m.saved.installed["a"], "v0.8.0", "at its tag");
+    fake.take();
+
+    for at in [T + 30, T + 60, T + API_EVERY - 30] {
+        tick(&fake, &s, &mut m, at).await;
+        let calls = fake.take();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("a: api")),
+            "{at}: {calls:?}"
+        );
+    }
+
+    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "back on the API_EVERY cadence"
+    );
+}
+
+#[tokio::test]
+async fn a_factory_that_stops_reporting_a_tag_stops_being_drift() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_at("v0.9.9"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
+    fake.take();
+
+    // `factory adopt` brought in a standalone tehas that answers `api
+    // --json` with no tag: the tag it reported before is no more.
+    fake.set("a", |m| m.api = api_without_tag());
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(
+        !log.iter().any(|l| l.contains("factory.toml says")),
+        "{log:?}"
+    );
+    assert!(m.saved.installed.is_empty(), "the old report is gone");
+    assert!(m.drift.is_empty(), "{:?}", m.drift);
+    let snap = industry::status::snapshot(&s, &m, T + 30);
+    assert_eq!(snap.pools[0].factories[0].installed, None);
+    fake.take();
+
+    // And it is asked on the API_EVERY cadence again, not every turn.
+    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    let calls = fake.take();
+    assert!(!calls.iter().any(|c| c.starts_with("a: api")), "{calls:?}");
+
+    tick(&fake, &s, &mut m, T + 30 + API_EVERY).await;
+    assert!(
+        fake.take().contains(&"a: api --json".to_owned()),
+        "asked again once its answer is old"
+    );
+}
+
+// --- What a factory says about itself, and what it does not say -------------
+
+/// `tehas api --json` answering with only these features.
+fn api_with(features: &[&str]) -> Output {
+    let mut v: Value = serde_json::from_str(API).unwrap();
+    v["features"] = json!(features);
+    ok(&v)
+}
+
+#[tokio::test]
+async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(m.managed["a"]);
+    fake.take();
+
+    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
+    let log = tick(&fake, &s, &mut m, T + API_EVERY).await;
+    assert!(
+        m.managed["a"],
+        "the factory said nothing about what it can do"
+    );
+    let calls = fake.take();
+    assert!(calls.contains(&"a: api --json".to_owned()), "{calls:?}");
+    assert!(
+        calls.contains(&format!("a: {}", limit(1, "room given"))),
+        "its limit is still set, not left to expire: {calls:?}"
+    );
+    assert!(
+        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.contains("no api answer")).count(),
+        1,
+        "said once: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("answers again")),
+        "not both in the same turn: {log:?}"
+    );
+
+    // Not said again, and cleared once its status answers again.
+    let log = tick(&fake, &s, &mut m, T + API_EVERY + 30).await;
+    assert!(
+        !log.iter().any(|l| l.contains("no api answer")),
+        "once while it lasts: {log:?}"
+    );
+    assert!(log.contains(&"a: answers again".to_owned()), "{log:?}");
+
+    // And said again when the failure comes back.
+    let log = tick(&fake, &s, &mut m, T + 2 * API_EVERY).await;
+    assert!(m.managed["a"]);
+    assert!(
+        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_managed_factory_that_stops_reporting_status_gets_no_limit() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(m.managed["a"]);
+    fake.take();
+
+    // An answer that parses and refuses: the factory does not speak a feature
+    // managing it needs.
+    fake.set("a", |m| m.api = api_with(&["limit"]));
+    let log = tick(&fake, &s, &mut m, T + API_EVERY).await;
+    assert!(!m.managed["a"], "it said what it speaks");
+    let calls = fake.take();
+    assert!(calls.contains(&"a: api --json".to_owned()), "{calls:?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("a: status") || c.starts_with("a: limit")),
+        "no status read and no limit sent: {calls:?}"
+    );
+    assert!(
+        log.contains(&"a: not managed: the factory lacks \"status\"".to_owned()),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
+    // It answered once and lacks `status` and `limit`, so industry does not
+    // manage it. A later turn that reads nothing says nothing about that.
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_with(&["drain"]));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    assert!(!m.managed["a"]);
+    fake.take();
+
+    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(!m.managed["a"], "a failure to read it is not an answer");
+    let calls = fake.take();
+    assert!(calls.contains(&"a: api --json".to_owned()), "{calls:?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("a: status") || c.starts_with("a: limit")),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
+        "{log:?}"
+    );
 }

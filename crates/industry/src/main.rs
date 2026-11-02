@@ -17,7 +17,7 @@ use settings::{Backend, Settings};
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--json]
        industry factory create <project> --repo DIR --secrets DIR
-       industry factory upgrade <project> --repo DIR --secrets DIR [--no-drain]
+       industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
@@ -47,10 +47,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tehas update --to that tag (or a checkout at it put in
                   place), install again, check the tag, undrain. A factory
                   drained before stays drained, and one that fails stays
-                  drained. --no-drain, for a release only, skips the drain,
-                  the undrain and the install: just tehas update --to and the
-                  tag check, any limit left as it is. Instance or token
-                  changes then need factory create
+                  drained. --tag vX.Y.Z writes that tag into
+                  factories/<project>/factory.toml first, and the machine
+                  then follows the file: a --tag that is not a release tag,
+                  and a factory.toml with changes that are not committed,
+                  exit 78 before anything is written, and the new tag is left
+                  for you to commit and open a pull request for. --no-drain,
+                  for a release only, skips the drain, the undrain and the
+                  install: just tehas update --to and the tag check, any
+                  limit left as it is. Instance or token changes then need
+                  factory create
   factory adopt   move a standalone tehas factory into the machine create
                   made: stop the machine's timers and paths (a running
                   cycle is not stopped), then pipe tehas state pack on the
@@ -187,6 +193,7 @@ enum Args {
         from: Option<String>,
         rehearse: bool,
         no_drain: bool,
+        tag: Option<String>,
     },
 }
 
@@ -278,7 +285,7 @@ fn args() -> Option<Args> {
     let op = factory.as_ref().map(|(op, _)| *op);
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
-    let (mut from, mut rehearse, mut no_drain) = (None, false, false);
+    let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -290,6 +297,7 @@ fn args() -> Option<Args> {
             "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
             "--rehearse" if op == Some(Op::Adopt) => rehearse = true,
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
+            "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
             _ => return None,
         }
@@ -317,6 +325,7 @@ fn args() -> Option<Args> {
                 from,
                 rehearse,
                 no_drain,
+                tag,
             }
         }
     })
@@ -423,6 +432,7 @@ async fn main() -> ExitCode {
             from,
             rehearse,
             no_drain,
+            tag,
         } => {
             let adopt = from.as_deref().map(|f| (f, rehearse));
             factory(
@@ -430,9 +440,12 @@ async fn main() -> ExitCode {
                 &name,
                 &repo,
                 secrets.as_deref(),
-                delete_disk,
                 adopt,
-                no_drain,
+                Flags {
+                    delete_disk,
+                    no_drain,
+                    tag: tag.as_deref(),
+                },
             )
             .await
         }
@@ -450,15 +463,27 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     })
 }
 
+/// The flags of a factory command besides its name: only the ones that
+/// belong to `op` carry a value.
+struct Flags<'a> {
+    delete_disk: bool,
+    no_drain: bool,
+    tag: Option<&'a str>,
+}
+
 async fn factory(
     op: Op,
     name: &str,
     repo: &Path,
     secrets: Option<&Path>,
-    delete_disk: bool,
     adopt: Option<(&str, bool)>,
-    no_drain: bool,
+    flags: Flags<'_>,
 ) -> ExitCode {
+    let Flags {
+        delete_disk,
+        no_drain,
+        tag,
+    } = flags;
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -506,24 +531,28 @@ async fn factory(
                 .factories
                 .get(name)
                 .is_some_and(|f| !f.machine.ssh_keys.is_empty());
-            industry::adopt::adopt(&runner, &m, &tree, from, rehearse, &mut say).map(|()| {
-                if rehearse {
-                    say(&format!(
-                        "rehearsed; the machine now holds an inconsistent copy and must not be started on it. Rebuild it: sudo industry factory destroy {name} --delete-disk, then sudo industry factory create {name}"
-                    ));
-                } else {
-                    if !ssh {
-                        say("no ssh_keys in [machine] of factory.toml: a login that reached the source does not reach this machine");
+            let moved = industry::adopt::adopt(&runner, &m, &tree, from, rehearse, &mut say);
+            moved
+                .map_err(lifecycle::Stop::Failed)
+                .map(|()| {
+                    if rehearse {
+                        say(&format!(
+                            "rehearsed; the machine now holds an inconsistent copy and must not be started on it. Rebuild it: sudo industry factory destroy {name} --delete-disk, then sudo industry factory create {name}"
+                        ));
+                    } else {
+                        if !ssh {
+                            say("no ssh_keys in [machine] of factory.toml: a login that reached the source does not reach this machine");
+                        }
+                        say(&format!(
+                            "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
+                        ));
                     }
-                    say(&format!(
-                        "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
-                    ));
-                }
-            })
+                })
         }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)
+                .map_err(lifecycle::Stop::Failed)
                 .map(|()| say("installed; install.sh --check passed"))
         }
         Op::Upgrade => {
@@ -533,18 +562,32 @@ async fn factory(
                 secrets,
                 name,
                 no_drain,
+                tag,
             };
             lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
-        Op::Drain => lifecycle::drain(&backend, name, &mut say).await,
-        Op::Undrain => lifecycle::undrain(&backend, name, &mut say).await,
-        Op::Start => lifecycle::start(&runner, name, &mut say),
-        Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say).await,
-        Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say),
+        Op::Drain => lifecycle::drain(&backend, name, &mut say)
+            .await
+            .map_err(lifecycle::Stop::Failed),
+        Op::Undrain => lifecycle::undrain(&backend, name, &mut say)
+            .await
+            .map_err(lifecycle::Stop::Failed),
+        Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
+        Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say)
+            .await
+            .map_err(lifecycle::Stop::Failed),
+        Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say)
+            .map_err(lifecycle::Stop::Failed),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        // 78, as for any setting or flag value industry cannot use: it
+        // refused before it wrote anything or touched a machine.
+        Err(lifecycle::Stop::Settings(e)) => {
+            log(&format!("{name}: stopped: {e}"));
+            ExitCode::from(78)
+        }
+        Err(lifecycle::Stop::Failed(e)) => {
             log(&format!("{name}: stopped: {e}"));
             ExitCode::from(1)
         }
