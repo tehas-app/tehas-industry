@@ -450,6 +450,18 @@ fn factory_toml_values() {
     }
 }
 
+#[test]
+fn a_factory_may_run_a_release_candidate() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &FACTORY.replacen("tag = \"v0.8.0\"", "tag = \"v0.22.0-rc.1\"", 1),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.factories["acme-web"].tag, "v0.22.0-rc.1");
+}
+
 const SSH_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample millwright@teddy";
 
 /// A token budget (spec, "Limits, later"): a factory or a pool spends at
@@ -1190,7 +1202,13 @@ fn names_and_tags() {
     for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
         assert!(!is_user(bad), "{bad}");
     }
-    for good in ["v0.8.0", "v10.20.30", "v1.0.0-rc.1", "v1.0.0-beta-2"] {
+    for good in [
+        "v0.8.0",
+        "v10.20.30",
+        "v1.0.0-rc.1",
+        "v0.22.0-rc.10",
+        "v1.0.0-beta-2",
+    ] {
         assert!(is_tag(good), "{good}");
     }
     for bad in [

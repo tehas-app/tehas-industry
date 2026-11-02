@@ -26,16 +26,26 @@ struct Kept {
     skills: bool,
 }
 
-fn version(v: &str) -> Result<(u64, u64, u64), String> {
+/// The version as it sorts: a release candidate `-rc.N` comes before its
+/// version, and rc.10 after rc.9.
+fn version(v: &str) -> Result<(u64, u64, u64, bool, u64), String> {
+    let wrong = || format!("{v:?} is not a version (vX.Y.Z or vX.Y.Z-rc.N)");
     let bare = v.strip_prefix('v').unwrap_or(v);
+    let (bare, rc) = match bare.split_once("-rc.") {
+        Some((b, n)) if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) => {
+            (b, Some(n.parse::<u64>().map_err(|_| wrong())?))
+        }
+        Some(_) => return Err(wrong()),
+        None => (bare, None),
+    };
     let parts: Vec<u64> = bare
         .split('.')
         .map(str::parse)
         .collect::<Result<_, _>>()
-        .map_err(|_| format!("{v:?} is not a version (vX.Y.Z)"))?;
+        .map_err(|_| wrong())?;
     match parts.as_slice() {
-        [a, b, c] => Ok((*a, *b, *c)),
-        _ => Err(format!("{v:?} is not a version (vX.Y.Z)")),
+        [a, b, c] => Ok((*a, *b, *c, rc.is_none(), rc.unwrap_or(0))),
+        _ => Err(wrong()),
     }
 }
 
