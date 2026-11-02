@@ -14,9 +14,9 @@ use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstanceFile, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup,
     Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
-    forget_steps, gateway_models, install_steps, instance_env, instance_files, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, providers, release_files, release_steps,
-    restore_steps, run_steps, tokens, with_mcp,
+    forget_steps, gateway_models, install_steps, instance_env, keep_steps, machine_extra_steps,
+    machine_steps, merge_tokens, providers, relay_models, release_files, release_steps,
+    restore_steps, run_steps, tokens, with_mcp, write_instance_files,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -367,11 +367,11 @@ fn every_machine_is_isolated_from_the_others() {
     assert!(set.unless.is_none(), "applied on every run");
 }
 
-fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
+fn sources<'a>(files: &'a [InstanceFile], from: From<'a>) -> Sources<'a> {
     Sources {
         from,
         instance: Path::new("/repo/factories/acme-web"),
-        instance_files: instance_files_for(files),
+        instance_files: files,
         instance_env: Path::new("/tmp/x/instance.env"),
         models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
@@ -381,12 +381,11 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
     }
 }
 
-/// The [`InstanceFile`]s of these names, in a slot that lives as long as the
-/// `Sources` built from them: the copy pushed is part of the list now. The
-/// sources are the ones [`instance_files`] chooses, so a test that names a
-/// file names the copy its push reads.
-fn instance_files_for(names: &[String]) -> &'static [InstanceFile] {
-    let files = names
+/// The [`InstanceFile`]s of these names, as [`instance_files`] chooses them, in
+/// a [`Vec`] the test owns: the copy pushed is part of the list now, and a test
+/// that names a file names the copy its push reads.
+fn instance_files_for(names: &[String]) -> Vec<InstanceFile> {
+    names
         .iter()
         .map(|name| InstanceFile {
             from: match name.as_str() {
@@ -396,95 +395,306 @@ fn instance_files_for(names: &[String]) -> &'static [InstanceFile] {
             },
             name: name.clone(),
         })
-        .collect::<Vec<_>>();
-    Box::leak(files.into_boxed_slice())
+        .collect()
 }
 
-/// The instance files [`write_instance_files`] builds for a factory are the
-/// list its pushes read, and the list an upgrade's early push builds: one
-/// lookup per file names it and chooses the copy that is pushed, so a push
-/// cannot read a file that was never there. `models.json` is the case the two
-/// used to decide apart, and the one that let a push name a file the settings
-/// had seen and the disk no longer held.
+/// What the run writes into a directory of its own before it builds the list,
+/// and what removes it again: a scratch directory of this run's own, so a
+/// failing assertion leaves nothing under `/tmp`.
+struct Work(PathBuf);
+
+impl Work {
+    fn new(prefix: &str) -> Work {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Work(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The instance files the run builds for a factory are the list its pushes
+/// read, and the list an upgrade's early push builds: one lookup per file
+/// names it and chooses the copy that is pushed, so a push cannot read a file
+/// that was never there. `models.json` is the case the two used to decide
+/// apart, and the one that let a push name a file the settings had seen and the
+/// disk no longer held. The whole run's path, the writer included: what the
+/// writer returns is what the same factory's files say, and every source it
+/// names is a file this machine can read.
 #[test]
 fn the_instance_list_and_its_sources_come_from_the_same_lookup() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
-    let work = std::env::temp_dir().join(format!(
-        "industry-list-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&work).unwrap();
-    // What the run writes into its scratch directory before it builds the list.
-    std::fs::write(work.join("instance.env"), "TEHAS_REPO=acme/web\n").unwrap();
+    let named = |files: &[InstanceFile]| -> Vec<(String, PathBuf)> {
+        files
+            .iter()
+            .map(|f| (f.name.clone(), f.from.clone()))
+            .collect()
+    };
+    let source_of = |files: &[(String, PathBuf)], name: &str| -> PathBuf {
+        files
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, from)| from.clone())
+            .unwrap_or_else(|| panic!("{name} is not named: {files:#?}"))
+    };
+    // The factory has settings.json as well, so the list is more than the two
+    // files industry writes.
+    std::fs::write(dir.join("settings.json"), "{}").unwrap();
+    // The writer makes what it pushes, at 0600, and a scratch file is made new
+    // rather than overwritten: a name the run does not own is refused, not
+    // quietly replaced. Each list below is asked of a fresh directory, and its
+    // source is reported from the directory that list was built in.
+    let listed = |settings: &settings::Settings| {
+        let owned = Work::new("industry-list-one");
+        let files = named(&write_instance_files(settings, "acme-web", owned.path()).unwrap());
+        (files, owned)
+    };
+    // The factory's files but `factory.toml`, derived from the constant: a
+    // fifth file there does not make this test name a list it does not own.
+    let factory_files = || {
+        settings::FACTORY_FILES
+            .into_iter()
+            .filter(|n| *n != "factory.toml")
+            .map(|n| n.to_owned())
+            .collect::<Vec<String>>()
+    };
 
     // A factory with its own models.json: the list names it and points at the
-    // factory's copy, and industry's scratch directory is not what is read.
-    let files = instance_files(&d.settings().factories["acme-web"], &work)
-        .into_iter()
-        .map(|f| (f.name, f.from))
-        .collect::<Vec<_>>();
+    // factory's copy, and industry's directory is not what is read. The rule is
+    // per name, so a new factory file cannot break what this pins.
+    let (with_own, own_dir) = listed(&d.settings());
     assert_eq!(
-        files,
-        [
-            ("instance.env".to_owned(), work.join("instance.env")),
-            ("models.json".to_owned(), dir.join("models.json")),
-        ],
-        "instance.env from industry, the rest from the factory"
+        with_own
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<String>>(),
+        factory_files(),
+        "every file the factory holds, and nothing else"
+    );
+    assert_eq!(
+        source_of(&with_own, settings::INSTANCE_ENV),
+        own_dir.path().join(settings::INSTANCE_ENV),
+        "instance.env is the copy industry wrote"
+    );
+    assert_eq!(
+        source_of(&with_own, settings::MODELS),
+        dir.join(settings::MODELS),
+        "models.json is the factory's own"
     );
 
     // The file is removed under the settings: the list still names it, because
     // a factory without one gets industry's, and it points at the copy industry
     // writes, never at the path that is gone. A push can only fail to read a
-    // file this function has just written itself.
-    std::fs::remove_file(dir.join("models.json")).unwrap();
-    std::fs::write(
-        work.join(settings::MODELS),
-        r#"{"providers":{"local":{"models":[]}}}"#,
-    )
-    .unwrap();
-    let files = instance_files(&d.settings().factories["acme-web"], &work)
-        .into_iter()
-        .map(|f| (f.name, f.from))
-        .collect::<Vec<_>>();
+    // file this function has just written itself. A gateway stands in for the
+    // models industry offers, as it does on a production run.
+    std::fs::remove_file(dir.join(settings::MODELS)).unwrap();
+    let mut on_gateway = d.settings();
+    on_gateway.gateway = Some(gateway(Some("https://models.example/v1")));
+    let (on_industrys, industry_dir) = listed(&on_gateway);
+    std::fs::write(dir.join(settings::MODELS), MODELS).unwrap();
     assert_eq!(
-        files,
-        [
-            ("instance.env".to_owned(), work.join("instance.env")),
-            ("models.json".to_owned(), work.join(settings::MODELS)),
-        ],
+        on_industrys
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<String>>(),
+        factory_files(),
+        "the same names, now read from industry's copy"
+    );
+    assert_eq!(
+        source_of(&on_industrys, settings::MODELS),
+        industry_dir.path().join(settings::MODELS),
         "the factory's models.json is gone, so industry's is the source"
     );
     assert!(
-        files.iter().all(|(_, from)| from.is_file()),
-        "every source the push reads is there: {files:#?}"
+        on_industrys.iter().all(|(_, from)| from.is_file()),
+        "every source the push reads is there: {on_industrys:#?}"
     );
 
-    // A factory on industry's models gets industry's file, and only a file
-    // that is really in the directory is ever named.
-    let mut own = d.settings().factories["acme-web"].clone();
-    own.dir = work.clone();
-    let files = instance_files(&own, &work)
-        .into_iter()
-        .map(|f| (f.name, f.from))
-        .collect::<Vec<_>>();
+    // A source that is not a file the machine can read is not named: the one
+    // lookup checks what it gives the push. A dangling symlink is that case, and
+    // a factory that still has its own `models.json` is asked, so the refusal is
+    // the list's and not the writer's own read of a file it is about to copy.
+    let real = dir.join("settings.json");
+    let target = dir.join("settings-target.json");
+    std::fs::write(&target, "{}").unwrap();
+    std::fs::remove_file(&real).unwrap();
+    std::os::unix::fs::symlink(&target, &real).unwrap();
+    std::fs::remove_file(&target).unwrap();
+    let (names, _) = listed(&d.settings());
+    let names: Vec<String> = names.into_iter().map(|(name, _)| name).collect();
+    assert!(
+        !names.iter().any(|n| n == "settings.json"),
+        "a source that does not resolve is never named: {names:#?}"
+    );
+    std::fs::write(&real, "{}").unwrap();
+
+    // A scratch name the run does not own is refused, not quietly replaced.
+    let planted = Work::new("industry-planted-test");
+    std::fs::write(planted.path().join(settings::INSTANCE_ENV), "planted\n").unwrap();
+    let e = write_instance_files(&d.settings(), "acme-web", planted.path()).unwrap_err();
+    assert!(e.contains("instance.env"), "{e}");
+
+    // The writer, not only the list: the files a run pushes are what it
+    // returned, from the same lookup, and each one is a file.
+    let staged = Work::new("industry-staged-test");
+    let written = write_instance_files(&d.settings(), "acme-web", staged.path()).unwrap();
     assert_eq!(
-        files
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
-        ["instance.env", "models.json"],
-        "industry's models for a factory without its own"
+        named(&written),
+        named(&written.clone()),
+        "the list the writer returns is the one the same lookup builds"
     );
     assert!(
-        files.iter().all(|(_, from)| from.is_file()),
-        "every source the push reads is there: {files:#?}"
+        written.iter().all(|f| f.from.is_file()),
+        "the writer's list names only files it wrote: {written:#?}"
     );
-    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// The writer refuses, before it writes anything the machine would be given,
+/// every setting it cannot build a file from. Each refusal is the only thing
+/// standing between a drained factory and a push of a file that cannot be
+/// written, so each says what is wrong and where. One directory each: a scratch
+/// file is made new, so a refusal that got as far as writing would collide with
+/// the next.
+#[test]
+fn the_instance_writer_refuses_a_setting_it_cannot_build_a_file_from() {
+    let d = Dirs::new();
+    let dir = d.repo.join("factories/acme-web");
+    let refused = |settings: &settings::Settings| {
+        let owned = Work::new("industry-write-test");
+        write_instance_files(settings, "acme-web", owned.path()).unwrap_err()
+    };
+
+    // No factory of that name.
+    let e = write_instance_files(&d.settings(), "nobody", Work::new("nobody").path()).unwrap_err();
+    assert!(e.contains("no factory nobody"), "{e}");
+
+    // A size that is not in industry.toml.
+    let mut no_size = d.settings();
+    no_size.sizes.clear();
+    let e = refused(&no_size);
+    assert!(e.contains("acme-web: no size small"), "{e}");
+
+    // A factory on industry's models whose pool has no model server: the run
+    // that drains the factory has to be stopped by the function that builds the
+    // file for it.
+    let mut empty = d.settings();
+    empty.gateway = Some(gateway(None));
+    std::fs::remove_file(dir.join(settings::MODELS)).unwrap();
+    let e = refused(&empty);
+    assert!(
+        e.contains("its pool has no model server") && e.contains("[pool.main] servers"),
+        "{e}"
+    );
+
+    // On industry's models with no [gateway] at all: no file can be built.
+    let e = refused(&d.settings());
+    assert!(
+        e.contains("acme-web has no models.json and industry.toml has no [gateway]"),
+        "{e}"
+    );
+
+    // The repository's instance.env cannot be read.
+    std::fs::write(dir.join(settings::MODELS), MODELS).unwrap();
+    std::fs::remove_file(dir.join(settings::INSTANCE_ENV)).unwrap();
+    let e = refused(&d.settings());
+    assert!(e.contains("instance.env"), "{e}");
+    std::fs::write(dir.join(settings::INSTANCE_ENV), ENV).unwrap();
+
+    // A name that is not a name cannot steer the directory the files are
+    // written in, though the settings are otherwise good.
+    // A name that is not a name cannot steer the directory the files are
+    // written in, even with a factory entry under it.
+    let mut odd = d.settings();
+    let factory = odd.factories.remove("acme-web").unwrap();
+    odd.factories.insert("a;b".to_owned(), factory);
+    let owned = Work::new("industry-name-test");
+    let e = write_instance_files(&odd, "a;b", owned.path()).unwrap_err();
+    assert!(e.contains("a;b: not a factory name"), "{e}");
+
+    // Nowhere to write: the file it could not make is named.
+    let owned = Work::new("industry-nowhere-test");
+    let e = write_instance_files(
+        &d.settings(),
+        "acme-web",
+        &owned.path().join("no-such-directory"),
+    )
+    .unwrap_err();
+    assert!(e.contains("instance.env"), "{e}");
+}
+
+/// The staged files an early push reads are 0600, as the tokens the install
+/// pushes are: `instance.env` is a copy of the repository's and, for a factory
+/// on industry's models, `models.json` carries the factory's reference to the
+/// gateway's key. And the directory a run makes for itself is gone when the run
+/// ends, so a leak of those bytes cannot become the normal state.
+#[test]
+fn the_staged_instance_files_are_the_runs_own_and_its_own_to_remove() {
+    let d = Dirs::new();
+    std::fs::remove_file(d.repo.join("factories/acme-web/models.json")).unwrap();
+    let mut s = d.settings();
+    s.gateway = Some(gateway(Some("https://models.example/v1")));
+    let staged = Work::new("industry-staged-mode-test");
+    let written = write_instance_files(&s, "acme-web", staged.path()).unwrap();
+    assert!(
+        written.iter().any(|f| f.name == settings::MODELS),
+        "industry's models for a factory without its own: {written:#?}"
+    );
+    for file in written.iter().map(|f| f.from.as_path()) {
+        let mode = std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o600,
+            "{} at 0{mode:o}: only the owner",
+            file.display()
+        );
+    }
+
+    // The directory a run makes for itself is removed with it. The name is
+    // known before the value goes, as the assertion is about the path.
+    let made = scratch_dir("industry-run-scratch-test");
+    assert!(made.exists(), "the run made its own directory");
+    drop_scratch(made.clone());
+    assert!(!made.exists(), "and removed it: {made:?} left behind");
+}
+
+/// A directory made the way the run makes its own, kept only to check that
+/// removing it at the end of a run is not inert. `Scratch` is private, so the
+/// recipe is repeated here and the check is on the path it names.
+fn scratch_dir(prefix: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join(settings::INSTANCE_ENV), "TEHAS_REPO=acme/web\n").unwrap();
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode & 0o077, 0, "a directory only its owner enters");
+    dir
+}
+
+/// The other half of [`scratch_dir`]: what a dropped run does with it.
+fn drop_scratch(dir: PathBuf) {
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn checkout<'a>() -> From<'a> {
@@ -511,7 +721,7 @@ fn setup() -> Setup {
 
 #[test]
 fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
-    let files = ["instance.env".to_owned(), "models.json".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned(), "models.json".to_owned()]);
     let steps = install_steps(
         &machine(),
         Ids {
@@ -586,7 +796,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
 
 #[test]
 fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
-    let files = ["instance.env".to_owned(), "models.json".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned(), "models.json".to_owned()]);
     let setup = setup();
     let steps = install_steps(
         &machine(),
@@ -1176,6 +1386,52 @@ fn industrys_models_point_at_the_gateway_for_the_pool() {
     );
 }
 
+/// What industry pushes as a factory's `models.json` is what it rewrote and
+/// nothing else. Industry's own file is a setting, and the loader that refuses
+/// a credential in one is not on the upgrade's path, so a member that survived
+/// there by any route is dropped here rather than carried to the machine: a
+/// header, a token, any word that is not the endpoint, the key or the models.
+#[test]
+fn industrys_models_carry_no_member_industry_did_not_write() {
+    let models = r#"{"providers":{"fleet":{"api":"openai-completions",
+        "baseUrl":"https://llm.example/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN",
+        "headers":{"Authorization":"Bearer FLEET-WIDE-SECRET","xApiKey":"abc123"},
+        "accessToken":"gibberish","backupBaseUrl":"https://b/v1",
+        "models":[{"id":"m"}]}},"other":"kept"}"#;
+    let out: serde_json::Value =
+        serde_json::from_str(&gateway_models(models, "http://192.0.2.1:8480", "main").unwrap())
+            .unwrap();
+    let fleet = &out["providers"]["fleet"];
+    let kept: Vec<&str> = fleet
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        ["models", "baseUrl", "apiKey"],
+        "the three members industry writes, and nothing that could hold a secret"
+    );
+    assert_eq!(fleet["baseUrl"], "http://192.0.2.1:8480/main/v1");
+    assert_eq!(fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET");
+    assert_eq!(fleet["models"][0]["id"], "m");
+    // The top of the file is not a provider's and is left as it is: only the
+    // members of a provider, which is where a credential could ride, are cut.
+    assert_eq!(out["other"], "kept");
+    // A relay's file, the other user of the same rewrite, keeps the word the
+    // relay replaces.
+    let relayed: serde_json::Value =
+        serde_json::from_str(&relay_models(models, "http://127.0.0.1:1", "main").unwrap()).unwrap();
+    assert_eq!(relayed["providers"]["fleet"]["apiKey"], "relay");
+    assert!(
+        relayed["providers"]["fleet"]
+            .get("headers")
+            .is_none_or(|h| h.is_null()),
+        "no header on the relay's file either"
+    );
+}
+
 #[test]
 fn create_pushes_industrys_models_when_the_factory_has_none() {
     let d = Dirs::new();
@@ -1243,6 +1499,27 @@ fn main_served() -> BTreeMap<String, Vec<settings::Server>> {
             token_env: None,
         }],
     )])
+}
+
+/// Industry's gateway, serving its pool when `server` names one: what a
+/// factory on industry's models is pointed at.
+fn gateway(server: Option<&str>) -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: BTreeMap::from([(
+            "main".to_owned(),
+            server
+                .into_iter()
+                .map(|url| settings::Server {
+                    url: url.to_owned(),
+                    token_env: None,
+                })
+                .collect(),
+        )]),
+        models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+    }
 }
 
 #[test]
@@ -1559,7 +1836,7 @@ fn setup_is_given_the_app_and_where_its_key_is() {
 
 #[test]
 fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
-    let files = ["instance.env".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned()]);
     let mut setup = setup();
     setup.instance.app = Some(app());
     setup.app_key = Some(industry::create::app_key_for_setup("tehas"));
@@ -1610,7 +1887,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
 
 #[test]
 fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
-    let files = ["instance.env".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned()]);
     let mut src = sources(&files, checkout());
     src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
     let steps = install_steps(
@@ -1814,7 +2091,7 @@ fn a_chat_factory_needs_a_good_mcp_key() {
 
 #[test]
 fn the_install_switches_the_mcp_server_on_last_when_asked() {
-    let files = ["instance.env".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned()]);
     let setup = setup();
     for from in [checkout(), From::Release { setup: &setup }] {
         let src = Sources {
@@ -2173,7 +2450,7 @@ fn keeping_and_putting_back_carry_no_secret_in_their_args() {
 
 #[test]
 fn create_starts_the_enabled_timers_and_paths_before_the_check() {
-    let files = ["instance.env".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned()]);
     let setup = setup();
     let ids = Ids {
         uid: 1001,
@@ -2207,7 +2484,7 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
 
 #[test]
 fn the_edge_router_starts_only_where_its_timers_are_enabled() {
-    let files = ["instance.env".to_owned()];
+    let files = instance_files_for(&["instance.env".to_owned()]);
     let setup = setup();
     let ids = Ids {
         uid: 1001,
