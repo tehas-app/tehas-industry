@@ -16,6 +16,10 @@
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
 //!
+//! With `[chat]` the chat's site refuses a client on the bridge; the rule,
+//! its one exception and its limits are written once in `deploy/README.md`,
+//! "The door".
+//!
 //! With a `[[developer]]` (spec `2026-11-02-developer-callers.md`, "On the
 //! tailnet"), `gateway.<suffix>` goes to the gateway's own `[gateway] listen`
 //! on the bridge, so people on the tailnet reach it by name. Every call there
@@ -49,6 +53,33 @@ impl From<&settings::Chat> for ChatNames {
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
 
+/// The body of the refusal: for a human at a terminal with `curl`, nothing
+/// matches on it.
+pub const REFUSED: &str = "refused";
+
+/// The chat's site refuses a client on the bridge's network, other than `ip`
+/// itself: a factory, a cycle's container or the millwright container are on
+/// the bridge, and a tailnet client is not (spec
+/// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
+/// `deploy/README.md`).
+///
+/// `ip` and `prefix` are the pair `settings_phase::bridge` reports, so the
+/// refused network is the one the bridge is actually built with. Passing any
+/// other pair writes a door that refuses the wrong addresses: `settings_phase`
+/// checks the bridge is at `{ip}/{prefix}` before `init` gets here.
+/// `pad` is the site's indentation, the 4 `proxy` uses.
+fn refuse_bridge(ip: Ipv4Addr, prefix: u8, pad: usize) -> String {
+    let p = " ".repeat(pad);
+    // The network is the address masked by the prefix, whatever the prefix,
+    // so the door covers exactly the bridge's addresses.
+    let mask = !u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+    let net = Ipv4Addr::from(u32::from(ip) & mask);
+    format!(
+        "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{p}}}\n\
+         {p}respond @denied \"{REFUSED}\" 403\n"
+    )
+}
+
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
 /// `port`, found by the bridge's dnsmasq, indented by `pad` spaces.
 fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
@@ -64,6 +95,7 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
 pub fn caddyfile(
     domain: &str,
     ip: Ipv4Addr,
+    prefix: u8,
     chat: Option<&ChatNames>,
     gateway: Option<std::net::SocketAddr>,
 ) -> String {
@@ -81,9 +113,10 @@ pub fn caddyfile(
     );
     if let Some(c) = chat {
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
+            refuse_bridge(ip, prefix, 4),
             proxy(CONTAINER, c.port, ip, 4)
         ));
         for f in &c.factories {
@@ -135,7 +168,7 @@ pub fn apply<R: Runner>(
     r: &R,
     l: &Layout,
     domain: &str,
-    ip: Ipv4Addr,
+    (ip, prefix): (Ipv4Addr, u8),
     chat: Option<&ChatNames>,
     gateway: Option<std::net::SocketAddr>,
     say: &mut impl FnMut(&str),
@@ -152,7 +185,7 @@ pub fn apply<R: Runner>(
     run_steps(r, &[install], say)?;
     let file = put(
         &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile(domain, ip, chat, gateway),
+        &caddyfile(domain, ip, prefix, chat, gateway),
     )?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();
