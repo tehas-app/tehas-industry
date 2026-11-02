@@ -12,18 +12,11 @@ use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::edit::{self, FactoryChange};
 
-/// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT`
-/// covers the whole `incus exec` call, so what is left of it after this
-/// wait is the budget for `incus` to start *and finish*, `runuser`, and
-/// tehas's start. While a cycle runs tehas waits the whole of it, so a
-/// longer wait leaves less for them: at 15 s the call was cut off before
-/// the answer was reaped. The drain loop asks again until no cycle runs, so
-/// a shorter wait means more calls and no shorter drain: about 10 polls a
-/// minute while a cycle runs, and for the 222-minute drain of one release
-/// recorded in `skills/millwright/adapters/tehas/releases.md`, some 2,000
-/// `incus exec`/`runuser` spawns against some 750 for the 15 s wait it
-/// replaced. The relation to the timeout is asserted by
-/// `the_drain_wait_fits_the_run_timeout`.
+/// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
+/// the whole call, and while a cycle runs tehas waits all of this, so what is
+/// left must cover `incus`, `runuser` and tehas's start. The drain loop asks
+/// again until no cycle runs, so a shorter wait means more calls, not a
+/// shorter drain.
 pub const DRAIN_WAIT: u32 = 5;
 
 /// The reason `tehas drain` gives its limit.

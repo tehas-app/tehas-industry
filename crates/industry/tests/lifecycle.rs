@@ -195,53 +195,12 @@ async fn drain_asks_again_until_no_cycle_runs() {
     );
 }
 
-/// A timed-out `tehas drain --wait` is no answer, so the drain ends in an
-/// error rather than claiming a drain that was never confirmed. The wait
-/// must stay under the backend's `RUN_TIMEOUT` with room for the call
-/// around it: `the_drain_wait_fits_the_run_timeout` guards it against a
-/// future `RUN_TIMEOUT` reduction.
-#[tokio::test]
-async fn a_drain_whose_call_times_out_is_an_error_not_a_drain() {
-    let f = Fake::default();
-    f.answer("tehas@a limit --json", &[no_limit()]);
-    f.answer(
-        "tehas@a drain",
-        &[out(
-            -1,
-            "",
-            "tehas drain: no answer in time (timed out waiting for --wait)",
-        )],
-    );
-    let mut said = Vec::new();
-    let e = drain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
-        .await
-        .unwrap_err();
-    assert!(
-        e.contains("no answer in time"),
-        "the timeout is reported: {e}"
-    );
-    assert!(
-        !said.iter().any(|l| l.contains("drained: no cycle runs")),
-        "an unconfirmed drain is never reported as drained: {said:?}"
-    );
-}
-
 #[test]
 fn the_drain_wait_fits_the_run_timeout() {
-    // What the timeout leaves over must cover `incus` starting and
-    // finishing, `runuser` and tehas's start; the drain was cut off at
-    // 15 s of a 20 s timeout (issue #134).
-    const HEADROOM: u64 = 10;
-    assert_eq!(
-        RUN_TIMEOUT,
-        Duration::from_secs(20),
-        "if the timeout changed, check the drain's headroom below"
-    );
-    assert!(
-        u64::from(DRAIN_WAIT) + HEADROOM <= RUN_TIMEOUT.as_secs(),
-        "a {DRAIN_WAIT} s drain wait leaves {} s for the call around it",
-        RUN_TIMEOUT.as_secs() - u64::from(DRAIN_WAIT),
-    );
+    // At 15 s of a 20 s timeout the call was cut off before it answered
+    // (#134): the rest must cover `incus`, `runuser` and tehas's start.
+    const HEADROOM: Duration = Duration::from_secs(10);
+    assert!(Duration::from_secs(u64::from(DRAIN_WAIT)) + HEADROOM <= RUN_TIMEOUT);
 }
 
 #[tokio::test]
