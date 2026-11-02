@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame};
@@ -36,6 +37,16 @@ const ANSWER_MAX: usize = 8 << 20;
 /// the number nginx uses for it. It goes in the record only.
 const CALLER_GONE: u16 = 499;
 
+/// How long to wait for the TCP connection to a model server, and the one the
+/// tests of the two bounds are measured against. Past it the server counts as
+/// unreachable, so the pool loop moves on instead of waiting for the OS's own
+/// TCP timeout, which is minutes.
+pub const CONNECT: Duration = Duration::from_secs(5);
+/// How long to wait for the answer's headers, and the one the tests of the
+/// two bounds are measured against. The body, once it has begun, is not
+/// bounded: a long stream is not the gateway's problem.
+pub const HEAD: Duration = Duration::from_secs(30);
+
 type Out = BoxBody<Bytes, hyper::Error>;
 
 pub struct Gateway {
@@ -51,11 +62,13 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
+        let mut http = HttpConnector::new();
+        http.set_connect_timeout(Some(CONNECT));
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
         let client = Client::builder(TokioExecutor::new()).build(https);
         Arc::new(Gateway {
             config,
@@ -189,8 +202,27 @@ impl Gateway {
                 prepared: &prepared,
                 cluster,
             };
-            let result = self.client.request(out).await;
-            waiting.answered();
+            let result = match tokio::time::timeout(HEAD, self.client.request(out)).await {
+                Ok(result) => {
+                    waiting.answered();
+                    result
+                }
+                // The head never came within `HEAD`, so the wait is ended and
+                // the request recorded as a 502. No next server is tried: the
+                // request may have been served, so trying again would run it
+                // twice, as for `Err(_)` below. `waiting` ends the wait here
+                // unscored, which records the caller's own end, and that is the
+                // request's one record. The head is bounded but not the body:
+                // once the headers have arrived the stream runs as long as it
+                // likes.
+                Err(_) => {
+                    self.record(&caller, &prepared, 502, Tokens::None, cluster);
+                    return Ok(refuse(
+                        StatusCode::BAD_GATEWAY,
+                        "the model server did not answer in time",
+                    ));
+                }
+            };
             match result {
                 // A proxy in front of a server that is down: the request
                 // never reached a model, so the next server may serve it.
@@ -201,7 +233,8 @@ impl Gateway {
                     answer = Some(resp);
                     break;
                 }
-                // Not reached: the request never left, the next may serve it.
+                // Not reached within `CONNECT`: the request never left, so the
+                // next server may serve it.
                 Err(e) if e.is_connect() => continue,
                 // It may have been served. Trying again would run it twice.
                 Err(_) => {
@@ -285,9 +318,18 @@ impl Gateway {
     }
 }
 
-/// A wait for a server's answer. hyper drops the wait when the caller hangs up,
-/// and nothing after it runs, so the record is sent from here. The request may
-/// have reached a model, so its usage is unknown, not absent.
+/// A wait for a server's answer, and the 499 it owes the record when the wait
+/// ends with no answer to hand on: no answer, so no body to carry one.
+///
+/// The wait ends unscored when the caller hangs up, and when no head came
+/// within the bound: in both the caller was there and left it unscored, so the
+/// 499 is the record of the request the gateway gave up on, beside the 502 of
+/// the answer that never came. The request may have reached a model, so its
+/// usage is unknown, not absent.
+///
+/// Only the wait whose answer is handed to the caller is forgotten: its record
+/// is sent by `Metered` when the body ends, and the 499 of this wait would be
+/// wrong for it.
 struct Waiting<'a> {
     gateway: &'a Gateway,
     caller: &'a Caller,
@@ -296,8 +338,9 @@ struct Waiting<'a> {
 }
 
 impl Waiting<'_> {
-    /// The wait ended with the caller still there. It holds only references,
-    /// so nothing is leaked.
+    /// Ended with an answer in hand, which the caller will be given. That
+    /// answer carries its own record, so this wait owes none. It holds only
+    /// references, so nothing is leaked by forgetting it.
     fn answered(self) {
         std::mem::forget(self);
     }
