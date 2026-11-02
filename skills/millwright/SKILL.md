@@ -444,6 +444,11 @@ settings, restart services or pause anything yourself: write the exact
 command, say what it does and what it checks, and ask the owner to run it.
 Then confirm the factory polls again.
 
+A failed connection to a factory's MCP URL is not a factory that is down.
+Name the URL and the error, with any credential in the URL left out, and say
+only that this URL did not answer: the host and the factory can both be up
+while the URL is wrong.
+
 ## Hard rules
 
 - A run sees only what the factory gives it, usually the issue title and
