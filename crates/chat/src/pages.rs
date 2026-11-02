@@ -10,8 +10,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-/// The chat page. Its script draws everything else.
-pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
+const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 
@@ -26,6 +25,20 @@ pub struct Known {
     pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
     pub panels: BTreeMap<String, String>,
+}
+
+/// The release this binary belongs to: the industry crate's version, which
+/// is what the release is tagged with. `build.rs` reads it.
+pub const VERSION: &str = env!("INDUSTRY_VERSION");
+
+/// The line at the foot of every page that names the release.
+fn foot() -> String {
+    format!("industry v{}", escape(VERSION))
+}
+
+/// The chat page. Its script draws everything above the foot.
+pub fn chat() -> String {
+    CHAT_HTML.replace("{{foot}}", &foot())
 }
 
 /// A file the pages load, by its path: its type and its bytes.
@@ -184,6 +197,7 @@ pub fn factory(name: &str, usage: &str) -> String {
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
+        .replace("{{foot}}", &foot())
         .replace("{{body}}", usage)
 }
 
@@ -237,5 +251,6 @@ pub fn landing(
     LANDING_HTML
         .replace("{{title}}", &title)
         .replace("{{chat}}", &chat_link)
+        .replace("{{foot}}", &foot())
         .replace("{{body}}", &body)
 }
