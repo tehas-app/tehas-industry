@@ -9,26 +9,54 @@
 pub mod records;
 pub mod verbs;
 
+use std::error::Error;
 use std::fmt;
-use std::sync::Mutex;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Uri};
-use hyper_rustls::HttpsConnector;
+use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client as HttpClient;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 
-/// The bound on one request, whole answer included.
-pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
 pub const PROTOCOL: &str = "2025-11-25";
+/// The bound on one request, whole answer included. Read by the tests of
+/// this crate and by the wording of a call that ran out; a caller of `Client`
+/// does not set it.
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// The bound on the name lookup and the TCP connect together, apart from
+/// `TIMEOUT`. A name that does not answer and a port that answers nothing
+/// fail in this time, not at the end of the whole bound (#166).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The name lookup's own bound. It is under `CONNECT_TIMEOUT`, so a lookup
+/// that hangs ends here and is named as the lookup, and the outer bound only
+/// ever ends a connect.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+const _: () = assert!(LOOKUP_TIMEOUT.as_secs() < CONNECT_TIMEOUT.as_secs());
+const _: () = assert!(CONNECT_TIMEOUT.as_secs() * 2 < TIMEOUT.as_secs());
+/// The word hyper-util's `ConnectError` writes for a lookup that did not
+/// answer (`connect/http.rs`, `ConnectError::dns`, at 0.1.21). The crate keeps
+/// the struct sealed, so this is the word the connector's error is known by.
+const DNS_ERROR: &str = "dns error";
+/// How much of the error text may carry. The deepest cause is the operating
+/// system's sentence about a host the settings picked, so it is trimmed
+/// rather than echoed whole: the words of the peer are not ours to print.
+const WHY_MAX: usize = 200;
 // A gzipped log is up to 16 MiB, and base64 makes it a third larger.
 const ANSWER_MAX: usize = 32 << 20;
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -66,7 +94,7 @@ struct Conn {
 }
 
 pub struct Client {
-    http: HttpClient<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    http: HttpClient<Bounded, Full<Bytes>>,
     url: Uri,
     auth: HeaderValue,
     next_id: AtomicU64,
@@ -86,6 +114,10 @@ impl fmt::Debug for Client {
 impl Client {
     /// A client of the server at `url` (http or https) with the key `key`.
     pub fn new(url: &str, key: String) -> Result<Client, String> {
+        Client::with_lookup(url, key, system_lookup())
+    }
+
+    fn with_lookup(url: &str, key: String, find: Find) -> Result<Client, String> {
         let uri: Uri = url
             .parse()
             .map_err(|_| format!("the MCP URL is not a URL: {url}"))?;
@@ -102,13 +134,25 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "the MCP key is not a header value".to_owned())?;
         auth.set_sensitive(true);
+        let mut http = HttpConnector::new_with_resolver(Lookup(find));
+        // The outer bound is the one that fires. hyper-util divides a connect
+        // timeout over the addresses of one host and starts the second address
+        // family only after its own happy-eyeballs wait, so the inner bound is
+        // a backstop kept short on purpose: given the whole of
+        // `CONNECT_TIMEOUT` it ends the wait itself, at the preferred family,
+        // and never lets a working address of the other family be tried.
+        http.set_connect_timeout(Some(CONNECT_TIMEOUT / 4));
+        http.set_happy_eyeballs_timeout(Some(Duration::from_millis(200)));
+        // The request is small and the answer follows it, so waiting for the
+        // answer before the bytes are sent costs a round trip on every call.
+        http.set_nodelay(true);
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
         Ok(Client {
-            http: HttpClient::builder(TokioExecutor::new()).build(https),
+            http: HttpClient::builder(TokioExecutor::new()).build(Bounded { inner: https }),
             url: uri,
             auth,
             next_id: AtomicU64::new(1),
@@ -257,7 +301,7 @@ impl Client {
                 .http
                 .request(req)
                 .await
-                .map_err(|e| Rpc::Failed(format!("{method}: the MCP server: {e}")))?;
+                .map_err(|e| Rpc::Failed(format!("{method}: {}", connect_of(&e))))?;
             let status = res.status().as_u16();
             let get = |name| {
                 res.headers()
@@ -312,6 +356,287 @@ impl Client {
     }
 }
 
+/// The addresses of a name.
+type Addrs = Box<dyn Iterator<Item = SocketAddr> + Send>;
+/// Finds a name's addresses: the operating system's resolver, but in a test.
+type Find =
+    Arc<dyn Fn(Name) -> Pin<Box<dyn Future<Output = io::Result<Addrs>> + Send>> + Send + Sync>;
+
+fn system_lookup() -> Find {
+    Arc::new(|name| {
+        Box::pin(async move {
+            let found = tower_service::Service::call(&mut GaiResolver::new(), name).await?;
+            Ok(Box::new(found) as Addrs)
+        })
+    })
+}
+
+/// A name lookup under `LOOKUP_TIMEOUT`, which is what the connector calls
+/// for a host. A lookup that ran out is an error of the lookup, so the
+/// connector names that step and nothing has to guess it from the time spent.
+#[derive(Clone)]
+struct Lookup(Find);
+
+impl tower_service::Service<Name> for Lookup {
+    type Response = Addrs;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = io::Result<Addrs>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: Name) -> Self::Future {
+        let found = (self.0)(name);
+        Box::pin(async move {
+            tokio::time::timeout(LOOKUP_TIMEOUT, found)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("no answer in {} seconds", LOOKUP_TIMEOUT.as_secs()),
+                    ))
+                })
+        })
+    }
+}
+
+/// The name lookup and the TCP connect, under `CONNECT_TIMEOUT` together.
+///
+/// `HttpConnector::set_connect_timeout` bounds only the TCP connect, and it
+/// shares that time out over the addresses of one host, so neither step on
+/// its own is the bound #169 asks for. The connector's whole answer is bounded
+/// here instead, and its errors name the step and the host:port.
+#[derive(Clone)]
+struct Bounded {
+    inner: HttpsConnector<HttpConnector<Lookup>>,
+}
+
+impl fmt::Debug for Bounded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bounded").finish_non_exhaustive()
+    }
+}
+
+impl tower_service::Service<Uri> for Bounded {
+    // The error is a box of `ConnectFailed`, whose words name the step and
+    // the host:port, because the client's own connect error says only
+    // "client error (Connect)".
+    //
+    // The three types are written out because hyper-util's blanket `Connect`
+    // impl reads them, not this impl: `Response` must be `Read + Write +
+    // Connection + Unpin + Send + 'static`, `Error` must be
+    // `Into<Box<dyn Error + Send + Sync>>`, `Future` must be `Unpin + Send`,
+    // and `Self` must be `Send + 'static` (`client/legacy/connect/mod.rs`,
+    // `ConnectSvc`, at 0.1.21). `the_connector_is_a_connector` is what holds
+    // the crate to them.
+    type Response = MaybeHttpsStream<TokioIo<TcpStream>>;
+    type Error = Box<dyn Error + Send + Sync>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    // Readiness is not a timed step: the resolver of the pinned hyper-util
+    // answers `poll_ready` at once (`connect/dns.rs`, `GaiResolver`, 0.1.21),
+    // so an error here is the connector's own words and no step is claimed.
+    // A future resolver that blocks in `poll_ready` would block the caller
+    // past both bounds, since the client bounds the request and not the
+    // connector's readiness; re-check this on a connector bump.
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner
+            .poll_ready(cx)
+            .map_err(|e| message_boxed(&*e, None))
+    }
+
+    fn call(&mut self, dst: Uri) -> Self::Future {
+        let mut inner = self.inner.clone();
+        // What the connection is for, as the error names it. The brackets of
+        // a literal IPv6 host are part of the URL, not of the name an error
+        // gives, as `HttpConnector` itself reads it.
+        let host = host_of(&dst);
+        let host_port = format!("{host}:{}", port_of(&dst));
+        Box::pin(async move {
+            // One bound over the connector's whole answer, which is the name
+            // lookup and the TCP connect together.
+            match tokio::time::timeout(CONNECT_TIMEOUT, inner.call(dst)).await {
+                // The connector answered by itself, so its words say what
+                // happened: "Connection refused" for a port that is closed,
+                // "dns error" for a name that did not come back.
+                Ok(Ok(stream)) => Ok(stream),
+                Ok(Err(e)) => Err(message_boxed(&*e, Some(&host_port))),
+                // The lookup has its own, shorter bound, so what ran out here
+                // is the connect.
+                Err(_) => Err(Box::<dyn Error + Send + Sync>::from(ConnectFailed::new(
+                    "the connect",
+                    Some(&host_port),
+                    format!("no answer in {} seconds", CONNECT_TIMEOUT.as_secs()),
+                ))),
+            }
+        })
+    }
+}
+
+/// The host of `dst` as an error names it: the brackets of a literal IPv6
+/// host are part of the URL, not of the name. As hyper-util's own
+/// `strip_ipv6_brackets` does it, on one read: a host with only one bracket
+/// keeps it.
+fn host_of(dst: &Uri) -> &str {
+    let raw = dst.host().unwrap_or("");
+    raw.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw)
+}
+
+/// The port of `dst`, defaulting by scheme as `HttpConnector`'s own
+/// `get_host_port` does (443 for https, 80 otherwise).
+fn port_of(dst: &Uri) -> u16 {
+    dst.port_u16().unwrap_or(match dst.scheme_str() {
+        Some("https") => 443,
+        _ => 80,
+    })
+}
+
+/// The connection that was not made, with the step and the host:port it was
+/// for. A refused port reads as a refused connect, not as a client that gave
+/// up on the whole call. It is the error of `Bounded`, which is not a name
+/// the caller of `Client` needs: what reaches them is its words, inside
+/// [`McpError::Failed`].
+///
+/// It carries no cause: the words are the point of it, and the caller of
+/// `Client` is shown `McpError::Failed`, not this error's chain. What the
+/// operating system said is in `why`, trimmed to one line.
+struct ConnectFailed {
+    step: &'static str,
+    host_port: Option<String>,
+    why: String,
+}
+
+impl ConnectFailed {
+    fn new(step: &'static str, host_port: Option<&str>, why: String) -> ConnectFailed {
+        ConnectFailed {
+            step,
+            host_port: host_port.map(str::to_owned),
+            why,
+        }
+    }
+}
+
+impl fmt::Display for ConnectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A readiness failure has no host to name: the connector is not yet
+        // asked for one. `poll_ready` is the only caller that gives none.
+        match &self.host_port {
+            Some(host_port) => write!(f, "{} of {} failed: {}", self.step, host_port, self.why),
+            None => write!(f, "{} failed: {}", self.step, self.why),
+        }
+    }
+}
+
+// The client wraps the connector's error in its own box and hands it out as
+// a `source()`, so a caller who prints it prints these words, not a dump of
+// the struct.
+impl fmt::Debug for ConnectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl Error for ConnectFailed {}
+
+/// The words of an error, in one walk of its causes: the words the connector
+/// itself said, the deepest cause's, and whether the connector said anything
+/// of its own.
+///
+/// The furthest cause is the one that says what happened — a hyper connect
+/// error says "tcp connect error" alone and keeps the refused connection
+/// underneath it — and it is the words the caller is given. The connector's
+/// own sentence names the step, so it is read from the top of the chain only:
+/// a cause that happens to carry the same words is not the connector speaking.
+/// `said_something` is false for a step of `Bounded` that ran out, which brings
+/// no sentence at all.
+fn words_of(e: &(dyn Error + 'static)) -> (String, String, bool) {
+    let top = first_line(e);
+    let mut deepest = top.clone();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        deepest = first_line(c);
+        cause = c.source();
+    }
+    (top, deepest, e.source().is_some())
+}
+
+/// The first line of an error, kept to [`WHY_MAX`] bytes. A peer's sentence
+/// reaches here through the cause chain, so it is neither printed in full nor
+/// printed across lines.
+fn first_line(e: &(dyn Error + 'static)) -> String {
+    let text = e.to_string();
+    let cut = match text.find(['\n', '\r']) {
+        Some(i) => &text[..i],
+        None => text.as_str(),
+    };
+    match cut.char_indices().nth(WHY_MAX) {
+        Some((i, _)) => format!("{}\u{2026}", &cut[..i]),
+        None => cut.to_owned(),
+    }
+}
+
+/// Which step of a connection an error of the connector is about.
+///
+/// The connector names its own step, and only its own word is read: the word
+/// in [`DNS_ERROR`] is a lookup that did not answer, "tcp connect error" is a
+/// connect, each keeping the operating system's words as the cause underneath
+/// (`connect/http.rs`, `ConnectError`, hyper-util 0.1.21). `said_something`
+/// carries that distinction: a cause which happens to print one of those words
+/// is not the connector speaking, and nothing else in the chain may claim a
+/// step. Everything else is the connect — a lookup has an answer of its own to
+/// give, and the step that says nothing is the connect.
+///
+/// The cause's words are deliberately not read for the step. The pinned
+/// hyper-util renders its own per-address timeout as "tcp connect error" over
+/// tokio's "deadline has elapsed" (http.rs, 0.1.21), so a probe of the cause
+/// would blame a black-holed connect on the lookup, which is the mistake #166
+/// is about.
+fn step_of(top: &str, said_something: bool) -> &'static str {
+    if said_something && top == DNS_ERROR {
+        "the name lookup"
+    } else {
+        "the connect"
+    }
+}
+
+/// The error of a connector failure, in the words of the connector and the
+/// step it was at. `host_port` is what the connection was for; `None` for a
+/// failure before a host was asked for, which only `poll_ready` sees.
+fn message_boxed(
+    e: &(dyn Error + 'static),
+    host_port: Option<&str>,
+) -> Box<dyn Error + Send + Sync> {
+    // The words of the furthest cause, which is what a closed port says
+    // plainly: a connector's own sentence names only the step. No time is
+    // read here: the connector answered, so it said what it was at.
+    let (top, why, said_something) = words_of(e);
+    let step = step_of(&top, said_something);
+    Box::<dyn Error + Send + Sync>::from(ConnectFailed::new(step, host_port, why))
+}
+
+/// What a request failed on. The host and port are already in the words of
+/// `ConnectFailed`, which `Bounded` put there for the host it was called for.
+///
+/// A connection that was not made reaches the caller as one word from the
+/// HTTP client, so the step and the host come from what the connector said
+/// (#166). Anything else is the answer of a server, which is told as it came.
+fn connect_of(e: &hyper_util::client::legacy::Error) -> String {
+    if !e.is_connect() {
+        return format!("the MCP server: {e}");
+    }
+    // The client's own sentence is a bare "client error (Connect)"; the
+    // connector's answer is the source under it, and `Bounded` has already
+    // put the step and the host:port into its words. A connect error always
+    // carries the connector's error as its source, so the fallthrough is for
+    // a hyper that stops doing so.
+    e.source()
+        .map(|cause| words_of(cause).1)
+        .unwrap_or_else(|| e.to_string())
+}
+
 /// A failed request, before it is known which tool it was for.
 enum Rpc {
     Refused(u16),
@@ -354,6 +679,24 @@ fn from_stream(bytes: &[u8], id: u64) -> Option<Value> {
     None
 }
 
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+
+    /// The four bounds hyper-util's blanket `Connect` impl asks of a
+    /// `Service<Uri>` (`client/legacy/connect/mod.rs`, `ConnectSvc`, at
+    /// 0.1.21), named so that a break points here rather than at a trait this
+    /// crate never mentions: `Response: Read + Write + Connection + Unpin +
+    /// Send + 'static`, `Error: Into<Box<dyn Error + Send + Sync>>`,
+    /// `Future: Unpin + Send`, and `Self: Send + 'static`.
+    fn assert_connect<S: hyper_util::client::legacy::connect::Connect>() {}
+
+    #[test]
+    fn the_connector_is_a_connector() {
+        assert_connect::<Bounded>();
+    }
+}
+
 /// The text items of a tool result, joined.
 fn text_of(result: &Value) -> Option<String> {
     let parts: Vec<&str> = result["content"]
@@ -362,4 +705,200 @@ fn text_of(result: &Value) -> Option<String> {
         .filter_map(|c| c["text"].as_str())
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lookup_s_word_names_the_lookup() {
+        // The words the pinned hyper-util writes: `ConnectError`'s `Display`
+        // is its `&'static str` alone, so this is the exact pair the classifier
+        // sees (`connect/http.rs`, `ConnectError::dns`, 0.1.21).
+        assert_eq!(step_of(DNS_ERROR, true), "the name lookup");
+        // A word the connector did not say is not its word: only the top of
+        // the chain is read as one.
+        assert_eq!(step_of(DNS_ERROR, false), "the connect");
+    }
+
+    #[test]
+    fn a_connect_s_word_names_the_connect() {
+        assert_eq!(step_of("tcp connect error", true), "the connect");
+        // A step that gave no word of its own is not read from the chain.
+        assert_eq!(step_of("", false), "the connect");
+    }
+
+    #[test]
+    fn the_words_of_a_cause_never_claim_a_step() {
+        // The shape hyper-util gives a connect its own per-address bound ran
+        // out on: "tcp connect error" over tokio's "deadline has elapsed"
+        // (http.rs, 0.1.21). The cause's words must not be read as a step, or a
+        // black-holed connect is blamed on the lookup — #166's mistake, in the
+        // other direction.
+        let (top, why, said_something) = words_of(&ConnectWord {
+            msg: "tcp connect error",
+            cause: Some(Box::new(std::io::Error::other("deadline has elapsed"))),
+        });
+        assert_eq!(why, "deadline has elapsed");
+        assert_eq!(step_of(&top, said_something), "the connect");
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_hangs_is_named_as_the_lookup() {
+        // #166 itself: the name never comes back. It must end under the
+        // connect bound and say which step it was.
+        let hangs: Find = Arc::new(|_| Box::pin(std::future::pending()));
+        let client =
+            Client::with_lookup("http://factory.example:8080/mcp", "k".into(), hangs).unwrap();
+        let began = std::time::Instant::now();
+        let why = client
+            .call("factory_status", json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(began.elapsed() < CONNECT_TIMEOUT, "{:?}", began.elapsed());
+        assert!(
+            why.contains("the name lookup of factory.example:8080"),
+            "{why}"
+        );
+        assert!(why.contains("no answer in 4 seconds"), "{why}");
+    }
+
+    #[test]
+    fn a_failure_with_no_host_names_no_host() {
+        // `poll_ready` is the only caller that has no host to give, and the
+        // sentence says so rather than printing a bare colon.
+        let e = ConnectFailed::new("the connect", None, "the connector's words".into());
+        assert_eq!(e.to_string(), "the connect failed: the connector's words");
+        let e = ConnectFailed::new("the connect", Some("h:1"), "words".into());
+        assert_eq!(e.to_string(), "the connect of h:1 failed: words");
+        // Debug mirrors Display, because the client hands this out as a
+        // `source()` and a caller that prints it prints these words.
+        assert_eq!(format!("{e:?}"), "the connect of h:1 failed: words");
+    }
+
+    #[test]
+    fn the_words_of_an_error_are_its_deepest_cause_once() {
+        // The shape hyper's connect error has: a bare word over the operating
+        // system's sentence. The deepest cause is the one that says what
+        // happened, and it is the one the caller is given.
+        let os = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "Connection refused");
+        let top = ConnectWord {
+            msg: "tcp connect error",
+            cause: Some(Box::new(os)),
+        };
+        let (top_word, why, said_something) = words_of(&top);
+        assert_eq!(top_word, "tcp connect error");
+        assert_eq!(why, "Connection refused");
+        assert!(said_something);
+        assert_eq!(step_of(&top_word, said_something), "the connect");
+        // The lookup's word, which is the one the whole of #166 turns on.
+        let dns = ConnectWord {
+            msg: DNS_ERROR,
+            cause: Some(Box::new(std::io::Error::other(
+                "failed to lookup address information: Name or service not known",
+            ))),
+        };
+        let (top_word, _why, said_something) = words_of(&dns);
+        assert_eq!(step_of(&top_word, said_something), "the name lookup");
+        // With no cause, the error's own words are both halves, and it is
+        // still the connector talking: the words of `Bounded`'s own timeout
+        // never come through here.
+        let only = ConnectWord {
+            msg: "client error (Connect)",
+            cause: None,
+        };
+        let (top_word, why, said_something) = words_of(&only);
+        assert_eq!(top_word, "client error (Connect)");
+        assert_eq!(why, "client error (Connect)");
+        assert!(!said_something);
+    }
+
+    /// The shape of hyper-util's `ConnectError`: a word of its own, with the
+    /// operating system's sentence as its cause. That struct is sealed, so the
+    /// classifier is tested against a stand-in that behaves the same.
+    #[derive(Debug)]
+    struct ConnectWord {
+        msg: &'static str,
+        cause: Option<Box<dyn Error + Send + Sync>>,
+    }
+
+    impl fmt::Display for ConnectWord {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.msg)
+        }
+    }
+
+    impl Error for ConnectWord {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            self.cause.as_ref().map(|e| &**e as &dyn Error)
+        }
+    }
+
+    #[test]
+    fn a_cause_s_sentence_is_cut_to_one_line() {
+        // The deepest cause is the peer's own text, about a host the settings
+        // picked: it is neither printed whole nor printed across lines.
+        let long = "y".repeat(400);
+        let e = ConnectWord {
+            msg: "tcp connect error",
+            cause: Some(Box::new(std::io::Error::other(format!(
+                "{long}\nsecond line"
+            )))),
+        };
+        let (_, why, _) = words_of(&e);
+        assert!(why.ends_with('\u{2026}'), "{why}");
+        assert!(
+            why.chars().count() <= WHY_MAX + 1,
+            "{} chars",
+            why.chars().count()
+        );
+        assert!(!why.contains('\n'), "{why}");
+        assert!(!why.contains("second line"), "{why}");
+        // The cap is on the sentence the operator is given, not only on the
+        // words taken from the chain: what `McpError::Failed` carries is this
+        // Display. A long cause arrives trimmed, the line stays one line, and
+        // a cause that carries its own sentence of the step does not speak for
+        // the connector.
+        let words = message_boxed(&e, Some("factory.example:443")).to_string();
+        // The same trim in the sentence the operator is given: a run of the
+        // cause's own characters survives only as far as the cap lets it.
+        assert!(
+            !words.contains(&"y".repeat(WHY_MAX + 2)),
+            "{} bytes",
+            words.len()
+        );
+        assert!(
+            words.contains("the connect of factory.example:443 failed"),
+            "{words}"
+        );
+        assert!(!words.contains('\n'), "{words}");
+        let mimic = ConnectWord {
+            msg: "",
+            cause: Some(Box::new(std::io::Error::other(
+                format!("{DNS_ERROR}: no answer").repeat(6),
+            ))),
+        };
+        let words = message_boxed(&mimic, Some("factory.example:443")).to_string();
+        assert!(words.starts_with("the connect of "), "{words}");
+    }
+
+    #[test]
+    fn the_host_and_port_are_named_as_the_connector_names_them() {
+        let u: Uri = "https://factory.example/mcp".parse().unwrap();
+        assert_eq!(host_of(&u), "factory.example");
+        assert_eq!(port_of(&u), 443);
+        let u: Uri = "http://192.0.2.7/mcp".parse().unwrap();
+        assert_eq!(host_of(&u), "192.0.2.7");
+        assert_eq!(port_of(&u), 80);
+        // A literal IPv6 host keeps no brackets, as hyper-util's
+        // `strip_ipv6_brackets` leaves them, and a port is the one it was given.
+        let u: Uri = "https://[::1]:8443/mcp".parse().unwrap();
+        assert_eq!(host_of(&u), "::1");
+        assert_eq!(port_of(&u), 8443);
+        let u: Uri = "https://[::1]/mcp".parse().unwrap();
+        assert_eq!(host_of(&u), "::1");
+        assert_eq!(port_of(&u), 443);
+    }
 }

@@ -20,11 +20,15 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = "1"
 settings = { path = "../settings" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+# Pinned to the major zero the connectors already depend on: hyper-util and
+# hyper-rustls each bring their own `tower-service`, and `Bounded` satisfies
+# hyper-util's sealed `Connect` through it. A major move by either of them
+# would leave this crate implementing a trait the client does not ask for.
+tower-service = "0.3"
 
 [dev-dependencies]
 hyper = { version = "1", features = ["server"] }
-tokio = { version = "1", features = ["net"] }
 
 [lints]
 workspace = true
