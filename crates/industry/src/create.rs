@@ -781,13 +781,233 @@ pub enum From<'a> {
     Release { setup: &'a Setup },
 }
 
+/// One file of the factory's instance directory, and the copy of it that is
+/// pushed: the factory's own under its directory, or industry's copy of
+/// `instance.env` and of `models.json` for a factory that has none of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceFile {
+    /// The name tehas reads it under, in its instance directory.
+    pub name: String,
+    /// The file the push reads: it exists, and the one lookup that put
+    /// `name` in the list is the one that chose it.
+    pub from: PathBuf,
+}
+
+/// The files of `f`'s instance directory that go on the machine, in the
+/// order they are pushed, each with the copy of it to push:
+/// `settings::FACTORY_FILES` but `factory.toml`, and only those that are
+/// there. `instance.env` is always one: industry writes the copy it pushes,
+/// in `industry_work`, the directory beside the `instance.env` it holds for
+/// this run. A factory with no `models.json` of its own gets industry's,
+/// pointed at the gateway, which is the file of that name in the same
+/// directory; a factory with one pushes its own. One lookup per file decides
+/// both its name and its source, so a push cannot name a file that was never
+/// there: the list [`install`] builds and the list the upgrade's early push
+/// builds are both built here, once.
+pub fn instance_files(f: &settings::Factory, industry_work: &Path) -> Vec<InstanceFile> {
+    let own_models = f.has_own_models();
+    let mut files: Vec<InstanceFile> = settings::FACTORY_FILES
+        .into_iter()
+        .filter(|file| {
+            *file != "factory.toml"
+                && *file != settings::MODELS
+                && (*file == "instance.env" || f.dir.join(file).is_file())
+        })
+        .map(|name| InstanceFile {
+            name: name.to_owned(),
+            from: f.dir.join(name),
+        })
+        .collect();
+    // The two files industry writes for a factory replace the factory's own,
+    // so they are named where they are actually written.
+    if let Some(at) = files.iter_mut().find(|file| file.name == "instance.env") {
+        at.from = industry_work.join("instance.env");
+    }
+    if own_models {
+        let own = f.dir.join(settings::MODELS);
+        if own.is_file() {
+            files.push(InstanceFile {
+                name: settings::MODELS.to_owned(),
+                from: own,
+            });
+        }
+    } else {
+        files.push(InstanceFile {
+            name: settings::MODELS.to_owned(),
+            from: industry_work.join(settings::MODELS),
+        });
+    }
+    files
+}
+
+/// The arguments of `incus file push` for one file of the factory's, owned by
+/// the factory's user and readable only by it: what [`install_parts`] and
+/// [`instance_file_steps`] both build their pushes from.
+fn push_args(m: &Machine<'_>, ids: Ids, from: &Path, to: &str) -> Vec<String> {
+    let uid = ids.uid.to_string();
+    let gid = ids.gid.to_string();
+    [
+        "file",
+        "push",
+        &from.display().to_string(),
+        &format!("{}{to}", m.name),
+        "--uid",
+        &uid,
+        "--gid",
+        &gid,
+        "--mode",
+        "0600",
+    ]
+    .iter()
+    .map(|a| (*a).to_owned())
+    .collect()
+}
+
+/// A directory of this run's own for an early push, removed when dropped. The
+/// list of files to push is built from what is in it and handed to whoever
+/// pushes them, so unlike [`Scratch`] it is removed at the end of the caller's
+/// scope rather than when the list is built: a directory that could vanish
+/// under a push would fail a step for no reason. Made new, never one found
+/// there: it gets the tokens' neighbours.
+pub struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Result<Work, String> {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "industry-upgrade-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir(&dir).map_err(|e| format!("a scratch directory: {e}"))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("a scratch directory: {e}"))?;
+        Ok(Work(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write the instance files an upgrade pushes before `tehas update --to`: the
+/// same list from [`instance_files`], the same `instance.env` with the size's
+/// concurrency, and the same `models.json` pointed at the gateway, all built
+/// by the functions [`install`] uses, so the two pushes cannot differ. The
+/// files are written and the list is built from them in one place, so the list
+/// cannot name a file that is not on disk: the sources are held in a directory
+/// of this run's own, removed when the returned [`Prepared`] is.
+///
+/// The factory's pool is checked here too: an upgrade has drained the factory
+/// before it calls this, so a pool with no model server has to be refused by
+/// the function that builds the file for it, not only by a call made elsewhere
+/// before the drain.
+pub fn prepare_instance_files(
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<Prepared, String> {
+    let work = Work::new(name)?;
+    let files = write_instance_files(settings, name, work.path())?;
+    Ok(Prepared { files, _work: work })
+}
+
+/// What [`prepare_instance_files`] wrote, with the directory holding it: the
+/// pushes that read [`Prepared::files`] must run while this is held, which
+/// [`prepare_instance_files`]’s caller does by keeping the value in scope.
+pub struct Prepared {
+    /// The files and their sources, as [`instance_files`] builds them.
+    pub files: Vec<InstanceFile>,
+    _work: Work,
+}
+
+/// The same, with the files written into `dir`, which the caller owns: what
+/// [`prepare_instance_files`] uses for a run, and what a test names when it
+/// wants to read a file before it is pushed.
+pub fn write_instance_files(
+    settings: &settings::Settings,
+    name: &str,
+    dir: &Path,
+) -> Result<Vec<InstanceFile>, String> {
+    let f = settings
+        .factories
+        .get(name)
+        .ok_or_else(|| format!("no factory {name} in factories"))?;
+    let size = settings
+        .sizes
+        .get(&f.size)
+        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    pool_has_servers(settings, f)?;
+    let via_gateway = !f.has_own_models();
+    let models = match (&settings.gateway, via_gateway) {
+        (_, false) => None,
+        (Some(g), true) => Some(gateway_models(&g.models, &g.url, &f.pool)?),
+        (None, true) => {
+            return Err(format!(
+                "{name} has no models.json and industry.toml has no [gateway]"
+            ));
+        }
+    };
+    let repo_env = f.dir.join("instance.env");
+    let env_text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    // Only the owner can read what goes on the machine, as the tokens are:
+    // the file carries the factory's reference to the gateway's key.
+    let instance_env_file = dir.join("instance.env");
+    write_private(
+        &instance_env_file,
+        &instance_env(&env_text, size.concurrency),
+    )?;
+    if let Some(text) = &models {
+        write_private(&dir.join(settings::MODELS), text)?;
+    }
+    Ok(instance_files(f, dir))
+}
+
+/// Write `text` as a new file only its owner can read, as [`install`] does
+/// for the tokens: a scratch file is read by no one but the run that made it.
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The steps that push the factory's instance files into place, as
+/// [`install_parts`] pushes them: each file from the `from` that
+/// [`instance_files`] chose for it. Only the instance: not the tokens, the
+/// app's key or the line naming the instance.
+pub fn instance_file_steps(m: &Machine<'_>, ids: Ids, files: &[InstanceFile]) -> Vec<Step> {
+    let instance = instance_on_machine(m.user);
+    files
+        .iter()
+        .map(|f| {
+            let instance_file = format!("{instance}/{}", f.name);
+            Step::new(
+                &format!("push {}", f.name),
+                "incus",
+                push_args(m, ids, &f.from, &instance_file),
+            )
+        })
+        .collect()
+}
+
 /// Where the factory's files come from on this machine.
 pub struct Sources<'a> {
     pub from: From<'a>,
     /// `factories/<project>/`.
     pub instance: &'a Path,
-    /// The files of it tehas reads: all but `factory.toml`.
-    pub instance_files: &'a [String],
+    /// The files of it tehas reads, each with the copy pushed: all but
+    /// `factory.toml`, from [`instance_files`].
+    pub instance_files: &'a [InstanceFile],
     /// `instance.env` as pushed, with the size's concurrency.
     pub instance_env: &'a Path,
     /// `models.json` as pushed when industry writes it, pointed at the
@@ -1025,16 +1245,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             ),
         ],
     );
-    for f in src.instance_files {
-        let from = match (f.as_str(), src.models) {
-            ("instance.env", _) => src.instance_env.to_path_buf(),
-            (settings::MODELS, Some(models)) => models.to_path_buf(),
-            _ => src.instance.join(f),
-        };
-        steps.push(incus(
-            &format!("push {f}"),
-            push(&from, &format!("{instance}/{f}"), "0600"),
-        ));
+    for step in instance_file_steps(m, ids, src.instance_files) {
+        steps.push(incus(&step.what, step.args));
     }
     steps.extend([
         incus(
@@ -1638,6 +1850,9 @@ pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String>
 
 /// Refuse a factory on industry's models whose pool has no model server:
 /// `tehas setup` would fail on it, after the machine is made or drained.
+/// [`write_instance_files`] calls it too, so the function that builds the
+/// gateway's file owns the check on the gateway's pool and a caller cannot
+/// reach the file without it.
 pub fn pool_has_servers(
     settings: &settings::Settings,
     f: &settings::Factory,
@@ -1733,14 +1948,6 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name)?;
     }
-    let mut instance_files: Vec<String> = settings::FACTORY_FILES
-        .into_iter()
-        .filter(|file| *file != "factory.toml" && f.dir.join(file).is_file())
-        .map(str::to_owned)
-        .collect();
-    if via_gateway {
-        instance_files.push(settings::MODELS.to_owned());
-    }
     let m = Machine {
         name,
         user,
@@ -1791,6 +1998,11 @@ pub fn install<R: Runner>(
         instance_env(&env_text, size.concurrency),
     )
     .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+    // The list and the source of every file are chosen here, once, from the
+    // files this run has just written: what the install pushes is what this
+    // says, and the upgrade's early push reads the same list from the same
+    // place.
+    let instance_files: Vec<InstanceFile> = instance_files(f, &work.0);
 
     match source {
         settings::Source::Checkout { platform } => {

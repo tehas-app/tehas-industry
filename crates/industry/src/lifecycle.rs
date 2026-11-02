@@ -414,6 +414,33 @@ async fn move_at<R: Runner, B: Backend>(
             memory_gib: size.memory_gib,
         };
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
+        if !no_drain {
+            // tehas builds the image on the instance files it has, and
+            // `tehas update --to` is where the image is built, so the files
+            // go in first: an `instance.env` change is in the image the
+            // upgrade builds, not the one it left behind. The same list and
+            // the same source files as the install, from one function. The
+            // install pushes them again afterwards.
+            //
+            // The machine's own files are copied aside first, as the install
+            // does before it pushes: tehas reads the instance on every
+            // command, so when the update fails and the upgrade stops here,
+            // the factory that stays drained still has what it ran on.
+            let kept = create::previous(runner, &m, ids).map_err(|e| format!("{e}{stays}"))?;
+            run_steps(runner, &create::keep_steps(&m, ids, &kept), say)
+                .map_err(|e| format!("{e}{stays}"))?;
+            let files = create::prepare_instance_files(settings, name)
+                .map_err(|e| format!("{e}{stays}"))?;
+            // The sources live in a directory of this run's own, removed when
+            // `files` is dropped: the pushes read them, so the value lives to
+            // the end of this block.
+            let pushed = run_steps(
+                runner,
+                &create::instance_file_steps(&m, ids, &files.files),
+                say,
+            );
+            pushed.map_err(|e| format!("{e}{stays}"))?;
+        }
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh: with the app's
         // token when the instance names an app, else with GH_TOKEN from

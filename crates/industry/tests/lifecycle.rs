@@ -463,6 +463,19 @@ impl Dirs {
         let env = secrets.join("a.env");
         std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The key a factory on industry's models is given for each provider
+        // of industry's models.json, ready for the cases that put `a` there.
+        let shared = secrets.join("industry.env");
+        std::fs::write(
+            &shared,
+            format!(
+                "{}=0123456789abcdef0123456789abcdef\n{}=0123456789abcdef0123456789abcdef\n",
+                settings::gateway_key_env("a"),
+                settings::model_key_env("local"),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
@@ -530,6 +543,130 @@ impl Dirs {
     }
 }
 
+/// A runner that records each `incus file push` and reads the file it pushed
+/// at once: the scratch directory is gone when the command ends, so a test
+/// that wants the bytes can only take them as the push happens. The machine's
+/// answers come from the [`Fake`] inside it.
+#[derive(Default)]
+struct Pushed {
+    inner: Fake,
+    /// `(<where on the machine>, <what was pushed>)`, in the order pushed.
+    files: Mutex<Vec<PushRecord>>,
+}
+
+/// One push, seen as it happened: where the bytes went, what they were, and
+/// what the source file was like on this machine at that moment.
+#[derive(Clone, Debug)]
+struct PushRecord {
+    to: String,
+    prepared: PreparedFile,
+}
+
+/// The bytes of one instance file an upgrade pushes before `tehas update`, as
+/// the run wrote them, and where they came from.
+#[derive(Clone, Debug)]
+struct PreparedFile {
+    from: PathBuf,
+    text: String,
+    /// The mode the run left the file at, before it was pushed.
+    mode: u32,
+}
+
+impl Pushed {
+    /// What `industry` wrote and pushed into the instance as `file`, from
+    /// wherever the list named: the copy is gone once the run ends, so this
+    /// takes it as the push happens.
+    fn prepared(&self, file: &str) -> PreparedFile {
+        let calls = self.inner.calls();
+        let update = calls
+            .iter()
+            .position(|c| c.contains("tehas update --to"))
+            .expect("tehas update ran");
+        let held = self.files.lock().unwrap();
+        let mut pushes = 0;
+        for line in calls.iter().take(update) {
+            // The `unless` check of a step is an `incus` call that is not a
+            // push and makes no entry, so only a real push counts.
+            if !line.starts_with("incus file push ") {
+                continue;
+            }
+            if let Some(record) = held.get(pushes)
+                && record.to.ends_with(&format!("/{file}"))
+            {
+                return record.prepared.clone();
+            }
+            pushes += 1;
+        }
+        panic!("{file} was not pushed before the update: {held:#?}")
+    }
+
+    /// What `industry` pushed to the instance's `file` before it ran
+    /// `tehas update --to`: what it held, and where it came from. The push of
+    /// the install's own comes later, so only the early one is wanted here.
+    fn pushed_before_update(&self, file: &str) -> (String, String) {
+        let calls = self.inner.calls();
+        let update = calls
+            .iter()
+            .position(|c| c.contains("tehas update --to"))
+            .expect("tehas update ran");
+        let held = self.files.lock().unwrap();
+        let mut pushes = 0;
+        for line in calls.iter().take(update) {
+            // The `unless` check of a step is an `incus` call that is not a
+            // push and makes no entry, so only a real push counts.
+            if !line.starts_with("incus file push ") {
+                continue;
+            }
+            if let Some(record) = held.get(pushes)
+                && record.to.ends_with(&format!("/{file}"))
+            {
+                return (record.prepared.text.clone(), record.to.clone());
+            }
+            pushes += 1;
+        }
+        panic!("{file} was not pushed before the update: {held:#?}")
+    }
+}
+
+impl Runner for Pushed {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let line = format!("{program} {}", args.join(" "));
+        if line.starts_with("incus file push ") {
+            // `incus file push <from> <name><to> --uid …`: past the program
+            // and `file push` come the source and the destination.
+            let mut words = line.split_whitespace().skip(3);
+            let from = words.next().unwrap();
+            let to = words.next().unwrap().to_owned();
+            let text =
+                std::fs::read_to_string(from).unwrap_or_else(|e| panic!("{to} from {from}: {e}"));
+            let mode = std::fs::metadata(from)
+                .unwrap_or_else(|e| panic!("{from}: {e}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            self.files.lock().unwrap().push(PushRecord {
+                to,
+                prepared: PreparedFile {
+                    from: PathBuf::from(from),
+                    text,
+                    mode,
+                },
+            });
+        }
+        self.inner.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
+}
+
+impl Backend for Pushed {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        Backend::run(&self.inner, factory, args).await
+    }
+}
+
 fn api(tag: &str) -> Output {
     out(
         0,
@@ -552,6 +689,30 @@ fn upgradable(from: &str, to: &str) -> Fake {
 
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
     run_upgrade_with(f, d, false).await
+}
+
+/// The same call with the runner and the backend of `r`, which watches what
+/// it is asked to push.
+async fn run_with<R>(r: &R, d: &Dirs) -> (Result<(), Stop>, Vec<String>)
+where
+    R: Runner + Backend,
+{
+    let mut said = Vec::new();
+    let out = upgrade(
+        r,
+        r,
+        &d.settings,
+        Upgrade {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "a",
+            no_drain: false,
+            tag: None,
+        },
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .await;
+    (out, said)
 }
 
 async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), Stop>, Vec<String>) {
@@ -613,11 +774,26 @@ fn in_order(calls: &[String], steps: &[&str]) {
 /// Factory `a` on industry's models, its pool without a model server.
 fn on_an_empty_pool(d: &mut Dirs) {
     std::fs::remove_file(d.repo.join("factories/a/models.json")).unwrap();
-    d.settings.gateway = Some(settings::Gateway {
+    gateway_for_a(&mut d.settings, None);
+}
+
+/// The gateway factory `a` is put on when it has no `models.json` of its own,
+/// with one model server in its pool when `server` names one.
+fn gateway_for_a(settings: &mut settings::Settings, server: Option<&str>) {
+    settings.gateway = Some(settings::Gateway {
         listen: "192.0.2.1:8480".parse().unwrap(),
         url: "http://192.0.2.1:8480".to_owned(),
         records: None,
-        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        servers: BTreeMap::from([(
+            "main".to_owned(),
+            server
+                .into_iter()
+                .map(|url| settings::Server {
+                    url: url.to_owned(),
+                    token_env: None,
+                })
+                .collect(),
+        )]),
         models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
     });
 }
@@ -834,6 +1010,246 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     );
     assert!(!f.ran("tehas@a limit clear"));
     assert!(!f.calls().iter().any(|c| c.contains("tehas setup")));
+}
+
+/// What `industry factory upgrade` pushes into the factory's instance
+/// directory on the machine.
+fn instance_pushes(calls: &[String], file: &str) -> Vec<String> {
+    let to = format!("a/home/tehas/.config/tehas/instance/{file} ");
+    calls
+        .iter()
+        .filter(|c| c.starts_with("incus file push /") && c.contains(&to))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_release_upgrade_pushes_the_instance_files_before_tehas_update() {
+    // The image is built by `tehas update --to`, so the instance files it
+    // reads have to be the new ones: the issue's factory built its image on
+    // the release default because its `instance.env` went in afterwards.
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    assert_eq!(
+        instance_pushes(&calls, "instance.env").len(),
+        2,
+        "once before the update and once in the install: {calls:#?}"
+    );
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "incus file push ",
+            "runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
+        ],
+    );
+    let early = calls
+        .iter()
+        .position(|c| c.contains("instance/instance.env"))
+        .expect("instance.env pushed");
+    let update = calls
+        .iter()
+        .position(|c| c.contains("tehas update --to v0.9.0"))
+        .expect("tehas update");
+    assert!(early < update, "the push is before the update: {calls:#?}");
+    assert!(
+        !calls[..update]
+            .iter()
+            .any(|c| c.contains("/home/tehas/.config/tehas/env ")),
+        "only the instance, not the tokens: {calls:#?}"
+    );
+    assert!(
+        !calls[..update]
+            .iter()
+            .any(|c| c.contains("/home/tehas/.config/tehas/instance-dir ")),
+        "nor the line naming the instance: {calls:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_release_upgrade_pushes_industrys_models_before_tehas_update() {
+    // The same list the install pushes, industry's `models.json` included,
+    // and the file it pushes is industry's own, written for the factory's
+    // pool and pointed at the gateway.
+    let mut d = Dirs::release("v0.9.0");
+    std::fs::remove_file(d.repo.join("factories/a/models.json")).unwrap();
+    gateway_for_a(&mut d.settings, Some("https://models.example/v1"));
+    let f = Pushed::default();
+    f.inner
+        .answer("tehas@a api --json", &[api("v0.8.0"), api("v0.9.0")]);
+    f.inner
+        .answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
+    f.inner.answer("tehas@a drain", &[drain_answer(&[])]);
+    f.inner
+        .answer("incus exec a -- id -u tehas", &[out(0, "1001\n", "")]);
+    f.inner
+        .answer("incus exec a -- id -g tehas", &[out(0, "1001\n", "")]);
+    let (r, _) = run_with(&f, &d).await;
+    r.unwrap();
+    let (env, _) = f.pushed_before_update("instance.env");
+    assert!(
+        env.contains("TEHAS_REPO=acme/a") && env.contains("TEHAS_TICKET_CONCURRENCY=1"),
+        "the copy with the size's concurrency: {env}"
+    );
+    // Industry's own file, written for the factory's pool and pointed at the
+    // gateway, not the repository's: the factory has no models.json here.
+    let (models, _) = f.pushed_before_update("models.json");
+    assert!(
+        models.contains("http://192.0.2.1:8480/main/v1")
+            && models.contains(&format!("${}", settings::model_key_env("local"))),
+        "{models}"
+    );
+}
+
+/// The scratch files an early push reads are the owner's alone, as the tokens
+/// the install pushes are: the instance's `instance.env` carries the factory's
+/// reference to the gateway's key, and a file the project is about to push is
+/// one it holds to the `readable_by_others` gate.
+#[tokio::test]
+async fn the_early_push_reads_files_only_its_owner_can_read() {
+    let mut d = Dirs::release("v0.9.0");
+    std::fs::remove_file(d.repo.join("factories/a/models.json")).unwrap();
+    gateway_for_a(&mut d.settings, Some("https://models.example/v1"));
+    let f = Pushed::default();
+    f.inner
+        .answer("tehas@a api --json", &[api("v0.8.0"), api("v0.9.0")]);
+    f.inner
+        .answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
+    f.inner.answer("tehas@a drain", &[drain_answer(&[])]);
+    f.inner
+        .answer("incus exec a -- id -u tehas", &[out(0, "1001\n", "")]);
+    f.inner
+        .answer("incus exec a -- id -g tehas", &[out(0, "1001\n", "")]);
+    let (r, _) = run_with(&f, &d).await;
+    r.unwrap();
+    for file in ["instance.env", "models.json"] {
+        let record = f.prepared(file);
+        assert_eq!(
+            record.mode,
+            0o600,
+            "{} written by the run at 0{:o}: only the owner",
+            record.from.display(),
+            record.mode
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_instance_push_before_tehas_update_leaves_the_factory_drained() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        "incus file push ",
+        &[out(1, "", "Error: no such file or directory")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(
+        e.contains("push instance.env") && e.contains("stays drained"),
+        "{e}"
+    );
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas update --to")),
+        "no update after a push that failed: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas setup")),
+        "{calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+}
+
+/// The command that lists what the factory's `~/.config/tehas` held before
+/// this run: the step whose answer names the files a failed push can put back.
+fn list_step() -> String {
+    format!(
+        "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
+             --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
+             -- runuser -u tehas -- find"
+    )
+}
+
+/// The early push leaves the machine's own instance behind in `industry-kept`,
+/// as the install does before it pushes: tehas reads the instance on every
+/// command, so a factory left drained by a failed `tehas update` has to have
+/// the files it ran on still to hand.
+#[tokio::test]
+async fn a_release_upgrade_keeps_the_files_it_replaces_before_tehas_update() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    // The machine has an instance of its own, which the push is about to
+    // replace: the list of what was there before this run.
+    f.answer(&list_step(), &[out(0, "instance/instance.env\n", "")]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    // The copy aside comes after the drain and before the first push, which
+    // is the only ordering that can put the old files back.
+    let push = calls
+        .iter()
+        .position(|c| c.starts_with("incus file push "))
+        .expect("an instance file was pushed");
+    let keep = calls
+        .iter()
+        .position(|c| c.contains("-- cp -a -- "))
+        .expect("the previous files are copied aside");
+    let drained = calls
+        .iter()
+        .position(|c| c.contains("tehas@a drain --wait"))
+        .expect("the drain ran");
+    assert!(
+        drained < keep && keep < push,
+        "kept after the drain, before the push: {calls:#?}"
+    );
+    let kept = calls
+        .iter()
+        .find(|c| c.contains("-- cp -a -- "))
+        .expect("the previous files are copied aside");
+    assert!(
+        kept.contains("/home/tehas/.config/tehas/instance ")
+            && kept.contains("/home/tehas/.config/tehas/industry-kept/"),
+        "the instance, into the place the install puts back from: {kept}"
+    );
+}
+
+/// A failed `tehas update` after a successful push: the upgrade stops, the
+/// factory stays drained, and what it ran on is still on the machine in the
+/// place the install keeps it.
+#[tokio::test]
+async fn a_failed_tehas_update_after_the_early_push_leaves_the_kept_files() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(&list_step(), &[out(0, "instance/instance.env\n", "")]);
+    f.answer(
+        &format!(
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+        ),
+        &[out(1, "", "boom")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(
+        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        "{e}"
+    );
+    // The steps that ran are recorded by the runner: the drain, the listing,
+    // the copy aside and the pushes. The push is named by the copy the listing
+    // reported, so the assertion is on the copy aside, which is what the fix
+    // adds, and on the machine never having been undrained.
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("-- cp -a -- ")),
+        "the files it replaced were kept: {calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
 }
 
 #[tokio::test]

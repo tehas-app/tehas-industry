@@ -12,11 +12,11 @@ use std::time::Duration;
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Boot, From, Ids, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup, Sources, Step,
-    app_key, boot_state, create, endpoint, factory_tokens, fetch_steps, forget_steps,
-    gateway_models, install_steps, instance_env, keep_steps, machine_extra_steps, machine_steps,
-    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, tokens,
-    with_mcp,
+    Boot, From, Ids, InstanceFile, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup,
+    Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
+    forget_steps, gateway_models, install_steps, instance_env, instance_files, keep_steps,
+    machine_extra_steps, machine_steps, merge_tokens, providers, release_files, release_steps,
+    restore_steps, run_steps, tokens, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -371,7 +371,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
     Sources {
         from,
         instance: Path::new("/repo/factories/acme-web"),
-        instance_files: files,
+        instance_files: instance_files_for(files),
         instance_env: Path::new("/tmp/x/instance.env"),
         models: None,
         instance_dir: Path::new("/tmp/x/instance-dir"),
@@ -379,6 +379,112 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         app_key: None,
         mcp: false,
     }
+}
+
+/// The [`InstanceFile`]s of these names, in a slot that lives as long as the
+/// `Sources` built from them: the copy pushed is part of the list now. The
+/// sources are the ones [`instance_files`] chooses, so a test that names a
+/// file names the copy its push reads.
+fn instance_files_for(names: &[String]) -> &'static [InstanceFile] {
+    let files = names
+        .iter()
+        .map(|name| InstanceFile {
+            from: match name.as_str() {
+                "instance.env" => PathBuf::from("/tmp/x/instance.env"),
+                "models.json" => PathBuf::from("/repo/factories/acme-web/models.json"),
+                _ => PathBuf::from("/repo/factories/acme-web").join(name),
+            },
+            name: name.clone(),
+        })
+        .collect::<Vec<_>>();
+    Box::leak(files.into_boxed_slice())
+}
+
+/// The instance files [`write_instance_files`] builds for a factory are the
+/// list its pushes read, and the list an upgrade's early push builds: one
+/// lookup per file names it and chooses the copy that is pushed, so a push
+/// cannot read a file that was never there. `models.json` is the case the two
+/// used to decide apart, and the one that let a push name a file the settings
+/// had seen and the disk no longer held.
+#[test]
+fn the_instance_list_and_its_sources_come_from_the_same_lookup() {
+    let d = Dirs::new();
+    let dir = d.repo.join("factories/acme-web");
+    let work = std::env::temp_dir().join(format!(
+        "industry-list-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&work).unwrap();
+    // What the run writes into its scratch directory before it builds the list.
+    std::fs::write(work.join("instance.env"), "TEHAS_REPO=acme/web\n").unwrap();
+
+    // A factory with its own models.json: the list names it and points at the
+    // factory's copy, and industry's scratch directory is not what is read.
+    let files = instance_files(&d.settings().factories["acme-web"], &work)
+        .into_iter()
+        .map(|f| (f.name, f.from))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files,
+        [
+            ("instance.env".to_owned(), work.join("instance.env")),
+            ("models.json".to_owned(), dir.join("models.json")),
+        ],
+        "instance.env from industry, the rest from the factory"
+    );
+
+    // The file is removed under the settings: the list still names it, because
+    // a factory without one gets industry's, and it points at the copy industry
+    // writes, never at the path that is gone. A push can only fail to read a
+    // file this function has just written itself.
+    std::fs::remove_file(dir.join("models.json")).unwrap();
+    std::fs::write(
+        work.join(settings::MODELS),
+        r#"{"providers":{"local":{"models":[]}}}"#,
+    )
+    .unwrap();
+    let files = instance_files(&d.settings().factories["acme-web"], &work)
+        .into_iter()
+        .map(|f| (f.name, f.from))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files,
+        [
+            ("instance.env".to_owned(), work.join("instance.env")),
+            ("models.json".to_owned(), work.join(settings::MODELS)),
+        ],
+        "the factory's models.json is gone, so industry's is the source"
+    );
+    assert!(
+        files.iter().all(|(_, from)| from.is_file()),
+        "every source the push reads is there: {files:#?}"
+    );
+
+    // A factory on industry's models gets industry's file, and only a file
+    // that is really in the directory is ever named.
+    let mut own = d.settings().factories["acme-web"].clone();
+    own.dir = work.clone();
+    let files = instance_files(&own, &work)
+        .into_iter()
+        .map(|f| (f.name, f.from))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["instance.env", "models.json"],
+        "industry's models for a factory without its own"
+    );
+    assert!(
+        files.iter().all(|(_, from)| from.is_file()),
+        "every source the push reads is there: {files:#?}"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
 }
 
 fn checkout<'a>() -> From<'a> {
