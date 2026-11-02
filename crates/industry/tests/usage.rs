@@ -433,22 +433,27 @@ fn factory(name: &str) -> industry::status::Factory {
     }
 }
 
+/// `records` without the line that does not read, which a budget refuses.
+fn readable_records() -> String {
+    records().replace("not JSON at all\n", "")
+}
+
 /// The token budgets (spec, "Limits, later"): what one factory or one pool
 /// has spent, read the same way the day's totals are, over the span its
 /// budget names.
 #[test]
 fn a_factory_s_spent_tokens_are_input_and_output_of_its_day() {
-    let text = records();
+    let text = readable_records();
     // alpha: 100+20, 5+5 and 1+1 of the day; the cached 40 is input the
     // server did not do again, and the hour before the hour still counts
     // for the day.
     assert_eq!(
-        usage::spent_from(text.lines(), "alpha", "2026-10-17", false),
+        spent_in(&text, "alpha", "2026-10-17", false),
         132,
         "input plus output, not cached"
     );
     assert_eq!(
-        usage::spent_from(text.lines(), "beta", "2026-10-17", false),
+        spent_in(&text, "beta", "2026-10-17", false),
         10,
         "its other day is not this one's"
     );
@@ -456,16 +461,16 @@ fn a_factory_s_spent_tokens_are_input_and_output_of_its_day() {
 
 #[test]
 fn a_pool_s_spent_tokens_are_every_request_of_its_pool() {
-    let text = records();
+    let text = readable_records();
     // Both factories are of a pool named here, so the pool's total is the
     // two of them together: a record's `pool` is what the settings name.
     assert_eq!(
-        usage::spent_from(text.lines(), "main", "2026-10-17", true),
+        spent_in(&text, "main", "2026-10-17", true),
         132,
         "alpha's requests, all of them of pool main"
     );
     assert_eq!(
-        usage::spent_from(text.lines(), "slow", "2026-10-17", true),
+        spent_in(&text, "slow", "2026-10-17", true),
         10,
         "beta's of pool slow"
     );
@@ -473,12 +478,9 @@ fn a_pool_s_spent_tokens_are_every_request_of_its_pool() {
 
 #[test]
 fn a_name_only_the_records_carry_spends_nothing() {
-    let text = records();
-    assert_eq!(
-        usage::spent_from(text.lines(), "other", "2026-10-17", false),
-        0
-    );
-    assert_eq!(usage::spent_from(text.lines(), "", "2026-10-17", true), 0);
+    let text = readable_records();
+    assert_eq!(spent_in(&text, "other", "2026-10-17", false), 0);
+    assert_eq!(spent_in(&text, "", "2026-10-17", true), 0);
 }
 
 /// A factory's name and a pool's name are checked by the same grammar and
@@ -499,12 +501,12 @@ fn a_name_that_is_a_factory_and_a_pool_spends_only_the_budget_asked_for() {
         None,
     );
     assert_eq!(
-        usage::spent_from(one.lines(), "other", "2026-10-17", false),
+        spent_in(&one, "other", "2026-10-17", false),
         700,
         "the factory's own budget"
     );
     assert_eq!(
-        usage::spent_from(one.lines(), "other", "2026-10-17", true),
+        spent_in(&one, "other", "2026-10-17", true),
         700,
         "and the pool's, when it really is both"
     );
@@ -512,13 +514,13 @@ fn a_name_that_is_a_factory_and_a_pool_spends_only_the_budget_asked_for() {
     // not answer to the factory's budget, nor the other way about.
     let in_pool = counted("2026-10-17T13:05:00Z", "a", "other", "gpt", 700, 0, None);
     assert_eq!(
-        usage::spent_from(in_pool.lines(), "other", "2026-10-17", false),
+        spent_in(&in_pool, "other", "2026-10-17", false),
         0,
         "a factory named other spends nothing of a request it did not make"
     );
     let of_factory = counted("2026-10-17T13:05:00Z", "other", "main", "gpt", 700, 0, None);
     assert_eq!(
-        usage::spent_from(of_factory.lines(), "other", "2026-10-17", true),
+        spent_in(&of_factory, "other", "2026-10-17", true),
         0,
         "and a pool named other spends nothing of a request outside it"
     );
@@ -552,21 +554,18 @@ fn a_long_answer_is_charged_to_the_day_its_answer_ended() {
     })
     .unwrap();
     assert_eq!(
-        usage::spent_from(crossed.lines(), "alpha", "2026-10-17", false),
+        spent_in(&crossed, "alpha", "2026-10-17", false),
         0,
         "not the day its headers arrived"
     );
     assert_eq!(
-        usage::spent_from(crossed.lines(), "alpha", "2026-10-18", false),
+        spent_in(&crossed, "alpha", "2026-10-18", false),
         4_000_000,
         "the day its answer ended, as the totals name it"
     );
     // And across a month the same way: the budget the day before a month
     // end does not swallow the first hours of the next one.
-    assert_eq!(
-        usage::spent_from(crossed.lines(), "alpha", "2026-10", false),
-        4_000_000
-    );
+    assert_eq!(spent_in(&crossed, "alpha", "2026-10", false), 4_000_000);
     let last = serde_json::to_string(&Record {
         time: DateTime::parse_from_rfc3339("2026-09-30T23:59:00Z")
             .unwrap()
@@ -588,12 +587,9 @@ fn a_long_answer_is_charged_to_the_day_its_answer_ended() {
         }),
     })
     .unwrap();
+    assert_eq!(spent_in(&last, "alpha", "2026-09", false), 0);
     assert_eq!(
-        usage::spent_from(last.lines(), "alpha", "2026-09", false),
-        0
-    );
-    assert_eq!(
-        usage::spent_from(last.lines(), "alpha", "2026-10", false),
+        spent_in(&last, "alpha", "2026-10", false),
         15,
         "October's, not September's"
     );
@@ -612,25 +608,20 @@ fn a_model_that_looks_like_a_factory_does_not_spend_its_budget() {
         None,
     );
     assert_eq!(
-        usage::spent_from(named.lines(), "alpha", "2026-10-17", false),
+        spent_in(&named, "alpha", "2026-10-17", false),
         0,
         "the model is not the caller"
     );
     assert_eq!(
-        usage::spent_from(named.lines(), "pool", "2026-10-17", true),
+        spent_in(&named, "pool", "2026-10-17", true),
         1800,
         "the pool is"
     );
 }
 
 #[test]
-fn a_line_that_did_not_read_spends_nothing_and_the_month_is_a_span_too() {
-    let text = format!("{}\n{}\n", records(), "not JSON at all");
-    assert_eq!(
-        usage::spent_from(text.lines(), "alpha", "2026-10-17", false),
-        132,
-        "one line that did not read adds nothing"
-    );
+fn the_month_is_a_span_too() {
+    let text = readable_records();
     // The month is the day rows of the calendar month, so the record of the
     // day before the 17th counts as well, and the one of the 16th does not.
     let month = format!(
@@ -638,14 +629,8 @@ fn a_line_that_did_not_read_spends_nothing_and_the_month_is_a_span_too() {
         counted("2026-10-01T09:00:00Z", "alpha", "main", "gpt", 6, 6, None)
     );
     let text = format!("{text}{month}");
-    assert_eq!(
-        usage::spent_from(text.lines(), "alpha", "2026-10", false),
-        144
-    );
-    assert_eq!(
-        usage::spent_from(text.lines(), "alpha", "2026-09", false),
-        0
-    );
+    assert_eq!(spent_in(&text, "alpha", "2026-10", false), 144);
+    assert_eq!(spent_in(&text, "alpha", "2026-09", false), 0);
     assert_eq!(usage::month(&now()), "2026-10");
 }
 
@@ -662,10 +647,7 @@ fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
         200,
         UNKNOWN,
     );
-    assert_eq!(
-        usage::spent_from(text.lines(), "alpha", "2026-10-17", false),
-        0
-    );
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 0);
     let counted = counted(
         "2026-10-17T13:06:00Z",
         "alpha",
@@ -675,10 +657,28 @@ fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
         4,
         Some(9),
     );
-    assert_eq!(
-        usage::spent_from(counted.lines(), "alpha", "2026-10-17", false),
-        7
-    );
+    assert_eq!(spent_in(&counted, "alpha", "2026-10-17", false), 7);
+}
+
+fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
+    usage::spending_from(text.as_bytes())
+        .unwrap()
+        .of(name, as_pool, at)
+}
+
+/// A total that may be short is no total: the loop must hold what has a budget.
+#[test]
+fn a_line_that_does_not_parse_is_an_error_not_a_short_total() {
+    let e = usage::spending_from("{\"not\": \"a record\"}\n".as_bytes()).unwrap_err();
+    assert!(e.starts_with("line 1: "), "{e}");
+}
+
+/// A line with no newline yet is the gateway's append in flight, not a fault.
+#[test]
+fn a_torn_last_line_is_an_append_in_flight() {
+    let whole = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    let text = format!("{whole}\n{{\"time\": \"2026-10");
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 7);
 }
 
 /// The spent read of a file on disk: the same size bound as the totals, and
@@ -695,19 +695,21 @@ fn the_spent_read_of_a_file_says_what_did_not_read() {
     )));
     std::fs::create_dir_all(&d.0).unwrap();
     let path = d.join("records.jsonl");
-    std::fs::write(&path, records()).unwrap();
+    std::fs::write(&path, readable_records()).unwrap();
     assert_eq!(
-        usage::spent(&path, "alpha", "2026-10-17", false).unwrap(),
+        usage::spending(&path)
+            .unwrap()
+            .of("alpha", false, "2026-10-17"),
         132
     );
 
     let missing = d.join("nope.jsonl");
-    let e = usage::spent(&missing, "alpha", "2026-10-17", false).unwrap_err();
+    let e = usage::spending(&missing).unwrap_err();
     assert!(e.contains("nope.jsonl"), "{e}");
 
     // A directory reads as nothing at all, which would be a budget that
     // never spends: it is said instead.
-    let e = usage::spent(&d.0, "alpha", "2026-10-17", false).unwrap_err();
+    let e = usage::spending(&d.0).unwrap_err();
     assert!(e.contains("not a file"), "{e}");
 }
 

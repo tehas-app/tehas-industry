@@ -231,6 +231,16 @@ fn a_down_factory_at_its_budget_says_it_did_not_answer() {
 }
 
 #[test]
+fn a_factory_with_no_budget_keeps_its_reason_under_all_hands() {
+    let fs = [
+        with(up("crisis", Low, 0, 1), |r| r.all_hands = true),
+        up("idle", High, 0, 0),
+    ];
+    let d = decide(&pool(4), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "idle").why, Why::NothingWaiting);
+}
+
+#[test]
 fn an_all_hands_factory_at_its_budget_says_another_is_all_hands() {
     // The all-hands gate took the slots before the budget was asked, so the
     // budget says nothing the operator would act on and the escalation is

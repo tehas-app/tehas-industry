@@ -230,16 +230,14 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         let why = match &f.report {
             None => Why::Down,
             Some(r) if r.paused => Why::Paused,
-            // The all-hands gate first of the reasons that hold a factory at
-            // what runs: it already took the slots away, so a budget that
-            // holds the same factory says nothing the operator would act
-            // on, while an escalation nobody asked for is the fact to show.
-            Some(r) if all_hands && !r.all_hands => Why::AllHands,
-            // The budget next: it is the reason the owner set, and it holds
-            // whatever else the factory has to say about itself.
+            // All-hands already took the slots, and an escalation nobody asked
+            // for is the fact to show. Otherwise the budget, which is the
+            // reason the owner set.
+            Some(r) if f.budget_spent && all_hands && !r.all_hands => Why::AllHands,
             _ if f.budget_spent => Why::BudgetSpent,
             Some(r) if r.waiting == 0 => Why::NothingWaiting,
             Some(r) if r.room == Some(0) => Why::AtOwnLimit,
+            Some(r) if all_hands && !r.all_hands => Why::AllHands,
             Some(_) if by_waiting_limit[i] => Why::WaitingLimit,
             Some(_) if !wanted_more => Why::Given,
             Some(_) if others_got => Why::Priority,

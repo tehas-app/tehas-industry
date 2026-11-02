@@ -246,24 +246,36 @@ fn stamp_in_span(stamp: &str, at: &str) -> bool {
     !at.is_empty() && stamp.starts_with(at)
 }
 
-/// What `name` has spent of its token budget in the span `at`, read from the
-/// records file the same way `read` reads the day's totals: line by line, in
-/// one pass, with the same bound on the file's size. `as_pool` says which of
-/// the two name spaces `name` lives in: a record of a pool is one whose
-/// `pool` is `name`, a record of a factory is one whose `caller` is it.
-///
-/// The kind is asked for because the two name spaces are not kept apart
-/// anywhere: `settings::is_name` checks a factory's directory and a pool's
-/// name with the same grammar, and nothing compares the two, so a mesh can
-/// hold `factories/other/` and `[pool.other]` together. A record whose
-/// `caller` is that factory and whose `pool` is that pool would answer to
-/// either budget, so only the kind asked for decides.
-///
-/// Tokens are what the model server reported: input plus output. Cached
-/// tokens are input the server did not do again, and requests whose usage
-/// could not be read are not counted as zero: a budget the gateway cannot
-/// see through is held by the loop, which fails closed (`tick`).
-pub fn spent(path: &Path, name: &str, at: &str, as_pool: bool) -> Result<u64, String> {
+/// What the records say was spent, per factory and per pool, per day. A factory
+/// and a pool can share a name (`settings::is_name` keeps nothing apart), so
+/// the kind is part of the key: one's spending is never read as the other's.
+#[derive(Debug, Default)]
+pub struct Spending {
+    days: BTreeMap<(bool, String, String), u64>,
+}
+
+impl Spending {
+    /// What `name` spent in the span `at`, as a pool when `as_pool`, else as
+    /// a factory.
+    pub fn of(&self, name: &str, as_pool: bool, at: &str) -> u64 {
+        self.days
+            .iter()
+            .filter(|((pool, n, day), _)| *pool == as_pool && n == name && stamp_in_span(day, at))
+            .fold(0, |spent, (_, tokens)| spent.saturating_add(*tokens))
+    }
+
+    fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64) {
+        let spent = self
+            .days
+            .entry((as_pool, name.to_owned(), day))
+            .or_default();
+        *spent = spent.saturating_add(tokens);
+    }
+}
+
+/// Everything spent, in one pass over the records file, so a turn reads it
+/// once however many budgets there are. The same size bound as `read`.
+pub fn spending(path: &Path) -> Result<Spending, String> {
     let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if size.len() > MAX_RECORDS_BYTES {
         return Err(format!(
@@ -279,46 +291,47 @@ pub fn spent(path: &Path, name: &str, at: &str, as_pool: bool) -> Result<u64, St
     if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
         return Err(format!("{}: not a file", path.display()));
     }
-    Ok(spent_from(lines_of(file), name, at, as_pool))
+    spending_from(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The same over any source of lines, so `spent` streams and the loop's
-/// caller can be tested with the text in hand.
-pub fn spent_from(
-    lines: impl Iterator<Item = impl AsRef<str>>,
-    name: &str,
-    at: &str,
-    as_pool: bool,
-) -> u64 {
-    let mut spent = 0u64;
-    for line in lines {
-        let line = line.as_ref();
+/// The same over any source of lines.
+///
+/// Tokens are what the model server reported, input plus output: cached tokens
+/// are input the server did not do again. A request whose usage could not be
+/// read adds nothing, because one cut-off answer must not hold a factory for
+/// the rest of a month.
+///
+/// A total that may be short is no total, so a failed read or a line that does
+/// not parse is an error, and the loop holds what has a budget. The one
+/// exception is a last line with no newline, which is an append in flight.
+pub fn spending_from(mut lines: impl BufRead) -> Result<Spending, String> {
+    let mut spending = Spending::default();
+    let mut line = String::new();
+    let mut number = 0u64;
+    loop {
+        line.clear();
+        if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Ok(spending);
+        }
+        number += 1;
         if line.trim().is_empty() {
             continue;
         }
-        // The name and both stamps are read out of the parsed record, as
-        // `starts_in_span` reads the time: a model that happens to look like
-        // a factory cannot spend that factory's budget.
-        let Ok(r) = serde_json::from_str::<Record>(line) else {
-            continue;
+        let r = match serde_json::from_str::<Record>(&line) {
+            Ok(r) => r,
+            Err(_) if !line.ends_with('\n') => return Ok(spending),
+            Err(e) => return Err(format!("line {number}: {}", bound(&e.to_string()))),
         };
-        // The tokens were spent when the answer ended, and that is the
-        // moment the gateway's own totals and the dashboard bucket by
-        // (`rows_of`, spec `2026-11-01-token-dashboard.md`, "Which time
-        // counts"). A line whose `ended` is absent reads as its `time`, as
-        // `Record::finished` says it does.
-        if !stamp_in_span(&day(&r.finished()), at) {
-            continue;
-        }
-        let mine = if as_pool { &r.pool } else { &r.caller };
-        if mine != name {
-            continue;
-        }
         if let Tokens::Counted(u) = r.tokens {
-            spent = spent.saturating_add(u.input).saturating_add(u.output);
+            // The tokens were spent when the answer ended, which is the moment
+            // the gateway's own totals and the dashboard count by (`rows_of`,
+            // spec `2026-11-01-token-dashboard.md`, "Which time counts").
+            let tokens = u.input.saturating_add(u.output);
+            let day = day(&r.finished());
+            spending.add(false, &r.caller, day.clone(), tokens);
+            spending.add(true, &r.pool, day, tokens);
         }
     }
-    spent
 }
 
 /// A parse message, kept to a line: it names a schema mismatch, and is not

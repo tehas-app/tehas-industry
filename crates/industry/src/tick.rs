@@ -66,19 +66,12 @@ pub struct Memory {
     /// is the status read's, so it is said once and not every turn. Said as
     /// its own line: only the status read says a factory is down or answers
     /// again, and it keeps the factory's one standing problem.
-    budget_said: BTreeMap<String, String>,
-}
-
-impl Memory {
-    /// The loop's memory, with a saved state read back from the loop's own
-    /// directory. The rest, including what the budgets' read holds back,
-    /// starts empty.
-    pub fn restored(saved: Saved) -> Memory {
-        Memory {
-            saved,
-            ..Memory::default()
-        }
-    }
+    pub budget_said: BTreeMap<String, String>,
+    /// The factories held by their pool's budget and not their own, said
+    /// once. The allowance gives one reason for both budgets, and this says
+    /// which one to look at. It is not a problem of the factory: that is the
+    /// status read's, which would clear it and say it again every turn.
+    pub pool_held: BTreeSet<String>,
 }
 
 /// What survives a restart of the loop.
@@ -238,17 +231,7 @@ pub async fn tick<B: Backend + Sync>(
     // Decide each pool.
     let mut allowances: BTreeMap<String, Allowance> = BTreeMap::new();
     for (pool_name, pool) in &settings.pools {
-        // Which of the two budgets held a factory is said apart from the
-        // allowance: the pool's own budget can hold a factory that is under
-        // its own, and `token budget spent` alone would not tell an operator
-        // which of the two to look at. A name with no budget of its own is
-        // held by its pool's alone.
-        let holds = |name: &str| {
-            let none = settings::Budget::default();
-            let own = settings.factories.get(name).map_or(&none, |f| &f.budget);
-            at_budget(pool_name, AsPool::Pool, &pool.budget, &spent)
-                && !at_budget(name, AsPool::Factory, own, &spent)
-        };
+        let pool_spent = at_budget(pool_name, AsPool::Pool, &pool.budget, &spent);
         let factories: Vec<decision::Factory> = settings
             .factories
             .values()
@@ -259,22 +242,9 @@ pub async fn tick<B: Backend + Sync>(
                     Some(s) => Answer::Status(s),
                     None => Answer::None,
                 };
-                let budget_spent = [
-                    (&f.name, AsPool::Factory, &f.budget),
-                    (pool_name, AsPool::Pool, &pool.budget),
-                ]
-                .iter()
-                .any(|(name, kind, budget)| at_budget(name, *kind, budget, &spent));
-                let factory = observe(&f.name, f.priority, answer, known, budget_spent);
-                if holds(&f.name) {
-                    note(
-                        &mut log,
-                        memory,
-                        &factory.name,
-                        format!("{pool_name}'s token budget spent: no new cycle"),
-                    );
-                }
-                factory
+                let own = at_budget(&f.name, AsPool::Factory, &f.budget, &spent);
+                pool_holds(&mut log, memory, &f.name, pool_name, pool_spent && !own);
+                observe(&f.name, f.priority, answer, known, own || pool_spent)
             })
             .collect();
         for f in &factories {
@@ -305,6 +275,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.problem.retain(|n, _| known(n));
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
+    memory.pool_held.retain(|n| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -460,6 +431,16 @@ fn clear(log: &mut Vec<String>, memory: &mut Memory, name: &str) {
     }
 }
 
+/// Say once that a factory is held by its pool's budget, and when it no longer
+/// is.
+fn pool_holds(log: &mut Vec<String>, memory: &mut Memory, name: &str, pool: &str, holds: bool) {
+    if holds && memory.pool_held.insert(name.to_owned()) {
+        log.push(format!("{name}: {pool}'s token budget spent: no new cycle"));
+    } else if !holds && memory.pool_held.remove(name) {
+        log.push(format!("{name}: {pool}'s token budget no longer holds it"));
+    }
+}
+
 /// The budgets' problem of a name read as `kind`: what the gateway's records
 /// file said, if anything. `None` when the totals read.
 fn budget_problem(spent: &SpentMap, key: &(String, AsPool)) -> Option<String> {
@@ -596,6 +577,7 @@ fn spent_totals(
         want(name, &pool.budget, AsPool::Pool);
     }
     if wanted.is_empty() {
+        memory.budget_said.clear();
         return BTreeMap::new();
     }
     // The span names come from the loop's own clock, and a clock chrono
@@ -622,8 +604,10 @@ fn spent_totals(
         Err(e) => return failed(&wanted, &e, log, memory),
     };
 
-    // At most two reads per name (one per kind), each streaming the file
-    // once: a mesh with no shared names reads it once per budgeted name.
+    let spending = match usage::spending(&records) {
+        Ok(spending) => spending,
+        Err(e) => return failed(&wanted, &e, log, memory),
+    };
     let mut out: SpentMap = BTreeMap::new();
     for (key, span) in &wanted {
         let (name, kind) = key;
@@ -631,16 +615,13 @@ fn spent_totals(
             Span::Day => &day,
             Span::Month => &month,
         };
-        let read = usage::spent(&records, name, at, *kind == AsPool::Pool)
-            .map(|tokens| Spent {
-                tokens: Some(tokens),
+        out.insert(
+            key.clone(),
+            Spent {
+                tokens: Some(spending.of(name, *kind == AsPool::Pool, at)),
                 problem: None,
-            })
-            .map_err(|e| Spent {
-                tokens: None,
-                problem: Some(e),
-            });
-        out.insert(key.clone(), read.unwrap_or_else(|failed| failed));
+            },
+        );
     }
     // The log of the budgets' own problems, once the whole turn's read is
     // known: a name is spoken for by the status read or by these totals,

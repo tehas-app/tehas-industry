@@ -145,7 +145,7 @@ fn the_status_says_a_factory_has_spent_its_token_budget() {
         &d.0,
         "status.json",
         r#"{"at":1763000000,"pools":[{"name":"main","ceiling":4,"max_wait":86400,
-            "factories":[{"name":"acme-web","priority":"normal","running":2,
+            "factories":[{"name":"acme-web","priority":"normal","tag":"v0.1.0","running":2,
               "cycles":2,"plan":true,"why":"token budget spent","held":0,
               "problem":null,"limit_at":1763000000}]}]}"#,
     );

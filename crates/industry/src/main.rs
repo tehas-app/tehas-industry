@@ -963,7 +963,10 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         }
     };
     let mut memory = match industry::load(state) {
-        Ok(saved) => Memory::restored(saved),
+        Ok(saved) => Memory {
+            saved,
+            ..Memory::default()
+        },
         Err(e) => {
             log(&e);
             return ExitCode::from(78);

@@ -75,7 +75,7 @@ pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String
                     .or_insert_with(|| Item::Table(Table::new()))
                     .as_table_mut()
                     .ok_or("factory.toml: budget is not a table")?;
-                put_budget(table, b);
+                put_budget(table, b)?;
             }
         }
     }
@@ -85,19 +85,22 @@ pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String
 /// A `[budget]` table with the budget's one span, and the other gone. A
 /// budget is one span or the other; settings refuses the pair, and a change
 /// that left it would be put back by the load `set` and `pool_set` do.
-fn put_budget(table: &mut dyn TableLike, b: &settings::Budget) {
-    match b.tokens_per_day {
-        Some(n) => put(table, "tokens_per_day", n as i64),
-        None => {
-            table.remove("tokens_per_day");
+fn put_budget(table: &mut dyn TableLike, b: &settings::Budget) -> Result<(), String> {
+    for (key, value) in [
+        ("tokens_per_day", b.tokens_per_day),
+        ("tokens_per_month", b.tokens_per_month),
+    ] {
+        match value {
+            Some(n) => {
+                let n = i64::try_from(n).map_err(|_| format!("{key}: {n} is too large"))?;
+                put(table, key, n);
+            }
+            None => {
+                table.remove(key);
+            }
         }
     }
-    match b.tokens_per_month {
-        Some(n) => put(table, "tokens_per_month", n as i64),
-        None => {
-            table.remove("tokens_per_month");
-        }
-    }
+    Ok(())
 }
 
 /// `industry.toml` with pool `name` set. A new pool needs its ceiling.
@@ -143,7 +146,7 @@ pub fn edit_pool(
                     .or_insert_with(|| Item::Table(Table::new()))
                     .as_table_mut()
                     .ok_or(format!("industry.toml: pool.{name}.budget is not a table"))?;
-                put_budget(table, &b);
+                put_budget(table, &b)?;
             }
         }
     }

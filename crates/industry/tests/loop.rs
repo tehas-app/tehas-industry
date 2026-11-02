@@ -331,6 +331,62 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
     );
 }
 
+/// The hold is said once, and it does not overwrite the factory's one standing
+/// problem, which only the status read sets and clears.
+#[tokio::test]
+async fn a_pool_hold_is_said_once_and_leaves_the_factory_s_problem_alone() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "someone-else", BUDGET_TOKENS)).unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], Some(BUDGET_TOKENS), &[]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+    const HELD: &str = "a: main's token budget spent: no new cycle";
+
+    let first = tick(&fake, &s, &mut m, T).await;
+    assert!(first.iter().any(|l| l == HELD), "{first:?}");
+    assert!(m.problem.is_empty(), "{:?}", m.problem);
+
+    let second = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(!second.iter().any(|l| l == HELD), "{second:?}");
+    assert!(
+        !second.iter().any(|l| l.contains("answers again")),
+        "{second:?}"
+    );
+
+    std::fs::write(&records, "").unwrap();
+    let freed = tick(&fake, &s, &mut m, T + 60).await;
+    assert!(
+        freed
+            .iter()
+            .any(|l| l == "a: main's token budget no longer holds it"),
+        "{freed:?}"
+    );
+}
+
+/// One bad line and the totals may be short, so the budget holds.
+#[tokio::test]
+async fn a_records_file_with_a_bad_line_holds_what_has_a_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, "not a record\n").unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    s.gateway = Some(gateway(&records));
+    let log = tick(&fake, &s, &mut Memory::default(), T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("token totals") && l.contains("line 1")),
+        "{log:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_pool_over_its_budget_holds_a_factory_under_its_own() {
     let d = dir();
