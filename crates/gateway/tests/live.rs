@@ -12,6 +12,7 @@ use tokio::time::timeout;
 fn row(caller: &str, pool: &str, model: &str, requests: u64) -> Row {
     Row {
         caller: caller.into(),
+        project: None,
         pool: pool.into(),
         model: model.into(),
         requests,
@@ -26,8 +27,8 @@ fn nothing_open_is_no_rows() {
 #[test]
 fn a_request_counts_until_it_is_let_go() {
     let live = InFlight::default();
-    let a = live.open("acme-web", "main", Some("m"));
-    let b = live.open("acme-web", "main", Some("m"));
+    let a = live.open("acme-web", None, "main", Some("m"));
+    let b = live.open("acme-web", None, "main", Some("m"));
     assert_eq!(live.rows(), vec![row("acme-web", "main", "m", 2)]);
     drop(a);
     assert_eq!(live.rows(), vec![row("acme-web", "main", "m", 1)]);
@@ -39,10 +40,10 @@ fn a_request_counts_until_it_is_let_go() {
 fn caller_pool_and_model_are_counted_apart() {
     let live = InFlight::default();
     let _open = [
-        live.open("b", "main", Some("m")),
-        live.open("a", "main", Some("n")),
-        live.open("a", "main", Some("m")),
-        live.open("a", "other", Some("m")),
+        live.open("b", None, "main", Some("m")),
+        live.open("a", None, "main", Some("n")),
+        live.open("a", None, "main", Some("m")),
+        live.open("a", None, "other", Some("m")),
     ];
     assert_eq!(
         live.rows(),
@@ -58,16 +59,33 @@ fn caller_pool_and_model_are_counted_apart() {
 #[test]
 fn a_request_with_no_model_counts_under_the_mark_the_totals_use() {
     let live = InFlight::default();
-    let _open = live.open("a", "main", None);
+    let _open = live.open("a", None, "main", None);
     assert_eq!(live.rows(), vec![row("a", "main", "-", 1)]);
 }
 
 #[test]
 fn a_model_a_caller_made_up_leaves_nothing_behind() {
     let live = InFlight::default();
-    drop(live.open("a", "main", Some("made-up")));
-    let _open = live.open("a", "main", Some("m"));
+    drop(live.open("a", None, "main", Some("made-up")));
+    let _open = live.open("a", None, "main", Some("m"));
     assert_eq!(live.rows(), vec![row("a", "main", "m", 1)]);
+}
+
+#[test]
+fn a_persons_project_is_kept_apart_and_written() {
+    let live = InFlight::default();
+    let _open = [
+        live.open("alice", Some("acme-web"), "main", Some("m")),
+        live.open("acme-web", None, "main", Some("m")),
+    ];
+    let rows = live.rows();
+    assert_eq!(rows.len(), 2);
+    let text = live::render(Utc.with_ymd_and_hms(2026, 11, 2, 12, 0, 0).unwrap(), &rows);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["in_flight"][0]["caller"], "acme-web");
+    assert!(v["in_flight"][0].get("project").is_none(), "{text}");
+    assert_eq!(v["in_flight"][1]["caller"], "alice");
+    assert_eq!(v["in_flight"][1]["project"], "acme-web");
 }
 
 // --- The file -------------------------------------------------------------------
@@ -171,7 +189,7 @@ async fn the_writer_follows_the_count() {
     let count = InFlight::default();
     let writer = tokio::spawn(live::write(path.clone(), count.clone(), FAST));
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
-    let open = count.open("a", "main", Some("m"));
+    let open = count.open("a", None, "main", Some("m"));
     until(&path, |v| v["in_flight"][0]["requests"] == 1).await;
     drop(open);
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;

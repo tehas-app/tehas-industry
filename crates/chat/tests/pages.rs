@@ -62,6 +62,7 @@ fn known() -> Known {
         ]),
         repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
         panels: BTreeMap::from([("acme-web".to_owned(), "http://acme-web.tehas".to_owned())]),
+        endpoints: Vec::new(),
     }
 }
 
@@ -693,4 +694,64 @@ async fn the_script_polls_beside_its_own_page() {
     let script = s.get("/landing.js", "industry.example.org").await.text();
     assert!(!script.contains("\"/usage.json\""), "{script}");
     assert!(script.contains("location.pathname"), "{script}");
+}
+
+/// The release, as `release.yml` reads it: the first version line of the
+/// industry crate.
+fn industry_version() -> String {
+    let toml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../industry/Cargo.toml"
+    ))
+    .unwrap();
+    toml.lines()
+        .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn every_page_names_the_release_in_its_foot() {
+    let foot = "<footer class=\"foot";
+    let release = format!("industry v{}", industry_version());
+    assert_eq!(pages::VERSION, industry_version());
+    let s = server().await;
+    for (path, host) in [
+        ("/", "industry.example.org"),
+        ("/factory/acme-web", "industry.example.org"),
+        ("/", "chat.example.org"),
+    ] {
+        let page = s.get(path, host).await;
+        assert_eq!(page.status, 200, "{host}{path}");
+        let html = page.text();
+        let at = html
+            .find(foot)
+            .unwrap_or_else(|| panic!("{host}{path}: no foot"));
+        assert!(html[at..].contains(&release), "{host}{path}: {html}");
+        assert!(!html.contains("{{foot}}"), "{host}{path}");
+    }
+}
+
+#[test]
+fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
+    let html = pages::endpoints(&[settings::Endpoint {
+        pool: "main".to_owned(),
+        url: "http://gateway.tehas/main/v1".to_owned(),
+        models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
+    }]);
+    assert!(html.contains("<h2>Endpoints</h2>"), "{html}");
+    assert!(
+        html.contains("<code>http://gateway.tehas/main/v1</code>"),
+        "{html}"
+    );
+    assert!(html.contains("qwen3.8-flash-next, &lt;x&gt;"), "{html}");
+    assert!(html.contains("sudo industry developer key"), "{html}");
+    assert!(!html.to_lowercase().contains("bearer"), "{html}");
+}
+
+#[test]
+fn no_endpoints_draw_nothing() {
+    assert_eq!(pages::endpoints(&[]), "");
+    let html = pages::landing(Some(&status()), &known(), &[], None, seconds_now(), "");
+    assert!(!html.contains("Endpoints"), "{html}");
 }

@@ -104,8 +104,8 @@
 //! [`panel_origin`]. A factory there gets the Tokens panel (spec
 //! `2026-11-01-factory-token-view.md`).
 //!
-//! No factory may be named `chat`, `industry` or `concierge`: those are the
-//! chat's, the landing page's and the concierge's names under the domain.
+//! No factory may be named `chat`, `industry`, `concierge` or `gateway`: those are the
+//! chat's, the landing page's, the concierge's and the gateway's names under the domain.
 //!
 //! The concierge's part is optional too: a customer service bot for anonymous
 //! visitors, read by `concierge create`. Everything in it fails closed. A
@@ -234,7 +234,32 @@ pub struct Settings {
     pub chat: Option<Chat>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
+    /// The people who call the gateway from their own machines, by name.
+    pub developers: BTreeMap<String, Developer>,
 }
+
+/// A person who calls industry's models from their own machine (spec
+/// `2026-11-02-developer-callers.md`): `[[developer]]` in industry.toml.
+/// What they use counts toward `project`, a factory of `factories/`.
+///
+/// ```toml
+/// [[developer]]
+/// name = "alice"
+/// project = "acme-web"
+/// pool = "main"
+/// ```
+///
+/// Their key for the gateway is [`developer_key_env`] in industry's secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Developer {
+    pub name: String,
+    pub project: String,
+    pub pool: String,
+}
+
+/// The gateway's name under the domain, `gateway.<domain>`, where people on
+/// the tailnet reach it. No project or person may take it.
+pub const GATEWAY_NAME: &str = "gateway";
 
 /// The chat's settings (spec `2026-10-29-millwright-chat.md`, "Settings"):
 /// `[chat]` in industry.toml. Each factory named was checked for what a
@@ -511,6 +536,12 @@ pub fn gateway_key_env(name: &str) -> String {
     format!("{GATEWAY_KEY_PREFIX}{}", env_suffix(name))
 }
 
+/// The variable in industry's secrets holding person `name`'s key for the
+/// gateway. `DEV_` keeps it apart from any factory's.
+pub fn developer_key_env(name: &str) -> String {
+    format!("{GATEWAY_KEY_PREFIX}DEV_{}", env_suffix(name))
+}
+
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
 pub fn mcp_key_env(project: &str) -> String {
@@ -669,6 +700,16 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     chat: Option<ChatFile>,
     concierge: Option<ConciergeFile>,
+    #[serde(rename = "developer", default)]
+    developers: Vec<DeveloperFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeveloperFile {
+    name: String,
+    project: String,
+    pool: String,
 }
 
 #[derive(Deserialize)]
@@ -1797,7 +1838,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        if name == CHAT_NAME || name == INDUSTRY_NAME || name == CONCIERGE {
+        if name == CHAT_NAME || name == INDUSTRY_NAME || name == CONCIERGE || name == GATEWAY_NAME {
             problems.push(format!(
                 "{at}: {name}.<domain> is industry's own name; pick another project name"
             ));
@@ -1853,6 +1894,8 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
 
+    let developers = developers(file.developers, &pools, &factories, &mut problems);
+
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
             backend,
@@ -1863,9 +1906,76 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             millwright,
             chat,
             concierge,
+            developers,
         }),
         _ => Err(Problems(problems)),
     }
+}
+
+/// The people of `[[developer]]`, each checked. A name says one thing in a
+/// record's `caller`, so it may be no factory's and none of industry's own.
+fn developers(
+    files: Vec<DeveloperFile>,
+    pools: &BTreeMap<String, Pool>,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, Developer> {
+    let mut out = BTreeMap::new();
+    for d in files {
+        let at = format!("industry.toml: developer {:?}", d.name);
+        let mut ok = true;
+        if !is_name(&d.name) {
+            problems.push(format!(
+                "{at}: not a name (lowercase letters, digits and -)"
+            ));
+            ok = false;
+        } else if out.contains_key(&d.name) {
+            problems.push(format!("{at}: twice"));
+            ok = false;
+        } else if factories.contains_key(&d.name) {
+            problems.push(format!("{at}: a factory's name; pick another"));
+            ok = false;
+        } else if factories.contains_key(&format!("dev-{}", d.name)) {
+            problems.push(format!(
+                "{at}: its key would be factory dev-{}'s; pick another",
+                d.name
+            ));
+            ok = false;
+        } else if [
+            MILLWRIGHT,
+            CONCIERGE,
+            CHAT_NAME,
+            INDUSTRY_NAME,
+            GATEWAY_NAME,
+        ]
+        .contains(&d.name.as_str())
+        {
+            problems.push(format!("{at}: one of industry's own names; pick another"));
+            ok = false;
+        }
+        if !factories.contains_key(&d.project) {
+            problems.push(format!(
+                "{at}: project {:?} is not a factory of factories/",
+                d.project
+            ));
+            ok = false;
+        }
+        if !pools.contains_key(&d.pool) {
+            problems.push(format!("{at}: no pool {:?}", d.pool));
+            ok = false;
+        }
+        if ok {
+            out.insert(
+                d.name.clone(),
+                Developer {
+                    name: d.name,
+                    project: d.project,
+                    pool: d.pool,
+                },
+            );
+        }
+    }
+    out
 }
 
 fn factory(
@@ -2686,6 +2796,42 @@ pub fn panel_origin(url: &str, factory: &str, instance_env: &str) -> Option<Stri
     let origin = dashboard_origin(url, factory)?;
     let domain = env_value(instance_env, "TEHAS_DOMAIN")?;
     (origin_host(&origin) == Some(domain.as_str())).then_some(origin)
+}
+
+/// One pool as a person points a tool at it: the base URL on the tailnet
+/// and the models there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub pool: String,
+    pub url: String,
+    pub models: Vec<String>,
+}
+
+/// The endpoints the landing page lists (spec
+/// `2026-11-02-developer-callers.md`, "The endpoint list"): each pool with a
+/// server, at `[chat] url` with `industry` replaced by `gateway`. None
+/// without `[chat] url` or without a person to call it, since then no name
+/// answers there.
+pub fn endpoints(s: &Settings) -> Vec<Endpoint> {
+    let (Some(url), Some(g)) = (s.chat.as_ref().and_then(|c| c.url.as_deref()), &s.gateway) else {
+        return Vec::new();
+    };
+    if s.developers.is_empty() {
+        return Vec::new();
+    }
+    let Some(origin) = dashboard_origin(url, GATEWAY_NAME) else {
+        return Vec::new();
+    };
+    let models = model_ids(&g.models);
+    g.servers
+        .iter()
+        .filter(|(_, servers)| !servers.is_empty())
+        .map(|(pool, _)| Endpoint {
+            pool: pool.clone(),
+            url: format!("{origin}/{pool}/v1"),
+            models: models.clone(),
+        })
+        .collect()
 }
 
 /// Each factory that gets a panel and its dashboard origin. One place, so

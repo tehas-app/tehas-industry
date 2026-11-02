@@ -19,6 +19,11 @@
 //! With `[chat]` the chat's site refuses a client on the bridge; the rule,
 //! its one exception and its limits are written once in `deploy/README.md`,
 //! "The door".
+//!
+//! With a `[[developer]]` (spec `2026-11-02-developer-callers.md`, "On the
+//! tailnet"), `gateway.<suffix>` goes to the gateway's own `[gateway] listen`
+//! on the bridge, so people on the tailnet reach it by name. Every call there
+//! needs a key, as it does from a factory.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -85,7 +90,15 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
     )
 }
 
-pub fn caddyfile(domain: &str, ip: Ipv4Addr, prefix: u8, chat: Option<&ChatNames>) -> String {
+/// `gateway` is `[gateway] listen` when the settings name a person, so the
+/// gateway has a name on the tailnet only when someone is to call it there.
+pub fn caddyfile(
+    domain: &str,
+    ip: Ipv4Addr,
+    prefix: u8,
+    chat: Option<&ChatNames>,
+    gateway: Option<std::net::SocketAddr>,
+) -> String {
     let site = |pattern: &str, port: u16| {
         format!(
             "http://{pattern}.{domain} {{\n{}}}\n",
@@ -115,7 +128,23 @@ pub fn caddyfile(domain: &str, ip: Ipv4Addr, prefix: u8, chat: Option<&ChatNames
             ));
         }
     }
+    if let Some(g) = gateway {
+        // A streamed answer goes on as it comes, as it does to a factory.
+        out.push_str(&format!(
+            "\nhttp://{}.{domain} {{\n    reverse_proxy {g} {{\n        flush_interval -1\n    }}\n}}\n",
+            settings::GATEWAY_NAME
+        ));
+    }
     out
+}
+
+/// The gateway's address for its tailnet name: there is one only when the
+/// settings name a person and run a gateway.
+pub fn gateway_site(s: &settings::Settings) -> Option<std::net::SocketAddr> {
+    if s.developers.is_empty() {
+        return None;
+    }
+    s.gateway.as_ref().map(|g| g.listen)
 }
 
 /// Caddy may start before Incus brings the bridge up, when it cannot bind
@@ -139,9 +168,9 @@ pub fn apply<R: Runner>(
     r: &R,
     l: &Layout,
     domain: &str,
-    ip: Ipv4Addr,
-    prefix: u8,
+    (ip, prefix): (Ipv4Addr, u8),
     chat: Option<&ChatNames>,
+    gateway: Option<std::net::SocketAddr>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let install = Step::new(
@@ -156,7 +185,7 @@ pub fn apply<R: Runner>(
     run_steps(r, &[install], say)?;
     let file = put(
         &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile(domain, ip, prefix, chat),
+        &caddyfile(domain, ip, prefix, chat, gateway),
     )?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();

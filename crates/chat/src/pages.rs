@@ -10,8 +10,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-/// The chat page. Its script draws everything else.
-pub const CHAT_HTML: &str = include_str!("../assets/chat.html");
+const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 
@@ -26,6 +25,22 @@ pub struct Known {
     pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
     pub panels: BTreeMap<String, String>,
+    /// The gateway's pools as a person on the tailnet calls them.
+    pub endpoints: Vec<settings::Endpoint>,
+}
+
+/// The release this binary belongs to: the industry crate's version, which
+/// is what the release is tagged with. `build.rs` reads it.
+pub const VERSION: &str = env!("INDUSTRY_VERSION");
+
+/// The line at the foot of every page that names the release.
+fn foot() -> String {
+    format!("industry v{}", escape(VERSION))
+}
+
+/// The chat page. Its script draws everything above the foot.
+pub fn chat() -> String {
+    CHAT_HTML.replace("{{foot}}", &foot())
 }
 
 /// A file the pages load, by its path: its type and its bytes.
@@ -184,7 +199,44 @@ pub fn factory(name: &str, usage: &str) -> String {
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
+        .replace("{{foot}}", &foot())
         .replace("{{body}}", usage)
+}
+
+/// The endpoints a person points a tool at: each pool's base URL and its
+/// models. No key and no person: the page has no login. Nothing at all when
+/// there are none, so the page never shows a URL that does not answer.
+pub fn endpoints(list: &[settings::Endpoint]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "<section class=\"panel endpoints\" id=\"endpoints\"><div class=\"panel-head\">\
+         <h2>Endpoints</h2><span>For tools on your own machine</span></div>\n<dl class=\"pad\">",
+    );
+    for e in list {
+        let models = if e.models.is_empty() {
+            "no models".to_owned()
+        } else {
+            e.models
+                .iter()
+                .map(|m| escape(m))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = write!(
+            out,
+            "<dt>{}</dt><dd><code>{}</code><br>{models}</dd>",
+            escape(&e.pool),
+            escape(&e.url)
+        );
+    }
+    out.push_str(
+        "</dl>\n<p class=\"lede pad\">Give a tool the base URL and your own key. What you \
+         use counts toward your project. Ask the owner for a key: \
+         <code>sudo industry developer key &lt;name&gt;</code> on the host.</p></section>\n",
+    );
+    out
 }
 
 /// The landing page: the pools and their ceilings, and each factory with
@@ -201,6 +253,7 @@ pub fn landing(
     usage: &str,
 ) -> String {
     let mut body = usage.to_owned();
+    body.push_str(&endpoints(&known.endpoints));
     match status {
         None => body.push_str(
             "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\
@@ -237,5 +290,6 @@ pub fn landing(
     LANDING_HTML
         .replace("{{title}}", &title)
         .replace("{{chat}}", &chat_link)
+        .replace("{{foot}}", &foot())
         .replace("{{body}}", &body)
 }

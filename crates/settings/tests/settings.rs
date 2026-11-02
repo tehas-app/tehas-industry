@@ -3156,3 +3156,148 @@ fn concierge_round_trips_as_json() {
     v["extra"] = serde_json::Value::Bool(true);
     assert!(serde_json::from_value::<settings::Concierge>(v).is_err());
 }
+
+// --- People who call the gateway from their own machines ------------------------
+
+fn with_developer(repo: &Repo, entry: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}\n[[developer]]\n{entry}"));
+}
+
+#[test]
+fn a_developer_loads() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.developers["alice"],
+        settings::Developer {
+            name: "alice".to_owned(),
+            project: "acme-web".to_owned(),
+            pool: "main".to_owned(),
+        }
+    );
+    assert_eq!(
+        settings::developer_key_env("alice"),
+        "INDUSTRY_GATEWAY_KEY_DEV_ALICE"
+    );
+}
+
+#[test]
+fn developers_are_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(repo.load().unwrap().developers.is_empty());
+}
+
+#[test]
+fn a_developer_is_checked() {
+    for (entry, says) in [
+        (
+            "name = \"Jani\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "not a name",
+        ),
+        (
+            "name = \"alice\"\nproject = \"acme-nope\"\npool = \"main\"\n",
+            "is not a factory",
+        ),
+        (
+            "name = \"alice\"\nproject = \"acme-web\"\npool = \"nope\"\n",
+            "no pool",
+        ),
+        (
+            "name = \"acme-web\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "a factory's name",
+        ),
+        (
+            "name = \"millwright\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "industry's own names",
+        ),
+        (
+            "name = \"gateway\"\nproject = \"acme-web\"\npool = \"main\"\n",
+            "industry's own names",
+        ),
+        (
+            "name = \"alice\"\nproject = \"acme-web\"\n",
+            "missing field",
+        ),
+        (
+            "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\nkey = \"x\"\n",
+            "unknown field",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_developer(&repo, entry);
+        refused(&repo, says);
+    }
+}
+
+#[test]
+fn a_developer_is_named_once() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"slow\"\n",
+    );
+    refused(&repo, "twice");
+}
+
+#[test]
+fn a_developer_whose_key_would_be_a_factorys_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("dev-alice");
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    refused(&repo, "its key would be factory dev-alice's");
+}
+
+#[test]
+fn no_factory_may_be_called_gateway() {
+    let repo = Repo::new();
+    repo.factory("gateway");
+    refused(&repo, "industry's own name");
+}
+
+#[test]
+fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
+    let repo = chat_repo();
+    assert!(
+        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        "no person"
+    );
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    assert!(
+        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        "no [chat] url"
+    );
+    rewrite_industry(
+        &repo,
+        "login = \"acme-millwright[bot]\"\n",
+        "login = \"acme-millwright[bot]\"\nurl = \"http://industry.tehas\"\n",
+    );
+    let e = settings::endpoints(&repo.load().unwrap());
+    assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
+    assert_eq!(
+        e[0],
+        settings::Endpoint {
+            pool: "main".to_owned(),
+            url: "http://gateway.tehas/main/v1".to_owned(),
+            models: vec!["qwen3.8-flash-next".to_owned()],
+        }
+    );
+}

@@ -29,6 +29,44 @@ pub fn running(s: &Settings) -> Vec<&'static str> {
     u
 }
 
+/// What a person needs to reach the gateway, said and not failed: the
+/// factories run without it. A person with no key yet, a key no person
+/// names any more, and a host whose gateway has no name on the tailnet.
+fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut impl FnMut(&str)) {
+    if !s.developers.is_empty() && !named {
+        say(
+            "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",
+        );
+    }
+    let Ok(text) = super::creds::read(r, l, &super::creds::layer(None)) else {
+        return;
+    };
+    let have = super::creds::names(&text);
+    for d in s.developers.keys() {
+        let key = settings::developer_key_env(d);
+        if !have.contains(&key) {
+            say(&format!(
+                "developer {d} has no key yet: sudo industry developer key {d}"
+            ));
+        }
+    }
+    let prefix = format!("{}DEV_", settings::GATEWAY_KEY_PREFIX);
+    for name in have.iter().filter(|n| n.starts_with(&prefix)) {
+        // A factory called dev-something has a key of this shape too.
+        let used = s
+            .developers
+            .keys()
+            .map(|d| settings::developer_key_env(d))
+            .chain(s.factories.keys().map(|f| settings::gateway_key_env(f)))
+            .any(|k| &k == name);
+        if !used {
+            say(&format!(
+                "{name} is a key no developer of the settings uses; it can go"
+            ));
+        }
+    }
+}
+
 /// Every failure, each on a line; none when the host is well.
 pub fn run<R: Runner>(
     r: &R,
@@ -83,6 +121,7 @@ pub fn run<R: Runner>(
     if names.is_some() && !ok(r, "systemctl", &v(&["is-active", "--quiet", "caddy"])) {
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
     }
+    developers(r, l, s, names.is_some(), say);
     if failed.is_empty() {
         say("the check passed");
         Ok(())

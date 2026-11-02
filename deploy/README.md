@@ -559,3 +559,39 @@ A factory added later, or one that first gains panels from an upgrade, has the
 item after the next `chat create`, and the chat, which reads the settings when it
 starts, answers 404 for a new factory until then. Removing the setting leaves the
 item on the dashboard until a person runs `tehas panel clear tokens`.
+
+### Local work through the gateway
+
+A person on the tailnet can call industry's models from their own machine, and
+what they use counts toward one project (spec
+`docs/specs/2026-11-02-developer-callers.md`). In a pull request on the
+settings:
+
+```toml
+[[developer]]
+name = "alice"
+project = "acme-web"   # a factory of factories/
+pool = "main"
+```
+
+Once it has reached the host, `sudo industry init` adds `gateway.<suffix>` to
+the tailnet names, and
+
+```
+sudo industry developer key alice
+```
+
+makes the person's key, stores it as `INDUSTRY_GATEWAY_KEY_DEV_ALICE`, restarts
+the gateway and prints the key once. Give it to the person. Their tool takes
+the base URL `http://gateway.<suffix>/<pool>/v1` and that key, nothing else.
+Running the command again replaces the key. Every call needs a key: being on
+the tailnet is not enough.
+
+What they use shows on the landing page and on the project's page, said apart
+as local work. It counts against no budget, the factory's or the pool's. With
+`[chat] url`, the landing page lists the endpoints and their models.
+
+`industry doctor` says when a person has no key yet, when a
+`INDUSTRY_GATEWAY_KEY_DEV_*` key belongs to no one in the settings, and when
+the host has no `names`, so the gateway has no name on the tailnet. Removing a
+person from the settings and restarting the gateway ends their key.

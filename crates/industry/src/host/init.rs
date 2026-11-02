@@ -115,9 +115,14 @@ pub fn run<R: Runner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        let (ip, prefix) = settings_phase::bridge(&s).map_err(Stop::Settings)?;
+        let bridge = settings_phase::bridge(&s).map_err(Stop::Settings)?;
         let chat = s.chat.as_ref().map(names::ChatNames::from);
-        names::apply(r, l, domain, ip, prefix, chat.as_ref(), say).map_err(Stop::Failed)?;
+        let gateway = names::gateway_site(&s);
+        names::apply(r, l, domain, bridge, chat.as_ref(), gateway, say).map_err(Stop::Failed)?;
+    } else if !s.developers.is_empty() {
+        say(
+            "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",
+        );
     }
 
     let stale = l.gateway_stale();
