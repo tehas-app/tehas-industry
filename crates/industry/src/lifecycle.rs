@@ -414,6 +414,13 @@ async fn move_at<R: Runner, B: Backend>(
             memory_gib: size.memory_gib,
         };
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
+        // The instance files go before the update: tehas builds its image on
+        // what they say, so files pushed after the update are read by the
+        // next build and not this one (issue 133).
+        let work = create::Scratch::new(name).map_err(|e| format!("a scratch directory: {e}"))?;
+        let src = create::upgrade_files(work, f, size).map_err(|e| format!("{e}{stays}"))?;
+        let steps = src.push_steps(&m, ids);
+        run_steps(runner, &steps, say).map_err(|e| format!("{e}{stays}"))?;
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh: with the app's
         // token when the instance names an app, else with GH_TOKEN from

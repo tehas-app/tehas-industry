@@ -883,6 +883,127 @@ pub fn install_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> 
     [p.prepare, p.apply, p.finish].concat()
 }
 
+/// The files an upgrade from a release pushes before `tehas update`: the
+/// `instance.env` with the size's concurrency that the install pushes, the
+/// factory's own `models.json` when it has one, and its `settings.json`.
+/// Industry's gateway `models.json` is left out: it is built from industry's
+/// own models and the pool's servers, and no cycle runs between the two
+/// pushes to read the old one.
+pub struct UpgradeFiles {
+    /// The run's scratch directory, which holds `instance_env`. Named so it
+    /// lives as long as these pushes refer to the file.
+    _work: Scratch,
+    dir: PathBuf,
+    files: Vec<String>,
+    instance_env: PathBuf,
+}
+
+/// What the upgrade pushes, in the same steps the install uses (see
+/// [`instance_push_steps`]). tehas builds its image from these files, so
+/// they must be on the machine before `tehas update` runs (issue 133). The
+/// same files go again in the install at the end, unchanged. An
+/// `instance.env` industry cannot read stops the upgrade here, as it does
+/// before `create` touches a machine.
+pub fn upgrade_files(
+    work: Scratch,
+    f: &settings::Factory,
+    size: &settings::Size,
+) -> Result<UpgradeFiles, String> {
+    let repo_env = f.dir.join("instance.env");
+    let text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let files: Vec<String> = ["instance.env", settings::MODELS, "settings.json"]
+        .into_iter()
+        .filter(|file| *file == "instance.env" || f.dir.join(file).is_file())
+        .map(str::to_owned)
+        .collect();
+    let env_file = work.0.join("instance.env");
+    std::fs::write(&env_file, instance_env(&text, size.concurrency))
+        .map_err(|e| format!("{}: {e}", env_file.display()))?;
+    Ok(UpgradeFiles {
+        _work: work,
+        dir: f.dir.clone(),
+        files,
+        instance_env: env_file,
+    })
+}
+
+impl UpgradeFiles {
+    /// The pushes, as the install's are: the concurrency line from the run's
+    /// scratch directory for `instance.env`, the factory's own copy of the
+    /// rest, each mode 0600 and owned by the factory's user. The paths a full
+    /// install needs besides these pushes are named for a directory that is
+    /// not pushed: the install at the end pushes the tokens, the instance
+    /// directory and the app's key where tehas reads them.
+    pub fn push_steps(&self, m: &Machine<'_>, ids: Ids) -> Vec<Step> {
+        let setup = Setup {
+            endpoint: String::new(),
+            app_key: None,
+            instance: settings::Instance {
+                repo: String::new(),
+                control: 0,
+                labellers: Vec::new(),
+                provider: String::new(),
+                model: String::new(),
+                app: None,
+            },
+        };
+        let not_pushed = &self.dir;
+        let src = Sources {
+            from: From::Release { setup: &setup },
+            instance: &self.dir,
+            instance_files: &self.files,
+            instance_env: &self.instance_env,
+            models: None,
+            instance_dir: not_pushed,
+            env: not_pushed,
+            app_key: None,
+            mcp: false,
+        };
+        instance_push_steps(m, ids, &src)
+    }
+}
+
+/// The pushes of the instance files tehas reads: the files the image is
+/// built on. `install` pushes them inside its own steps; an upgrade from a
+/// release pushes them before `tehas update`, so the new release builds its
+/// image on what the factory's files say now and not on what they said
+/// before. The paths of `src` other than these files are not read.
+pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Vec<Step> {
+    let uid = ids.uid.to_string();
+    let gid = ids.gid.to_string();
+    let instance = instance_on_machine(m.user);
+    let incus = |what: &str, args: Vec<String>| Step::new(what, "incus", args);
+    let push = |from: &Path, to: &str, mode: &str| {
+        vec![
+            "file".into(),
+            "push".into(),
+            from.display().to_string(),
+            format!("{}{to}", m.name),
+            "--uid".into(),
+            uid.clone(),
+            "--gid".into(),
+            gid.clone(),
+            "--mode".into(),
+            mode.into(),
+        ]
+    };
+    src.instance_files
+        .iter()
+        .map(|f| {
+            let from = match (f.as_str(), src.models) {
+                ("instance.env", _) => src.instance_env.to_path_buf(),
+                (settings::MODELS, Some(models)) => models.to_path_buf(),
+                _ => src.instance.join(f),
+            };
+            incus(
+                &format!("push {f}"),
+                push(&from, &format!("{instance}/{f}"), "0600"),
+            )
+        })
+        .collect()
+}
+
 /// [`install_steps`], in its [`Parts`].
 pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
     let home = m.home();
@@ -1025,17 +1146,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             ),
         ],
     );
-    for f in src.instance_files {
-        let from = match (f.as_str(), src.models) {
-            ("instance.env", _) => src.instance_env.to_path_buf(),
-            (settings::MODELS, Some(models)) => models.to_path_buf(),
-            _ => src.instance.join(f),
-        };
-        steps.push(incus(
-            &format!("push {f}"),
-            push(&from, &format!("{instance}/{f}"), "0600"),
-        ));
-    }
+    steps.extend(instance_push_steps(m, ids, src));
     steps.extend([
         incus(
             "point tehas at the instance",
@@ -1932,11 +2043,12 @@ fn fetch_release<R: Runner>(
     run_steps(runner, &[check], say)
 }
 
-/// A directory of this run's own, removed when dropped.
-struct Scratch(PathBuf);
+/// A directory of this run's own, removed when dropped: the copy of
+/// `instance.env` an upgrade pushes before `tehas update` is written here.
+pub struct Scratch(pub PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> io::Result<Scratch> {
+    pub fn new(name: &str) -> io::Result<Scratch> {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "industry-create-{name}-{}-{}",

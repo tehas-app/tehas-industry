@@ -837,6 +837,59 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
 }
 
 #[tokio::test]
+async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    // The image is built by `tehas update`, on the files it finds on the
+    // machine: they have to be pushed first (issue 133).
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "instance/instance.env",
+            "tehas update --to v0.9.0",
+        ],
+    );
+    let pushed = calls
+        .iter()
+        .find(|c| c.contains("instance/instance.env"))
+        .unwrap();
+    assert!(
+        pushed.starts_with("incus file push ")
+            && pushed.ends_with("--uid 1001 --gid 1001 --mode 0600"),
+        "the copy with the size's concurrency, as the install pushes it: {pushed}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        "incus file push",
+        &[out(1, "", "incus: the container is read only")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("push instance.env"), "{e}");
+    assert!(e.contains("stays drained"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas update")),
+        "no update after a push that failed: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas setup")),
+        "{calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+}
+
+#[tokio::test]
 async fn no_drain_upgrade_sends_no_drain() {
     let d = Dirs::release("v0.9.0");
     let f = upgradable("v0.8.0", "v0.9.0");
