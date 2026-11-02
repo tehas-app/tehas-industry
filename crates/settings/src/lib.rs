@@ -145,15 +145,21 @@
 //! mcp_url = "https://acme.example.org/mcp"
 //! ```
 //!
-//! The archive's part is optional too: the directory a factory's archive is
-//! copied into, read by `factory archive` (spec `2026-10-17-industry.md`,
-//! "The archive", and epic #244). Nothing else reads it, so a file without
-//! `[archive]` loads as today; only `factory archive` will refuse without it.
-//! When the section is here, `dir` must be an absolute path.
+//! The archive's part is optional too, and read by nothing yet. `dir` is where
+//! industry writes the export of `tehas export`: the directory a factory's
+//! history is copied into (spec `2026-10-17-industry.md`, "Backends", the
+//! `archive` row, and epic #244). The command that copies it is planned, not
+//! yet one of `industry factory`'s list, and will be the only one to refuse a
+//! file without `[archive]`. When the section is here, `dir` must be an
+//! absolute path: nothing checks further than that, so a reader of part 2
+//! canonicalises it and checks the directory itself, and refuses a `dir` that
+//! carries a `..` or holds millwright's `tickets.db`. The archive holds factory
+//! history, logs and transcripts, so it is industry's to read: not world- or
+//! group-readable, and the writer creates it 0700 rather than inherit umask.
 //!
 //! ```toml
 //! [archive]
-//! dir = "/var/lib/industry/archive"     # where a factory's archive lands
+//! dir = "/var/lib/industry/archive"
 //! ```
 //!
 //! Anything missing or malformed is refused, with every problem listed, so a
@@ -245,15 +251,17 @@ pub struct Settings {
     pub chat: Option<Chat>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
-    /// Where a factory's archive is copied, when `industry.toml` says.
+    /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
 }
 
-/// Where a factory's archive is copied: `[archive]` in industry.toml
-/// (spec `2026-10-17-industry.md`, "The archive"). Nothing reads it until
-/// `factory archive`; when the section is here, `dir` must be absolute.
+/// `[archive]` in industry.toml: where a factory's archive is copied. The
+/// module doc says who reads it and what is checked of `dir`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Archive {
+    /// Where the export is written. Absolute, or [`load`] refused the file;
+    /// nothing else is checked, so a reader canonicalises it and checks the
+    /// directory.
     pub dir: PathBuf,
 }
 
@@ -693,6 +701,8 @@ struct IndustryFile {
     archive: Option<ArchiveFile>,
 }
 
+/// `[archive]` as written: only `dir`, whose absoluteness [`load`] checks.
+/// The check itself lives in [`archive`], as every other section's do.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveFile {
@@ -1880,17 +1890,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let concierge = file
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
-    let archive = file.archive.and_then(|a| {
-        if a.dir.is_absolute() {
-            Some(Archive { dir: a.dir })
-        } else {
-            problems.push(format!(
-                "industry.toml: archive dir {:?} is not an absolute path",
-                a.dir
-            ));
-            None
-        }
-    });
+    let archive = file.archive.and_then(|a| archive(a, &mut problems));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -2679,6 +2679,24 @@ fn millwright(
         tickets: b.tickets,
         factories: decides,
     })
+}
+
+/// The archive's settings: `[archive]` in industry.toml, read by nothing until
+/// the `archive` operation of spec `2026-10-17-industry.md` ("Backends") gets
+/// its command. `dir` is the export's destination: `tehas export` runs into
+/// it and the copy step lands there too. Only its absoluteness is checked here,
+/// as `millwright tickets` is, so a reader of part 2 canonicalises the path and
+/// checks the directory. Per spec "What is kept, and where", `tickets.db` lives
+/// under the archive's dir, which is why one is a prefix of the other.
+fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
+    let start = problems.len();
+    if !a.dir.is_absolute() {
+        problems.push(format!(
+            "industry.toml: archive dir {:?} is not an absolute path",
+            a.dir
+        ));
+    }
+    (problems.len() == start).then_some(Archive { dir: a.dir })
 }
 
 /// Whether two GitHub logins are one account: GitHub's logins do not care for
