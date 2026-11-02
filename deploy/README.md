@@ -398,6 +398,11 @@ has `[chat]` (see `crates/settings`).
    change takes a restart once the container's clone has pulled it, up to
    five minutes after the merge: `incus exec millwright -- systemctl restart
    industry-chat`, after the `factory create` that puts it on the factory.
+   The chat process reads every factory's settings this way, only when it
+   starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
+   clone has pulled it. `industry chat create` does not restart the chat for
+   a settings merge. The tag on the landing page needs no restart: it comes
+   from `industry status --json`.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
    millwright's gateway key, which the chat shares. Or set the App's key
