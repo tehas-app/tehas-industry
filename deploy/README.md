@@ -390,6 +390,12 @@ has `[chat]` (see `crates/settings`).
    change takes a restart once the container's clone has pulled it, up to
    five minutes after the merge: `incus exec millwright -- systemctl restart
    industry-chat`, after the `factory create` that puts it on the factory.
+
+   The same rule covers every factory setting, not just that one: `serve`
+   reads `instance.env` and `millwright.env` for each factory once, when it
+   starts, and keeps what it read. `industry-chat-pull.timer` refreshes the
+   clone, not the running chat. So `MW_MCP_URL` in `millwright.env` reaches
+   a running chat only after the same restart.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
    millwright's gateway key, which the chat shares. Or set the App's key
