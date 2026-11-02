@@ -18,6 +18,7 @@
 # over MCP they go through industry's gate, MW_GATE, the SSH host `industry
 # chat create` writes; without it they exit 69 too. stuck and titles read
 # GitHub, either way, through industry-millwright, and need MW_FACTORY_LOGIN.
+# So does stale, which also takes MW_STALE_HOURS and MW_MILLWRIGHT_LOGIN.
 # titles reads `tehas api` over ssh, or through the gate; a read that fails
 # writes no title.
 #
@@ -324,7 +325,7 @@ case "$1" in
     fi
     exec industry-millwright takeover --repo "$MW_REPO" "${@:2}"
     ;;
-  stuck | titles)
+  stuck | titles | stale)
     if ! command -v industry-millwright >/dev/null; then
       echo "millwright: $1 needs industry-millwright on PATH (an industry release has it)" >&2
       exit 78
@@ -334,6 +335,11 @@ case "$1" in
       exit 78
     fi
     who=(--repo "$MW_REPO" --login "$MW_FACTORY_LOGIN")
+    if [ "$1" = stale ]; then
+      who+=(--hours "${MW_STALE_HOURS:-12}")
+      [ -z "${MW_MILLWRIGHT_LOGIN:-}" ] || who+=(--ignore "$MW_MILLWRIGHT_LOGIN")
+      exec industry-millwright stale "${who[@]}"
+    fi
     [ "$1" = titles ] || exec industry-millwright stuck "${who[@]}"
     # The binary reads the features and holds the rule. No answer is an empty
     # input, and it then writes no title.

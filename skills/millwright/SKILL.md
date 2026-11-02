@@ -18,9 +18,13 @@ change the factory's settings. Four jobs:
 4. **Learn.** Record each case and what came of it. Before acting, recall
    what worked here before.
 
-This file is the pass, the part that runs every few minutes. Seven siblings
+This file is the pass, the part that runs every few minutes. Eight siblings
 hold the slower work:
 
+- `../millwright-brainstorm/SKILL.md`: the first tool whenever work does not
+  move: checks an issue against what stops a run, settles its open questions
+  with the safest choice instead of waiting, takes on abandoned tickets, and
+  resolves a conflict the refresh will not.
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
   filing a finding.
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what
@@ -65,7 +69,14 @@ A factory's settings come from two places. Run every script with
    - `MW_FACTORY_LOGIN`: the login the factory opens its pull requests as,
      `<slug>[bot]` for an App. `factory stuck` and `factory titles` stop
      with 78 without it. The chat sets it from the factory's
-     `TEHAS_BOT_LOGIN` when that is set.
+     `TEHAS_BOT_LOGIN` when that is set. `factory stale` needs it too.
+   - `MW_STALE_HOURS`, optional: how long a ticket or an ask goes untouched
+     before it counts as abandoned, whole hours from 1 to 720. `12` when
+     unset; any other value stops every script with 78.
+   - `MW_MILLWRIGHT_LOGIN`, optional: the millwright's own login, `<name>`
+     or `<slug>[bot]`. Its touches do not keep a ticket from going stale.
+     The chat sets it from the factory's `TEHAS_MILLWRIGHT_LOGIN`. Unset,
+     every touch counts, the millwright's too.
    - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`,
      optional: how often `industry-chat` asks for the pass, the improve
      review and triage (10 minutes, 3 and 24 hours when unset). The
@@ -132,6 +143,8 @@ around it.
 | `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read, 3 when the issue names no paths |
 | `scripts/factory takeover <issue>` | From a checkout of the repository, moves a stopped run's work to a new branch in a new worktree, runs the checks, and prints the verdict and the pull request's text; pushes nothing; SSH reach only (see "Unstick a stopped run") |
 | `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, when it stopped and for how long (see "Stuck pull requests") |
+| `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
+| `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
@@ -156,7 +169,8 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health`, `disk` (a file system under the floor). Run the pass below for each of those, one factory
+`health`, `disk` (a file system under the floor), `stale` (a ticket or an
+ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
 sweep, but for step 5, which the sweep does not see: run that for each.
 
@@ -190,9 +204,12 @@ For each factory:
    uncommitted work.
 4. **Unstick stopped runs** (below), most recent first.
 5. **Stuck pull requests** (below).
-6. **Feed the line** (below) when queued startable work is below free slots
+6. **Abandoned work.** `factory stale` and `mw-mem ask stale`, then
+   `../millwright-brainstorm/SKILL.md`, "Abandoned work", for each line.
+   Run it every pass, not only when the sweep says `stale`.
+7. **Feed the line** (below) when queued startable work is below free slots
    plus one.
-7. **Report** (below).
+8. **Report** (below).
 
 An idle factory is a stop of its own. "Nothing can start" is a claim to check
 each pass: an open ask holds only the issue it names, never the line, and a
@@ -217,7 +234,10 @@ change while waiting on an answer they did not need.
    cap, and its `causes.md` says how to tell them apart. Check the claim against the code on the
    default branch; run the code when the claim is about behaviour. When the
    cause is none of the known ones, the park names no failing line, or CI is
-   green where the factory says red, use `millwright-diagnose`.
+   green where the factory says red, use `millwright-diagnose`. Then run
+   `millwright-brainstorm`'s Verify on the issue, on this first stop: it
+   finds what else in the body will stop the next run, and settles the
+   questions it raises on the safe side instead of waiting for the owner.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
    the issue in the report for a person. Otherwise decide one of:
    - **The change is done and the failure is outside it: take it over.**
@@ -274,8 +294,10 @@ change while waiting on an answer they did not need.
      blocker): block the issue on it the way the adapter says.
    - **Retry** unchanged only when the cause was outside the work and is gone
      (an outage, a flake whose fix has merged). Say so in one line.
-   - **Leave it to a person**: the owner's decision, a protected path, the
-     same stop twice with nothing new to say. Record the question with
+   - **Leave it to a person**: only what `millwright-brainstorm`'s "Settle
+     the asks" keeps for the owner (a hard rule, a protected path, a schema
+     or public interface, behaviour users rely on, security), or the same
+     stop twice after a decision of yours. Record the question with
      `mw-mem ask add <issue> "<question>"`, the choices in it, and say so in
      the report. When the owner answers, `mw-mem ask answer <id> "<answer>"`
      and act on it.
@@ -349,9 +371,11 @@ When the owner asks how an epic is doing, answer from `chain`: what is done,
 what runs, what the next part waits for.
 
 A pull request in review that conflicts and that the factory's refresh
-will not take (the adapter says when) is the owner's to unblock: name it
-in the report with what would unblock it. When the owner asks you to
-resolve it, merge the default branch into it rather than rebase, as a run
+will not take (the adapter says when) is the millwright's to take over once
+it has gone `MW_STALE_HOURS` untouched: `factory stale` marks it
+`takeover=yes`, and `millwright-brainstorm`, "Conflict takeover", says how,
+conflicts only. Where the login cannot push (the chat), name it in the
+report with those steps. When the owner asks you to resolve one sooner, merge the default branch into it rather than rebase, as a run
 may still push to it; and merge again right before you push, because CI
 tests the pull request against the newest default branch, not the one you
 merged (#759).
@@ -416,6 +440,10 @@ pull request or comment). Other owner steps that are not asks (a merge, a
 close the harness refused) go in the same table without an id. Otherwise: the factory's state, what you
 queued, what you changed and why, what waits and on what, and what needs a
 person. Numbers, not stories.
+
+Each decision the millwright took for the owner goes in the report, one line
+with its link, so the owner can overrule it; an ask past `MW_STALE_HOURS`
+on the owner's side is listed as overdue, every time.
 
 Each stuck pull request the pass could not resolve is named in the report,
 every time, with its link, its cap, how long it has been stopped and what it

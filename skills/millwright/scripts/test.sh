@@ -406,6 +406,11 @@ mkdir -p "$tmp/stub"
 cat >"$tmp/stub/factory" <<'SH'
 #!/usr/bin/env bash
 n=$(basename "$MW_FACTORY_FILE" .env)
+# stale answers from $STUB/<factory>.stale, nothing without one.
+if [ "$*" = stale ]; then
+  [ -r "$STUB/$n.stale" ] && cat "$STUB/$n.stale"
+  exit "${STALE_RC:-0}"
+fi
 [ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || exit 1
 cat "$STUB/$n.sweep"
 SH
@@ -452,6 +457,35 @@ check "the sweep records the disk" "/=1073741824" \
   "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f1' order by at desc limit 1")"
 check "an unreadable disk records nothing but what was read" "/srv=53687091200" \
   "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f2' order by at desc limit 1")"
+# Abandoned work: what factory stale names, less the reserved and the asked,
+# and asks as old.
+printf 'health pass\nfree 0\nqueued 1\n' >"$STUB/f1.sweep"
+printf '%s\n' 'stale issue #21 last=2026-01-01T00:00:00Z by=o for=1d0h t' \
+  'stale pull #40 issue=22 last=2026-01-01T00:00:00Z by=o for=1d0h draft=yes conflict=yes takeover=yes t' \
+  'stale issue #14 last=2026-01-01T00:00:00Z by=o for=1d0h held by an ask' >"$STUB/f1.stale"
+check "a stale ticket: stale" "f1 stale | free 0, queued 1; stale #21 #40" "$(ind status | grep '^f1')"
+echo 'MW_RESERVED="22"' >>"$tmp/.config/millwright/f1.env"
+check "a pull request of a reserved issue is not stale work" "f1 stale | free 0, queued 1; stale #21" "$(ind status | grep '^f1')"
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+sqlite3 "$MW_MEMORY" "update asks set at = '2026-01-01T00:00:00Z' where issue = 14"
+check "an ask older than the hours is stale too" "f1 stale | free 0, queued 1; stale #21 #40 ask#2" "$(ind status | grep '^f1')"
+check "and mw-mem lists it" "#2 | 2026-01-01T00:00 | issue 14 | split it?" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
+check "a younger ask is not stale" "" "$(MW_FACTORY=f1 MW_STALE_HOURS=720 "$here/mw-mem" ask stale | grep -v 2026-01 || true)"
+rm "$STUB/f1.stale"
+check "no stale ticket: the old ask alone" "f1 stale | free 0, queued 1; stale ask#2" "$(ind status | grep '^f1')"
+check "stale unread: named" 1 "$(STALE_RC=2 ind status 2>/dev/null | grep -c '^f1 .*; stale unknown (exit 2)')"
+echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_STALE_HOURS of 0 exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+echo 'MW_STALE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_STALE_HOURS past a month exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+echo 'MW_MILLWRIGHT_LOGIN="a b"' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "a malformed MW_MILLWRIGHT_LOGIN exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
 
 unset MW_FACTORY_CMD
 
@@ -759,6 +793,14 @@ SH
 : >"$MWB_LOG"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stuck </dev/null >/dev/null
 check "stuck hands the repository and the login over" "stuck --repo o/r --login f-bot[bot] stdin=" "$(cat "$MWB_LOG")"
+: >"$MWB_LOG"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stale </dev/null >/dev/null
+check "stale takes 12 hours unset and ignores no one" "stale --repo o/r --login f-bot[bot] --hours 12 stdin=" "$(cat "$MWB_LOG")"
+: >"$MWB_LOG"
+MW_STALE_HOURS=6 MW_MILLWRIGHT_LOGIN='mw[bot]' MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stale </dev/null >/dev/null
+check "stale passes the hours and the millwright's login" "stale --repo o/r --login f-bot[bot] --hours 6 --ignore mw[bot] stdin=" "$(cat "$MWB_LOG")"
+MWB_RC=2 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stale </dev/null >/dev/null 2>&1
+check "stale keeps its exit code" 2 $?
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$GATE_LOG"
@@ -778,7 +820,7 @@ check "titles keeps its exit code" 3 $?
 grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t3.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t3.env "$here/factory" stuck >/dev/null 2>&1
 check "stuck without MW_FACTORY_LOGIN exits 78" 78 $?
-check "stuck and titles are in the usage" 2 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -cE '^#   (stuck|titles) ')"
+check "stuck, titles and stale are in the usage" 3 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -cE '^#   (stuck|titles|stale) ')"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_GATE=gate MW_FACTORY_LOGIN='f-bot[bot]'
 : >"$GATE_LOG"
 : >"$MWB_LOG"
