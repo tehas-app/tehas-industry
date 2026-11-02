@@ -21,6 +21,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
        industry factory drain|undrain|start|stop <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
+       industry factory archive <project> --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
@@ -77,6 +78,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory start   start the factory's machine
   factory stop    stop the machine of a drained factory with no cycle running
   factory destroy delete a stopped machine, and with it its disk
+  factory archive copy a factory's cycle history into [archive] dir and keep
+                  its cursor, so each cycle is copied once: tehas export
+                  --json --after <cursor> into a directory mktemp makes under
+                  /tmp on the machine, then incus file pull of its cycles
+                  into <dir>/history/<project>/, and the cursor written after
+                  the copy lands. With no cursor file the first run starts at
+                  0-1-1; an export that finds nothing leaves the cursor as it
+                  was. A failed export or copy exits 1 and leaves the cursor
+                  too. Without [archive] it exits 78 before it touches the
+                  machine
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml
   millwright        one run of millwright: bring its tickets index up to date,
@@ -144,6 +155,7 @@ enum Op {
     Start,
     Stop,
     Destroy,
+    Archive,
 }
 
 enum Edit {
@@ -284,6 +296,7 @@ fn args() -> Option<Args> {
                 "start" => Op::Start,
                 "stop" => Op::Stop,
                 "destroy" => Op::Destroy,
+                "archive" => Op::Archive,
                 _ => return None,
             };
             Some((op, it.next()?))
@@ -615,6 +628,38 @@ async fn factory(
             .map_err(lifecycle::Stop::Failed),
         Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say)
             .map_err(lifecycle::Stop::Failed),
+        Op::Archive => {
+            // Fail closed: the archive is the whole point of the command, so
+            // without it nothing runs on the machine (AGENTS.md rule 2).
+            let Some(archive) = s.archive.as_ref() else {
+                log(&format!(
+                    "{name}: no [archive] dir in industry.toml: the archive has nowhere to be copied"
+                ));
+                return ExitCode::from(78);
+            };
+            let dir = &archive.dir;
+            if let Err(e) = industry::archive::check_dir(dir) {
+                log(&format!("{name}: stopped: {e}"));
+                return ExitCode::from(1);
+            }
+            let size = match s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) {
+                Some(size) => size,
+                None => {
+                    log(&format!("{name}: no size in the settings"));
+                    return ExitCode::from(1);
+                }
+            };
+            let m = industry::create::Machine {
+                name,
+                user,
+                image,
+                cpus: size.cpus,
+                memory_gib: size.memory_gib,
+            };
+            // The export of a factory's history takes longer than a command:
+            // Runner, with no bound, as move_at runs tehas update.
+            industry::archive::archive(&runner, &m, dir, &mut say).map_err(lifecycle::Stop::Failed)
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

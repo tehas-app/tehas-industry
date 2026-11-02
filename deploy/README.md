@@ -97,6 +97,7 @@ decided on its last turn.
 | `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight, rewritten every 5 seconds) and `usage.db`, the long-term token totals built from the records |
+| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` beside it |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
 
@@ -225,6 +226,55 @@ rehearsal archive without it. It reports the machine's store and does none of
 the steps after it. A rehearsal leaves the machine with an inconsistent copy.
 Do not start it on that copy: run `industry factory destroy <project>
 --delete-disk` and `create` again.
+
+### Archiving a factory's history
+
+`sudo industry factory archive <project> --repo <settings>` copies a
+factory's cycle history into the archive and keeps its cursor, so each cycle
+is copied once. `<settings>` is `/var/lib/industry/settings`, with the
+answers' `settings_dir` after it when the settings are in a directory of
+their checkout. It needs `[archive]` in `industry.toml`:
+
+```toml
+[archive]
+dir = "/var/lib/industry/archive"
+```
+
+Make the directory first and give it to `industry` (`install -d -o industry
+-g industry /var/lib/industry/archive`). Without the section, or with a
+`dir` that is not a directory, the command exits 78 before it touches the
+machine.
+
+What it does, in order:
+
+1. reads the cursor from `<dir>/history/<project>/cursor`, or `0-1-1` when
+   there is no file, which is where `tehas export` starts;
+2. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
+   factory's user, and runs `tehas export --json --after <cursor> <tmp>`
+   there as that user. `tehas export` writes nothing under the factory's
+   home, so the machine keeps nothing of the factory once the copy is down;
+3. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
+   `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
+4. writes the export's `next` as the new cursor, only after the copy is in
+   place, and by a temporary file renamed over the name.
+
+So a run that fails at the export or the copy leaves the cursor where it was
+and those cycles are copied again next time; it never skips a cycle. An
+export that found nothing new prints no `next` and leaves the cursor as it
+was. A directory `rm` cannot take off the machine is said and not fatal: the
+copy has arrived and the cursor has moved.
+
+The export is not given the 20 seconds a factory API command has: it runs
+with no time bound, as `tehas update` does during an upgrade, because a
+factory's history takes longer than a command.
+
+Nothing runs it on a schedule yet (epic #244's part 3), and it does not copy
+the analytics database (#58). Until the timer exists, run it by hand, or from
+a timer of your own:
+
+```
+sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings
+```
 
 ### What the image lacks
 

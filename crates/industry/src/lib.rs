@@ -2,6 +2,7 @@
 //! turn of the loop, and what the loop keeps on disk.
 
 pub mod adopt;
+pub mod archive;
 pub mod backend;
 pub mod chat;
 pub mod create;

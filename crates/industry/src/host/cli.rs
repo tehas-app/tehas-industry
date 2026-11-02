@@ -169,8 +169,8 @@ fn chat(rest: &[String]) -> Option<ExitCode> {
     })
 }
 
-const OPS: [&str; 7] = [
-    "create", "upgrade", "drain", "undrain", "start", "stop", "destroy",
+const OPS: [&str; 8] = [
+    "create", "upgrade", "drain", "undrain", "start", "stop", "destroy", "archive",
 ];
 
 fn code(c: u8) -> Option<ExitCode> {
