@@ -323,32 +323,6 @@ async fn a_name_that_does_not_exist_names_the_lookup() {
 }
 
 #[tokio::test]
-async fn a_slow_name_is_blamed_on_the_lookup_and_not_the_connect() {
-    // #166 is a lookup, not a connect: on one installation an AAAA lookup
-    // hung and the client waited the whole of `TIMEOUT` for it, then said
-    // nothing about which step had failed. A name under `.invalid` is
-    // answered by no server of the world (RFC 6761), so the resolver of this
-    // box decides, exactly as it does in production, and the error must name
-    // the lookup as the step and the host it was for.
-    let host = "slow-check.tehas.invalid";
-    let client = Client::new(&format!("http://{host}/mcp"), KEY.to_owned()).unwrap();
-    let began = Instant::now();
-    let err = client.call("factory_status", json!({})).await.unwrap_err();
-    let spent = began.elapsed();
-    assert!(spent < CONNECT_TIMEOUT + SLOP, "took {spent:?}");
-    assert!(spent < TIMEOUT, "waited for the whole bound: {spent:?}");
-    let why = err.to_string();
-    // A resolver of a captive portal or a corporate box can answer a name of
-    // the documentation ranges with an address of its own, so the two honest
-    // outcomes are the lookup's words and a connect the test cannot ask for.
-    assert!(
-        why.contains("the name lookup") || why.contains("refused") || why.contains("no answer"),
-        "{why}"
-    );
-    assert!(why.contains(host), "{why}");
-}
-
-#[tokio::test]
 async fn a_whole_bound_of_twenty_seconds_still_bounds_the_call() {
     // The other bound, which #169 must not shorten. A peer that takes the
     // connection and then answers nothing is not a connect that ran out — the
