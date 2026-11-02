@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, TimeZone, Utc};
 use industry::backend::Incus;
 use industry::lifecycle;
+use industry::ops::Op;
 use industry::tick::{Memory, tick};
 use industry::usage;
 use settings::{Backend, Settings};
@@ -83,8 +84,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   --json --after <cursor> into a directory mktemp makes under
                   /tmp on the machine, then incus file pull of its cycles
                   into <dir>/history/<project>/, and the cursor written after
-                  the copy lands. With no cursor file the first run starts at
-                  0-1-1; an export that finds nothing leaves the cursor as it
+                  the copy lands. One run holds <dir>/history/<project>/
+                  archive.lock; a second run of the same project exits 75.
+                  With no cursor file the first run starts at tehas's own
+                  start; an export that finds nothing leaves the cursor as it
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
                   machine
@@ -144,19 +147,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   --once          one turn, then exit
   --json          the snapshot as the loop wrote it, with the same totals
                   under \"usage\"";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Op {
-    Create,
-    Adopt,
-    Upgrade,
-    Drain,
-    Undrain,
-    Start,
-    Stop,
-    Destroy,
-    Archive,
-}
 
 enum Edit {
     Add {
@@ -287,18 +277,7 @@ fn args() -> Option<Args> {
             if sub == "add" || sub == "set" {
                 return edit_args(Some(sub), it.next()?, it);
             }
-            let op = match sub.as_str() {
-                "create" => Op::Create,
-                "adopt" => Op::Adopt,
-                "upgrade" => Op::Upgrade,
-                "drain" => Op::Drain,
-                "undrain" => Op::Undrain,
-                "start" => Op::Start,
-                "stop" => Op::Stop,
-                "destroy" => Op::Destroy,
-                "archive" => Op::Archive,
-                _ => return None,
-            };
+            let op = Op::parse(&sub)?;
             Some((op, it.next()?))
         }
         _ => return None,
@@ -655,6 +634,25 @@ async fn factory(
                 image,
                 cpus: size.cpus,
                 memory_gib: size.memory_gib,
+            };
+            // One run per project, the same way millwright takes its lock:
+            // the cursor is read, moved and written by this command alone,
+            // and "each cycle is copied once" is only true while one run of
+            // a project holds it. 75: try again later, as for a transient
+            // failure, since the other run is doing the same work.
+            let history = industry::archive::history_dir(dir, name);
+            let _lock = match industry::lock_as(&history, industry::archive::LOCK) {
+                Ok(l) => l,
+                Err(industry::Locked::Held(path)) => {
+                    log(&format!(
+                        "{name}: another archive holds {path}; only one may copy {name}'s history"
+                    ));
+                    return ExitCode::from(75);
+                }
+                Err(industry::Locked::Failed(e)) => {
+                    log(&format!("{name}: stopped: {e}"));
+                    return ExitCode::from(1);
+                }
             };
             // The export of a factory's history takes longer than a command:
             // Runner, with no bound, as move_at runs tehas update.

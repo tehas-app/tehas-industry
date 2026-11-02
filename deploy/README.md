@@ -97,7 +97,7 @@ decided on its last turn.
 | `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight, rewritten every 5 seconds) and `usage.db`, the long-term token totals built from the records |
-| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` beside it |
+| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` and `history/<project>/archive.lock` beside it. Nothing prunes it: it grows with the factories |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
 
@@ -243,30 +243,48 @@ dir = "/var/lib/industry/archive"
 Make the directory first and give it to `industry` (`install -d -o industry
 -g industry /var/lib/industry/archive`). Without the section, or with a
 `dir` that is not a directory, the command exits 78 before it touches the
-machine.
+machine. The command makes `<dir>/history/<project>/` itself, at mode 750,
+with the cursor at 600.
 
 What it does, in order:
 
-1. reads the cursor from `<dir>/history/<project>/cursor`, or `0-1-1` when
-   there is no file, which is where `tehas export` starts;
-2. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
+1. takes `archive.lock` in the project's history directory, so only one run
+   of a project copies its history at a time; a run that finds it held exits
+   75 and is worth running again later;
+2. reads the cursor from `<dir>/history/<project>/cursor`, or tehas's own
+   start when there is no file (the value is `FIRST_CURSOR` in
+   `crates/industry/src/archive.rs`, and the command refuses a line that is
+   not a cursor); then asks the machine for its ids, so a factory that is not
+   up is said before anything is written here;
+3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
    factory's user, and runs `tehas export --json --after <cursor> <tmp>`
    there as that user. `tehas export` writes nothing under the factory's
    home, so the machine keeps nothing of the factory once the copy is down;
-3. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
+4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
    `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
-4. writes the export's `next` as the new cursor, only after the copy is in
-   place, and by a temporary file renamed over the name.
+5. writes the export's `next` as the new cursor, only after the copy is in
+   place, and by a temporary file of the run's own renamed over the name.
 
 So a run that fails at the export or the copy leaves the cursor where it was
-and those cycles are copied again next time; it never skips a cycle. An
-export that found nothing new prints no `next` and leaves the cursor as it
-was. A directory `rm` cannot take off the machine is said and not fatal: the
-copy has arrived and the cursor has moved.
+and those cycles are copied again next time; it never skips a cycle. What a
+pull that died partway leaves under `cycles` is not claimed to be whole: the
+next run copies those cycles again over it. An export that found nothing new
+prints no `next` and leaves the cursor as it was. A directory `rm` cannot
+take off the machine is said and not fatal: the copy has arrived and the
+cursor has moved.
 
 The export is not given the 20 seconds a factory API command has: it runs
 with no time bound, as `tehas update` does during an upgrade, because a
-factory's history takes longer than a command.
+factory's history takes longer than a command. The copy down is bounded: a
+pull that has not finished in 4 hours is ended, its cursor left where it was.
+
+One run of a factory is one export of everything the cursor has not seen, so
+the first run of a factory with a long history is the whole history: one
+export, one pull, and that is what the archive then holds. The archive has no
+retention of its own: nothing prunes or compresses what has accumulated, so
+`<dir>` grows with the factories and is worth watching, since the same
+filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
+says how many cycles it wrote and the run says the cursor it moved to.
 
 Nothing runs it on a schedule yet (epic #244's part 3), and it does not copy
 the analytics database (#58). Until the timer exists, run it by hand, or from

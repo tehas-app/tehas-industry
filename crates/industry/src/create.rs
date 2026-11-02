@@ -85,7 +85,9 @@ impl Step {
         self
     }
 
-    fn incus(what: &str, args: &[&str]) -> Step {
+    /// `incus` with `args`: the shape every part of industry uses to talk to
+    /// a machine.
+    pub fn incus(what: &str, args: &[&str]) -> Step {
         Step::new(
             what,
             "incus",
@@ -825,6 +827,42 @@ pub fn app_key_for_setup(user: &str) -> String {
 /// The directory the instance goes to on the machine.
 pub fn instance_on_machine(user: &str) -> String {
     format!("/home/{user}/.config/tehas/instance")
+}
+
+/// Quote one word for a `sh -c`/`bash -c` script: single quotes, with every
+/// single quote in the word closed, escaped and reopened. The one copy on
+/// purpose: adopt, archive and millwright each had their own escaper, and a
+/// fix to one does not reach the others.
+pub fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// Ask `step` and return its standard output, or say why it failed: the
+/// `what` of the step is the name said when the command did not work. The
+/// step is asked, not run, so a caller that needs its answer keeps it instead
+/// of sending it to the terminal. `ask_as_user` is this for a step built by
+/// [`as_user`], which is the common case.
+pub fn ask_step<R: Runner>(runner: &R, step: &Step) -> Result<Vec<u8>, String> {
+    let out = runner
+        .ask(step.program, &step.args)
+        .map_err(|e| format!("{}: {e}", step.what))?;
+    if !out.ok() {
+        return Err(format!("{}: {}", step.what, out.failure()));
+    }
+    Ok(out.stdout)
+}
+
+/// One command as the factory's user, whose answer the command needs: the
+/// step `as_user` builds, asked rather than run.
+pub fn ask_as_user<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    cwd: &str,
+    what: &str,
+    cmd: &[&str],
+) -> Result<Vec<u8>, String> {
+    ask_step(runner, &as_user(m, ids, cwd, what, cmd))
 }
 
 /// A command as the factory's user, in `cwd`, with its systemd user manager

@@ -12,6 +12,10 @@ pub mod github_app;
 pub mod host;
 pub mod lifecycle;
 pub mod millwright;
+/// The factory commands, as `industry factory <op>` names them. Lives here
+/// rather than in `main.rs` so `host::cli` can take its host command set from
+/// the same list (`host::cli::factory_ops`).
+pub mod ops;
 pub mod status;
 pub mod tick;
 pub mod usage;
@@ -38,6 +42,7 @@ pub fn lock(dir: &Path) -> Result<File, String> {
 }
 
 /// Why a lock was not taken.
+#[derive(Debug)]
 pub enum Locked {
     /// Another process holds it, at this path.
     Held(String),
