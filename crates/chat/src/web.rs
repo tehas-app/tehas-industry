@@ -419,8 +419,8 @@ impl App {
         *lock(&self.status) = Some(status);
     }
 
-    /// What the settings say of the factories: their tags and the chat's
-    /// repositories, which the pages show and link to.
+    /// What the settings say of the factories: the repositories of the ones
+    /// the chat speaks to. Their tags come from the status, not from here.
     pub fn set_known(&self, known: Known) {
         *lock(&self.known) = known;
     }
@@ -617,7 +617,7 @@ impl App {
     fn factory_page(&self, name: &str) -> Response<Out> {
         let origin = {
             let known = lock(&self.known);
-            if !known.tags.contains_key(name) {
+            if !known.factories.contains(name) {
                 return not_found();
             }
             known.panels.get(name).cloned()
@@ -630,7 +630,7 @@ impl App {
 
     /// What `name`'s page polls: the panel, and no rows.
     fn factory_usage(&self, name: &str) -> Response<Out> {
-        if !lock(&self.known).tags.contains_key(name) {
+        if !lock(&self.known).factories.contains(name) {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);

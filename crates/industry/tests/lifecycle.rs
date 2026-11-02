@@ -5,14 +5,16 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-use industry::backend::{Backend, Output};
+use industry::backend::{Backend, Output, RUN_TIMEOUT};
 use industry::create::Runner;
 use industry::lifecycle::{
-    DRAIN_WAIT, Machine, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
+    DRAIN_WAIT, Machine, Stop, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
 };
 use serde_json::{Value, json};
 
@@ -191,6 +193,14 @@ async fn drain_asks_again_until_no_cycle_runs() {
         ],
         "said once per change"
     );
+}
+
+#[test]
+fn the_drain_wait_fits_the_run_timeout() {
+    // At 15 s of a 20 s timeout the call was cut off before it answered
+    // (#134): the rest must cover `incus`, `runuser` and tehas's start.
+    const HEADROOM: Duration = Duration::from_secs(10);
+    assert!(Duration::from_secs(u64::from(DRAIN_WAIT)) + HEADROOM <= RUN_TIMEOUT);
 }
 
 #[tokio::test]
@@ -423,6 +433,22 @@ impl Dirs {
         let dir = repo.join("factories/a");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
+        // The settings as the checkout holds them: `--tag` has a
+        // factory.toml to change, and the command loads them again after it.
+        let from = match &source {
+            settings::Source::Checkout { platform } => format!("platform = {platform:?}"),
+            settings::Source::Release { repo } => format!("release_repo = {repo:?}"),
+        };
+        std::fs::write(
+            repo.join("industry.toml"),
+            format!(
+                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                 [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
+                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("factory.toml"), factory_toml(tag)).unwrap();
         std::fs::write(
             dir.join("instance.env"),
             "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
@@ -492,6 +518,18 @@ impl Drop for Dirs {
     }
 }
 
+/// `factories/a/factory.toml`, as the checkout holds it.
+fn factory_toml(tag: &str) -> String {
+    format!("tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n")
+}
+
+impl Dirs {
+    /// What `factories/a/factory.toml` says now.
+    fn factory(&self) -> String {
+        std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
+    }
+}
+
 fn api(tag: &str) -> Output {
     out(
         0,
@@ -512,11 +550,25 @@ fn upgradable(from: &str, to: &str) -> Fake {
     f
 }
 
-async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), String>, Vec<String>) {
+async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
     run_upgrade_with(f, d, false).await
 }
 
-async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), String>, Vec<String>) {
+async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), Stop>, Vec<String>) {
+    run_at(f, d, no_drain, None).await
+}
+
+/// The command with `--tag`.
+async fn run_tag(f: &Fake, d: &Dirs, tag: &str) -> (Result<(), Stop>, Vec<String>) {
+    run_at(f, d, false, Some(tag)).await
+}
+
+async fn run_at(
+    f: &Fake,
+    d: &Dirs,
+    no_drain: bool,
+    tag: Option<&str>,
+) -> (Result<(), Stop>, Vec<String>) {
     let mut said = Vec::new();
     let r = upgrade(
         f,
@@ -527,11 +579,23 @@ async fn run_upgrade_with(f: &Fake, d: &Dirs, no_drain: bool) -> (Result<(), Str
             secrets: &d.secrets,
             name: "a",
             no_drain,
+            tag,
         },
         &mut |l: &str| said.push(l.to_owned()),
     )
     .await;
     (r, said)
+}
+
+/// The exit code `industry factory upgrade` takes for this outcome, and what
+/// it said: 78 for a value industry cannot use, having written nothing, and 1
+/// for a factory or its machine that refused.
+fn outcome(r: Result<(), Stop>) -> (u8, String) {
+    match r {
+        Ok(()) => (0, String::new()),
+        Err(Stop::Settings(e)) => (78, e),
+        Err(Stop::Failed(e)) => (1, e),
+    }
 }
 
 /// The calls match `steps` in this order, each found by a part of it.
@@ -564,7 +628,9 @@ async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
     on_an_empty_pool(&mut d);
     let f = upgradable("v0.8.0", "v0.9.0");
     let (r, _) = run_upgrade(&f, &d).await;
-    let e = r.unwrap_err();
+    let Err(Stop::Failed(e)) = r else {
+        panic!("a refusal: {r:?}");
+    };
     assert!(e.contains("[pool.main] servers"), "{e}");
     let calls = f.calls();
     assert!(
@@ -652,7 +718,9 @@ async fn upgrade_refuses_a_persons_limit() {
     let f = upgradable("v0.8.0", "v0.9.0");
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     let (r, _) = run_upgrade(&f, &d).await;
-    assert!(r.unwrap_err().contains("quiet weekend"));
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("quiet weekend"), "{e}");
     assert!(!f.ran("tehas@a drain") && !f.ran("git clone"));
 }
 
@@ -669,7 +737,8 @@ async fn a_failed_install_leaves_the_factory_drained() {
         &[out(1, "", "")],
     );
     let (r, _) = run_upgrade(&f, &d).await;
-    let e = r.unwrap_err();
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
     assert!(
         e.contains("install.sh --check") && e.contains("stays drained"),
         "{e}"
@@ -690,7 +759,8 @@ async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
     let d = Dirs::new("v0.9.0");
     let f = upgradable("v0.8.0", "v0.8.0");
     let (r, _) = run_upgrade(&f, &d).await;
-    let e = r.unwrap_err();
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
     assert!(e.contains("reports v0.8.0, not v0.9.0"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
@@ -756,7 +826,8 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
         &[out(1, "", "")],
     );
     let (r, _) = run_upgrade(&f, &d).await;
-    let e = r.unwrap_err();
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
     assert!(
         e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
         "{e}"
@@ -804,7 +875,8 @@ async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
         &[out(1, "", "")],
     );
     let (r, _) = run_upgrade_with(&f, &d, true).await;
-    let e = r.unwrap_err();
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
     assert!(e.contains("tehas update --to v0.9.0"), "{e}");
     assert!(!e.contains("drained"), "{e}");
 }
@@ -830,6 +902,237 @@ async fn no_drain_upgrade_refuses_a_checkout_source() {
     let d = Dirs::new("v0.9.0");
     let f = upgradable("v0.8.0", "v0.9.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
-    assert!(r.unwrap_err().contains("from a release"));
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("from a release"), "{e}");
     assert!(f.calls().iter().all(|c| !c.contains("git clone")));
+}
+
+// --- Upgrade with --tag -----------------------------------------------------
+
+/// The command's own check of the settings checkout.
+fn git_status(repo: &str) -> String {
+    format!("git -C {repo} status --porcelain -- factories/a/factory.toml")
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"), "the file is the key");
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "git -C ",
+            "tehas@a api --json",
+            "tehas@a drain --wait",
+            "tehas update --to v0.9.0",
+            "tehas@a api --json",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(
+        said.contains(&"factories/a/factory.toml now says v0.9.0".to_owned()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l.contains("v0.9.0 and is not committed") && l.contains("pull request")),
+        "the owner commits the settings change: {said:?}"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
+    // The machine follows factory.toml: the install clones at the tag the
+    // file holds now, not the one the command started with.
+    let d = Dirs::new("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.contains("git clone --quiet --branch v0.9.0")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_committed() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &format!(
+            "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+        ),
+        &[out(1, "", "")],
+    );
+    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(
+        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        "{e}"
+    );
+    // The bump stands, so the reminder is said whatever the machine did next.
+    assert_eq!(
+        said.iter()
+            .filter(|l| l.contains("and is not committed"))
+            .count(),
+        1,
+        "said once: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l.contains("factories/a/factory.toml now says v0.9.0")
+                && l.contains("pull request")),
+        "{said:?}"
+    );
+    assert_eq!(
+        d.factory(),
+        factory_toml("v0.9.0"),
+        "the bump is left for the owner, not rolled back"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &git_status(&d.repo.display().to_string()),
+        &[out(0, " M factories/a/factory.toml\n", "")],
+    );
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let (code, e) = outcome(r);
+    // 78, not 1: the command refused a setting it cannot use, before it
+    // wrote anything.
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("not committed"), "{e}");
+    assert!(
+        f.calls()
+            .iter()
+            .all(|c| !c.starts_with("tehas@a") && !c.starts_with("incus")),
+        "nothing touched the machine: {:#?}",
+        f.calls()
+    );
+    assert_eq!(
+        d.factory(),
+        factory_toml("v0.8.0"),
+        "the file is left as it is"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_checkout_it_cannot_read() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer(
+        &git_status(&d.repo.display().to_string()),
+        &[out(128, "", "fatal: not a git repository")],
+    );
+    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("git status"), "{e}");
+    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+}
+
+#[tokio::test]
+async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
+    let d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_tag(&f, &d, "0.9").await;
+    let (code, e) = outcome(r);
+    // 78, not 1: a flag value industry cannot use is refused before anything
+    // is written.
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("release tag"), "{e}");
+    assert!(f.calls().is_empty(), "refused before asking anything");
+    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+}
+
+#[tokio::test]
+async fn upgrade_without_a_tag_changes_no_settings() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert!(
+        f.calls().iter().all(|c| !c.starts_with("git -C")),
+        "no settings check, no settings change: {:#?}",
+        f.calls()
+    );
+}
+
+/// Run the command itself against the settings of `d`.
+fn command(d: &Dirs, tag: &str) -> (i32, String) {
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["factory", "upgrade", "a", "--repo"])
+        .arg(&d.repo)
+        .arg("--secrets")
+        .arg(&d.secrets)
+        .arg("--tag")
+        .arg(tag)
+        .output()
+        .expect("the command runs");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Run `script` in the settings checkout, failing the test when it fails.
+fn sh(dir: &Path, script: &str) {
+    let out = process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
+    let d = Dirs::release("v0.8.0");
+    let (code, err) = command(&d, "0.9");
+    assert_eq!(code, 78, "{err}");
+    assert!(err.contains("release tag"), "{err}");
+    assert_eq!(d.factory(), factory_toml("v0.8.0"), "nothing was written");
+}
+
+#[test]
+fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
+    let d = Dirs::release("v0.8.0");
+    sh(
+        &d.repo,
+        "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+         && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+    );
+    // A person's edit that is not committed yet.
+    std::fs::write(
+        d.repo.join("factories/a/factory.toml"),
+        factory_toml("v0.9.9"),
+    )
+    .unwrap();
+    let (code, err) = command(&d, "v0.9.0");
+    assert_eq!(code, 78, "{err}");
+    assert!(err.contains("not committed"), "{err}");
+    assert_eq!(
+        d.factory(),
+        factory_toml("v0.9.9"),
+        "the edit is left to its author"
+    );
 }
