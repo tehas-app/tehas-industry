@@ -28,6 +28,7 @@
 #   ask add <issue> <question>              a decision only the owner can make,
 #                                           which holds the issue; prints its id
 #   ask open                                this factory's unanswered asks
+#   ask stale                               those older than MW_STALE_HOURS
 #   ask answer <id> <answer>                record the owner's answer
 #   triage add <item> <verdict> <source> <filed-at> <planned> [security]
 #                                           one backlog item's verdict
@@ -409,6 +410,11 @@ case "${1:-}" in
       open)
         sql -separator ' | ' "SELECT '#' || id, substr(at, 1, 16), 'issue ' || issue, question
           FROM asks WHERE industry = $I AND factory = $F AND answer IS NULL ORDER BY id"
+        ;;
+      stale)
+        sql -separator ' | ' "SELECT '#' || id, substr(at, 1, 16), 'issue ' || issue, question
+          FROM asks WHERE industry = $I AND factory = $F AND answer IS NULL
+            AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-${MW_STALE_HOURS:-12} hours') ORDER BY id"
         ;;
       answer)
         [ $# -ge 4 ] || usage

@@ -291,6 +291,23 @@ fn linked_of(i: &Value) -> Option<Linked> {
     })
 }
 
+impl Gh {
+    /// GitHub's answer to [`crate::stale::query`] for `repo`.
+    pub fn stale_answer(&self, repo: &str) -> Result<Value, String> {
+        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
+        self.json(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("query={}", crate::stale::query()),
+        ])
+    }
+}
+
 impl Titles for Gh {
     fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
         let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;

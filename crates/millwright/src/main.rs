@@ -2,7 +2,8 @@
 //! its scripts. `overlap` reads GitHub through `gh` as `gh` is logged in.
 //! `takeover` reads a factory's kept workspace over SSH and works beside the
 //! local checkout. `stuck` and `titles` read a factory's pull requests through
-//! `gh` too, and `titles` writes their titles.
+//! `gh` too, and `titles` writes their titles. `stale` reads the stopped
+//! issues and the factory's pull requests nobody has touched for some hours.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -10,12 +11,14 @@ use std::process::ExitCode;
 use millwright::github::Gh;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
+use millwright::stale;
 use millwright::takeover::{self, Request, Ssh};
 
 const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright takeover --repo OWNER/NAME <issue> [--ci-red-on RUNNER]...
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
+       industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -55,7 +58,17 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
              differs #<pr> <title>    the factory keeps it, and has not yet
   exit: 0 read, 2 GitHub could not be read, 3 (titles) the features could not
         be read so no title was written, 64 bad argument, 78 the login is not
-        one";
+        one
+  stale    the stopped or questioned issues with no open pull request, and the
+           factory's pull requests, that nobody but the --ignore logins has
+           touched for H hours (1 to 720), oldest first, one a line:
+             stale issue #<n> last=<ISO> by=<login> for=<age> <title>
+             stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> draft=<yes|no> conflict=<yes|no> takeover=<yes|no> <title>
+           takeover=yes: it conflicts and the refresh will not take it. An
+           issue a run owns, or one whose last touch cannot be known, is left
+           out.
+  exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
+        the hours are not one";
 
 struct Overlap {
     repo: String,
@@ -72,12 +85,23 @@ enum Verb {
     Takeover(Request),
     Stuck(Factory),
     Titles(Factory),
+    Stale(Stale),
+}
+
+struct Stale {
+    repo: String,
+    login: String,
+    hours: String,
+    ignore: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Verb, String> {
     let [verb, rest @ ..] = args else {
         return Err(USAGE.into());
     };
+    if verb == "stale" {
+        return parse_stale(rest);
+    }
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
     }
@@ -141,6 +165,30 @@ fn parse_factory(verb: &str, args: &[String]) -> Result<Verb, String> {
     })
 }
 
+fn parse_stale(args: &[String]) -> Result<Verb, String> {
+    let (mut repo, mut login, mut hours, mut ignore) = (None, None, None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--repo" if repo.is_none() => repo = Some(checked_repo(&value()?)?),
+            "--login" if login.is_none() => login = Some(value()?),
+            "--hours" if hours.is_none() => hours = Some(value()?),
+            "--ignore" => ignore.push(value()?),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(repo), Some(login), Some(hours)) = (repo, login, hours) else {
+        return Err(USAGE.into());
+    };
+    Ok(Verb::Stale(Stale {
+        repo,
+        login,
+        hours,
+        ignore,
+    }))
+}
+
 fn checked_repo(r: &str) -> Result<String, String> {
     let word = |w: &str| {
         !w.is_empty()
@@ -168,6 +216,7 @@ fn main() -> ExitCode {
         Ok(Verb::Takeover(r)) => takeover_verb(&r),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f),
+        Ok(Verb::Stale(s)) => stale_verb(&s),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -206,6 +255,45 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         println!("{line}");
     }
     ExitCode::SUCCESS
+}
+
+fn now() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(secs).unwrap_or(i64::MAX)
+}
+
+fn stale_verb(s: &Stale) -> ExitCode {
+    // A malformed setting stops the verb before it reads anything (rule 2).
+    let hours = match stale::hours(&s.hours) {
+        Ok(h) => h,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    for l in std::iter::once(&s.login).chain(&s.ignore) {
+        if !pulls::is_login(l) {
+            eprintln!("industry-millwright: a login is <name> or <slug>[bot], not {l:?}");
+            return ExitCode::from(78);
+        }
+    }
+    let found = Gh::ambient()
+        .stale_answer(&s.repo)
+        .and_then(|a| stale::items(&a, &s.login));
+    match found {
+        Ok(items) => {
+            for line in stale::stale(&items, &s.ignore, hours, now()) {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn titles_verb(f: &Factory) -> ExitCode {

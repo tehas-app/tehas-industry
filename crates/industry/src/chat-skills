@@ -5,6 +5,7 @@
 # scripts/pack-release.sh packs these skills in the release.
 millwright
 millwright-audit
+millwright-brainstorm
 millwright-diagnose
 millwright-disk
 millwright-improve

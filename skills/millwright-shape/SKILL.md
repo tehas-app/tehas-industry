@@ -13,6 +13,10 @@ with `MW_FACTORY=<factory>`. The adapter's `writing-issues.md` and
 
 ## Before writing anything
 
+- Start from `../millwright-brainstorm/SKILL.md`'s Verify report on the
+  issue: each `FIX` is a change here, and each question it settled is a
+  line under `## Decisions by millwright (YYYY-MM-DD)`, never a choice left
+  open.
 - `mw-mem recall <cap or topic>`: the lessons in scope and how earlier notes
   ended.
 - Check each claim where the run will see it: the default branch, not a
