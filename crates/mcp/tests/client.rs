@@ -2,10 +2,16 @@ mod fake;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use fake::{KEY, Script};
-use mcp::{Client, McpError};
+use mcp::{CONNECT_TIMEOUT, Client, McpError, TIMEOUT};
 use serde_json::json;
+
+/// The room a timing assertion allows a machine that is busy with something
+/// else: enough that a slow box fails a bound late rather than passing it by
+/// accident, small enough that a bound which never fires still fails.
+const SLOP: Duration = Duration::from_secs(3);
 
 fn status_script() -> Script {
     Script::default().tool("factory_status", json!({"status": "pass"}))
@@ -238,6 +244,172 @@ async fn keeps_the_handshake_after_a_refusal() {
         fake.methods(),
         methods(&[&HANDSHAKE, &["tools/call", "tools/call", "tools/call"]])
     );
+}
+
+// A port nothing listens on: the connect is refused at once, so a client
+// that waits for the whole of `TIMEOUT` is waiting for nothing.
+fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+// A port that takes every connection and says nothing on it: the kernel
+// completes the handshake into the backlog, so the connect succeeds and the
+// answer never comes. A factory whose process is wedged looks exactly like
+// this, which is why it is a slow answer and not a failed connect.
+fn unanswering_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        // Held, not dropped: dropping would answer with a refusal instead.
+        let mut taken = Vec::new();
+        for stream in listener.incoming().flatten() {
+            taken.push(stream);
+            if taken.len() >= 64 {
+                std::thread::sleep(Duration::from_secs(600));
+            }
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_closed_port_fails_well_under_the_whole_bound() {
+    // #166: a connection that cannot be made showed as a generic client
+    // error only after `TIMEOUT`. `CONNECT_TIMEOUT` bounds the lookup and
+    // the connect together, so this fails in a fraction of that.
+    let port = closed_port();
+    let client = Client::new(&format!("http://127.0.0.1:{port}/mcp"), KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let spent = began.elapsed();
+    assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
+    let why = err.to_string();
+    // The port refused, which is the connect's own answer, not the whole
+    // call running out.
+    assert!(why.contains("refused"), "{why}");
+    assert!(why.contains(&format!("127.0.0.1:{port}")), "{why}");
+    assert!(why.contains("the connect"), "{why}");
+    assert!(!why.contains("the name lookup"), "{why}");
+    assert!(!why.contains("no answer in"), "{why}");
+}
+
+#[tokio::test]
+async fn a_name_that_does_not_exist_names_the_lookup() {
+    // A name nothing answers for is the lookup's failure, not the connect's
+    // (#166). `.invalid` is reserved by RFC 6761, so no server of the world
+    // answers for it, and the words of the operating system's resolver say so.
+    let host = "no-such-factory.tehas.invalid";
+    let client = Client::new(&format!("http://{host}/mcp"), KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let spent = began.elapsed();
+    assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
+    let why = err.to_string();
+    assert!(why.contains("the name lookup"), "{why}");
+    assert!(why.contains(host), "{why}");
+    // A lookup that came back with "no such name" is not one that ran out.
+    assert!(!why.contains("no answer in"), "{why}");
+    assert!(!why.contains("the connect"), "{why}");
+}
+
+#[tokio::test]
+async fn a_slow_name_is_blamed_on_the_lookup_and_not_the_connect() {
+    // #166 is a lookup, not a connect: on nessie an AAAA lookup hung and the
+    // client waited the whole of `TIMEOUT` for it, then said nothing about
+    // which step had failed. `nessie.example` answers nothing at all, so the
+    // resolver of this box decides, exactly as it does in production, and the
+    // error must name the lookup as the step and the host it was for.
+    let host = "nessie-tehas-check.example";
+    let client = Client::new(&format!("http://{host}/mcp"), KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let spent = began.elapsed();
+    assert!(spent < CONNECT_TIMEOUT + SLOP, "took {spent:?}");
+    assert!(spent < TIMEOUT, "waited for the whole bound: {spent:?}");
+    let why = err.to_string();
+    assert!(why.contains("the name lookup"), "{why}");
+    assert!(why.contains(host), "{why}");
+    // Not the whole call running out, and not the connect's fault.
+    assert!(!why.contains("no answer in"), "{why}");
+}
+
+#[tokio::test]
+async fn a_whole_bound_of_twenty_seconds_still_bounds_the_call() {
+    // The other bound, which #169 must not shorten. A peer that takes the
+    // connection and then answers nothing is not a connect that ran out — the
+    // connect succeeded into the kernel's backlog — so `CONNECT_TIMEOUT` must
+    // not fire for it and `TIMEOUT` must. It is the read that is slow, and the
+    // read belongs to the whole call.
+    let port = unanswering_port();
+    let client = Client::new(&format!("http://127.0.0.1:{port}/mcp"), KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let spent = began.elapsed();
+    // The whole bound, not the connect bound: a client that gave up at
+    // `CONNECT_TIMEOUT` here would break a factory that is merely slow.
+    assert!(
+        spent > CONNECT_TIMEOUT + SLOP,
+        "gave up too soon: {spent:?}"
+    );
+    assert!(spent < TIMEOUT + SLOP, "took {spent:?}");
+    let why = err.to_string();
+    assert!(why.contains("no answer in"), "{why}");
+    assert!(!why.contains("the name lookup"), "{why}");
+}
+
+#[tokio::test]
+async fn a_connect_that_answers_nothing_fails_at_the_connect_bound() {
+    // The other half of #166, and the half the closed port cannot show: a
+    // peer that never answers a connect. `192.0.2.0/24` is TEST-NET-1
+    // (RFC 5737), which routes nowhere, so the SYN is never answered and the
+    // connect neither succeeds nor is refused — it just stops. Only
+    // `CONNECT_TIMEOUT` ends that wait: the connector's own timer does not
+    // fire for it, and `TIMEOUT` is four times too long an answer.
+    let host = "192.0.2.53";
+    let client = Client::new(&format!("http://{host}:9/mcp"), KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    let err = client.call("factory_status", json!({})).await.unwrap_err();
+    let spent = began.elapsed();
+    // It is the connect bound that ended it, not the whole call. `192.0.2.0/24`
+    // is a documentation range (RFC 5737) that routes nowhere, and port 9 is
+    // discard, so no host of the world answers there.
+    assert!(spent < CONNECT_TIMEOUT + SLOP, "took {spent:?}");
+    assert!(spent > CONNECT_TIMEOUT / 2, "gave up too soon: {spent:?}");
+    // Whichever bound fires, it is the connect bound and not the whole call
+    // that ends the wait, and the error says so of this host. The connector's
+    // own timer usually gets there first and brings its own words with it, so
+    // only the timing and the host are asserted, not which sentence came.
+    let why = err.to_string();
+    assert!(why.contains("the connect"), "{why}");
+    assert!(why.contains(host), "{why}");
+    assert!(!why.contains("the name lookup"), "{why}");
+    assert!(!why.contains(&TIMEOUT.as_secs().to_string()), "{why}");
+}
+
+#[tokio::test]
+async fn an_answer_past_the_connect_bound_still_arrives() {
+    // The connect bound must not shorten a slow call: a factory that answers
+    // after `CONNECT_TIMEOUT` is still answered within `TIMEOUT`.
+    let fake = fake::start(Script {
+        delay: Some(CONNECT_TIMEOUT + Duration::from_millis(500)),
+        ..status_script()
+    });
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    let began = Instant::now();
+    // The first request of a client is a handshake, a list and the call, all
+    // on one connection: each is a round trip, and the fake is slow on all
+    // of them. Ask for one thing only, so the time below is one slow answer
+    // and not three.
+    let v = client
+        .tools()
+        .await
+        .map_err(|e| panic!("gave up after {:?}: {e}", began.elapsed()))
+        .unwrap();
+    assert_eq!(v, ["factory_status"]);
+    let spent = began.elapsed();
+    assert!(spent > CONNECT_TIMEOUT, "took {spent:?}");
+    assert!(spent < TIMEOUT, "took {spent:?}");
 }
 
 #[tokio::test]

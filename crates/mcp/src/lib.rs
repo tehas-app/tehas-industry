@@ -9,23 +9,32 @@
 pub mod records;
 pub mod verbs;
 
+use std::error::Error;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Uri};
-use hyper_rustls::HttpsConnector;
+use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client as HttpClient;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 
 /// The bound on one request, whole answer included.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// The bound on the name lookup and the TCP connect together, apart from
+/// `TIMEOUT`. A name that does not answer and a port that answers nothing
+/// fail in this time, not at the end of the whole bound (#166).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
 pub const PROTOCOL: &str = "2025-11-25";
@@ -66,7 +75,7 @@ struct Conn {
 }
 
 pub struct Client {
-    http: HttpClient<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    http: HttpClient<Bounded, Full<Bytes>>,
     url: Uri,
     auth: HeaderValue,
     next_id: AtomicU64,
@@ -102,13 +111,28 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "the MCP key is not a header value".to_owned())?;
         auth.set_sensitive(true);
+        let mut http = HttpConnector::new();
+        // A second, inner bound on the TCP connect alone. The connector
+        // divides it over the addresses of one host, so a name with four
+        // addresses gets 1.25 s apiece where `Bounded` below gives the whole
+        // of `CONNECT_TIMEOUT` to the lookup and the connect together. The
+        // outer bound is the one that always fires: the connector's own timer
+        // does not fire for a peer that takes the connection and answers
+        // nothing.
+        http.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        // The request is small and the answer follows it, so waiting for the
+        // answer before the bytes are sent costs a round trip on every call.
+        http.set_nodelay(true);
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
         Ok(Client {
-            http: HttpClient::builder(TokioExecutor::new()).build(https),
+            http: HttpClient::builder(TokioExecutor::new()).build(Bounded {
+                inner: https,
+                connect: CONNECT_TIMEOUT,
+            }),
             url: uri,
             auth,
             next_id: AtomicU64::new(1),
@@ -257,7 +281,7 @@ impl Client {
                 .http
                 .request(req)
                 .await
-                .map_err(|e| Rpc::Failed(format!("{method}: the MCP server: {e}")))?;
+                .map_err(|e| Rpc::Failed(format!("{method}: {}", connect_of(&e))))?;
             let status = res.status().as_u16();
             let get = |name| {
                 res.headers()
@@ -309,6 +333,200 @@ impl Client {
             Some(r) => Ok((r.clone(), session)),
             None => Err(Rpc::Failed(format!("{method}: the answer has no result"))),
         }
+    }
+}
+
+/// The name lookup and the TCP connect, under `CONNECT_TIMEOUT` together.
+///
+/// `HttpConnector::set_connect_timeout` bounds only the TCP connect, and it
+/// shares that time out over the addresses of one host, so neither step on
+/// its own is the bound the issue asks for. The connector's whole answer is
+/// bounded here instead: the lookup is part of that answer, so one bound
+/// covers both steps together. On nessie an AAAA lookup hung for the whole
+/// of `TIMEOUT` and came back as a generic client error (#166); now the
+/// error names the host:port and says which step ran out.
+#[derive(Clone)]
+struct Bounded {
+    inner: HttpsConnector<HttpConnector>,
+    connect: Duration,
+}
+
+impl tower_service::Service<Uri> for Bounded {
+    // The error is a box of `ConnectFailed`, whose words name the step and
+    // the host:port, because the client's own connect error says only
+    // "client error (Connect)".
+    type Response = MaybeHttpsStream<TokioIo<TcpStream>>;
+    type Error = Box<dyn Error + Send + Sync>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        let began = Instant::now();
+        self.inner
+            .poll_ready(cx)
+            .map_err(|e| message_boxed(&*e, "", began.elapsed()))
+    }
+
+    fn call(&mut self, dst: Uri) -> Self::Future {
+        let mut inner = self.inner.clone();
+        let connect = self.connect;
+        // What the connection is for, as the error names it.
+        // As the connector does: the brackets of a literal IPv6 host are part
+        // of the URL, not of the name an error gives.
+        let host = dst
+            .host()
+            .unwrap_or("")
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(dst.host().unwrap_or(""))
+            .to_owned();
+        let port = dst.port_u16().unwrap_or(match dst.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        });
+        let host_port = format!("{host}:{port}");
+        Box::pin(async move {
+            let began = Instant::now();
+            // One bound over the connector's whole answer, which is the name
+            // lookup and the TCP connect together: `HttpConnector` gives no
+            // word between the two, so a step that never answered is told
+            // from the time the connector had been at work.
+            match tokio::time::timeout(connect, inner.call(dst)).await {
+                // The connector answered by itself, so its words say what
+                // happened: "Connection refused" for a port that is closed,
+                // "dns error" for a name that did not come back.
+                Ok(Ok(stream)) => Ok(stream),
+                Ok(Err(e)) => Err(message_boxed(&*e, &host_port, began.elapsed())),
+                // Past the bound with the connector still at work. It gave no
+                // words of its own, so the time alone says which step: a name
+                // that has not come back inside half the bound is the lookup,
+                // and anything past that is the connect that answered nothing.
+                Err(_) => Err(Box::<dyn Error + Send + Sync>::from(ConnectFailed::of(
+                    if began.elapsed() < connect / 2 {
+                        "the name lookup"
+                    } else {
+                        "the connect"
+                    },
+                    &host_port,
+                    &format!("no answer in {} seconds", connect.as_secs()),
+                ))),
+            }
+        })
+    }
+}
+
+/// The connection that was not made, with the step and the host:port it was
+/// for. A refused port reads as a refused connect, not as a client that gave
+/// up on the whole call. It is the error of `Bounded`, which is not a name
+/// the caller of `Client` needs: what reaches them is its words, inside
+/// [`McpError::Failed`].
+struct ConnectFailed {
+    step: &'static str,
+    host_port: String,
+    why: String,
+}
+
+impl ConnectFailed {
+    fn of(step: &'static str, host_port: &str, why: &str) -> Self {
+        ConnectFailed {
+            step,
+            host_port: host_port.to_owned(),
+            why: why.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for ConnectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host_port.is_empty() {
+            write!(f, "{} failed: {}", self.step, self.why)
+        } else {
+            write!(
+                f,
+                "{} of {} failed: {}",
+                self.step, self.host_port, self.why
+            )
+        }
+    }
+}
+
+impl fmt::Debug for ConnectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl Error for ConnectFailed {}
+
+/// The furthest cause of an error, which is the one that says what happened:
+/// a hyper connect error says "tcp connect error" alone and keeps the
+/// refused connection underneath it.
+fn message_of(e: &(dyn Error + 'static)) -> String {
+    let mut deepest = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        deepest = c.to_string();
+        cause = c.source();
+    }
+    deepest
+}
+
+/// Which step of a connection an error of the connector is about.
+///
+/// The connector of `HttpConnector` names its own step: `"dns error"` is a
+/// lookup that did not answer and `"tcp connect error"` is a connect, each
+/// keeping the operating system's words as the cause underneath. Neither
+/// sentence says "name lookup", so the step is read from the connector's own
+/// word first, from the cause's `"lookup address information"` for a
+/// connector that gives none, and only then from the time: a lookup that
+/// answers at all answers well inside half the bound, so a step still at work
+/// past half of it is the connect that answered nothing.
+fn step_of(top: &str, why: &str, spent: Duration) -> &'static str {
+    if top == "dns error"
+        || why.contains("lookup address information")
+        || (silent(why) && spent < CONNECT_TIMEOUT / 2)
+    {
+        "the name lookup"
+    } else {
+        "the connect"
+    }
+}
+
+/// The words of a step that gave no answer at all: the operating system's
+/// own sentence for a connect whose peer takes the connection and replies to
+/// nothing, or a lookup whose server never answers.
+fn silent(why: &str) -> bool {
+    why.contains("timed out") || why.contains("deadline has elapsed")
+}
+
+/// The words of an error from a connector, which may be a box of a box.
+fn message_boxed(
+    e: &(dyn Error + 'static),
+    host_port: &str,
+    spent: Duration,
+) -> Box<dyn Error + Send + Sync> {
+    // The words of the furthest cause, which is what a closed port says
+    // plainly: a connector's own sentence names only the step.
+    let why = message_of(e);
+    let step = step_of(&e.to_string(), &why, spent);
+    Box::<dyn Error + Send + Sync>::from(ConnectFailed::of(step, host_port, &why))
+}
+
+/// What a request failed on. The host and port are already in the words of
+/// `ConnectFailed`, which `Bounded` put there for the host it was called for.
+///
+/// A connection that was not made reaches the caller as one word from the
+/// HTTP client, so the step and the host come from what the connector said
+/// (#166). Anything else is the answer of a server, which is told as it came.
+fn connect_of(e: &hyper_util::client::legacy::Error) -> String {
+    if !e.is_connect() {
+        return format!("the MCP server: {e}");
+    }
+    // The client's own sentence is a bare "client error (Connect)"; the
+    // connector's answer is the source under it, and `Bounded` has already
+    // put the step and the host:port into its words.
+    match e.source() {
+        Some(cause) => message_of(cause),
+        None => e.to_string(),
     }
 }
 

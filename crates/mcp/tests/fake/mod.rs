@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -33,6 +34,11 @@ pub struct Script {
     pub sse: bool,
     /// Say that `tools/list` has another page.
     pub next_cursor: Option<String>,
+    /// Wait this long before answering, as a factory under load does. A
+    /// request the fake has taken but not answered yet is visible in
+    /// `seen`, which is how a test tells a slow answer from a connection
+    /// that was never made.
+    pub delay: Option<Duration>,
 }
 
 impl Script {
@@ -123,12 +129,20 @@ async fn answer(
         .iter()
         .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
         .collect::<HashMap<_, _>>();
+    // The request is taken whole before it is answered: the client may be
+    // waiting for its bytes to be read, so a delay before the body is read
+    // would hold up the request itself rather than the answer.
     let bytes = req.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     record.lock().unwrap().push(Seen {
         headers: headers.clone(),
         body: body.clone(),
     });
+    if let Some(how_long) = script.delay {
+        // The thread that serves the fake has a tokio runtime, so the sleep
+        // gives the executor the time it needs.
+        tokio::time::sleep(how_long).await;
+    }
     if let Some(status) = script.status {
         return empty(status);
     }
