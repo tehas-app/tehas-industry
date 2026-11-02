@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-use industry::backend::{Backend, Output};
+use industry::backend::{Backend, Output, RUN_TIMEOUT};
 use industry::create::Runner;
 use industry::lifecycle::{
     DRAIN_WAIT, Machine, Stop, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
@@ -192,6 +193,14 @@ async fn drain_asks_again_until_no_cycle_runs() {
         ],
         "said once per change"
     );
+}
+
+#[test]
+fn the_drain_wait_fits_the_run_timeout() {
+    // At 15 s of a 20 s timeout the call was cut off before it answered
+    // (#134): the rest must cover `incus`, `runuser` and tehas's start.
+    const HEADROOM: Duration = Duration::from_secs(10);
+    assert!(Duration::from_secs(u64::from(DRAIN_WAIT)) + HEADROOM <= RUN_TIMEOUT);
 }
 
 #[tokio::test]

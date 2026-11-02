@@ -12,8 +12,12 @@ use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::edit::{self, FactoryChange};
 
-/// How long one `tehas drain --wait` waits, under the backend's timeout.
-pub const DRAIN_WAIT: u32 = 15;
+/// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
+/// the whole call, and while a cycle runs tehas waits all of this, so what is
+/// left must cover `incus`, `runuser` and tehas's start. The drain loop asks
+/// again until no cycle runs, so a shorter wait means more calls, not a
+/// shorter drain.
+pub const DRAIN_WAIT: u32 = 5;
 
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
