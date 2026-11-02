@@ -67,6 +67,17 @@ fn versions_compare_as_numbers() {
     assert!(!newer("0.2.0", "v0.1.0").unwrap());
     assert!(!newer("0.2.0", "v0.2.0").unwrap());
     assert!(newer("0.2.0", "latest").is_err());
+    assert!(newer("0.2.0", "v0.2.0-rc1").is_err());
+}
+
+#[test]
+fn a_release_candidate_comes_before_its_version() {
+    assert!(newer("0.21.0", "v0.22.0-rc.1").unwrap());
+    assert!(newer("0.22.0-rc.1", "v0.22.0-rc.2").unwrap());
+    assert!(newer("0.22.0-rc.9", "v0.22.0-rc.10").unwrap());
+    assert!(newer("0.22.0-rc.2", "v0.22.0").unwrap());
+    assert!(!newer("0.22.0", "v0.22.0-rc.2").unwrap());
+    assert!(!newer("0.22.0-rc.1", "v0.22.0-rc.1").unwrap());
 }
 
 #[test]

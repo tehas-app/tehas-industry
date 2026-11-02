@@ -946,6 +946,38 @@ async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
 }
 
 #[tokio::test]
+async fn upgrade_moves_to_a_release_candidate_and_on_to_its_release() {
+    let d = Dirs::release("v0.21.0");
+    let f = upgradable("v0.21.0", "v0.22.0-rc.1");
+    let (r, _) = run_tag(&f, &d, "v0.22.0-rc.1").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.22.0-rc.1"));
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.contains("tehas update --to v0.22.0-rc.1")),
+        "{:#?}",
+        f.calls()
+    );
+    for (from, to) in [
+        ("v0.22.0-rc.1", "v0.22.0-rc.2"),
+        ("v0.22.0-rc.2", "v0.22.0"),
+    ] {
+        let f = upgradable(from, to);
+        let (r, _) = run_tag(&f, &d, to).await;
+        r.unwrap();
+        assert_eq!(d.factory(), factory_toml(to));
+        assert!(
+            f.calls()
+                .iter()
+                .any(|c| c.contains(&format!("tehas update --to {to}"))),
+            "{:#?}",
+            f.calls()
+        );
+    }
+}
+
+#[tokio::test]
 async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
     // The machine follows factory.toml: the install clones at the tag the
     // file holds now, not the one the command started with.

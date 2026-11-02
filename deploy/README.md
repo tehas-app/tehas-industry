@@ -129,6 +129,12 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+A release candidate of tehas, `vX.Y.Z-rc.N`, is a tag like any other here:
+name it in `factory.toml` or with `--tag`. tehas publishes a candidate as a
+prerelease, which a plain `tehas update` passes over, so only a factory whose
+file names one runs it. Moving on to the next candidate or to the release is
+another `upgrade --tag`.
+
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
 holds, a person's or a drain, is left alone. It runs only `tehas update --to
