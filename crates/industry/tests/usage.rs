@@ -39,6 +39,7 @@ fn line(
             .unwrap()
             .with_timezone(&Utc),
         caller: caller.to_owned(),
+        project: None,
         pool: pool.to_owned(),
         model: model.filter(|m| !m.is_empty()).map(str::to_owned),
         status,
@@ -542,6 +543,7 @@ fn a_long_answer_is_charged_to_the_day_its_answer_ended() {
                 .with_timezone(&Utc),
         ),
         caller: "alpha".to_owned(),
+        project: None,
         pool: "main".to_owned(),
         model: Some("gpt".to_owned()),
         status: 200,
@@ -576,6 +578,7 @@ fn a_long_answer_is_charged_to_the_day_its_answer_ended() {
                 .with_timezone(&Utc),
         ),
         caller: "alpha".to_owned(),
+        project: None,
         pool: "main".to_owned(),
         model: None,
         status: 200,
@@ -725,6 +728,7 @@ fn group(
     usage::Group {
         at: at.to_owned(),
         factory: factory.to_owned(),
+        person: "-".to_owned(),
         pool: pool.to_owned(),
         model: model.to_owned(),
         requests,
@@ -760,4 +764,21 @@ fn dir() -> Dir {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     Dir(d)
+}
+
+/// A person's local work counts against no budget, so a laptop cannot stop
+/// the factory's cycles (spec `2026-11-02-developer-callers.md`, "Budgets").
+#[test]
+fn a_persons_tokens_count_against_neither_the_factory_nor_the_pool() {
+    let own = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    let theirs = own.replacen(
+        "\"caller\":\"alpha\"",
+        "\"caller\":\"alice\",\"project\":\"alpha\"",
+        1,
+    );
+    assert_ne!(own, theirs);
+    let text = format!("{own}\n{theirs}\n");
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 7);
+    assert_eq!(spent_in(&text, "main", "2026-10-17", true), 7);
+    assert_eq!(spent_in(&text, "alice", "2026-10-17", false), 0);
 }

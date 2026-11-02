@@ -19,6 +19,12 @@
 //! name = "acme-web"
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_ACME_WEB"
+//!
+//! [[caller]]                 # a person on their own machine
+//! name = "alice"
+//! project = "acme-web"       # what they use counts toward it
+//! pool = "main"
+//! key_env = "INDUSTRY_GATEWAY_KEY_DEV_ALICE"
 //! ```
 
 use std::collections::{BTreeMap, HashMap};
@@ -60,6 +66,8 @@ struct ServerFile {
 #[serde(deny_unknown_fields)]
 struct CallerFile {
     name: String,
+    #[serde(default)]
+    project: Option<String>,
     pool: String,
     key_env: String,
     /// A missing key leaves the caller out instead of stopping the gateway.
@@ -98,6 +106,9 @@ pub struct Server {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub name: String,
+    /// The project a person's calls count toward. None for a factory,
+    /// millwright and the concierge, whose name says it.
+    pub project: Option<String>,
     pub pool: String,
 }
 
@@ -203,6 +214,7 @@ impl Config {
                 .filter(|f| !f.has_own_models())
                 .map(|f| CallerFile {
                     name: f.name.clone(),
+                    project: None,
                     pool: f.pool.clone(),
                     key_env: settings::gateway_key_env(&f.name),
                     may_wait: false,
@@ -217,6 +229,7 @@ impl Config {
                         .or(settings.chat.as_ref().map(|c| &c.pool))
                         .map(|pool| CallerFile {
                             name: settings::MILLWRIGHT.to_owned(),
+                            project: None,
                             pool: pool.clone(),
                             key_env: settings::gateway_key_env(settings::MILLWRIGHT),
                             may_wait: false,
@@ -224,8 +237,18 @@ impl Config {
                 )
                 .chain(settings.concierge.as_ref().map(|c| CallerFile {
                     name: settings::CONCIERGE.to_owned(),
+                    project: None,
                     pool: c.pool.clone(),
                     key_env: settings::gateway_key_env(settings::CONCIERGE),
+                    may_wait: true,
+                }))
+                // A person's key is made by `industry developer key`, so
+                // one not made yet waits rather than stop the factories.
+                .chain(settings.developers.values().map(|d| CallerFile {
+                    name: d.name.clone(),
+                    project: Some(d.project.clone()),
+                    pool: d.pool.clone(),
+                    key_env: settings::developer_key_env(&d.name),
                     may_wait: true,
                 }))
                 .collect(),
@@ -298,6 +321,11 @@ impl Config {
             if !pools.contains_key(&c.pool) {
                 return Err(format!("caller {}: no pool {:?}", c.name, c.pool));
             }
+            if let Some(p) = &c.project
+                && !is_name(p)
+            {
+                return Err(format!("caller {}: project {p:?} is not a name", c.name));
+            }
             if c.may_wait && env(&c.key_env).is_none() {
                 left_out.push(format!("caller {}: {} is not set", c.name, c.key_env));
                 continue;
@@ -311,6 +339,7 @@ impl Config {
             }
             let caller = Caller {
                 name: c.name.clone(),
+                project: c.project,
                 pool: c.pool,
             };
             if callers.insert(digest(&key), caller).is_some() {

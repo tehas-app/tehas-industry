@@ -146,3 +146,25 @@ pub fn set<R: Runner>(
     }
     Ok(())
 }
+
+/// A new key for person `name` of `developers` (spec
+/// `2026-11-02-developer-callers.md`, "Keys"), stored in the shared layer,
+/// which restarts the gateway. The key is returned for the person to put in
+/// their tool; it is never on a command line. A name the settings do not
+/// have gets nothing, so no key is made that no caller uses.
+pub fn developer_key<R: Runner>(
+    r: &R,
+    l: &Layout,
+    developers: &std::collections::BTreeMap<String, settings::Developer>,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<String, String> {
+    if !developers.contains_key(name) {
+        return Err(format!(
+            "{name:?} is not a developer of industry.toml; add it in a pull request first"
+        ));
+    }
+    let key = super::settings_phase::new_key()?;
+    set(r, l, None, &settings::developer_key_env(name), &key, say)?;
+    Ok(key)
+}

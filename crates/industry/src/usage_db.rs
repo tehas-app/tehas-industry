@@ -22,13 +22,15 @@ use crate::usage::{self, Answer, Group, Stored, Tally};
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 
-const VERSION: i64 = 1;
+/// 2 added `person` (spec `2026-11-02-developer-callers.md`, "Totals").
+const VERSION: i64 = 2;
 
-const SCHEMA: &str = "
+const TOTALS: &str = "
     CREATE TABLE totals (
       span TEXT NOT NULL,
       at TEXT NOT NULL,
       factory TEXT NOT NULL,
+      person TEXT NOT NULL DEFAULT '-',
       pool TEXT NOT NULL,
       model TEXT NOT NULL,
       requests INTEGER NOT NULL,
@@ -36,17 +38,29 @@ const SCHEMA: &str = "
       input INTEGER NOT NULL,
       output INTEGER NOT NULL,
       cached INTEGER NOT NULL,
-      PRIMARY KEY (span, at, factory, pool, model)
+      PRIMARY KEY (span, at, factory, person, pool, model)
     );
-    CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
+const KV: &str = "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
+
+/// From 1: the totals move to a table with `person`, each row the factory's
+/// own, and no total changes. SQLite cannot change a primary key in place.
+const FROM_1: &str = "
+    ALTER TABLE totals RENAME TO totals_1;
+";
+const FROM_1_COPY: &str = "
+    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
+    SELECT span, at, factory, '-', pool, model, requests, unknown, input, output, cached FROM totals_1;
+    DROP TABLE totals_1;
 ";
 
 /// Past `i64::MAX` SQLite turns a sum into a float, which would not read back
 /// as a count, so a sum stops there.
 const ADD: &str = "
-    INSERT INTO totals (span, at, factory, pool, model, requests, unknown, input, output, cached)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-    ON CONFLICT (span, at, factory, pool, model) DO UPDATE SET
+    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    ON CONFLICT (span, at, factory, person, pool, model) DO UPDATE SET
       requests = MIN(requests + excluded.requests, 9223372036854775807),
       unknown = MIN(unknown + excluded.unknown, 9223372036854775807),
       input = MIN(input + excluded.input, 9223372036854775807),
@@ -186,9 +200,9 @@ impl Store {
         let mut query = self
             .db
             .prepare_cached(
-                "SELECT at, factory, pool, model, requests, unknown, input, output, cached
+                "SELECT at, factory, person, pool, model, requests, unknown, input, output, cached
                  FROM totals WHERE span = ?1 AND at >= ?2
-                 ORDER BY at, factory, pool, model",
+                 ORDER BY at, factory, person, pool, model",
             )
             .map_err(failed)?;
         query
@@ -196,13 +210,14 @@ impl Store {
                 Ok(Group {
                     at: r.get(0)?,
                     factory: r.get(1)?,
-                    pool: r.get(2)?,
-                    model: r.get(3)?,
-                    requests: r.get(4)?,
-                    unknown: r.get(5)?,
-                    input: r.get(6)?,
-                    output: r.get(7)?,
-                    cached: r.get(8)?,
+                    person: r.get(2)?,
+                    pool: r.get(3)?,
+                    model: r.get(4)?,
+                    requests: r.get(5)?,
+                    unknown: r.get(6)?,
+                    input: r.get(7)?,
+                    output: r.get(8)?,
+                    cached: r.get(9)?,
                 })
             })
             .map_err(failed)?
@@ -211,15 +226,25 @@ impl Store {
     }
 }
 
-/// WAL on, and the tables made if nobody has made them. The version it finds.
+/// WAL on, the tables made if nobody has made them, and a database of an
+/// older version brought up to this one, in one transaction. The version it
+/// finds after that; one it does not know is left as it is.
 fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != 0 {
-        return Ok(version);
+    match version {
+        0 => {
+            tx.execute_batch(TOTALS)?;
+            tx.execute_batch(KV)?;
+        }
+        1 => {
+            tx.execute_batch(FROM_1)?;
+            tx.execute_batch(TOTALS)?;
+            tx.execute_batch(FROM_1_COPY)?;
+        }
+        _ => return Ok(version),
     }
-    tx.execute_batch(SCHEMA)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(VERSION)
@@ -292,7 +317,7 @@ fn read_piece(records: &Path, offset: u64, size: u64, cap: u64) -> Result<Piece,
 
 fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
     let mut add = tx.prepare_cached(ADD)?;
-    for ((span, key), t) in &tally.rows {
+    for ((span, key, person), t) in &tally.rows {
         let Total {
             requests,
             unknown,
@@ -304,6 +329,7 @@ fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
             span,
             key.at,
             key.caller,
+            person,
             key.pool,
             key.model,
             stored(requests),

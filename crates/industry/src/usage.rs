@@ -73,6 +73,9 @@ pub struct Group {
     /// The minute, the hour or the day, UTC.
     pub at: String,
     pub factory: String,
+    /// The person whose local work it was, or [`NO_PERSON`] for the
+    /// factory's own (spec `2026-11-02-developer-callers.md`, "Totals").
+    pub person: String,
     pub pool: String,
     /// The model, or "-" when the record has none.
     pub model: String,
@@ -83,6 +86,10 @@ pub struct Group {
     pub output: u64,
     pub cached: u64,
 }
+
+/// The `person` of a row that is a factory's own, or millwright's, or the
+/// concierge's.
+pub const NO_PERSON: &str = "-";
 
 /// Read the gateway's records in `path` and total them for the day and the
 /// hour of `now`: both sections are the totals of one read of one file at
@@ -322,6 +329,12 @@ pub fn spending_from(mut lines: impl BufRead) -> Result<Spending, String> {
             Err(_) if !line.ends_with('\n') => return Ok(spending),
             Err(e) => return Err(format!("line {number}: {}", bound(&e.to_string()))),
         };
+        // A person's local work counts against no budget, the factory's or
+        // the pool's: a laptop must not stop the factory's cycles (spec
+        // `2026-11-02-developer-callers.md`, "Budgets").
+        if r.project.is_some() {
+            continue;
+        }
         if let Tokens::Counted(u) = r.tokens {
             // The tokens were spent when the answer ended, which is the moment
             // the gateway's own totals and the dashboard count by (`rows_of`,
@@ -355,6 +368,7 @@ fn groups(records: &[Record], span: Span, at: &str) -> Vec<Group> {
         .map(|(key, t)| Group {
             at: key.at,
             factory: key.caller,
+            person: NO_PERSON.to_owned(),
             pool: key.pool,
             model: if key.model.is_empty() {
                 "-".to_owned()
@@ -455,9 +469,11 @@ pub fn span_name(span: Span) -> &'static str {
     }
 }
 
-/// The row of each span a record adds to. Tokens count when the answer
-/// ended, so a long stream is not filed under its start.
-pub fn rows_of(r: &Record) -> [(Span, Key, Total); 3] {
+/// The row of each span a record adds to, and the person it is for. Tokens
+/// count when the answer ended, so a long stream is not filed under its
+/// start. A person's record goes under their project, so the key's `caller`
+/// is always the factory, millwright or the concierge whose row it is.
+pub fn rows_of(r: &Record) -> [(Span, Key, String, Total); 3] {
     let finished = r.finished();
     let mut total = Total {
         requests: 1,
@@ -472,15 +488,25 @@ pub fn rows_of(r: &Record) -> [(Span, Key, Total); 3] {
         Tokens::Unknown => total.unknown = 1,
         Tokens::None => {}
     }
+    let (factory, person) = factory_and_person(&r.caller, r.project.as_deref());
     SPANS.map(|span| {
         let key = Key {
             at: span_at(&finished, span),
-            caller: r.caller.clone(),
+            caller: factory.clone(),
             pool: r.pool.clone(),
             model: model_name(r.model.as_deref()),
         };
-        (span, key, total)
+        (span, key, person.clone(), total)
     })
+}
+
+/// Where a call counts and whose it was: a person's goes under the project,
+/// anyone else's under its own name.
+fn factory_and_person(caller: &str, project: Option<&str>) -> (String, String) {
+    match project {
+        Some(p) => (p.to_owned(), caller.to_owned()),
+        None => (caller.to_owned(), NO_PERSON.to_owned()),
+    }
 }
 
 fn model_name(model: Option<&str>) -> String {
@@ -503,8 +529,8 @@ pub fn add(to: &mut Total, t: &Total) {
 /// What a run of whole lines adds up to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
-    /// By span name and key.
-    pub rows: BTreeMap<(&'static str, Key), Total>,
+    /// By span name, key and person.
+    pub rows: BTreeMap<(&'static str, Key, String), Total>,
     pub unreadable: u64,
     pub first_error: Option<String>,
 }
@@ -534,8 +560,11 @@ pub fn tally(lines: &[u8], start: u64) -> Tally {
         }
         match serde_json::from_slice::<Record>(text) {
             Ok(r) => {
-                for (span, key, total) in rows_of(&r) {
-                    add(t.rows.entry((span_name(span), key)).or_default(), &total);
+                for (span, key, person, total) in rows_of(&r) {
+                    add(
+                        t.rows.entry((span_name(span), key, person)).or_default(),
+                        &total,
+                    );
                 }
             }
             Err(e) => t.missed(here, &e.to_string()),
@@ -589,6 +618,7 @@ pub struct Stored {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Flight {
     pub factory: String,
+    pub person: String,
     pub pool: String,
     pub model: String,
     pub requests: u64,
@@ -598,6 +628,7 @@ pub struct Flight {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Flow {
     pub factory: String,
+    pub person: String,
     pub pool: String,
     pub model: String,
     pub requests: u64,
@@ -645,6 +676,8 @@ struct LiveFile {
 #[derive(Deserialize)]
 struct LiveRow {
     caller: String,
+    #[serde(default)]
+    project: Option<String>,
     pool: String,
     #[serde(default)]
     model: Option<String>,
@@ -668,11 +701,15 @@ pub fn read_live(text: Option<&str>, now: DateTime<Utc>) -> Live {
         in_flight: fresh.then(|| {
             file.in_flight
                 .into_iter()
-                .map(|r| Flight {
-                    factory: r.caller,
-                    pool: r.pool,
-                    model: model_name(r.model.as_deref()),
-                    requests: r.requests,
+                .map(|r| {
+                    let (factory, person) = factory_and_person(&r.caller, r.project.as_deref());
+                    Flight {
+                        factory,
+                        person,
+                        pool: r.pool,
+                        model: model_name(r.model.as_deref()),
+                        requests: r.requests,
+                    }
                 })
                 .collect()
         }),
@@ -715,10 +752,11 @@ pub fn answer(
 }
 
 fn added_up(rows: &[Group]) -> Vec<Flow> {
-    let mut sums: BTreeMap<(&str, &str, &str), Total> = BTreeMap::new();
+    let mut sums: BTreeMap<(&str, &str, &str, &str), Total> = BTreeMap::new();
     for g in rows {
         add(
-            sums.entry((&g.factory, &g.pool, &g.model)).or_default(),
+            sums.entry((&g.factory, &g.person, &g.pool, &g.model))
+                .or_default(),
             &Total {
                 requests: g.requests,
                 unknown: g.unknown,
@@ -729,8 +767,9 @@ fn added_up(rows: &[Group]) -> Vec<Flow> {
         );
     }
     sums.into_iter()
-        .map(|((factory, pool, model), t)| Flow {
+        .map(|((factory, person, pool, model), t)| Flow {
             factory: factory.to_owned(),
+            person: person.to_owned(),
             pool: pool.to_owned(),
             model: model.to_owned(),
             requests: t.requests,

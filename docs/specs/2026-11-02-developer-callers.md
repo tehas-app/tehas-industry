@@ -1,6 +1,6 @@
 # Local work through the gateway
 
-2026-11-02. Status: proposed. It builds on `2026-11-01-token-dashboard.md`
+2026-11-02. Status: built. It builds on `2026-11-01-token-dashboard.md`
 (epic #240) and `2026-11-01-factory-token-view.md`.
 
 ## Why
@@ -214,11 +214,16 @@ does not answer.
 ### The factory's page
 
 `/factory/<name>` reads the same narrowed answer, which now has rows with a
-`person`. The graphs keep one series per model and show the factory's own and
-the local work stacked, with a legend "this factory" and "local work". The
-totals line under them says each, so local work never reads as the factory's.
-A person's name shows only in the hover of their part. The landing page's own
-graphs add local work to each model's total, as they add millwright today.
+`person`. The graphs keep one series per model, with local work in its model's
+bar. Under each span the total says how much of it was local work, so local
+work never reads as the factory's. A person's name shows only in a bar's
+detail, as "of which local work, alice: 70 tokens". The landing page draws the
+same, so its graphs add local work to each model's total, as they add
+millwright.
+
+A first plan stacked "this factory" and "local work" as two series inside each
+model. It would double the colours the theme can tell apart, so the split is
+said in words instead.
 
 ## Testing
 

@@ -144,8 +144,12 @@ impl Gateway {
         // From here, once the model is known. A body that never arrives is
         // not recorded either: it reached no model.
         let open = (!cluster).then(|| {
-            self.live
-                .open(&caller.name, &caller.pool, prepared.model.as_deref())
+            self.live.open(
+                &caller.name,
+                caller.project.as_deref(),
+                &caller.pool,
+                prepared.model.as_deref(),
+            )
         });
 
         let query = parts
@@ -240,6 +244,7 @@ impl Gateway {
                 record: Some(Record {
                     time: chrono::Utc::now(),
                     caller: caller.name.clone(),
+                    project: caller.project.clone(),
                     pool: caller.pool.clone(),
                     model: prepared.model.clone(),
                     status: rparts.status.as_u16(),
@@ -269,6 +274,7 @@ impl Gateway {
         let _ = self.records.send(Record {
             time: chrono::Utc::now(),
             caller: caller.name.clone(),
+            project: caller.project.clone(),
             pool: caller.pool.clone(),
             model: p.model.clone(),
             status,

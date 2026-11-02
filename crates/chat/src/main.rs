@@ -341,6 +341,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories: settings.factories.keys().cloned().collect(),
         repos: BTreeMap::new(),
         panels: settings::panels(&settings),
+        endpoints: settings::endpoints(&settings),
     };
     let mut factories = Vec::new();
     for name in &chat.factories {

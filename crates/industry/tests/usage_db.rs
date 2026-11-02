@@ -52,6 +52,7 @@ fn line_at(time: DateTime<Utc>, model: &str, input: u64) -> String {
     let line = serde_json::to_string(&Record {
         time,
         caller: "acme-web".to_owned(),
+        project: None,
         pool: "main".to_owned(),
         model: Some(model.to_owned()),
         status: 200,
@@ -498,14 +499,14 @@ fn the_database_has_the_designs_tables_wal_and_a_version() {
     let version: i64 = side
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let mode: String = side
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
     side.execute(
-        "INSERT INTO totals (span, at, factory, pool, model, requests, unknown, input, output, cached)
-         VALUES ('day', '2026-11-01', 'f', 'p', 'm', 1, 0, 0, 0, 0)",
+        "INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
+         VALUES ('day', '2026-11-01', 'f', 'alice', 'p', 'm', 1, 0, 0, 0, 0)",
         [],
     )
     .unwrap();
@@ -519,10 +520,72 @@ fn a_database_from_a_later_version_does_not_open() {
     Store::open(&d.db()).unwrap();
     Connection::open(d.db())
         .unwrap()
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 3)
         .unwrap();
     let e = Store::open(&d.db()).err().expect("refused");
     assert!(e.contains("version"), "{e}");
+}
+
+#[test]
+fn a_database_of_version_1_moves_to_2_and_keeps_every_total() {
+    let d = dir();
+    {
+        let old = Connection::open(d.db()).unwrap();
+        old.execute_batch(
+            "CREATE TABLE totals (
+               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
+               pool TEXT NOT NULL, model TEXT NOT NULL,
+               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
+               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
+               PRIMARY KEY (span, at, factory, pool, model));
+             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', 'main', 'm', 3, 1, 40, 5, 2);
+             INSERT INTO kv VALUES ('offset', '0');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let day = today(&d);
+    assert_eq!(
+        (
+            day.factory.as_str(),
+            day.person.as_str(),
+            day.requests,
+            day.unknown,
+            day.input,
+            day.output,
+            day.cached
+        ),
+        ("acme-web", "-", 3, 1, 40, 5, 2)
+    );
+    let version: i64 = Connection::open(d.db())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    // Reading on adds to the same row.
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).input, 50);
+}
+
+#[test]
+fn a_persons_record_is_kept_under_the_project_and_apart() {
+    let d = dir();
+    let theirs = line(7).replace(
+        "\"caller\":\"acme-web\"",
+        "\"caller\":\"alice\",\"project\":\"acme-web\"",
+    );
+    append(&d.records(), &format!("{}{theirs}", line(10)));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let days = store.stored(now()).unwrap().days;
+    let rows: Vec<(&str, &str, u64)> = days
+        .iter()
+        .map(|g| (g.factory.as_str(), g.person.as_str(), g.input))
+        .collect();
+    assert_eq!(rows, [("acme-web", "-", 10), ("acme-web", "alice", 7)]);
 }
 
 #[test]
