@@ -414,13 +414,20 @@ async fn move_at<R: Runner, B: Backend>(
             memory_gib: size.memory_gib,
         };
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
-        // The instance files go before the update: tehas builds its image on
-        // what they say, so files pushed after the update are read by the
-        // next build and not this one (issue 133).
-        let work = create::Scratch::new(name).map_err(|e| format!("a scratch directory: {e}"))?;
-        let src = create::upgrade_files(work, f, size).map_err(|e| format!("{e}{stays}"))?;
-        let steps = src.push_steps(&m, ids);
-        run_steps(runner, &steps, say).map_err(|e| format!("{e}{stays}"))?;
+        // `tehas update` builds the image, so the instance files have to be
+        // on the machine before it runs: files pushed after it are read by
+        // the next build and not this one (issue 133; tehas
+        // `host/docs/api.md`, `tehas update`). Only with a drain: --no-drain
+        // runs `tehas update` and nothing else, and `tehas setup` under
+        // running cycles is what it exists to avoid (deploy/README.md).
+        if !no_drain {
+            // `run` takes the pushes itself: the steps name a file in the
+            // scratch directory the guard owns, and no caller holds one.
+            create::upgrade_files(f, size)
+                .map_err(|e| format!("{e}{stays}"))?
+                .run(runner, &m, ids, say)
+                .map_err(|e| format!("{e}{stays}"))?;
+        }
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh: with the app's
         // token when the instance names an app, else with GH_TOKEN from
