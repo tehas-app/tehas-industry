@@ -477,7 +477,39 @@ check "no stale ticket: the old ask alone" "f1 stale | free 0, queued 1; stale a
 check "stale unread: named" 1 "$(STALE_RC=2 ind status 2>/dev/null | grep -c '^f1 .*; stale unknown (exit 2)')"
 echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
-check "MW_STALE_HOURS of 0 exits 78" 78 $?
+check "MW_STALE_HOURS of 0 exits 78" 78 $
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+echo 'MW_MERGE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_MERGE_HOURS of 0 exits 78" 78 $?
+echo 'MW_MERGE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_MERGE_HOURS of 721 exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+# Blocked on merges: the line waits on people's merges, so feeding it more
+# only parks another pull request. The counts come from the sweep's own lines;
+# what they mean has Rust tests (crates/millwright/tests/merge.rs).
+printf 'health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
+check "waiting PRs at least the queue, nothing merged: merges" \
+  "f1 merges | free 0, queued 1; 3 wait for a merge, none in the window" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 0\nqueued 4\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
+check "a queue longer than the wait is not a blocked line: ok" \
+  "f1 ok | free 0, queued 4" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 1 44\nmerges left 0 -\n' >"$STUB/f1.sweep"
+check "one merge within the window opens the line again: ok" \
+  "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 0\nqueued 1\nmerges waiting 0 -\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
+check "nothing waiting: ok, and no reason" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 1\nqueued 0\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
+check "an empty queue is no queue to block: idle, and no merges reason" \
+  "f1 idle | free 1, queued 0" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 0\nqueued 1\nmerges unknown\n' >"$STUB/f1.sweep"
+check "an adapter that named the read and could not make it: named, no reason" \
+  "f1 ok | free 0, queued 1; merges unknown" "$(ind status | grep '^f1')"
+printf 'health pass\nfree 0\nqueued 1\n' >"$STUB/f1.sweep"
+check "a sweep with no merge line is not read as a blocked line" \
+  "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 echo 'MW_STALE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
@@ -596,6 +628,35 @@ echo '{"data":{"search":{"nodes":[]}}}' >"$GH_GRAPHQL"
 printf '7\n8\n11\n' >"$GH_OPEN"
 out=$(sw)
 check "the sweep counts held from a log with a byte in it" "queued 1" "$(grep '^queued' <<<"$out")"
+check "the sweep makes no merge line where no read was attempted" "" "$(grep '^merges' <<<"$out")"
+# The same sweep with industry-millwright on PATH and the factory's login set:
+# the lines a pass reads the rule of "Feed the line" from. The stub prints the
+# counts as the binary does; what they mean has Rust tests (tests/merge.rs).
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = merges ] || exit 0
+[ -r "$MERGES_OUT" ] && cat "$MERGES_OUT"
+exit "${MERGES_RC:-0}"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+export MERGES_OUT=$tmp/merges.out
+printf 'MW_FACTORY_LOGIN=f-bot[bot]\n' >>"$tmp/other/t1.env"
+printf 'waiting 3 41,42,43\nmerged 0 -\nleft 0 -\nmerge #41 issue=7 mergeable=yes draft=no url=u t\n' >"$MERGES_OUT"
+out=$(sw)
+check "the sweep carries the merge counts the rule reads" \
+  "merges waiting 3|merges merged 0|merges left 0" "$(grep '^merges' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+check "and they are the last lines, after the shared ones" \
+  "health pass|free 2|waiting 1|queued 1|disk unknown|merges waiting 3|merges merged 0|merges left 0" \
+  "$(tr '\n' '|' <<<"$out" | sed 's/|$//')"
+check "a merge read that fails prints no line, not a zero" "" "$(MERGES_RC=2 sw | grep '^merges')"
+printf 'waiting 0 -\nmerged 2 44,45\nleft 0 -\n' >"$MERGES_OUT"
+check "a line that merged within the window reads as it is" "merges merged 2" "$(sw | grep '^merges merged')"
+rm -f "$MERGES_OUT"
+check "no answer at all prints no line" "" "$(sw | grep '^merges')"
+grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t5.env"
+check "the sweep without the factory's login makes no merge line" "" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t5.env "$here/factory" status --sweep | grep '^merges')"
+printf 'MW_FACTORY_LOGIN=f-bot[bot]\n' >>"$tmp/other/t1.env"
 
 # Decisions, on a log whose byte sits before the lines a pass must see: the
 # newest decision is the line the host's grep must still give.
@@ -862,6 +923,19 @@ MW_STALE_HOURS=6 MW_MILLWRIGHT_LOGIN='mw[bot]' MW_FACTORY='' MW_FACTORY_FILE=$tm
 check "stale passes the hours and the millwright's login" "stale --repo o/r --login f-bot[bot] --hours 6 --ignore mw[bot] stdin=" "$(cat "$MWB_LOG")"
 MWB_RC=2 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stale </dev/null >/dev/null 2>&1
 check "stale keeps its exit code" 2 $?
+# The merge read is the same delegate: GitHub only, so it works over either
+# reach, and its logic has Rust tests (crates/millwright/tests/merge.rs).
+: >"$MWB_LOG"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" merges </dev/null >/dev/null
+check "merges hands the repository, the login and 48 hours over" "merges --repo o/r --login f-bot[bot] --hours 48 stdin=" "$(cat "$MWB_LOG")"
+: >"$MWB_LOG"
+MW_MERGE_HOURS=6 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" merges </dev/null >/dev/null
+check "merges takes the hours it is told" "merges --repo o/r --login f-bot[bot] --hours 6 stdin=" "$(cat "$MWB_LOG")"
+MWB_RC=2 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" merges </dev/null >/dev/null 2>&1
+check "merges keeps its exit code" 2 $?
+grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t3.env" >"$tmp/other/t4.env"
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t4.env "$here/factory" merges >/dev/null 2>&1
+check "merges without MW_FACTORY_LOGIN exits 78" 78 $?
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$GATE_LOG"
@@ -881,7 +955,7 @@ check "titles keeps its exit code" 3 $?
 grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t3.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t3.env "$here/factory" stuck >/dev/null 2>&1
 check "stuck without MW_FACTORY_LOGIN exits 78" 78 $?
-check "stuck, titles and stale are in the usage" 3 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -cE '^#   (stuck|titles|stale) ')"
+check "stuck, titles, stale and merges are in the usage" 4 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -cE '^#   (stuck|titles|stale|merges) ')"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key" MW_GATE=gate MW_FACTORY_LOGIN='f-bot[bot]'
 : >"$GATE_LOG"
 : >"$MWB_LOG"

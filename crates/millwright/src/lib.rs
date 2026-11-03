@@ -12,6 +12,7 @@ pub mod comment;
 pub mod facts;
 pub mod github;
 pub mod marker;
+pub mod merge;
 pub mod model;
 pub mod overlap;
 pub mod pulls;

@@ -306,6 +306,22 @@ impl Gh {
             &format!("query={}", crate::stale::query()),
         ])
     }
+
+    /// GitHub's answer to [`crate::merge::query`] for `repo`: its open pull
+    /// requests, and the newest it says it merged.
+    pub fn merge_answer(&self, repo: &str) -> Result<Value, String> {
+        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
+        self.json(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("query={}", crate::merge::query()),
+        ])
+    }
 }
 
 impl Titles for Gh {

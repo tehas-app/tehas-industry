@@ -19,6 +19,12 @@
 # foreman create` writes; without it they exit 69 too. stuck and titles read
 # GitHub, either way, through industry-millwright, and need MW_FACTORY_LOGIN.
 # So does stale, which also takes MW_STALE_HOURS and MW_MILLWRIGHT_LOGIN.
+# merges reads GitHub either way too, through industry-millwright, and needs
+# MW_FACTORY_LOGIN and takes MW_MERGE_HOURS (48 unset): the hours a merge
+# still counts as one, the width of the window "Stop feeding when the line
+# waits on merges" asks about. The sweep ends with the same read's three
+# counts, so a pass learns them in one call; where the read cannot be made
+# the sweep prints no merge line at all, never a zero.
 # titles reads `tehas api` over ssh, or through the gate; a read that fails
 # writes no title.
 #
@@ -190,6 +196,23 @@ case "$1" in
         | "stopped \($i.number) \(.)"' || exit 1
     line=$(probe brief | disk_lines)
     printf '%s\n' "${line:-disk unknown}"
+    # Whether the line is blocked on merges, so a pass learns it from the
+    # sweep alone: `waiting` at least `queued` with nothing `merged` in the
+    # window is the bottleneck the queue cannot fix (SKILL.md, "Stop feeding
+    # when the line waits on merges"). The same read as `factory merges`, over
+    # GitHub, so it works over either reach. It is an addition to the sweep,
+    # not one of its shared lines: a sweep that cannot make the read prints no
+    # line at all, as the disk read prints nothing where no disk read was
+    # attempted, so that no pass takes a missing count for a free line (rule
+    # 2). A pass that must decide reads `factory merges`, which fails its verb
+    # rather than saying nothing.
+    if command -v industry-millwright >/dev/null && [ -n "${MW_FACTORY_LOGIN:-}" ]; then
+      merges=$(industry-millwright merges --repo "$MW_REPO" --login "$MW_FACTORY_LOGIN" \
+        --hours "${MW_MERGE_HOURS:-48}" 2>/dev/null) || merges=
+      if [ -n "$merges" ]; then
+        sed -n 's/^\(waiting\|merged\|left\) \([0-9][0-9]*\).*/merges \1 \2/p' <<<"$merges"
+      fi
+    fi
     ;;
   decisions)
     # GAP: the dispatcher's reasons are only in its log.
@@ -328,7 +351,7 @@ case "$1" in
     fi
     exec industry-millwright takeover --repo "$MW_REPO" "${@:2}"
     ;;
-  stuck | titles | stale)
+  stuck | titles | stale | merges)
     if ! command -v industry-millwright >/dev/null; then
       echo "millwright: $1 needs industry-millwright on PATH (an industry release has it)" >&2
       exit 78
@@ -338,6 +361,9 @@ case "$1" in
       exit 78
     fi
     who=(--repo "$MW_REPO" --login "$MW_FACTORY_LOGIN")
+    if [ "$1" = merges ]; then
+      exec industry-millwright merges "${who[@]}" --hours "${MW_MERGE_HOURS:-48}"
+    fi
     if [ "$1" = stale ]; then
       who+=(--hours "${MW_STALE_HOURS:-12}")
       [ -z "${MW_MILLWRIGHT_LOGIN:-}" ] || who+=(--ignore "$MW_MILLWRIGHT_LOGIN")
