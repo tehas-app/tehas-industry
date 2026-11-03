@@ -45,11 +45,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. Safe
                   to run again
-  factory upgrade move the factory to the tag in its factory.toml: drain,
-                  tehas update --to that tag (or a checkout at it put in
-                  place), install again, check the tag, undrain. A factory
-                  drained before stays drained, and one that fails stays
-                  drained. --tag vX.Y.Z writes that tag into
+  factory upgrade move the factory to the newest release, or to the tag in
+                  its factory.toml when that is newer or the factory is from
+                  a checkout: drain, tehas update --to that tag (or a
+                  checkout at it put in place), install again, check the
+                  tag, undrain. A factory drained before stays drained, and
+                  one that fails stays drained. A newer release, and --tag
+                  vX.Y.Z, write that tag into
                   factories/<project>/factory.toml first, and the machine
                   then follows the file: a --tag that is not a release tag,
                   and a factory.toml with changes that are not committed,
