@@ -5,7 +5,8 @@
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -88,6 +89,9 @@ const OFFSET: &str = "offset";
 const UNREADABLE: &str = "unreadable";
 const FIRST_ERROR: &str = "first_error";
 const REPLACED: &str = "replaced";
+/// The inode of the file `offset` is in. The gateway rotates by renaming,
+/// which keeps the inode, so the file is found again under its new name.
+const INODE: &str = "inode";
 
 pub struct Store {
     db: Connection,
@@ -147,43 +151,72 @@ impl Store {
         let mut unreadable = number(&tx, UNREADABLE).map_err(|e| format!("{name}: {e}"))?;
         let mut first_error = text(&tx, FIRST_ERROR).map_err(failed)?;
 
-        let size = size_of(records)?;
+        let inode = match text(&tx, INODE).map_err(failed)? {
+            None => None,
+            Some(v) => Some(
+                v.parse::<u64>()
+                    .map_err(|_| format!("{name}: inode is {v:?}"))?,
+            ),
+        };
         // Kept, because a replaced file that grows past the offset no longer
         // looks replaced, and reading on would add the middle of another file
         // to these totals. Only deleting usage.db clears it.
-        let replaced = text(&tx, REPLACED).map_err(failed)?.or_else(|| {
-            (size < offset).then(|| {
-                format!(
-                    "{}: {size} bytes is less than the {offset} already read, so it was \
-                     replaced: nothing is added, and deleting usage.db rebuilds the totals \
-                     from the file there is",
-                    records.display()
-                )
-            })
-        });
-        let reading = if let Some(said) = replaced {
-            put(&tx, REPLACED, &said).map_err(failed)?;
-            Reading {
-                behind_bytes: 0,
-                unreadable,
-                first_error: Some(said),
+        let place = match text(&tx, REPLACED).map_err(failed)? {
+            Some(said) => Place::Replaced(said),
+            None => locate(records, inode, offset)?,
+        };
+        let reading = match place {
+            Place::Replaced(said) => {
+                put(&tx, REPLACED, &said).map_err(failed)?;
+                Reading {
+                    behind_bytes: 0,
+                    unreadable,
+                    first_error: Some(said),
+                }
             }
-        } else {
-            let piece = read_piece(records, offset, size, cap)?;
-            add_rows(&tx, &piece.tally).map_err(failed)?;
-            unreadable = unreadable.saturating_add(piece.tally.unreadable);
-            if first_error.is_none() {
-                first_error = piece.tally.first_error;
-            }
-            put(&tx, UNREADABLE, &unreadable.to_string()).map_err(failed)?;
-            if let Some(e) = &first_error {
-                put(&tx, FIRST_ERROR, e).map_err(failed)?;
-            }
-            put(&tx, OFFSET, &(offset + piece.taken).to_string()).map_err(failed)?;
-            Reading {
-                behind_bytes: piece.behind_bytes,
-                unreadable,
-                first_error,
+            Place::File {
+                path,
+                inode,
+                size,
+                next,
+                later,
+            } => {
+                let mut piece = read_piece(&path, offset, size, cap)?;
+                let mut at = offset + piece.taken;
+                let mut inode = inode;
+                if let Some(next) = next.filter(|_| piece.done) {
+                    // The gateway writes whole lines, so bytes left at the end
+                    // of a rotated file are a line it never finished.
+                    if at < size {
+                        piece
+                            .tally
+                            .missed(at, "a line cut off where the file was rotated");
+                    }
+                    inode = identity(&next)?.map(|(i, _)| i);
+                    at = 0;
+                }
+                add_rows(&tx, &piece.tally).map_err(failed)?;
+                unreadable = unreadable.saturating_add(piece.tally.unreadable);
+                if first_error.is_none() {
+                    first_error = piece.tally.first_error;
+                }
+                put(&tx, UNREADABLE, &unreadable.to_string()).map_err(failed)?;
+                if let Some(e) = &first_error {
+                    put(&tx, FIRST_ERROR, e).map_err(failed)?;
+                }
+                put(&tx, OFFSET, &at.to_string()).map_err(failed)?;
+                match inode {
+                    Some(i) => put(&tx, INODE, &i.to_string()).map_err(failed)?,
+                    None => {
+                        tx.execute("DELETE FROM kv WHERE key = ?1", [INODE])
+                            .map_err(failed)?;
+                    }
+                }
+                Reading {
+                    behind_bytes: piece.behind_bytes.saturating_add(later),
+                    unreadable,
+                    first_error,
+                }
             }
         };
 
@@ -273,16 +306,128 @@ fn busy(e: &rusqlite::Error) -> bool {
     )
 }
 
-/// How big the records file is. None at all reads as 0, which is the empty
-/// answer of a gateway that has written nothing, or a replaced file when bytes
-/// were read from it before.
-fn size_of(records: &Path) -> Result<u64, String> {
-    match std::fs::metadata(records) {
-        Ok(m) if m.is_file() => Ok(m.len()),
-        Ok(_) => Err(format!("{}: not a file", records.display())),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(format!("{}: {e}", records.display())),
+/// The inode and size of a file, or None when there is none. None at all
+/// reads as an empty file, which is the empty answer of a gateway that has
+/// written nothing.
+fn identity(path: &Path) -> Result<Option<(u64, u64)>, String> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => Ok(Some((m.ino(), m.len()))),
+        Ok(_) => Err(format!("{}: not a file", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// Where the stored offset points.
+enum Place {
+    File {
+        path: PathBuf,
+        inode: Option<u64>,
+        size: u64,
+        /// For a rotated file, the one to read once it is done: the next
+        /// rotated one, or the records file.
+        next: Option<PathBuf>,
+        /// The bytes of the files after this one.
+        later: u64,
+    },
+    Replaced(String),
+}
+
+/// The file the offset is in. It is the records file, or a rotated one with
+/// the stored inode. A file the offset no longer fits, or a file that is gone
+/// before it was read to its end, was replaced: adding to the totals could
+/// count requests twice or lose them.
+fn locate(records: &Path, inode: Option<u64>, offset: u64) -> Result<Place, String> {
+    let current = identity(records)?;
+    let here = |(ino, size): (u64, u64)| -> Place {
+        if size < offset {
+            return Place::Replaced(format!(
+                "{}: {size} bytes is less than the {offset} already read, so it was \
+                 replaced: nothing is added, and deleting usage.db rebuilds the totals \
+                 from the files there are",
+                records.display()
+            ));
+        }
+        Place::File {
+            path: records.to_path_buf(),
+            inode: Some(ino),
+            size,
+            next: None,
+            later: 0,
+        }
+    };
+    let current_or_empty = || match current {
+        Some(c) => here(c),
+        None if offset == 0 => Place::File {
+            path: records.to_path_buf(),
+            inode: None,
+            size: 0,
+            next: None,
+            later: 0,
+        },
+        None => here((0, 0)),
+    };
+    let Some(stored) = inode else {
+        // A database from before rotation, or nothing read yet.
+        return Ok(current_or_empty());
+    };
+    if current.is_some_and(|(ino, _)| ino == stored) {
+        return Ok(current_or_empty());
+    }
+    let rotated = rotated_files(records)?;
+    let Some(pos) = rotated.iter().position(|(_, ino, _)| *ino == stored) else {
+        if offset == 0 {
+            // Nothing was read from the file that went, so nothing is lost.
+            return Ok(current_or_empty());
+        }
+        return Ok(Place::Replaced(format!(
+            "{}: the file being read, {offset} bytes in, is gone before it was read \
+             to its end: nothing is added, and deleting usage.db rebuilds the totals \
+             from the files there are",
+            records.display()
+        )));
+    };
+    let later = rotated[pos + 1..]
+        .iter()
+        .map(|(_, _, size)| *size)
+        .chain(current.map(|(_, size)| size))
+        .fold(0, u64::saturating_add);
+    let (path, _, size) = rotated[pos].clone();
+    let next = rotated
+        .get(pos + 1)
+        .map_or_else(|| records.to_path_buf(), |(p, _, _)| p.clone());
+    Ok(Place::File {
+        path,
+        inode: Some(stored),
+        size,
+        next: Some(next),
+        later,
+    })
+}
+
+/// The rotated files beside `records`, oldest first: `records-<stamp>.jsonl`,
+/// as the gateway names them, with their inodes and sizes.
+pub fn rotated_files(records: &Path) -> Result<Vec<(PathBuf, u64, u64)>, String> {
+    let dir = records.parent().unwrap_or(Path::new("."));
+    let stem = records
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let prefix = format!("{stem}-");
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix) || !name.ends_with(".jsonl") {
+            continue;
+        }
+        let path = entry.path();
+        if let Some((ino, size)) = identity(&path)? {
+            out.push((path, ino, size));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// What one call took from the records file.
@@ -291,6 +436,8 @@ struct Piece {
     /// How far the offset moves.
     taken: u64,
     behind_bytes: u64,
+    /// Whether the read reached the end of the file.
+    done: bool,
 }
 
 /// Read at most `cap` bytes from `offset` of a file of `size` and tally the
@@ -317,6 +464,7 @@ fn read_piece(records: &Path, offset: u64, size: u64, cap: u64) -> Result<Piece,
             tally,
             taken,
             behind_bytes: size - offset - taken,
+            done: false,
         });
     }
     let taken = whole as u64;
@@ -328,6 +476,7 @@ fn read_piece(records: &Path, offset: u64, size: u64, cap: u64) -> Result<Piece,
         } else {
             size - offset - taken
         },
+        done: reached_end,
     })
 }
 
