@@ -814,3 +814,59 @@ fn one_history_of_a_project_holds_its_lock() {
     assert!(err.contains("only one may read"), "{err}");
     drop(held);
 }
+
+#[test]
+fn gate_history_of_a_host_that_cannot_read_its_cursor_exits_78() {
+    // The distinction the panel cannot see and a person can: a factory with no
+    // history exits 1, while a host whose own files are broken exits 78 with
+    // the same `lines: null`, so a status of 1 always means the factory.
+    let d = dir();
+    let (repo, dir) = archive_repo(&d);
+    let history = dir.join("history/acme-web");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(history.join("lines.cursor"), "not a cursor\n").unwrap();
+    let (code, out, err) = history_of(&repo);
+    assert_eq!(code, 78, "{err}");
+    assert_eq!(answer_of(&out)["lines"], serde_json::Value::Null, "{out}");
+    assert_eq!(err.lines().count(), 1, "one line per request: {err}");
+    assert!(err.contains("stopped:"), "{err}");
+    assert!(err.contains("is not a cursor"), "{err}");
+}
+
+#[test]
+fn gate_history_of_a_host_whose_lines_file_is_a_directory_exits_78() {
+    let d = dir();
+    let (repo, dir) = archive_repo(&d);
+    let history = dir.join("history/acme-web");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(history.join("lines.cursor"), "1-1-1\n").unwrap();
+    std::fs::create_dir_all(history.join("lines.jsonl")).unwrap();
+    // Nothing answers the factory's commands on this host, so the read reached
+    // no tehas: the host's own file is what stops it, and it is refused before
+    // anything is asked, as a broken lines file is no question to take to a
+    // factory. The line says which of the two it was.
+    let (code, out, err) = history_of(&repo);
+    assert_eq!(code, 78, "{err}");
+    assert_eq!(answer_of(&out)["lines"], serde_json::Value::Null, "{out}");
+    assert!(err.contains("stopped:"), "{err}");
+    assert!(err.contains("lines.jsonl"), "{err}");
+}
+
+#[test]
+fn gate_history_refuses_an_operator_edited_cursor_of_a_fantastic_length() {
+    // The cursor file is the operator's to read, so it is read narrowly, as
+    // the archive's own cursor is: a line of the whole file never reaches the
+    // parse of it.
+    let d = dir();
+    let (repo, dir) = archive_repo(&d);
+    let history = dir.join("history/acme-web");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(
+        history.join("lines.cursor"),
+        format!("{}\n", "1".repeat(2000)),
+    )
+    .unwrap();
+    let (code, _, err) = history_of(&repo);
+    assert_eq!(code, 78, "{err}");
+    assert!(err.contains("longer than"), "{err}");
+}

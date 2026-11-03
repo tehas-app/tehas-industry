@@ -52,8 +52,15 @@ pub const LOCK: &str = "archive.lock";
 /// How long a cursor is allowed to be on its line: a cursor is three groups
 /// of digits, so this is room to spare. The file is the operator's to read,
 /// so it is read narrowly, as `backend::first_line` bounds what it keeps of
-/// a command's answer.
-const CURSOR_MAX: usize = 64;
+/// a command's answer. [`read_cursor_at`] and [`write_cursor_at`] hold this
+/// and the directory's mode for every cursor file, the archive's own and
+/// `history`'s lines cursor, which sit in one directory and take the same
+/// edit by the same hand.
+pub const CURSOR_MAX: usize = 64;
+
+/// The mode of a project's history directory, so the cursor and the copies
+/// under it are not readable by others.
+pub const HISTORY_DIR_MODE: u32 = 0o750;
 
 /// A cursor: three dash-separated groups of digits, the rule
 /// [`FIRST_CURSOR`] cites. The type is the point — the cursor is read from a
@@ -69,11 +76,11 @@ impl Cursor {
         Cursor(FIRST_CURSOR.to_owned())
     }
 
-    /// The cursor `text`, or why it is not one.
+    /// The cursor `text`, or why it is not one. The shape is
+    /// [`factory_api::cursor_shaped`], the rule tehas itself applies to the
+    /// word, so the type and the argument builder accept one set of cursors.
     pub fn parse(text: &str) -> Result<Cursor, String> {
-        let group = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
-        let parts: Vec<&str> = text.split('-').collect();
-        if parts.len() == 3 && parts.iter().all(|p| group(p)) {
+        if factory_api::cursor_shaped(text) {
             Ok(Cursor(text.to_owned()))
         } else {
             Err(format!("{text} is not a cursor"))
@@ -138,8 +145,17 @@ pub fn cursor_path(dir: &Path, project: &str) -> PathBuf {
 /// exiting 64 on the export: the operator's mistake is an editor left open on
 /// this path, so the name said is this path's.
 fn read_cursor(dir: &Path, project: &str) -> Result<Cursor, String> {
-    let path = cursor_path(dir, project);
-    match std::fs::read_to_string(&path) {
+    read_cursor_at(&cursor_path(dir, project))
+}
+
+/// The cursor on the first line of `path`, or [`Cursor::first`] when the file
+/// is not there: the one way any cursor file is read, so the length bound
+/// above is a rule of this module and not of a caller that happened to
+/// remember it. A file whose line is not a cursor is refused here, where it
+/// is read, and not by tehas exiting 64 on the export: the operator's mistake
+/// is an editor left open on this path, so the name said is this path's.
+pub fn read_cursor_at(path: &Path) -> Result<Cursor, String> {
+    match std::fs::read_to_string(path) {
         Ok(text) => {
             let line = text.lines().next().unwrap_or_default().trim();
             if line.is_empty() {
@@ -165,11 +181,20 @@ fn read_cursor(dir: &Path, project: &str) -> Result<Cursor, String> {
 /// run, so no second writer is here today; the unique name is what makes the
 /// promise need no such assumption.
 fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String> {
-    let history = history_dir(dir, project);
-    std::fs::create_dir_all(&history).map_err(|e| format!("{}: {e}", history.display()))?;
-    set_mode(&history, 0o750)?;
-    let tmp = history.join(format!("cursor.tmp.{}", std::process::id()));
-    let path = cursor_path(dir, project);
+    write_cursor_at(&history_dir(dir, project), CURSOR, cursor)
+}
+
+/// Write `cursor` to `name` in `history`: the directory made and put at
+/// [`HISTORY_DIR_MODE`], the file staged under a name of this process alone at
+/// mode 600, then renamed onto the name. A reader sees the old line or the new
+/// one, never half of either, and two writers never stage into the same file.
+/// The caller holds the project's lock for its own cursor; the unique name is
+/// what makes the promise need no such assumption.
+pub fn write_cursor_at(history: &Path, name: &str, cursor: &Cursor) -> Result<(), String> {
+    std::fs::create_dir_all(history).map_err(|e| format!("{}: {e}", history.display()))?;
+    set_mode(history, HISTORY_DIR_MODE)?;
+    let tmp = history.join(format!("{name}.tmp.{}", std::process::id()));
+    let path = history.join(name);
     let text = cursor.text();
     let written = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
@@ -188,7 +213,7 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String
 
 /// The mode of `path`, said rather than failed: an archive on a filesystem
 /// that cannot take a mode still holds its copies.
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, Permissions::from_mode(mode))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -396,7 +421,7 @@ pub fn archive<R: Runner>(
     let cursor = read_cursor(dir, project)?;
     let history = history_dir(dir, project);
     std::fs::create_dir_all(&history).map_err(|e| format!("{}: {e}", history.display()))?;
-    set_mode(&history, 0o750)?;
+    set_mode(&history, HISTORY_DIR_MODE)?;
     let tmp = make_tmp(runner, m, ids)?;
     let done = export_and_copy(runner, m, ids, &tmp, &cursor, &history, say);
     remove_tmp(runner, m, ids, &tmp, say);

@@ -13,10 +13,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{TimeZone, Utc};
-use industry::backend::{Backend, Output};
-use industry::history::{
-    self, Answer, KEEP, Kept, LINES, LINES_CURSOR, Read, answer_of, lines_cursor_path, lines_path,
-};
+use industry::backend::{Backend, Output, first_line};
+use industry::history::{self, KEEP, Kept, Read, answer_of, lines_cursor_path, lines_path};
 use serde_json::{Value, json};
 
 /// The factory's day, and the read's, held still so the 8 days are exact.
@@ -37,11 +35,14 @@ fn ended_days_before(now: chrono::DateTime<Utc>, days: i64) -> String {
     (now - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// What a command gave back, as the real backend hands it over: the first
+/// line of its error, bounded. A test that wants the whole of an answer builds
+/// an `Output` itself, as the unbounded-answer test below does.
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
     Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
+        stderr: first_line(stderr.as_bytes()),
     }
 }
 
@@ -166,7 +167,7 @@ fn lines_of(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// The lines a read returned, as the gate prints them: the panel reads the same
+/// The lines a read kept, as the gate prints them: the panel reads the same
 /// objects, so a test that asks what was kept asks the answer.
 fn printed(kept: &Kept) -> Vec<u64> {
     kept.print().parse::<Value>().unwrap()["lines"]
@@ -176,6 +177,14 @@ fn printed(kept: &Kept) -> Vec<u64> {
         .iter()
         .map(|l| l["issue"].as_u64().unwrap())
         .collect()
+}
+
+/// The number of lines a read kept, from the answer the gate prints: the
+/// panel counts the same array.
+fn kept_len(kept: &Kept) -> usize {
+    kept.print().parse::<Value>().unwrap()["lines"]
+        .as_array()
+        .map_or(0, |lines| lines.len())
 }
 
 /// The cursor the archive holds, or None when it has no file.
@@ -222,9 +231,10 @@ fn the_lines_and_their_cursor_have_one_owner() {
         lines_cursor_path(&d.0, "acme-web"),
         d.0.join("history/acme-web/lines.cursor")
     );
-    // The names themselves, since the archive's reader takes them from here.
-    assert_eq!(LINES, "lines.jsonl");
-    assert_eq!(LINES_CURSOR, "lines.cursor");
+    // The names of the two files are what the path helpers end with, so a
+    // rename shows up here rather than in a reader outside this module.
+    assert!(lines_path(&d.0, "acme-web").ends_with("lines.jsonl"));
+    assert!(lines_cursor_path(&d.0, "acme-web").ends_with("lines.cursor"));
     // The window is the 7 days of the panel and the day of slack the spec
     // gives a close that lands just outside it.
     assert_eq!(KEEP.num_days(), 8);
@@ -248,7 +258,7 @@ async fn the_first_read_starts_at_the_export_start() {
     let d = dir();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("1-1-1"));
     let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    assert_eq!(kept.len(), 1);
+    assert_eq!(kept_len(&kept), 1);
     assert!(
         f.asked()
             .contains(&format!("--after {}", industry::archive::FIRST_CURSOR)),
@@ -310,7 +320,7 @@ async fn the_lines_are_appended_and_the_cursor_moves_only_after_them() {
         Some("2-1-1"),
     );
     let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    assert_eq!(kept.len(), 2);
+    assert_eq!(kept_len(&kept), 2);
     assert_eq!(lines_of(&d.0).len(), 2, "both lines are on disk");
     assert_eq!(cursor_of(&d.0).as_deref(), Some("2-1-1"));
     // One JSON object a line, so the panel reads the file the same way it
@@ -370,7 +380,11 @@ async fn a_line_with_no_ended_is_kept() {
         Some("5-1-1"),
     );
     let kept = read(&f, &d.0, now).await.unwrap();
-    assert_eq!(kept.len(), 1, "a run that has not ended is not 8 days old");
+    assert_eq!(
+        kept_len(&kept),
+        1,
+        "a run that has not ended is not 8 days old"
+    );
     assert_eq!(lines_of(&d.0)[0]["issue"], 1);
 }
 
@@ -383,7 +397,7 @@ async fn a_line_whose_ended_this_cannot_read_is_kept() {
     );
     let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
     assert_eq!(
-        kept.len(),
+        kept_len(&kept),
         1,
         "a shape this does not know is kept, not thrown away"
     );
@@ -395,7 +409,7 @@ async fn nothing_new_writes_no_line_and_still_moves_the_cursor() {
     put_cursor(&d.0, "9-1-1");
     let f = speaks(vec![], Some("9-2-1"));
     let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    assert_eq!(kept.len(), 0);
+    assert_eq!(kept_len(&kept), 0);
     assert!(
         !lines_path(&d.0, "acme-web").exists(),
         "the file is what it was"
@@ -452,6 +466,25 @@ async fn a_read_dies_before_the_cursor_moves_and_asks_those_lines_again() {
 }
 
 #[tokio::test]
+async fn a_lines_file_that_is_a_directory_stops_the_read_before_the_factory() {
+    // The host's own file, refused before a question is taken to the factory:
+    // a factory that did not answer and a host that cannot hold its lines
+    // print the same to the panel and are not the same event.
+    let d = dir();
+    put_cursor(&d.0, "9-1-1");
+    std::fs::create_dir_all(lines_path(&d.0, "acme-web")).unwrap();
+    let f = speaks(vec![], Some("9-2-1"));
+    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    assert!(e.contains("lines.jsonl"), "{e}");
+    assert!(
+        !f.calls().iter().any(|c| c.contains("history")),
+        "nothing is asked of the factory: {:?}",
+        f.calls()
+    );
+    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-1-1"));
+}
+
+#[tokio::test]
 async fn a_read_makes_its_own_history_directory() {
     let d = dir();
     // A factory whose history was never read has no directory under the
@@ -476,6 +509,134 @@ async fn the_archive_holds_its_lines_at_mode_600() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{}: {mode:o}", path.display());
     }
+}
+
+#[tokio::test]
+async fn the_history_directory_is_not_readable_by_others() {
+    // The same directory the archive's copies live in, and the same rule:
+    // a fresh install whose gate was started by sshd must not leave the
+    // factory's cycle history group- or other-readable, nor a directory
+    // another account can write a staged name into.
+    let d = dir();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("2-1-1"));
+    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let history = d.0.join("history/acme-web");
+    let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o750, "the lines are not world-readable");
+    // And a read that only moves its cursor, which makes the directory too.
+    let e = dir();
+    std::fs::set_permissions(&e.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    industry::history::lock(&e.0, "acme-web").unwrap();
+    let mode = std::fs::metadata(e.0.join("history/acme-web"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o750, "the lock's directory too");
+}
+
+#[tokio::test]
+async fn a_cursor_of_a_fantastic_length_is_refused_where_it_is_read() {
+    // The file is the operator's to read, so it is read narrowly, as the
+    // archive's own cursor is: the whole line never reaches the parse.
+    let d = dir();
+    put_cursor(&d.0, &"1".repeat(2000));
+    let f = speaks(vec![], Some("1-1-1"));
+    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    assert!(e.contains("longer than"), "{e}");
+    assert!(
+        !f.calls().iter().any(|c| c.contains("history")),
+        "nothing is asked of the factory: {:?}",
+        f.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_json_stays_on_disk_until_the_window_trims() {
+    // A line this cannot read is the operator's, or the torn end of a write
+    // that died: it is left out of what is printed, and it is what makes the
+    // next read that trims also drop it, rather than being erased quietly by a
+    // read that needed no trim at all.
+    let d = dir();
+    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    std::fs::write(
+        lines_path(&d.0, "acme-web"),
+        "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n",
+    )
+    .unwrap();
+    let now = at(1_762_000_000);
+    let f = speaks(vec![], Some("2-1-1"));
+    let kept = read(&f, &d.0, now).await.unwrap();
+    assert_eq!(printed(&kept), [1]);
+    assert_eq!(
+        std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap(),
+        "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n",
+        "a read that appended nothing rewrote nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_json_is_dropped_by_the_read_that_trims() {
+    let d = dir();
+    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    std::fs::write(
+        lines_path(&d.0, "acme-web"),
+        format!(
+            "not json\n{{\"issue\":1,\"ended\":\"{}\"}}\n",
+            ended_days_before(at(1_762_000_000), 30)
+        ),
+    )
+    .unwrap();
+    let now = at(1_762_000_000);
+    let f = speaks(vec![cycle(2, &ended_days_before(now, 1))], Some("3-1-1"));
+    let kept = read(&f, &d.0, now).await.unwrap();
+    assert_eq!(printed(&kept), [2], "the 30-day-old line fell out");
+    let text = std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap();
+    assert!(
+        !text.contains("not json"),
+        "the trim that ran dropped it too: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_read_that_drops_one_line_and_adds_one_still_rewrites_the_file() {
+    // The test for the rewrite is what fell out of the window, not a length
+    // that could tie with what came in.
+    let d = dir();
+    let now = at(1_762_000_000);
+    let f = speaks(
+        vec![
+            cycle(1, &ended_days_before(now, 30)),
+            cycle(2, &ended_days_before(now, 1)),
+        ],
+        Some("4-1-1"),
+    );
+    let kept = read(&f, &d.0, now).await.unwrap();
+    assert_eq!(printed(&kept), [2]);
+    assert_eq!(lines_of(&d.0).len(), 1, "the old line is off the disk");
+}
+
+#[tokio::test]
+async fn a_zero_new_line_read_rewrites_nothing() {
+    // The steady state: foreman polls, tehas has nothing new, and the file is
+    // left exactly as it was however many unreadable lines sit in it, so a
+    // poll never rewrites and fsyncs a file it did not change.
+    let d = dir();
+    put_cursor(&d.0, "9-1-1");
+    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    let before = "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n";
+    std::fs::write(lines_path(&d.0, "acme-web"), before).unwrap();
+    for _ in 0..3 {
+        let f = speaks(vec![], Some("9-2-1"));
+        let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+        assert_eq!(kept_len(&kept), 1);
+    }
+    assert_eq!(
+        std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap(),
+        before
+    );
+    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-2-1"), "and it moved");
 }
 
 // --- what the factory answers ---------------------------------------------
@@ -572,27 +733,25 @@ async fn a_factory_whose_api_never_answers_is_still_asked_for_its_history() {
         )],
     );
     let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    assert_eq!(kept.len(), 1, "{:?}", f.calls());
+    assert_eq!(kept_len(&kept), 1, "{:?}", f.calls());
 }
 
 // --- the answer itself, with no factory and no clock ----------------------
 
-fn answer(status: i32, stdout: &str, stderr: &str) -> Answer {
-    Answer {
-        status: Some(status),
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.to_owned(),
-    }
-}
-
 #[test]
 fn an_answer_is_read_whichever_way_tehas_exited() {
     let lines = vec![cycle(12, "2026-11-01T10:00:00Z")];
-    let good = history_answer(lines.clone(), Some("1-1-1"));
     for status in [0, 1] {
         // tehas exits 1 with the object still printed on a fail or a stale
         // file, as `Output::status` reads it.
-        let a = answer(status, std::str::from_utf8(&good.stdout).unwrap(), "");
+        let a = {
+            let good = history_answer(lines.clone(), Some("1-1-1"));
+            Output {
+                status: Some(status),
+                stdout: good.stdout,
+                stderr: String::new(),
+            }
+        };
         match answer_of(&a) {
             Read::Lines { lines: got, next } => {
                 assert_eq!(got, lines, "status {status}");
@@ -614,7 +773,7 @@ fn an_answer_must_be_one_object_at_api_1() {
         r#"{"api":"1","cycles":[]}"#,
     ];
     for bad in bad {
-        match answer_of(&answer(0, bad, "")) {
+        match answer_of(&out(0, bad, "")) {
             Read::NoAnswer(_) => {}
             other => panic!("{bad}: {other:?}"),
         }
@@ -625,14 +784,14 @@ fn an_answer_must_be_one_object_at_api_1() {
 fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
     // A factory with nothing finished prints the empty list: that is a window
     // with nothing in it, which the panel shows as it is.
-    match answer_of(&answer(0, r#"{"api":1,"cycles":[]}"#, "")) {
+    match answer_of(&out(0, r#"{"api":1,"cycles":[]}"#, "")) {
         Read::Lines { lines, next } => {
             assert!(lines.is_empty());
             assert!(next.is_none());
         }
         other => panic!("{other:?}"),
     }
-    match answer_of(&answer(0, r#"{"api":1,"cycles":null,"next":null}"#, "")) {
+    match answer_of(&out(0, r#"{"api":1,"cycles":null,"next":null}"#, "")) {
         Read::Lines { lines, .. } => assert!(lines.is_empty()),
         other => panic!("{other:?}"),
     }
@@ -646,7 +805,7 @@ fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
         r#"{"api":1,"cycles":{"issue":1}}"#,
     ] {
         assert!(
-            matches!(answer_of(&answer(0, bad, "")), Read::NoAnswer(_)),
+            matches!(answer_of(&out(0, bad, "")), Read::NoAnswer(_)),
             "{bad}"
         );
     }
@@ -656,16 +815,13 @@ fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
 fn an_answer_of_nothing_at_all_is_no_answer() {
     // Exit 0 with no object: tehas always prints one, so this read keeps its
     // cursor rather than believing it read the history.
-    assert!(matches!(answer_of(&answer(0, "", "")), Read::NoAnswer(_)));
-    assert!(matches!(
-        answer_of(&answer(0, "  \n", "")),
-        Read::NoAnswer(_)
-    ));
+    assert!(matches!(answer_of(&out(0, "", "")), Read::NoAnswer(_)));
+    assert!(matches!(answer_of(&out(0, "  \n", "")), Read::NoAnswer(_)));
 }
 
 #[test]
 fn an_answer_that_is_not_text_is_no_answer() {
-    let a = Answer {
+    let a = Output {
         status: Some(0),
         stdout: vec![0xff, 0xfe, 0x00],
         stderr: String::new(),
@@ -684,13 +840,16 @@ fn an_answer_far_too_long_is_no_answer() {
         r#"{{"api":1,"cycles":[],"filler":"{}"}}"#,
         "x".repeat(9 << 20)
     );
-    assert!(matches!(answer_of(&answer(0, &big, "")), Read::NoAnswer(_)));
+    assert!(matches!(answer_of(&out(0, &big, "")), Read::NoAnswer(_)));
 }
 
 #[test]
 fn a_refusal_names_the_factorys_own_words() {
-    let a = answer(70, "", "tehas: history is not a command of this release");
-    match answer_of(&a) {
+    match answer_of(&out(
+        70,
+        "",
+        "tehas: history is not a command of this release",
+    )) {
         Read::NoAnswer(why) => {
             assert!(why.contains("exit 70"), "{why}");
             assert!(why.contains("not a command"), "{why}");
@@ -701,13 +860,99 @@ fn a_refusal_names_the_factorys_own_words() {
 
 #[test]
 fn a_refusal_shows_one_line_of_what_tehas_printed() {
-    let a = answer(2, "first line\nsecond line\n", "");
-    match answer_of(&a) {
+    match answer_of(&out(2, "first line\nsecond line\n", "")) {
         Read::NoAnswer(why) => {
             assert!(why.contains("first line"), "{why}");
             assert!(!why.contains("second line"), "{why}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_refusal_shows_a_bounded_answer_even_when_the_backend_kept_it_whole() {
+    // The gate logs one line per request. The error half of an answer reaches
+    // this reader already bounded by the backend (`backend::first_line`, see
+    // the test below); the answer half is bounded here, in the module, so a
+    // tehas that printed a page on standard output gives the gate one line of
+    // it and not the page.
+    let long = "y".repeat(5_000);
+    let a = Output {
+        status: Some(2),
+        stdout: format!("first {long}\nsecond {long}").into_bytes(),
+        stderr: first_line("one tehas said this\ntwo it did not".as_bytes()),
+    };
+    match answer_of(&a) {
+        Read::NoAnswer(why) => {
+            assert_eq!(why.lines().count(), 1, "{} lines", why.lines().count());
+            assert!(why.contains("one tehas said this"), "{why}");
+            assert!(!why.contains("two it did not"), "{why}");
+            assert!(why.contains("first y"), "{why}");
+            assert!(!why.contains("second y"), "the page came through: {why}");
+            assert!(why.chars().count() < 500, "{} chars", why.chars().count());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_refusal_shows_one_bounded_line_of_the_factorys_error() {
+    // What the backend hands over for a command is already one bounded line, as
+    // `backend::first_line` makes it; the module shows that line whole, so a
+    // refusal's reason carries the words tehas said and no more.
+    let a = Output {
+        status: Some(70),
+        stdout: Vec::new(),
+        stderr: first_line("tehas: no state database\nand a second line".as_bytes()),
+    };
+    match answer_of(&a) {
+        Read::NoAnswer(why) => {
+            assert_eq!(why.lines().count(), 1, "{why}");
+            assert!(why.contains("no state database"), "{why}");
+            assert!(!why.contains("second line"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_refusal_shows_a_bounded_line_of_what_tehas_printed() {
+    // The gate prints one line per request, so neither half of a refusal
+    // reaches it whole however much tehas printed.
+    let long = "x".repeat(2_000);
+    match answer_of(&out(2, &long, &long)) {
+        Read::NoAnswer(why) => {
+            assert!(why.lines().count() <= 1, "{why}");
+            assert!(why.chars().count() < 900, "{} chars", why.chars().count());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_the_words_tehas_says_for_a_missing_command_is_no_history() {
+    // The phrase `factory_api::Error::Missing` prints, in either half of the
+    // answer; a tehas that used the two words apart failed for another reason.
+    // The refusal of a command tehas does not have arrives with no object, so
+    // it is the empty answer that carries it.
+    for (status, stdout, stderr, history) in [
+        (64, "", r#"tehas: the factory lacks "history""#, true),
+        (
+            64,
+            "",
+            "tehas: history is not a command of this release",
+            false,
+        ),
+        (64, "", "tehas: the log lacks a history of its own", false),
+        (64, r#"the factory lacks "history""#, "", true),
+    ] {
+        let a = Output {
+            status: Some(status),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.to_owned(),
+        };
+        let is_no_history = matches!(answer_of(&a), Read::NoHistory);
+        assert_eq!(is_no_history, history, "{stdout} / {stderr}");
     }
 }
 
@@ -724,8 +969,10 @@ fn one_read_of_a_project_holds_the_lock() {
         Err(industry::Locked::Failed(e)) => panic!("{e}"),
     };
     assert!(e.contains("history.lock"), "{e}");
-    // The lock lives in the project's history directory, where the archive's
-    // own lock lives too, so one project has one reader of its cursors.
+    // The lock lives in the project's history directory. The archive's own
+    // lock lives in the same directory under its own name: the two commands
+    // hold different locks and move different cursor files, so each has one
+    // reader of its own cursor and neither waits for the other.
     assert!(e.contains("history/acme-web"), "{e}");
     drop(held);
     assert!(history::lock(&d.0, "acme-web").is_ok());

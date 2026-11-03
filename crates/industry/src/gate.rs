@@ -32,7 +32,8 @@ pub enum Gated {
         dry_run: bool,
     },
     /// The factory's finished cycles, read a whole window at a time and kept
-    /// under its history in the archive, for the achievements panel.
+    /// under its history in the archive, for the achievements panel. No options:
+    /// tehas chooses the range from the cursor this command keeps.
     History(String),
 }
 
@@ -49,7 +50,8 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// `live --json`,
 /// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
 /// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
-/// `factory history <p>`, words split
+/// `factory history <p>` — which takes no options, tehas choosing the range
+/// from the cursor this command keeps — words split
 /// on single spaces, with `<p>` one of foreman's factories. Anything else is
 /// refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {

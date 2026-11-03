@@ -108,8 +108,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   with the lines of the last 8 days: an empty list for a
                   factory with none, and lines null with exit 1 for one that
                   has no history or did not answer, so the panel never reads a
-                  failure as no hours. Without [archive] it exits 78 before it
-                  touches the machine.
+                  failure as no hours. Without [archive], or when the host's
+                  own files cannot be read or written (its archive directory,
+                  its lines cursor), it exits 78 before the panel sees an
+                  answer, as a host fault is not a factory with no work.
+                  One read per project: a second one exits 75.
                   Anything else exits 77, and settings without [foreman] exit 78,
                   as does usage --json when it cannot read the totals
   foreman create  make foreman's container, foreman, or bring it up to
@@ -932,15 +935,17 @@ async fn gate_history<B: industry::backend::Backend>(
             record(&format!("{asked}: {}", kept.said()));
             ExitCode::from(kept.status())
         }
-        // The read stopped before it could ask the factory: the archive is not
-        // there, its directory cannot be made, or its cursor is not a cursor.
-        // The answer is the one the gate gives any factory whose history it
-        // could not read — `lines: null` and 1 — so the panel never sees an
-        // empty list where the host failed; stderr says which it was.
+        // The read stopped before it could ask the factory, or before what it
+        // read could be kept: the archive is not there, its directory cannot be
+        // made, or its cursor is not a cursor. 78, the answer the gate gives any
+        // host fault it cannot work around — a broken cursor is an operator's
+        // edit, not a factory with no work, and the panel's answer is the same
+        // `lines: null` either way, so the status is what tells a person to fix
+        // the host rather than wait for the factory to finish something.
         Err(e) => {
             println!("{}", history::no_answer());
             record(&format!("{asked}: stopped: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(78)
         }
     }
 }
