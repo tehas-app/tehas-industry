@@ -69,7 +69,13 @@ A factory's settings come from two places. Run every script with
    - `MW_FACTORY_LOGIN`: the login the factory opens its pull requests as,
      `<slug>[bot]` for an App. `factory stuck` and `factory titles` stop
      with 78 without it. The chat sets it from the factory's
-     `TEHAS_BOT_LOGIN` when that is set. `factory stale` needs it too.
+     `TEHAS_BOT_LOGIN` when that is set. `factory stale` and `factory merges`
+     need it too, and so does the sweep's `merges` line, which the sweep
+     simply omits without it.
+   - `MW_MERGE_HOURS`, optional: how long a merge still counts as one, whole
+     hours from 1 to 720. `48` when unset; any other value stops every script
+     with 78. It is the window "Stop feeding when the line waits on merges"
+     asks about.
    - `MW_STALE_HOURS`, optional: how long a ticket or an ask goes untouched
      before it counts as abandoned, whole hours from 1 to 720. `12` when
      unset; any other value stops every script with 78.
@@ -131,7 +137,7 @@ around it.
 
 | Command | What it gives |
 | --- | --- |
-| `scripts/industry status [industry]` | One line per factory of the industry: `park`, `idle`, `health` or `ok`, and why |
+| `scripts/industry status [industry]` | One line per factory of the industry: `park`, `idle`, `health`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
@@ -144,6 +150,7 @@ around it.
 | `scripts/factory takeover <issue>` | From a checkout of the repository, moves a stopped run's work to a new branch in a new worktree, runs the checks, and prints the verdict and the pull request's text; pushes nothing; SSH reach only (see "Unstick a stopped run") |
 | `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, when it stopped and for how long (see "Stuck pull requests") |
 | `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
+| `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
@@ -210,7 +217,8 @@ For each factory:
    `mw=<ISO>` you acted on already: report it, do not act again.
 7. **Epics made ready** (below), every pass.
 8. **Feed the line** (below) when queued startable work is below free slots
-   plus one.
+   plus one, after `factory merges` says the line is not waiting on merges
+   ("Stop feeding when the line waits on merges").
 9. **Report** (below).
 
 An idle factory is a stop of its own. "Nothing can start" is a claim to check
@@ -393,6 +401,50 @@ what its factory calls lanes and caps.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
 
+### Stop feeding when the line waits on merges
+
+A ready label costs nothing to a line that cannot finish what it is given, and
+each one becomes another pull request nobody merges. Before labelling anything
+in a pass, read the line's merge state once:
+
+1. `factory merges`. It prints three counts and the owner's list:
+   - `waiting <n>`: the factory's open pull requests a person has to act on,
+     counted by the labels and never by the title. A `HALT: ` title follows the
+     labels only as often as `factory titles` runs, so titles would count a
+     stale word; a pull request the factory proved fine to merge carries
+     `tehas:awaiting-merge` alone, and it waits on the owner too.
+   - `merged <n>`: the factory's own pull requests GitHub says it merged in the
+     last `MW_MERGE_HOURS` (48 unset). It is GitHub's `mergedAt`, not a cycle's
+     own word for how it ended: no outcome string of this system says "merged",
+     so the fact is taken from where it is kept. A pull request GitHub lists
+     among the merged counts only on that time, and never as a row of the
+     owner's list: a merged one keeps its waiting label and gets no refresh to
+     clear it.
+   - `left <n>`: pull requests whose state was not read. They count nowhere.
+2. When `queued` from the sweep is at least 1, `waiting` is at least that many,
+   and `merged` is 0, the bottleneck is people's merges, not ready issues: the
+   queue cannot clear it, and labelling only parks another pull request. So:
+   **label nothing more in that pass.** Report the merge list to the owner
+   instead, one row per pull request with its link, `mergeable=yes` first, then
+   the states GitHub has not computed and the drafts, then what waits on a
+   rebase, so the list is what to merge now. An ask for the merges is not
+   needed: the rows are the report's, as a stuck pull request's are.
+   `queued 0` is no queue to block: nothing waits behind anything, so the wait
+   on merges is not a reason to hold, and labelling is what gives the factory
+   work to start.
+3. `merges` failed, or the sweep printed no merge lines at all: the counts are
+   not known, so do not label either. A pass that cannot tell a blocked line
+   from a free one is the pass that filled three factories with parked pull
+   requests on 2026-11-02. Read `factory merges` again, and if it still fails,
+   say in the report what was not read and why, and name the queue as unverified
+   rather than feeding it.
+
+The rule holds in both grant modes and both reaches: it only reads GitHub, so
+the chat answers it where a factory file read would exit 69. `waiting` is the
+factory's own pull requests only, once each: a person's and a takeover branch
+are not the line's work. A pass that has already labelled before reading still
+reports the list; it just stops there.
+
 ### Epics made ready
 
 A person's ready on an epic asks for the whole epic. The factory starts no
@@ -485,6 +537,13 @@ every time, with its link, its cap, how long it has been stopped and what it
 needs from the owner. The cap and the time are `factory stuck`'s `cap=` and
 `for=`. `for=` counts from when the stop label last went on the issue. When it
 is `-` say the time is not known, not a guess.
+
+When the line waits on merges ("Stop feeding when the line waits on merges"),
+the report's merge list is the pass's answer in place of new readies: one row
+per `merge` row of `factory merges` — its link, its issue, and `mergeable` and
+`draft` as the verb gave them — listed what merges now first. Say the two
+counts too, so the owner can see why nothing was queued. Where the counts could
+not be read, say that instead, and that nothing was queued because of it.
 
 ## File a finding
 

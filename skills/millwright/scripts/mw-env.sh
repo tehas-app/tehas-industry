@@ -37,6 +37,12 @@
 #                          <slug>[bot] for an App. The chat sets it from the
 #                          factory's TEHAS_BOT_LOGIN when that is set. The
 #                          verbs that need it stop with 78 without it.
+#   MW_MERGE_HOURS=<1-720>  how long a merge still counts as one, the width of
+#                          the window "Stop feeding when the line waits on
+#                          merges" asks about (48 unset): a factory whose own
+#                          pull requests wait on a person in a number the queue
+#                          cannot clear, with none merged in this window, has
+#                          its line blocked on merges.
 #
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.
@@ -154,6 +160,12 @@ mw_load() {
   export MW_DISK_FLOOR_BYTES
   if ! [[ ${MW_STALE_HOURS:-12} =~ ^[1-9][0-9]{0,2}$ ]] || [ "${MW_STALE_HOURS:-12}" -gt 720 ]; then
     echo "millwright: MW_STALE_HOURS is whole hours, 1 to 720, not ${MW_STALE_HOURS}" >&2
+    return 78
+  fi
+  # The window of the merge read. Same shape as MW_STALE_HOURS: a malformed
+  # one stops the scripts before any factory is touched (rule 2).
+  if ! [[ ${MW_MERGE_HOURS:-48} =~ ^[1-9][0-9]{0,2}$ ]] || [ "${MW_MERGE_HOURS:-48}" -gt 720 ]; then
+    echo "millwright: MW_MERGE_HOURS is whole hours, 1 to 720, not ${MW_MERGE_HOURS}" >&2
     return 78
   fi
   if [ -n "${MW_MILLWRIGHT_LOGIN:-}" ] &&
