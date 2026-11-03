@@ -250,10 +250,16 @@ async fn keeps_the_handshake_after_a_refusal() {
 }
 
 // A port nothing listens on: the connect is refused at once, so a client
-// that waits for the whole of `TIMEOUT` is waiting for nothing.
+// that waits for the whole of `TIMEOUT` is waiting for nothing. The socket is
+// bound but never listening, and held for the run: a port let go of can be
+// taken by a test running beside this one, and then the connect succeeds and
+// nothing answers.
 fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    let s = tokio::net::TcpSocket::new_v4().unwrap();
+    s.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = s.local_addr().unwrap().port();
+    std::mem::forget(s);
+    port
 }
 
 // A port that takes every connection and says nothing on it: the kernel
