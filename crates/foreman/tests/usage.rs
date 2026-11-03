@@ -793,3 +793,76 @@ fn speed_is_a_mean_of_requests_and_absent_when_none_was_timed() {
         "{html}"
     );
 }
+
+fn minute(at: &str, model: &str, input: u64, output: u64) -> Value {
+    json!({"at": at, "factory": "f", "pool": "main", "model": model, "requests": 1,
+           "unknown": 0, "input": input, "output": output, "cached": 0})
+}
+
+#[test]
+fn the_last_minutes_are_tokens_per_second() {
+    let mut v = fixture();
+    // At 12:00:07: a whole minute of 6,000 tokens, and 700 in the 7 seconds
+    // of the minute in progress. Both are 100 a second.
+    v["minutes"] = json!([
+        minute("2026-11-01T11:58", "m", 5000, 1000),
+        minute("2026-11-01T12:00", "m", 700, 0),
+        minute("2026-11-01T11:59", "-", 0, 0),
+    ]);
+    let html = draw(&v, 3, false);
+    let pace = &html[html.find("data-span=\"minutes\"").unwrap()..];
+    let pace = &pace[..pace.find("usage-graph").unwrap()];
+    assert!(pace.contains("Tokens per second, last 5 minutes"), "{pace}");
+    assert!(pace.contains("11:58 UTC\nm: 100 tokens/s"), "{pace}");
+    assert!(pace.contains("12:00 UTC\nm: 100 tokens/s"), "{pace}");
+    // Six slots, two with tokens; a minute with none draws nothing.
+    assert_eq!(pace.matches("<g class=\"bar\"").count(), 2, "{pace}");
+    assert!(!pace.contains("no model"), "{pace}");
+}
+
+#[test]
+fn no_minutes_from_an_older_gate_draw_no_chart() {
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("data-span=\"minutes\""), "{html}");
+    let mut v = fixture();
+    v["minutes"] = json!([minute("2026-11-01T11:58", "-", 0, 0)]);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("data-span=\"minutes\""), "{html}");
+}
+
+#[test]
+fn a_minute_that_is_not_one_is_refused() {
+    let mut v = fixture();
+    v["minutes"] = json!([minute("2026-11-01T11", "m", 1, 1)]);
+    assert!(Usage::read(&v).is_err());
+}
+
+#[test]
+fn the_requests_in_flight_have_a_meter_when_a_speed_is_known() {
+    // m has 4 in flight; its requests in the last 5 minutes ran at 50 a
+    // second on average. large has 2 and no speed known: it adds nothing.
+    let mut v = fixture();
+    v["last_5m"][0]["timed"] = json!(2);
+    v["last_5m"][0]["rate_sum"] = json!(100_000);
+    let html = draw(&v, 3, false);
+    assert!(html.contains("About 200 tokens/s"), "{html}");
+
+    // With no speed for any model in flight there is no meter, not a 0.
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("tokens/s</p>"), "{html}");
+}
+
+#[test]
+fn a_factory_sees_only_its_own_minutes() {
+    let mut v = fixture();
+    v["minutes"] = json!([
+        {"at": "2026-11-01T11:58", "factory": "mine", "pool": "main", "model": "m",
+         "requests": 1, "unknown": 0, "input": 1, "output": 1, "cached": 0},
+        {"at": "2026-11-01T11:58", "factory": "theirs", "pool": "main", "model": "m",
+         "requests": 1, "unknown": 0, "input": 1, "output": 1, "cached": 0}
+    ]);
+    let narrowed = usage::narrow(&v, "mine");
+    let rows = narrowed["minutes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["factory"], "mine");
+}
