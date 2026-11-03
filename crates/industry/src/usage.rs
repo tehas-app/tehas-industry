@@ -544,12 +544,17 @@ pub struct Shown {
     pub minute: String,
     pub hour: String,
     pub day: String,
+    /// The first of the last 60 whole minutes, which leave out the one in
+    /// progress.
+    pub hour_of_minutes: String,
 }
 
 /// The last five whole minutes and the one in progress, the last 24 hours and
-/// the last 30 days, each counting the one in progress.
+/// the last 30 days, each counting the one in progress, and the last 60 whole
+/// minutes.
 pub fn shown_from(now: DateTime<Utc>) -> Shown {
     Shown {
+        hour_of_minutes: span_at(&(now - TimeDelta::minutes(60)), Span::Minute),
         minute: span_at(&(now - TimeDelta::minutes(5)), Span::Minute),
         hour: span_at(&(now - TimeDelta::hours(23)), Span::Hour),
         day: span_at(&(now - TimeDelta::days(29)), Span::Day),
@@ -602,7 +607,10 @@ pub struct Answer {
     /// `None` when it is not known, which is not the same as nothing.
     pub in_flight: Option<Vec<Flight>>,
     pub last_5m: Vec<Flow>,
-    /// The same minutes one by one, for the page's tokens per second.
+    /// The last 60 whole minutes added up, leaving out the one in progress,
+    /// so the total moves once a minute.
+    pub last_60m: Vec<Flow>,
+    /// The same minutes as `last_5m` one by one.
     pub minutes: Vec<Group>,
     pub hours: Vec<Group>,
     pub days: Vec<Group>,
@@ -780,6 +788,17 @@ pub fn answer(
         behind_bytes,
         in_flight: live.in_flight,
         last_5m: added_up(&within(&stored.minutes, &shown.minute, Span::Minute)),
+        last_60m: added_up(
+            &stored
+                .minutes
+                .iter()
+                .filter(|g| {
+                    g.at.as_str() >= shown.hour_of_minutes.as_str()
+                        && g.at < span_at(&now, Span::Minute)
+                })
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
         minutes: within(&stored.minutes, &shown.minute, Span::Minute),
         hours: within(&stored.hours, &shown.hour, Span::Hour),
         days: within(&stored.days, &shown.day, Span::Day),

@@ -78,6 +78,9 @@ pub struct Usage {
     /// None when it is not known, which is not the same as empty.
     pub in_flight: Option<Vec<Flight>>,
     pub last_5m: Vec<Row>,
+    /// The last 60 whole minutes added up. An older gate has none.
+    #[serde(default)]
+    pub last_60m: Option<Vec<Row>>,
     /// The same minutes one by one. An older gate has none, and then the
     /// page draws no tokens per second.
     #[serde(default)]
@@ -123,7 +126,14 @@ impl Usage {
 /// no factory, and before drawing so a mistake there cannot leak a row.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
-    for key in ["in_flight", "last_5m", "minutes", "hours", "days"] {
+    for key in [
+        "in_flight",
+        "last_5m",
+        "last_60m",
+        "minutes",
+        "hours",
+        "days",
+    ] {
         if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
             rows.retain(|r| r["factory"] == factory);
         }
@@ -665,26 +675,20 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64, 
     }
 }
 
-/// About how many tokens a second the requests in flight make: each model's
-/// requests times its mean speed a request, from the last five minutes or
-/// else the last 24 hours. None when no model in flight has a speed.
-fn flight_rate(u: &Usage, flights: &[Flight]) -> Option<u64> {
-    let mean = |rows: &[Row], model: &str| {
+/// About how many output tokens a second `model`'s `requests` in flight
+/// make: the count times the model's mean speed a request, from the last
+/// five minutes or else the last 24 hours. None when the model has no speed,
+/// or it rounds to nothing.
+fn flight_rate(u: &Usage, model: &str, requests: u64) -> Option<u64> {
+    let mean = |rows: &[Row]| {
         let mut s = Sum::default();
         for r in rows.iter().filter(|r| r.model == model) {
             s.add(r.into());
         }
         s.rate()
     };
-    let mut any = false;
-    let mut sum = 0.0;
-    for f in flights {
-        if let Some(v) = mean(&u.last_5m, &f.model).or_else(|| mean(&u.hours, &f.model)) {
-            any = true;
-            sum += v * f.requests as f64;
-        }
-    }
-    (any && sum >= 0.5).then(|| sum.round() as u64)
+    let v = mean(&u.last_5m).or_else(|| mean(&u.hours))? * requests as f64;
+    (v >= 0.5).then(|| v.round() as u64)
 }
 
 fn chart(bars: &[Bar], parts: &[Part], name: &str, frame: Frame) -> String {
@@ -924,27 +928,46 @@ fn total_of_local(bars: &[Bar]) -> u64 {
 /// A list of models and numbers beside a figure: the first six named, the
 /// rest as `other`.
 fn split(rows: &[(String, u64)], book: &Book) -> String {
+    split_with(rows, book, |_| None)
+}
+
+/// `split`, with `extra` of each model beside its number when it has one,
+/// added up for `other`. When any row has one, every row gets the column,
+/// empty where there is none, so the numbers line up.
+fn split_with(rows: &[(String, u64)], book: &Book, extra: impl Fn(&str) -> Option<u64>) -> String {
+    let any = rows.iter().any(|(m, n)| *n > 0 && extra(m).is_some());
+    let beside = |v: Option<u64>| match v {
+        Some(v) => format!("<span class=\"rate\">≈ {} tok/s</span>", full(v)),
+        None if any => "<span class=\"rate\"></span>".to_owned(),
+        None => String::new(),
+    };
     let mut out = String::from("<ul class=\"usage-split\">");
     let mut rest = 0u64;
+    let mut rest_extra: Option<u64> = None;
     for (i, (model, n)) in rows.iter().filter(|(_, n)| *n > 0).enumerate() {
         if i < SLOTS {
             let _ = write!(
                 out,
-                "<li>{}<span>{}</span><span class=\"n\">{}</span></li>",
+                "<li>{}<span>{}</span><span class=\"n\">{}</span>{}</li>",
                 swatch(slot_of(book, model)),
                 called(model),
-                full(*n)
+                full(*n),
+                beside(extra(model))
             );
         } else {
             rest = rest.saturating_add(*n);
+            if let Some(v) = extra(model) {
+                rest_extra = Some(rest_extra.unwrap_or(0).saturating_add(v));
+            }
         }
     }
     if rest > 0 {
         let _ = write!(
             out,
-            "<li>{}<span>other</span><span class=\"n\">{}</span></li>",
+            "<li>{}<span>other</span><span class=\"n\">{}</span>{}</li>",
             swatch(None),
-            full(rest)
+            full(rest),
+            beside(rest_extra)
         );
     }
     out.push_str("</ul>");
@@ -985,7 +1008,7 @@ fn line_chart(line: &[u64]) -> String {
     format!(
         "<figure class=\"usage-line\">\
          <svg viewBox=\"0 0 {W} {H}\" preserveAspectRatio=\"none\" role=\"img\" \
-         aria-label=\"Tokens per second, a point a second for 5 minutes: peak {peak}, last {last}\">\
+         aria-label=\"Output tokens per second, a point a second for 5 minutes: peak {peak}, last {last}\">\
          <polygon class=\"usage-line-area\" points=\"0,{H} {points} {W},{H}\"/>\
          <polyline class=\"usage-line-stroke\" points=\"{points}\" \
          vector-effect=\"non-scaling-stroke\"/></svg>\
@@ -995,11 +1018,11 @@ fn line_chart(line: &[u64]) -> String {
     )
 }
 
-/// Tokens per second over the last 5 minutes: the mean, the line when the
+/// Output tokens per second over the last 5 minutes: the mean, the line when the
 /// seconds are known, and the mean by model. Without the seconds, the mean
 /// comes from the minutes and there is no line.
 fn second_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
-    let head = "<h3>Tokens per second, last 5 minutes</h3>";
+    let head = "<h3>Output tokens per second, 5-minute average</h3>";
     if let Some(live) = live {
         let by_model = added(
             live.rows
@@ -1022,7 +1045,7 @@ fn second_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
     // `last_5m` is five whole minutes and the one in progress.
     let seconds = 300.0 + f64::from(u.at.second());
     let mean = |n: u64| (n as f64 / seconds).round() as u64;
-    let by_model = added(u.last_5m.iter().map(|r| (r.model.clone(), tokens(r))));
+    let by_model = added(u.last_5m.iter().map(|r| (r.model.clone(), r.output)));
     let all = total(by_model.iter().map(|(_, n)| *n));
     let means: Vec<(String, u64)> = by_model.into_iter().map(|(m, n)| (m, mean(n))).collect();
     format!(
@@ -1043,47 +1066,28 @@ pub fn second(v: &Panel<'_>) -> Option<String> {
     }
 }
 
-fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
-    let flying = match &u.in_flight {
-        None => "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-none\">In flight: not known</p></div>"
-            .to_owned(),
-        Some(flights) => {
-            let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
-            let all = total(by_model.iter().map(|(_, n)| *n));
-            let meter = flight_rate(u, flights).map_or_else(String::new, |v| {
-                format!(
-                    "<p class=\"usage-meter\"><i class=\"usage-live\" aria-hidden=\"true\"></i>\
-                     <b>≈ {}</b><span>tokens/s now</span></p>",
-                    full(v)
-                )
-            });
-            format!(
-                "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-figure\">{}</p>{}{meter}</div>",
-                full(all),
-                split(&by_model, book)
-            )
-        }
+/// Tokens, input and output, in the last 60 whole minutes, by model, with the
+/// share of input from the cache, the mean speed of a request and the
+/// requests whose usage is not known. The minute in progress is left out,
+/// so the total moves once a minute.
+fn hour_block(u: &Usage, book: &Book) -> String {
+    let Some(rows) = &u.last_60m else {
+        return "<p class=\"usage-none\">Needs a newer gate</p>".to_owned();
     };
-    // `last_5m` is five whole minutes and the one in progress.
-    let minutes = 5.0 + f64::from(u.at.second()) / 60.0;
-    let per_minute = |tokens: u64| (tokens as f64 / minutes).round() as u64;
-    let by_model = added(u.last_5m.iter().map(|r| (r.model.clone(), tokens(r))));
+    if rows.is_empty() && u.behind_bytes > 0 {
+        return "<p class=\"usage-none\">Nothing read yet</p>".to_owned();
+    }
+    let by_model = added(rows.iter().map(|r| (r.model.clone(), tokens(r))));
     let all = total(by_model.iter().map(|(_, n)| *n));
-    let rates: Vec<(String, u64)> = by_model
-        .into_iter()
-        .map(|(m, n)| (m, per_minute(n)))
-        .collect();
-    let mut five = Sum::default();
-    for r in &u.last_5m {
-        five.add(r.into());
+    let mut sum = Sum::default();
+    for r in rows {
+        sum.add(r.into());
     }
     let mut said = Vec::new();
-    if let Some(hits) = five.hits() {
+    if let Some(hits) = sum.hits() {
         said.push(format!("{hits} of input from the cache"));
     }
-    if let Some(speed) = five.speed() {
+    if let Some(speed) = sum.speed() {
         said.push(format!("{speed} tokens/s a request"));
     }
     let cache = if said.is_empty() {
@@ -1091,7 +1095,7 @@ fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
     } else {
         format!("<p class=\"usage-unknown\">{}</p>", said.join(", "))
     };
-    let unknown = total(u.last_5m.iter().map(|r| r.unknown));
+    let unknown = total(rows.iter().map(|r| r.unknown));
     let unknown = if unknown > 0 {
         format!(
             "<p class=\"usage-unknown\">{} with unknown usage</p>",
@@ -1100,19 +1104,39 @@ fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
     } else {
         String::new()
     };
-    let rate = if u.last_5m.is_empty() && u.behind_bytes > 0 {
-        "<p class=\"usage-none\">Nothing read yet</p>".to_owned()
-    } else {
-        format!(
-            "<p class=\"usage-figure\">{}</p>{}{cache}{unknown}",
-            full(per_minute(all)),
-            split(&rates, book)
-        )
+    format!(
+        "<p class=\"usage-figure\">{}</p>{}{cache}{unknown}",
+        full(all),
+        split(&by_model, book)
+    )
+}
+
+fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
+    let flying = match &u.in_flight {
+        None => "<div class=\"usage-now\"><h3>Requests in flight</h3>\
+                 <p class=\"usage-none\">In flight: not known</p></div>"
+            .to_owned(),
+        Some(flights) => {
+            let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
+            let all = total(by_model.iter().map(|(_, n)| *n));
+            let requests: BTreeMap<&str, u64> =
+                by_model.iter().map(|(m, n)| (m.as_str(), *n)).collect();
+            format!(
+                "<div class=\"usage-now\"><h3>Requests in flight</h3>\
+                 <p class=\"usage-figure\">{}</p>{}</div>",
+                full(all),
+                split_with(&by_model, book, |m| {
+                    flight_rate(u, m, requests.get(m).copied().unwrap_or(0))
+                })
+            )
+        }
     };
+    // `last_5m` is five whole minutes and the one in progress.
+    let hour = hour_block(u, book);
     format!(
         "<div class=\"usage-nows\">{flying}\
          <div class=\"usage-now\" id=\"usage-second\">{}</div>\
-         <div class=\"usage-now\"><h3>Tokens per minute, last 5 minutes</h3>{rate}</div></div>\n",
+         <div class=\"usage-now\"><h3>Tokens, last 60 minutes</h3>{hour}</div></div>\n",
         second_block(u, book, live)
     )
 }

@@ -233,7 +233,7 @@ impl Store {
     pub fn stored(&self, now: DateTime<Utc>) -> Result<Stored, String> {
         let shown = usage::shown_from(now);
         Ok(Stored {
-            minutes: self.rows("minute", &shown.minute)?,
+            minutes: self.rows("minute", &shown.hour_of_minutes)?,
             hours: self.rows("hour", &shown.hour)?,
             days: self.rows("day", &shown.day)?,
         })

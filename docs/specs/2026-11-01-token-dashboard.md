@@ -220,7 +220,9 @@ it does not read, or `at` minus `live_at` is more than 30 seconds. The gate
 decides this, in its own frame, so the page cannot flicker with the poll. An
 in-flight number can be about a minute old, which the page's age shows.
 `last_5m` is the last five whole minutes plus the one in progress, added up.
-`minutes` is the same rows one by one, for the page's tokens per second.
+`last_60m` (0.8.6) is the last 60 whole minutes, leaving out the one in
+progress, added up the same way. `minutes` is the rows of `last_5m` one by
+one.
 
 ### Chat
 

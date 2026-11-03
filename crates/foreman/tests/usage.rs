@@ -181,12 +181,42 @@ fn in_flight_is_added_up_by_model() {
 }
 
 #[test]
-fn tokens_per_minute_count_the_minute_in_progress_as_its_part() {
+fn the_last_hour_is_a_total_by_model() {
+    let html = draw(&fixture(), 3, false);
+    let hour = &html[html.find("Tokens, last 60 minutes").unwrap()..];
+    let hour = &hour[..hour.find("usage-graph").unwrap()];
+    assert!(hour.contains("usage-figure\">8,000<"), "{hour}");
+    assert!(
+        hour.contains("<span>m</span><span class=\"n\">7,500</span>"),
+        "{hour}"
+    );
+    assert!(
+        hour.contains("<span>large</span><span class=\"n\">500</span>"),
+        "{hour}"
+    );
+    assert!(hour.contains("2 requests with unknown usage"), "{hour}");
+}
+
+#[test]
+fn an_older_gate_with_no_last_hour_says_so() {
     let mut v = fixture();
-    v["at"] = json!("2026-11-01T12:00:30Z");
-    // 1,600 tokens over five and a half minutes.
+    v.as_object_mut().unwrap().remove("last_60m");
     let html = draw(&v, 3, false);
-    assert!(html.contains("usage-figure\">291<"), "{html}");
+    let hour = &html[html.find("Tokens, last 60 minutes").unwrap()..];
+    assert!(
+        hour.starts_with(
+            "Tokens, last 60 minutes</h3><p class=\"usage-none\">Needs a newer gate</p>"
+        ),
+        "{hour}"
+    );
+}
+
+#[test]
+fn a_factory_sees_only_its_own_last_hour() {
+    let narrowed = usage::narrow(&fixture(), "acme-api");
+    let rows = narrowed["last_60m"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["model"], "large");
 }
 
 #[test]
@@ -299,8 +329,7 @@ fn what_was_read_still_shows_while_catching_up() {
     let html = draw(&v, 3, false);
     assert!(!html.contains("Nothing read yet"), "{html}");
     assert!(html.contains("<b>2,220</b> tokens"), "{html}");
-    // 1,600 tokens over five minutes and seven seconds.
-    assert!(html.contains("usage-figure\">313<"), "{html}");
+    assert!(html.contains("usage-figure\">8,000<"), "{html}");
 }
 
 #[test]
@@ -346,6 +375,7 @@ fn unknown_stands_beside_the_total_of_the_span_shown() {
     v["hours"] = json!([row("2026-11-01T11", "m", 5)]);
     v["days"] = json!([row("2026-11-01", "m", 5)]);
     v["last_5m"] = json!([]);
+    v["last_60m"] = json!([]);
     assert!(!draw(&v, 3, false).contains("unknown usage"));
 }
 
@@ -767,8 +797,8 @@ fn the_cache_share_is_of_input_and_said_per_span_and_model() {
     assert!(models.contains("data-label=\"Hits\">0%<"), "{models}");
     assert!(models.contains("data-label=\"Input\">130<"), "{models}");
     assert!(models.contains("data-label=\"Input\">250<"), "{models}");
-    // The last five minutes: 800 of 1,290.
-    assert!(html.contains("62% of input from the cache"), "{html}");
+    // The last 60 minutes: 3,900 of 6,400.
+    assert!(html.contains("61% of input from the cache"), "{html}");
 }
 
 #[test]
@@ -782,8 +812,8 @@ fn speed_is_a_mean_of_requests_and_absent_when_none_was_timed() {
     // Two timed requests at 50 and 250 tokens/s, in thousandths.
     v["hours"][0]["timed"] = json!(2);
     v["hours"][0]["rate_sum"] = json!(300_000);
-    v["last_5m"][0]["timed"] = json!(1);
-    v["last_5m"][0]["rate_sum"] = json!(1_234_567);
+    v["last_60m"][0]["timed"] = json!(1);
+    v["last_60m"][0]["rate_sum"] = json!(1_234_567);
     let html = draw(&v, 3, false);
     let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
     assert!(
@@ -792,7 +822,7 @@ fn speed_is_a_mean_of_requests_and_absent_when_none_was_timed() {
     );
     assert!(hours.contains(", 150 tokens/s a request"), "{hours}");
     assert!(
-        html.contains("62% of input from the cache, 1,235 tokens/s a request</p>"),
+        html.contains("61% of input from the cache, 1,235 tokens/s a request</p>"),
         "{html}"
     );
 }
@@ -834,16 +864,18 @@ fn draw_live(v: &Value, line: &Value) -> String {
 fn second_of(html: &str) -> &str {
     let at = html.find("id=\"usage-second\"").expect(html);
     let rest = &html[at..];
-    &rest[..rest.find("Tokens per minute").expect(rest)]
+    &rest[..rest.find("Tokens, last 60 minutes").expect(rest)]
 }
 
 #[test]
-fn the_row_is_in_flight_then_per_second_then_per_minute() {
+fn the_row_is_in_flight_then_per_second_then_the_last_hour() {
     let html = draw(&fixture(), 3, false);
     let nows = &html[html.find("usage-nows").unwrap()..];
     let flight = nows.find("Requests in flight").unwrap();
-    let second = nows.find("Tokens per second, last 5 minutes").unwrap();
-    let minute = nows.find("Tokens per minute, last 5 minutes").unwrap();
+    let second = nows
+        .find("Output tokens per second, 5-minute average")
+        .unwrap();
+    let minute = nows.find("Tokens, last 60 minutes").unwrap();
     assert!(flight < second && second < minute, "{nows}");
     assert_eq!(nows.matches("class=\"usage-now\"").count(), 3, "{nows}");
 }
@@ -889,10 +921,11 @@ fn a_line_is_scaled_to_its_peak() {
 
 #[test]
 fn without_the_seconds_the_mean_comes_from_the_minutes_and_there_is_no_line() {
-    // 1,600 tokens over five minutes and seven seconds.
+    // 310 output tokens over five minutes and seven seconds; the input is
+    // not counted.
     let html = draw(&fixture(), 3, false);
     let block = second_of(&html);
-    assert!(block.contains("usage-figure\">5<"), "{block}");
+    assert!(block.contains("usage-figure\">1<"), "{block}");
     assert!(!block.contains("<svg"), "{block}");
     assert!(block.contains("No line"), "{block}");
 }
@@ -933,10 +966,10 @@ fn the_live_stream_sends_the_block_alone() {
     })
     .unwrap();
     assert!(
-        block.starts_with("<h3>Tokens per second, last 5 minutes</h3>"),
+        block.starts_with("<h3>Output tokens per second, 5-minute average</h3>"),
         "{block}"
     );
-    assert!(!block.contains("Tokens per minute"), "{block}");
+    assert!(!block.contains("last 60 minutes"), "{block}");
     assert_eq!(usage::second(&Panel::Unread), None);
 }
 
@@ -948,21 +981,30 @@ fn a_minute_that_is_not_one_is_refused() {
 }
 
 #[test]
-fn the_requests_in_flight_have_a_meter_when_a_speed_is_known() {
+fn a_model_in_flight_has_its_rate_on_its_row_when_a_speed_is_known() {
     // m has 4 in flight; its requests in the last 5 minutes ran at 50 a
-    // second on average. large has 2 and no speed known: it adds nothing.
+    // second on average. large has 2 and no speed known: no rate, not a 0.
     let mut v = fixture();
     v["last_5m"][0]["timed"] = json!(2);
     v["last_5m"][0]["rate_sum"] = json!(100_000);
     let html = draw(&v, 3, false);
     assert!(
-        html.contains("<b>≈ 200</b><span>tokens/s now</span>"),
+        html.contains(
+            "<span>m</span><span class=\"n\">4</span><span class=\"rate\">≈ 200 tok/s</span></li>"
+        ),
         "{html}"
     );
+    assert!(
+        html.contains(
+            "<span>large</span><span class=\"n\">2</span><span class=\"rate\"></span></li>"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("tokens/s now"), "{html}");
 
-    // With no speed for any model in flight there is no meter, not a 0.
+    // With no speed for any model, no column at all.
     let html = draw(&fixture(), 3, false);
-    assert!(!html.contains("usage-meter"), "{html}");
+    assert!(!html.contains("class=\"rate\""), "{html}");
 }
 
 #[test]

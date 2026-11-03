@@ -225,17 +225,11 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
 .usage-now h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
 .usage-figure { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-/* The live figure: what the requests in flight make now. */
-.usage-meter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-top: 10px; color: var(--text-cool); }
-.usage-meter b { font-size: clamp(30px, 4vw, 40px); font-weight: 650; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.usage-meter span { font-size: max(var(--type-small), 13px); font-weight: 500; }
-.usage-live { align-self: center; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 55%, transparent); animation: usage-pulse 2s ease-out infinite; }
-@keyframes usage-pulse { to { box-shadow: 0 0 0 10px color-mix(in srgb, var(--good) 0%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .usage-live { animation: none; } }
 .usage-none { font-size: max(var(--type-small), 16px); font-weight: 500; line-height: 35px; color: var(--text-quiet); }
 .usage-split { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
 .usage-split li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .usage-split span:not(.n) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.usage-split .rate { flex: none; min-width: 9ch; text-align: right; color: var(--text-cool); font-variant-numeric: tabular-nums; }
 .usage-split .n, .usage-table .n, .usage-models .n { font-variant-numeric: tabular-nums; }
 .usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
 p.usage-unknown { margin-top: 6px; }
