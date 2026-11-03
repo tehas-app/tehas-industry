@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry::usage;
+use industry::{usage, usage_db};
 use serde_json::Value;
 
 /// A moment in the hour the records below are stamped in.
@@ -327,27 +327,38 @@ fn the_totals_are_read_from_the_file_the_gateway_writes() {
     assert!(not_a_file.contains("not a file"), "{not_a_file}");
 }
 
-/// The gateway appends for its whole life and nothing prunes, so the file
-/// has no bound of its own. Past the bound the command says so: a total it
-/// did not count is not a total of zero.
+/// Past the 64 MiB it once refused, the file is still read: it is read a
+/// line at a time and only the day's records are kept.
 #[test]
-fn a_records_file_too_large_to_read_is_said_rather_than_read() {
+fn a_records_file_past_64_mib_is_read() {
     let d = dir();
     let path = d.join("big.jsonl");
     let one = counted("2026-10-17T13:00:00Z", "alpha", "main", "gpt", 1, 1, None);
-    // The gateway's shape, repeated until it is more than the bound.
-    let text =
-        format!("{one}\n").repeat((usage::MAX_RECORDS_BYTES / (one.len() as u64 + 1)) as usize + 2);
-    std::fs::write(&path, text).unwrap();
-
-    let e = usage::read(&path, now()).unwrap_err();
-    assert!(e.contains("bytes is more than"), "{e}");
-
-    // Just under the bound it is read, and the rows of the day are counted.
-    std::fs::write(&path, format!("{one}\n").repeat(100)).unwrap();
+    let lines = (65 * 1024 * 1024) / (one.len() + 1) + 1;
+    std::fs::write(&path, format!("{one}\n").repeat(lines)).unwrap();
     let t = usage::read(&path, now()).unwrap();
-    assert_eq!(t.hour_totals.len(), 1);
-    assert_eq!(t.hour_totals[0].requests, 100);
+    assert_eq!(t.hour_totals[0].requests, lines as u64);
+}
+
+/// Today's records can be in files the gateway rotated today, and in none it
+/// rotated before.
+#[test]
+fn the_files_rotated_today_are_read_too() {
+    let d = dir();
+    let path = d.join("records.jsonl");
+    let one =
+        |caller: &str| counted("2026-10-17T13:00:00Z", caller, "main", "gpt", 1, 1, None) + "\n";
+    std::fs::write(d.join("records-20261016T235959.000Z.jsonl"), one("old")).unwrap();
+    std::fs::write(d.join("records-20261017T010000.000Z.jsonl"), one("alpha")).unwrap();
+    std::fs::write(d.join("records-20261017T020000.000Z.jsonl"), one("alpha")).unwrap();
+    std::fs::write(&path, one("alpha")).unwrap();
+    let t = usage::read(&path, now()).unwrap();
+    let alpha = t.day_totals.iter().find(|g| g.factory == "alpha").unwrap();
+    assert_eq!(alpha.requests, 3);
+    assert!(
+        !t.day_totals.iter().any(|g| g.factory == "old"),
+        "a file rotated yesterday is not read"
+    );
 }
 
 #[test]
@@ -663,57 +674,91 @@ fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
     assert_eq!(spent_in(&counted, "alpha", "2026-10-17", false), 7);
 }
 
+/// What `name` spent in `at`, by the day rows of a `usage.db` made from
+/// `text` as the records file. Every day is read, not only this month's.
 fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
-    usage::spending_from(text.as_bytes())
-        .unwrap()
-        .of(name, as_pool, at)
+    let d = dir();
+    let records = d.join("records.jsonl");
+    // The gateway ends every line; one that is not ended yet waits.
+    let ended = if text.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(&records, format!("{text}{ended}")).unwrap();
+    let mut store = usage_db::Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&records, usage_db::MAX_READ_BYTES, now())
+        .unwrap();
+    store.spent_since("").unwrap().of(name, as_pool, at)
 }
 
 /// A total that may be short is no total: the loop must hold what has a budget.
 #[test]
 fn a_line_that_does_not_parse_is_an_error_not_a_short_total() {
-    let e = usage::spending_from("{\"not\": \"a record\"}\n".as_bytes()).unwrap_err();
-    assert!(e.starts_with("line 1: "), "{e}");
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, "{\"not\": \"a record\"}\n").unwrap();
+    let e = usage_db::spending(&records, now()).unwrap_err();
+    assert!(e.starts_with("byte 0: "), "{e}");
 }
 
 /// A line with no newline yet is the gateway's append in flight, not a fault.
 #[test]
 fn a_torn_last_line_is_an_append_in_flight() {
     let whole = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
-    let text = format!("{whole}\n{{\"time\": \"2026-10");
-    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 7);
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, format!("{whole}\n{{\"time\": \"2026-10")).unwrap();
+    let spent = usage_db::spending(&records, now()).unwrap();
+    assert_eq!(spent.of("alpha", false, "2026-10-17"), 7);
 }
 
-/// The spent read of a file on disk: the same size bound as the totals, and
-/// a file that cannot be read is said, not a total of zero.
+/// The spent read of a file on disk: this month's, from `usage.db`, and a
+/// file that cannot be read is said, not a total of zero.
 #[test]
 fn the_spent_read_of_a_file_says_what_did_not_read() {
-    let d = Dir(std::env::temp_dir().join(format!(
-        "industry-usage-spent-{}-{}",
-        std::process::id(),
-        {
-            static N: AtomicU32 = AtomicU32::new(0);
-            N.fetch_add(1, Ordering::SeqCst)
-        }
-    )));
-    std::fs::create_dir_all(&d.0).unwrap();
+    let d = dir();
     let path = d.join("records.jsonl");
     std::fs::write(&path, readable_records()).unwrap();
     assert_eq!(
-        usage::spending(&path)
+        usage_db::spending(&path, now())
             .unwrap()
             .of("alpha", false, "2026-10-17"),
         132
     );
 
     let missing = d.join("nope.jsonl");
-    let e = usage::spending(&missing).unwrap_err();
+    let e = usage_db::spending(&missing, now()).unwrap_err();
     assert!(e.contains("nope.jsonl"), "{e}");
 
     // A directory reads as nothing at all, which would be a budget that
     // never spends: it is said instead.
-    let e = usage::spending(&d.0).unwrap_err();
+    let e = usage_db::spending(&d.0, now()).unwrap_err();
     assert!(e.contains("not a file"), "{e}");
+}
+
+/// Past the 64 MiB the whole file was once read under, the budgets still
+/// read: the database reads in pieces and only what is new.
+#[test]
+fn a_records_file_past_64_mib_still_gives_the_budgets() {
+    let d = dir();
+    let path = d.join("records.jsonl");
+    let one = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None) + "\n";
+    let lines = (70 * 1024 * 1024) / one.len() + 1;
+    std::fs::write(&path, one.repeat(lines)).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 64 * 1024 * 1024);
+    let spent = usage_db::spending(&path, now()).unwrap();
+    assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 * lines as u64);
+}
+
+/// Only this month: a budget is a day or a month of the loop's clock.
+#[test]
+fn the_spent_read_is_this_month_s() {
+    let d = dir();
+    let path = d.join("records.jsonl");
+    let sept = counted("2026-09-30T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    let oct = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 30, 40, None);
+    std::fs::write(&path, format!("{sept}\n{oct}\n")).unwrap();
+    let spent = usage_db::spending(&path, now()).unwrap();
+    assert_eq!(spent.of("alpha", false, "2026-10"), 70);
+    assert_eq!(spent.of("alpha", false, "2026-09"), 0);
 }
 
 /// A row of the totals: what one factory used of one model in one pool.
