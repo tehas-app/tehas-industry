@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "base64",
  "chrono",
