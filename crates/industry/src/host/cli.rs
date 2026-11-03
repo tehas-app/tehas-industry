@@ -40,8 +40,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
   doctor          the preflight and the check, changing nothing
   upgrade         move this host's programs and the chat's skills to a
                   release: checked, kept as .prev, and put back when the
-                  check fails. Factories and the chat's container are not
-                  touched: chat create after it gives the chat the new ones
+                  check fails. Then, when the chat's container is there,
+                  chat create gives it the new ones and restarts the chat.
+                  Factories are not touched
   secrets         set one secret, or list the names of a layer
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working

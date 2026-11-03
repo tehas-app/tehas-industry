@@ -452,3 +452,112 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     drop(calls);
     std::fs::remove_dir_all(r).unwrap();
 }
+
+/// The settings with a `[chat]` for acme-web.
+fn with_chat_settings(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    // `[chat]` needs its pool to have a model server; the example's has none.
+    assert!(text.contains("\nservers = []\n"));
+    let mut text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    text.push_str(
+        "\n[chat]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let factory = dir.join("factories/acme-web");
+    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    let env = factory.join("instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    std::fs::write(&env, text).unwrap();
+}
+
+/// The `chat create` an upgrade runs, as `systemd-run` is called for it.
+fn chat_create_line(h: &Host) -> Option<String> {
+    h.calls
+        .borrow()
+        .iter()
+        .find(|c| c.starts_with("systemd-run") && c.contains(" chat create --repo "))
+        .cloned()
+}
+
+#[test]
+fn an_upgrade_brings_the_chats_container_up_to_date_after_the_check() {
+    let (r, l, h) = host();
+    with_chat_settings(&l);
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    let bin = l.bin().display().to_string();
+    let line = chat_create_line(&h).unwrap_or_else(|| panic!("{:#?}", h.calls.borrow()));
+    // The new program, as root, with the settings the host uses.
+    assert!(line.contains("--uid=root"), "{line}");
+    assert!(
+        line.contains(&format!("-- {bin}/industry chat create --repo ")),
+        "{line}"
+    );
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).unwrap();
+    assert!(
+        at("systemctl is-active") < at("systemd-run"),
+        "the host's check passes first: {calls:#?}"
+    );
+    assert!(at("incus info millwright") < at("systemd-run"));
+    drop(calls);
+    assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn without_a_chat_in_the_settings_the_upgrade_leaves_incus_alone() {
+    let (r, l, h) = host();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(!h.ran("incus info millwright"), "{:#?}", h.calls.borrow());
+    assert!(chat_create_line(&h).is_none());
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_chat_whose_container_is_not_there_is_not_made_by_an_upgrade() {
+    let (r, l, h) = host();
+    with_chat_settings(&l);
+    h.answer("incus info millwright", 1, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(chat_create_line(&h).is_none(), "{:#?}", h.calls.borrow());
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_failed_check_leaves_the_chats_container_alone() {
+    let (r, l, h) = host();
+    with_chat_settings(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(chat_create_line(&h).is_none(), "{:#?}", h.calls.borrow());
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_chat_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded() {
+    let (r, l, h) = host();
+    with_chat_settings(&l);
+    h.answer("systemd-run", 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("upgraded to v9.0.0"), "{e}");
+    assert!(e.contains("sudo industry chat create"), "{e}");
+    let bin = l.bin().display().to_string();
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "the host's upgrade passed its check and stays: {:#?}",
+        h.calls.borrow()
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
