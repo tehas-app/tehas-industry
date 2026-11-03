@@ -225,15 +225,16 @@ fn every_slot_of_a_short_history_stays_and_empty_ones_stay_empty() {
     let html = draw(&fixture(), 3, false);
     let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
     let hours = &hours[..hours.find("data-span=\"days\"").unwrap()];
-    // 11:00, 12:00 and 18:00 yesterday have rows; 18:00's has no tokens to draw.
-    assert_eq!(hours.matches("<g class=\"bar\"").count(), 3, "{hours}");
+    // 11:00, 12:00 and 18:00 yesterday have rows; 18:00's has no tokens, so
+    // it is not a bar.
+    assert_eq!(hours.matches("<g class=\"bar\"").count(), 2, "{hours}");
+    assert!(!hours.contains("data-bar=\"2026-10-31T18\""), "{hours}");
     // The last slot is the hour in progress, the first 23 hours before it.
     assert!(hours.contains("data-bar=\"2026-11-01T12\""), "{hours}");
     let days = &html[html.find("data-span=\"days\"").unwrap()..];
     assert_eq!(days.matches("<g class=\"bar\"").count(), 2, "{days}");
     assert!(days.contains("data-bar=\"2026-10-31\""), "{days}");
     // Each bar keeps its place in time, so the slots between them stay empty.
-    assert_eq!(slot_x(&html, "hours", "2026-10-31T18"), 20.833);
     assert_eq!(slot_x(&html, "hours", "2026-11-01T11"), 91.667);
     assert_eq!(slot_x(&html, "hours", "2026-11-01T12"), 95.833);
     assert_eq!(slot_x(&html, "days", "2026-10-31"), 93.333);
@@ -537,8 +538,36 @@ fn a_model_with_no_slot_left_folds_into_other_and_is_never_a_wrong_colour() {
 
 #[test]
 fn the_unnamed_model_is_worded() {
-    let html = draw(&fixture(), 3, false);
-    assert!(html.contains("no model: 0 tokens"), "{html}");
+    let mut v = fixture();
+    v["hours"][3]["input"] = json!(5);
+    let html = draw(&v, 3, false);
+    assert!(html.contains("no model: 5 tokens"), "{html}");
+}
+
+/// Nothing in the panel lists an entry with no tokens: not a bar, a legend
+/// entry, a tooltip line, a table row or a split. Its requests stay in the
+/// span's total, and its unknown ones in the note.
+#[test]
+fn an_entry_with_no_tokens_is_shown_nowhere() {
+    let mut v = fixture();
+    // A model that only failed in the last five minutes, and a rate that
+    // rounds to nothing.
+    v["last_5m"] = json!([
+        {"factory": "f", "pool": "main", "model": "m", "requests": 9, "unknown": 0,
+         "input": 1200, "output": 300, "cached": 800},
+        {"factory": "f", "pool": "main", "model": "-", "requests": 3, "unknown": 3,
+         "input": 0, "output": 0, "cached": 0},
+        {"factory": "f", "pool": "main", "model": "tiny", "requests": 1, "unknown": 0,
+         "input": 1, "output": 0, "cached": 0}
+    ]);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("no model"), "{html}");
+    assert!(!html.contains("<span>tiny</span>"), "{html}");
+    assert!(!html.contains("<span class=\"n\">0</span>"), "{html}");
+    let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
+    // Its requests and unknown ones are still counted.
+    assert!(hours.contains("16 requests"), "{hours}");
+    assert!(hours.contains("4 requests with unknown usage"), "{hours}");
 }
 
 #[test]
@@ -735,8 +764,6 @@ fn the_cache_share_is_of_input_and_said_per_span_and_model() {
     assert!(models.contains("data-label=\"Hits\">0%<"), "{models}");
     assert!(models.contains("data-label=\"Input\">130<"), "{models}");
     assert!(models.contains("data-label=\"Input\">250<"), "{models}");
-    // No model, no usage known: nothing to average.
-    assert!(models.contains("data-label=\"Input\">-<"), "{models}");
     // The last five minutes: 800 of 1,290.
     assert!(html.contains("62% of input from the cache"), "{html}");
 }

@@ -246,6 +246,9 @@ Above the factories, on the landing page:
   output a request, cache hits and tokens per second a request. An average a
   request leaves out the requests whose usage is unknown. With no timed
   request, as from an older gate, no speed is shown.
+- **No zeros:** an entry with no tokens is shown nowhere: not as a bar, a
+  legend entry, a line of a bar's detail, a table row or a model in a split.
+  Its requests are still in the span's total and its unknown ones in the note.
 - **Unknown:** the number of requests whose usage could not be read in the span
   shown, beside the total, when it is not zero.
 
