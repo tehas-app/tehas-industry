@@ -31,12 +31,16 @@ landing page ─ GET live, an event stream: the block of tokens per second
 
 ### Gateway: the last 300 seconds
 
-When an answer ends with counted usage, its tokens, input and output, are
-spread evenly over the seconds from its headers (`time`) to its end (`ended`):
+When an answer ends with counted usage, its output tokens are spread evenly over the seconds from its headers (`time`) to its end (`ended`):
 each second gets its share of the time, and the rounding goes to the last
 second so the sum is the record's. An answer shorter than a millisecond lands
 in its end second. Only the last 300 whole seconds are kept, in memory, by
 caller, project, pool and model, as in flight is.
+
+Output only, since 0.8.6. Each request sends its whole context again, and
+nearly all of it is read from the cache: on one host, 5 minutes held 44.9M
+input tokens, 98.6% cached, and 55k output. Counting input buried what the
+models made under what they were sent.
 
 A long answer adds to seconds already drawn when it ends, so the last tens of
 seconds of the line rise as answers finish. That is the price of a line that
@@ -93,13 +97,23 @@ block shows as it was when the page was drawn.
 
 Three blocks on one row, one column at phone width:
 
-1. **Requests in flight**, as today.
-2. **Tokens per second, last 5 minutes**: the mean over the 300 seconds as
-   the figure, the line under it with the peak named, and the split by model.
-   With no fresh seconds (an older gateway or gate, or a stream that
-   stopped) the mean comes from `usage --json`'s last five minutes, and the
-   block says there is no line.
-3. **Tokens per minute, last 5 minutes**, as today.
+1. **Requests in flight**: the count, and by model the count and about how
+   many output tokens a second they make, `≈ 116 tok/s`, on the model's row:
+   its requests in flight times its mean speed a request over the last 5
+   minutes, or else 24 hours. An estimate, because the line's last seconds
+   are short while answers still stream. A model with no known speed has no
+   rate, not a 0.
+2. **Output tokens per second, 5-minute average**: the mean over the 300
+   seconds as the figure, the line under it with the peak named, and the
+   split by model. With no fresh seconds (an older gateway or gate, or a
+   stream that stopped) the mean comes from `usage --json`'s last five
+   minutes of output, and the block says there is no line.
+3. **Tokens, last 60 minutes**: input and output in the last 60 whole
+   minutes, by model, with the share of input from the cache, the mean speed
+   of a request and the requests of unknown usage. The minute in progress is
+   left out, so the total moves once a minute. `usage --json` gains
+   `last_60m` for it, narrowed per factory like `last_5m`; with an older gate
+   the block says it needs a newer one.
 
 The bar chart of minutes under the row goes. The line is the total of all
 models, so it reads at a glance; the split names the models.

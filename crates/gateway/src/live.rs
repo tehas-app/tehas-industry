@@ -1,5 +1,5 @@
 //! What is in flight: the gateway's open requests, counted in memory by
-//! caller, pool and model, and the tokens of the last 300 seconds, both
+//! caller, pool and model, and the output tokens of the last 300 seconds, both
 //! written to `live.json` beside the records for the gate to read. Counts
 //! only, as in a record. See `docs/specs/2026-11-03-live-token-line.md`.
 
@@ -133,7 +133,7 @@ impl InFlight {
         }
     }
 
-    /// `tokens` made from `from` to `to`, a share to each second by its part
+    /// Output `tokens` made from `from` to `to`, a share to each second by its part
     /// of the time. The rounding goes to the last second, so the seconds add
     /// up to `tokens`.
     fn spend(&self, key: &Key, from: DateTime<Utc>, to: DateTime<Utc>, tokens: u64) {
@@ -189,7 +189,8 @@ impl InFlight {
 }
 
 impl Open {
-    /// The answer's `tokens`, made from `from`, its headers, to `to`, its end.
+    /// The answer's output `tokens`, made from `from`, its headers, to `to`,
+    /// its end.
     pub fn spent(&self, from: DateTime<Utc>, to: DateTime<Utc>, tokens: u64) {
         self.live.spend(&self.key, from, to, tokens);
     }
