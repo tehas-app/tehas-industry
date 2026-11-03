@@ -232,3 +232,79 @@ fn a_failed_read_keeps_the_last_and_says_why() {
     assert!(html.contains("did not read: database is locked"), "{html}");
     assert!(html.contains("kept"), "{html}");
 }
+
+#[test]
+fn notes_and_checks_are_not_read_and_do_not_take_a_place() {
+    let d = dir();
+    let path = d.0.join("memory.db");
+    let db = memory(&path);
+    for i in 0..30 {
+        act(
+            &db,
+            &format!("2026-11-01T11:{i:02}:00Z"),
+            "web",
+            0,
+            if i % 2 == 0 { "note" } else { "Checked" },
+            "looked, all fine",
+        );
+    }
+    act(&db, "2026-11-01T10:00:00Z", "web", 5, "label", "queued it");
+    let got = activity::read(&path, &names(&["web"])).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].verb, "label");
+}
+
+#[test]
+fn the_panel_leaves_out_what_changed_nothing() {
+    let html = drawn(vec![
+        a(1, 1, "web", 0, "note", "third lens returned 5 candidates"),
+        a(2, 2, "web", 0, "ok", "checked, everything is ok"),
+        a(
+            3,
+            3,
+            "web",
+            12,
+            "file",
+            "backlog#449: a second env-file parser",
+        ),
+    ]);
+    assert!(!html.contains("candidates"), "{html}");
+    assert!(!html.contains("everything is ok"), "{html}");
+    assert!(html.contains("backlog#449"), "{html}");
+}
+
+#[test]
+fn a_short_why_is_one_line_as_written() {
+    assert_eq!(
+        activity::line("queued with tehas:next"),
+        ("queued with tehas:next".to_owned(), false)
+    );
+    assert_eq!(
+        activity::line("  queued   with\ttehas:next "),
+        ("queued with tehas:next".to_owned(), true)
+    );
+}
+
+#[test]
+fn a_long_why_is_cut_at_a_word_and_the_rest_is_in_the_title() {
+    let long = "word ".repeat(60);
+    let (shown, cut) = activity::line(&long);
+    assert!(cut);
+    assert!(shown.chars().count() <= activity::LINE, "{shown}");
+    assert!(shown.ends_with("word…"), "{shown}");
+    let (first, cut) = activity::line("first line\nsecond line");
+    assert_eq!(first, "first line");
+    assert!(cut);
+    let html = drawn(vec![a(1, 1, "web", 1, "file", &long)]);
+    assert!(
+        html.contains(&format!("title=\"{}\"", long.trim())),
+        "{html}"
+    );
+}
+
+#[test]
+fn one_long_word_is_cut_too() {
+    let (shown, cut) = activity::line(&"x".repeat(400));
+    assert!(cut);
+    assert_eq!(shown.chars().count(), activity::LINE);
+}
