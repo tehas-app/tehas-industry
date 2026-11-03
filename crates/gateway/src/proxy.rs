@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame};
@@ -36,6 +37,14 @@ const ANSWER_MAX: usize = 8 << 20;
 /// the number nginx uses for it. It goes in the record only.
 const CALLER_GONE: u16 = 499;
 
+/// How long to wait for the TCP connection to a model server. Past it the server counts as
+/// unreachable, so the pool loop moves on instead of waiting for the OS's own
+/// TCP timeout, which is minutes.
+pub const CONNECT: Duration = Duration::from_secs(5);
+/// How long to wait for the answer's headers. The body, once it has begun, is not
+/// bounded: a long stream is not the gateway's problem.
+pub const HEAD: Duration = Duration::from_secs(30);
+
 type Out = BoxBody<Bytes, hyper::Error>;
 
 pub struct Gateway {
@@ -51,11 +60,13 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
+        let mut http = HttpConnector::new();
+        http.set_connect_timeout(Some(CONNECT));
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
         let client = Client::builder(TokioExecutor::new()).build(https);
         Arc::new(Gateway {
             config,
@@ -189,8 +200,25 @@ impl Gateway {
                 prepared: &prepared,
                 cluster,
             };
-            let result = self.client.request(out).await;
-            waiting.answered();
+            let result = match tokio::time::timeout(HEAD, self.client.request(out)).await {
+                Ok(result) => {
+                    waiting.answered();
+                    result
+                }
+                // No head within `HEAD`: a 502, and the request's one record.
+                // No next server is tried: the request may have been served,
+                // so trying again would run it twice, as for `Err(_)` below.
+                // Only the head is bounded; once it has come the body streams
+                // as long as it likes.
+                Err(_) => {
+                    waiting.answered();
+                    self.record(&caller, &prepared, 502, Tokens::None, cluster);
+                    return Ok(refuse(
+                        StatusCode::BAD_GATEWAY,
+                        "the model server did not answer in time",
+                    ));
+                }
+            };
             match result {
                 // A proxy in front of a server that is down: the request
                 // never reached a model, so the next server may serve it.
@@ -201,7 +229,8 @@ impl Gateway {
                     answer = Some(resp);
                     break;
                 }
-                // Not reached: the request never left, the next may serve it.
+                // Not reached within `CONNECT`: the request never left, so the
+                // next server may serve it.
                 Err(e) if e.is_connect() => continue,
                 // It may have been served. Trying again would run it twice.
                 Err(_) => {
@@ -296,8 +325,8 @@ struct Waiting<'a> {
 }
 
 impl Waiting<'_> {
-    /// The wait ended with the caller still there. It holds only references,
-    /// so nothing is leaked.
+    /// The wait ended with the caller still there, and its record is sent
+    /// elsewhere. It holds only references, so nothing is leaked.
     fn answered(self) {
         std::mem::forget(self);
     }

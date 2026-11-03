@@ -198,6 +198,30 @@ async fn upstream() -> Upstream {
     up
 }
 
+/// A server that accepts every connection and never answers it: the request
+/// is written to it, so it may have been served, and its head never comes.
+/// Each connection is held, as one the server let go of would end the wait
+/// with an error and not with the bound.
+async fn deaf() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            // Held for ever: the request stays unanswered.
+            let (s, _) = listener.accept().await.unwrap();
+            std::mem::forget(s);
+        }
+    });
+    addr
+}
+
+/// An address that takes the SYN and never completes the handshake: a
+/// documentation address with nothing behind it, so the connect waits for the
+/// bound rather than being refused at once, which is what `closed` does.
+fn blackhole() -> SocketAddr {
+    "192.0.2.1:9".parse().unwrap()
+}
+
 /// An address nothing listens on.
 async fn closed() -> SocketAddr {
     // Bound but never listening, so a connect is refused. The socket is kept
@@ -695,6 +719,65 @@ async fn a_server_that_cannot_be_reached_moves_to_the_next() {
     let resp = chat(&gw, r#"{"model":"chat"}"#).await;
     assert_eq!(resp.status(), 200);
     assert_eq!(text(resp).await, ANSWER);
+    assert_eq!(gw.record().await.tokens, counted());
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
+    let head = gateway::proxy::HEAD;
+    let mut gw = gateway(&[deaf().await]).await;
+    let began = std::time::Instant::now();
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    let waited = began.elapsed();
+    assert_eq!(resp.status(), 502, "a silent server cannot be waited on");
+    let v: Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(v["error"]["type"], "gateway");
+    // A hair over the bound is the gateway's own work, not a missed bound;
+    // twice the bound would be the OS's TCP timeout, which is minutes.
+    assert!(
+        waited < head * 2,
+        "the head bound of {head:?} did not fire: {waited:?}"
+    );
+    // One record of one request: no second server was asked.
+    let r = gw.record().await;
+    assert_eq!((r.status, r.tokens), (502, Tokens::None));
+    assert!(
+        matches!(gw.records.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "a second record"
+    );
+    gw.in_flight(NOTHING).await;
+    // A server that answers the connection but not the request is not passed
+    // over to the next, so the connect bound must stay under the head one.
+    assert!(
+        gateway::proxy::CONNECT < head,
+        "a connect bound above the head one is dead"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_will_not_connect_is_passed_over_within_the_connect_bound() {
+    let connect = gateway::proxy::CONNECT;
+    let up = upstream().await;
+    // Measured from the first byte of the request, so the seconds the gateway
+    // spends waiting for a request that cannot be refused are in the figure,
+    // and a hair over the bound is the pool loop's own work, not a miss.
+    let slack = Duration::from_millis(250);
+    let began = std::time::Instant::now();
+    let mut gw = gateway(&[blackhole(), up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    let waited = began.elapsed();
+    assert_eq!(resp.status(), 200, "the second server serves it");
+    assert_eq!(text(resp).await, ANSWER);
+    assert_eq!(up.seen().len(), 1);
+    assert!(
+        waited < connect + slack,
+        "the connect bound of {connect:?} did not fire: {waited:?}"
+    );
+    assert!(
+        waited > connect - slack,
+        "the pool moved on before the connect bound, so the bound was not what \
+         ended the wait: {waited:?}"
+    );
     assert_eq!(gw.record().await.tokens, counted());
 }
 
