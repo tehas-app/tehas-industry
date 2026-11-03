@@ -79,10 +79,18 @@ pub struct Fake {
 }
 
 impl Fake {
-    /// Answer from now on with `script`, as GitHub does when a repository's
-    /// issues change between two passes of the read.
+    /// Answer from now on with `script`. The setters below all rebuild the
+    /// script from the current one, so a test that needs more than one knob
+    /// changed says so with `with` and no field can be left behind.
     pub fn set(&self, script: Script) {
         *self.script.lock().unwrap() = script;
+    }
+
+    /// Answer from now on with `script` changed by `change`, so a test names
+    /// the fields it wants and the rest of the script stays as it was.
+    pub fn with(&self, change: impl FnOnce(Script) -> Script) {
+        let current = self.script.lock().unwrap().clone();
+        *self.script.lock().unwrap() = change(current);
     }
 
     pub fn mints(&self) -> u32 {
@@ -109,22 +117,19 @@ impl Fake {
     /// For a read's answer that is not an answer: a proxy's page, a rate
     /// limit, a repository that is not there.
     pub fn closed_status(&self, status: u16) {
-        let script = self.script.lock().unwrap().clone();
-        *self.script.lock().unwrap() = Script {
+        self.with(|s| Script {
             closed_status: Some(status),
-            ..script
-        };
+            ..s
+        });
     }
 
     /// Hand every closed issues request the script's first page and a cursor of
     /// the fake's own: a read that must keep paging over cursors it has not seen.
     pub fn closed_fresh_cursor(&self, prefix: &str) {
-        let script = self.script.lock().unwrap().clone();
-        *self.script.lock().unwrap() = Script {
+        self.with(|s| Script {
             closed_fresh_cursor: Some(prefix.to_owned()),
-            fresh_issued: Arc::clone(&script.fresh_issued),
-            ..script
-        };
+            ..s
+        });
     }
 }
 
@@ -218,9 +223,13 @@ async fn answer(
         return reply(401, json!({"message": "Bad credentials"}));
     }
     if method == Method::POST && path == "/graphql" {
-        // The two queries are answered apart, each from its own pages.
-        let query = body["query"].as_str().unwrap_or("");
-        if query.contains("closedSince") {
+        // The two queries are answered apart, each from its own pages. The
+        // closed read is the one that sends a `since`, which is what the
+        // production query's variables name; routing on a word of the query
+        // text would let a renamed variable send the read to the queue's pages
+        // and have the ceiling asserted against the wrong handler.
+        let closed = body["variables"]["since"].is_string();
+        if closed {
             record.lock().unwrap().closed.push(body.clone());
             if let Some(status) = script.closed_status {
                 return reply(
@@ -288,20 +297,22 @@ async fn answer(
     reply(404, json!({"message": "Not Found"}))
 }
 
-/// The page of the closed issues answer a request asks for, by its `after`
-/// cursor. Two ways, and the test says which:
-///
-/// - By default the page is the number that ends the cursor (`c1` is page 1),
-///   and a cursor the script has no page for is "no such page", which is how a
-///   read is told the pages have run out.
-/// - With [`Fake::closed_fresh_cursor`] the script is one page and every page
-///   after it: the answer is always that page and the cursor handed back is one
-///   of the fake's own making, a count of the pages it has answered under the
-///   mark the test named, so the read is walked page by page over cursors it has
-///   never seen and never repeats. That is how a read is driven past its own
-///   ceiling on pages - a proxy replaying one answer, a GitHub edge with a stale
-///   payload - without the test naming 40 cursors GitHub would never have given.
+/// The page of the closed issues answer a request asks for. Two modes, and the
+/// script says which: [`Script::closed_fresh_cursor`] is set for the replayed
+/// one, and its absence for the pages the test scripted.
 fn closed_page(script: &Script, body: &Value) -> Response<Full<Bytes>> {
+    match &script.closed_fresh_cursor {
+        Some(mark) => closed_page_replayed(script, mark),
+        None => closed_page_by_cursor(script, body),
+    }
+}
+
+/// The page whose cursor ends in the number the read asked with, so a script of
+/// two pages answers `c1` with the first and `c2` with the second. A cursor the
+/// script has no page for is the pages running out, answered the way GitHub
+/// answers a query it cannot serve: a GraphQL error, which the read keeps as the
+/// reason the read failed.
+fn closed_page_by_cursor(script: &Script, body: &Value) -> Response<Full<Bytes>> {
     // The number is taken off the end of the cursor, so the digits are never
     // confused with letters before them.
     fn page_of(cursor: &str) -> usize {
@@ -313,31 +324,39 @@ fn closed_page(script: &Script, body: &Value) -> Response<Full<Bytes>> {
         cursor.get(end..).and_then(|n| n.parse().ok()).unwrap_or(0)
     }
     let asked = body["variables"]["after"].as_str();
-    let (page, fresh) = match &script.closed_fresh_cursor {
-        // The script's one page for every request, and a cursor of the fake's
-        // own for every one after it: GitHub's cursors are opaque, so the fake
-        // makes them up from a count of the pages it has answered, under the
-        // mark the test named. Distinct every page, so a read can be walked past
-        // its ceiling on pages without the test naming 40 cursors GitHub would
-        // never have given, and no cursor it hands out is one the read has
-        // already asked with.
-        Some(mark) => {
-            let n = script.fresh_issued.fetch_add(1, Ordering::SeqCst);
-            (0, format!("{mark}{}", n + 1))
-        }
-        None => (asked.map(page_of).unwrap_or(0), String::new()),
-    };
-    match script.closed.get(page) {
-        Some(p) => {
-            let mut page = p.clone();
-            if script.closed_fresh_cursor.is_some() {
-                page["data"]["repository"]["issues"]["pageInfo"]["endCursor"] =
-                    Value::String(fresh);
-            }
-            reply(200, page)
-        }
+    match script.closed.get(asked.map(page_of).unwrap_or(0)) {
+        Some(p) => reply(200, p.clone()),
         None => reply(200, json!({"errors": [{"message": "no such page"}]})),
     }
+}
+
+/// One scripted page for every request, and a cursor of the fake's own for
+/// every one after it: GitHub's cursors are opaque, so the fake makes them up
+/// from a count of the pages it has answered, under the mark the test named.
+/// Distinct every page, so a read can be walked past its ceiling on pages - a
+/// proxy replaying one answer, a GitHub edge with a stale payload - without the
+/// test naming 40 cursors GitHub would never have given, and no cursor it hands
+/// out is one the read has already asked with.
+fn closed_page_replayed(script: &Script, mark: &str) -> Response<Full<Bytes>> {
+    let Some(page) = script.closed.first() else {
+        return reply(200, json!({"errors": [{"message": "no such page"}]}));
+    };
+    let n = script.fresh_issued.fetch_add(1, Ordering::SeqCst);
+    let mut page = page.clone();
+    // Named path, set through `get_mut` and not the indexing operator: a
+    // fixture with nothing like a `pageInfo` object under
+    // `data.repository.issues` is the test's own fault, and says so with the
+    // fixture in the message rather than panicking inside the handler, where
+    // the read under test would report it as "GitHub could not be reached".
+    let end_cursor = page
+        .get_mut("data")
+        .and_then(|d| d.get_mut("repository"))
+        .and_then(|r| r.get_mut("issues"))
+        .and_then(|i| i.get_mut("pageInfo"))
+        .and_then(|p| p.get_mut("endCursor"))
+        .expect("the closed page has data.repository.issues.pageInfo.endCursor");
+    *end_cursor = Value::String(format!("{mark}{}", n + 1));
+    reply(200, page)
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
