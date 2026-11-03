@@ -926,6 +926,7 @@ impl Dirs {
             millwright: None,
             chat: None,
             concierge: None,
+            mcp: None,
             archive: None,
             developers: Default::default(),
         }

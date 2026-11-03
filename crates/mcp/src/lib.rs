@@ -7,6 +7,7 @@
 //! not on the list or a call fails.
 
 pub mod records;
+pub mod server;
 pub mod verbs;
 
 use std::error::Error;
