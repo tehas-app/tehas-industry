@@ -111,6 +111,30 @@ pub struct Total {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    /// Requests with a speed: streamed, counted, with output and an end
+    /// after the headers.
+    pub timed: u64,
+    /// The speeds of those requests added up, each its output tokens per
+    /// second from the answer's headers to its end, in thousandths. Kept per
+    /// request so a mean of requests can be told apart from tokens over time.
+    pub rate_sum: u64,
+}
+
+impl Record {
+    /// This request's output tokens per second, in thousandths, from the
+    /// answer's headers to its end. Only a streamed answer has one: a whole
+    /// answer's headers come with its end, so its time says nothing.
+    pub fn rate(&self) -> Option<u64> {
+        let Tokens::Counted(u) = self.tokens else {
+            return None;
+        };
+        let ms = (self.ended? - self.time).num_milliseconds();
+        if !self.stream || u.output == 0 || ms <= 0 {
+            return None;
+        }
+        let ms = u64::try_from(ms).ok()?;
+        Some(u.output.saturating_mul(1_000_000) / ms)
+    }
 }
 
 /// The span `when` falls in, as `totals` names it: the minute
@@ -152,6 +176,10 @@ pub fn totals<'a>(
             }
             Tokens::Unknown => t.unknown += 1,
             Tokens::None => {}
+        }
+        if let Some(rate) = r.rate() {
+            t.timed += 1;
+            t.rate_sum = t.rate_sum.saturating_add(rate);
         }
     }
     out

@@ -108,10 +108,20 @@ CREATE TABLE totals (
   input INTEGER NOT NULL,
   output INTEGER NOT NULL,
   cached INTEGER NOT NULL,
+  timed INTEGER NOT NULL DEFAULT 0,     -- requests with a speed
+  rate_sum INTEGER NOT NULL DEFAULT 0,  -- their speeds added up
   PRIMARY KEY (span, at, factory, pool, model)
 );
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ```
+
+A request's speed is its output tokens per second from the answer's headers
+(`time`) to its end (`ended`), in thousandths so it stays an integer. Only a
+streamed, counted answer with output and an end after its headers has one: a
+whole answer's headers come with its end. The rows keep the sum and the count,
+not a quotient, so the page can show the mean of requests, where tokens over
+the hour would let one long request stand for many. Moving a database to
+version 3 keeps every total and leaves the rows already there with no speed.
 
 `kv` holds how many bytes of the records file have been read, how many lines
 did not read and what the first said. The schema has a version in
@@ -180,7 +190,7 @@ The answer, printed as JSON:
   "live_at": "2026-11-01T12:00:05Z",
   "behind_bytes": 0,
   "in_flight": [{"factory": "acme-web", "pool": "main", "model": "m", "requests": 3}],
-  "last_5m": [{"factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
+  "last_5m": [{"factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800, "timed": 8, "rate_sum": 360000}],
   "hours": [{"at": "2026-11-01T11", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
   "days": [{"at": "2026-11-01", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
   "unreadable": 0,
@@ -219,6 +229,12 @@ Above the factories, on the landing page:
   tokens, input plus output, with `cached` shown as part of input and not added
   again. Times are UTC and the page says so. A bar's detail shows its input,
   output, cached and requests by model.
+- **Cache and speed:** the share of input that came from the cache, and the
+  mean output speed of a streamed request, beside each span's total and under
+  the last five minutes. Each span has a table by model: requests, input and
+  output a request, cache hits and tokens per second a request. An average a
+  request leaves out the requests whose usage is unknown. With no timed
+  request, as from an older gate, no speed is shown.
 - **Unknown:** the number of requests whose usage could not be read in the span
   shown, beside the total, when it is not zero.
 

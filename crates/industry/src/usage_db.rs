@@ -22,8 +22,9 @@ use crate::usage::{self, Answer, Group, Stored, Tally};
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 
-/// 2 added `person` (spec `2026-11-02-developer-callers.md`, "Totals").
-const VERSION: i64 = 2;
+/// 2 added `person` (spec `2026-11-02-developer-callers.md`, "Totals"), 3
+/// added `timed` and `rate_sum`.
+const VERSION: i64 = 3;
 
 const TOTALS: &str = "
     CREATE TABLE totals (
@@ -38,6 +39,8 @@ const TOTALS: &str = "
       input INTEGER NOT NULL,
       output INTEGER NOT NULL,
       cached INTEGER NOT NULL,
+      timed INTEGER NOT NULL DEFAULT 0,
+      rate_sum INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (span, at, factory, person, pool, model)
     );
 ";
@@ -55,17 +58,26 @@ const FROM_1_COPY: &str = "
     DROP TABLE totals_1;
 ";
 
+/// From 2: no speed is known for what was read before, so those rows have
+/// none, and the speeds start with the next read.
+const FROM_2: &str = "
+    ALTER TABLE totals ADD COLUMN timed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE totals ADD COLUMN rate_sum INTEGER NOT NULL DEFAULT 0;
+";
+
 /// Past `i64::MAX` SQLite turns a sum into a float, which would not read back
 /// as a count, so a sum stops there.
 const ADD: &str = "
-    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
     ON CONFLICT (span, at, factory, person, pool, model) DO UPDATE SET
       requests = MIN(requests + excluded.requests, 9223372036854775807),
       unknown = MIN(unknown + excluded.unknown, 9223372036854775807),
       input = MIN(input + excluded.input, 9223372036854775807),
       output = MIN(output + excluded.output, 9223372036854775807),
-      cached = MIN(cached + excluded.cached, 9223372036854775807)";
+      cached = MIN(cached + excluded.cached, 9223372036854775807),
+      timed = MIN(timed + excluded.timed, 9223372036854775807),
+      rate_sum = MIN(rate_sum + excluded.rate_sum, 9223372036854775807)";
 
 /// Longer than a call takes to read `MAX_READ_BYTES`, shorter than foreman's
 /// 20 seconds. A call that waits this long fails and the next one tries.
@@ -200,7 +212,8 @@ impl Store {
         let mut query = self
             .db
             .prepare_cached(
-                "SELECT at, factory, person, pool, model, requests, unknown, input, output, cached
+                "SELECT at, factory, person, pool, model, requests, unknown, input, output, cached,
+                   timed, rate_sum
                  FROM totals WHERE span = ?1 AND at >= ?2
                  ORDER BY at, factory, person, pool, model",
             )
@@ -218,6 +231,8 @@ impl Store {
                     input: r.get(7)?,
                     output: r.get(8)?,
                     cached: r.get(9)?,
+                    timed: r.get(10)?,
+                    rate_sum: r.get(11)?,
                 })
             })
             .map_err(failed)?
@@ -243,6 +258,7 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
             tx.execute_batch(TOTALS)?;
             tx.execute_batch(FROM_1_COPY)?;
         }
+        2 => tx.execute_batch(FROM_2)?,
         _ => return Ok(version),
     }
     tx.pragma_update(None, "user_version", VERSION)?;
@@ -324,6 +340,8 @@ fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
             input,
             output,
             cached,
+            timed,
+            rate_sum,
         } = *t;
         add.execute(params![
             span,
@@ -337,6 +355,8 @@ fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
             stored(input),
             stored(output),
             stored(cached),
+            stored(timed),
+            stored(rate_sum),
         ])?;
     }
     Ok(())

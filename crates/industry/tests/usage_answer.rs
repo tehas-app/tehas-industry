@@ -57,6 +57,8 @@ fn group(stamp: &str, model: &str, requests: u64, input: u64) -> Group {
         input,
         output: 1,
         cached: 0,
+        timed: 0,
+        rate_sum: 0,
     }
 }
 
@@ -103,6 +105,9 @@ fn a_record_adds_to_its_minute_hour_and_day() {
                 input: 10,
                 output: 2,
                 cached: 4,
+                // 2 tokens in the 450 s from headers to end, in thousandths.
+                timed: 1,
+                rate_sum: 4,
             }
         );
     }
@@ -262,6 +267,8 @@ fn the_answer_is_the_shape_the_design_gives() {
         let mut g = group(stamp, "m", 9, 1200);
         g.output = 300;
         g.cached = 800;
+        g.timed = 8;
+        g.rate_sum = 360_000;
         g
     };
     let stored = Stored {
@@ -270,7 +277,7 @@ fn the_answer_is_the_shape_the_design_gives() {
         days: vec![filled("2026-11-01")],
     };
     let a = usage::answer(now(), live, 0, &stored, 0, None);
-    let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800"#;
+    let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800,"timed":8,"rate_sum":360000"#;
     let who = r#""factory":"acme-web","person":"-","pool":"main","model":"m""#;
     assert_eq!(
         serde_json::to_string(&a).unwrap(),
@@ -474,4 +481,40 @@ fn without_the_setting_the_records_are_beside_the_loops_state() {
     for state in [None, Some(Path::new("/")), Some(Path::new("loop"))] {
         assert!(usage::records_path(None, state).is_err(), "{state:?}");
     }
+}
+
+#[test]
+fn only_a_streamed_answer_with_output_and_time_has_a_speed() {
+    let speed = |r: &Record| usage::rows_of(r)[0].3.timed;
+    let ended = Some("2026-11-01T12:00:02Z");
+    let timed = record(
+        "2026-11-01T12:00:00Z",
+        ended,
+        Some("m"),
+        counted(10, 2, None),
+    );
+    assert_eq!(speed(&timed), 1);
+    let mut whole = timed.clone();
+    whole.stream = false;
+    assert_eq!(
+        speed(&whole),
+        0,
+        "a whole answer's headers come with its end"
+    );
+    let no_end = record(
+        "2026-11-01T12:00:00Z",
+        None,
+        Some("m"),
+        counted(10, 2, None),
+    );
+    assert_eq!(speed(&no_end), 0);
+    let no_output = record(
+        "2026-11-01T12:00:00Z",
+        ended,
+        Some("m"),
+        counted(10, 0, None),
+    );
+    assert_eq!(speed(&no_output), 0);
+    let unknown = record("2026-11-01T12:00:00Z", ended, Some("m"), Tokens::Unknown);
+    assert_eq!(speed(&unknown), 0);
 }
