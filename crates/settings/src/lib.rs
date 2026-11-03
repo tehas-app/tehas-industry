@@ -248,6 +248,8 @@ pub struct Settings {
     pub chat: Option<Chat>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
+    /// The industry MCP server, when industry runs it (docs/mcp.md).
+    pub mcp: Option<McpOptions>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -478,6 +480,27 @@ pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
 /// The longest label `tehas panel set` takes.
 const CONCIERGE_LABEL_MAX: usize = 24;
 
+/// The industry MCP server (docs/mcp.md): the read-only endpoint that answers
+/// for several factories at once, behind one caller key of its own.
+///
+/// ```toml
+/// [mcp]
+/// listen = "127.0.0.1:8492"              # the address and port it serves
+/// key_env = "INDUSTRY_GATEWAY_KEY_MCP_CALLER"  # the variable holding the caller's key
+/// factories = ["acme-web"]               # the factories that key may read
+/// ```
+///
+/// The key is read like every other secret of `industry.toml`: a variable name,
+/// and the value in industry's secrets. The key for each factory named stays
+/// [`mcp_key_env`]'s, as it is for the chat, and a `[mcp] key_env` naming one
+/// of those is refused: see [`is_mcp_key_env`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpOptions {
+    pub listen: std::net::SocketAddr,
+    pub key_env: String,
+    pub factories: Vec<String>,
+}
+
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
 /// the millwright's grant.
@@ -568,10 +591,33 @@ pub fn developer_key_env(name: &str) -> String {
     format!("{GATEWAY_KEY_PREFIX}DEV_{}", env_suffix(name))
 }
 
+/// What every key that reads a factory through industry's MCP is named with.
+/// [`mcp_key_env`] starts with it; [`mcp_caller_key_env`] deliberately does
+/// not, so one variable cannot both open the server and read a factory. A
+/// `[mcp] key_env` naming one of these names is refused, because that field
+/// holds the caller's key and not a factory's: see [`is_mcp_key_env`].
+pub const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
 pub fn mcp_key_env(project: &str) -> String {
-    format!("INDUSTRY_MCP_KEY_{}", env_suffix(project))
+    format!("{MCP_KEY_PREFIX}{}", env_suffix(project))
+}
+
+/// The variable in industry's secrets holding the one key the industry MCP
+/// server takes from its callers (docs/mcp.md). `GATEWAY_KEY_PREFIX` is what
+/// every caller key of industry is named with, so a caller of this server is
+/// named like a caller of the gateway. It is deliberately not a
+/// [`MCP_KEY_PREFIX`] name — those hold a key that reads a factory, and one
+/// variable must not both open this server and read a factory with it.
+///
+/// `industry init` does not generate it, and does not generate a factory's
+/// [`mcp_key_env`] for a `[mcp]` section either: the keys that section names
+/// are the ones `[chat]` and `[concierge]` already generate for the factories
+/// they read, and no release program starts this server yet (issue #112,
+/// "Later parts"). An operator sets the caller's key by hand, as docs/mcp.md
+/// says.
+pub fn mcp_caller_key_env() -> String {
+    format!("{GATEWAY_KEY_PREFIX}MCP_CALLER")
 }
 
 /// The variable in industry's secrets holding the concierge's dashboard key
@@ -586,6 +632,11 @@ fn env_suffix(name: &str) -> String {
 
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// A caller's key of the industry MCP server is at least this long, and holds
+/// only what one tehas MCP key may hold, so a key industry gives a caller is
+/// one tehas would take from a file: see [`is_mcp_key`].
+pub const MCP_KEY_MIN: usize = GATEWAY_KEY_MIN;
 
 /// The settings of a factory's MCP server, which industry sets for a
 /// factory in `[chat]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
@@ -726,9 +777,21 @@ struct IndustryFile {
     millwright: Option<MillwrightFile>,
     chat: Option<ChatFile>,
     concierge: Option<ConciergeFile>,
+    mcp: Option<McpFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+}
+
+/// `[mcp]` as written. Each key is optional so the section can say what it
+/// is malformed about; [`mcp`] is what refuses a section that is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpFile {
+    listen: Option<String>,
+    key_env: Option<String>,
+    #[serde(default)]
+    factories: Vec<String>,
 }
 
 /// `[archive]` as written: only `dir`, whose absoluteness [`load`] checks.
@@ -1928,6 +1991,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let concierge = file
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
+    let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
@@ -1942,6 +2006,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             millwright,
             chat,
             concierge,
+            mcp,
             archive,
             developers,
         }),
@@ -2788,6 +2853,84 @@ fn millwright(
     })
 }
 
+/// `[mcp]`: the industry MCP server's own settings (docs/mcp.md). Three keys,
+/// each required, and all three checked before the section gives anything
+/// back: the listen address parses and has a port of its own, `key_env` names
+/// a variable of industry's secrets that is not one of the server's own key
+/// names, and every factory named is one of `factories/` (AGENTS.md rule 2).
+/// The key's value is read by the server, not here: it never appears in a
+/// problem, a log line or a command line (rule 5).
+fn mcp(
+    m: McpFile,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<McpOptions> {
+    let start = problems.len();
+    let listen = match &m.listen {
+        Some(text) => match text
+            .parse::<std::net::SocketAddr>()
+            .ok()
+            .filter(|a| a.port() != 0)
+        {
+            Some(a) => Some(a),
+            None => {
+                problems.push(format!(
+                    "industry.toml: mcp listen {text:?} is not an address with a port of its own"
+                ));
+                None
+            }
+        },
+        None => {
+            problems.push(
+                "industry.toml: [mcp] needs listen: the address and port it serves".to_owned(),
+            );
+            None
+        }
+    };
+    let key_env = match &m.key_env {
+        Some(var) if is_industry_env(var) && !is_mcp_key_env(var) => Some(var.clone()),
+        Some(var) => {
+            problems.push(format!(
+                "industry.toml: mcp key_env {var:?} is not a variable of industry's secrets: INDUSTRY_ and upper case, and not a key of the MCP server itself"
+            ));
+            None
+        }
+        None => {
+            problems.push(
+                "industry.toml: [mcp] needs key_env: the variable that holds the caller's key"
+                    .to_owned(),
+            );
+            None
+        }
+    };
+    if m.factories.is_empty() {
+        problems.push(
+            "industry.toml: mcp factories is empty; name the factories the key may read".to_owned(),
+        );
+    }
+    for (i, name) in m.factories.iter().enumerate() {
+        if m.factories[..i].contains(name) {
+            problems.push(format!(
+                "industry.toml: mcp factory {name:?} is named twice"
+            ));
+            continue;
+        }
+        if !factories.contains_key(name) {
+            problems.push(format!(
+                "industry.toml: mcp factory {name:?} is not in factories/"
+            ));
+        }
+    }
+    if problems.len() != start {
+        return None;
+    }
+    Some(McpOptions {
+        listen: listen?,
+        key_env: key_env?,
+        factories: m.factories,
+    })
+}
+
 /// The archive's settings: `[archive]` in industry.toml, read by nothing until
 /// the `archive` operation of spec `2026-10-17-industry.md` ("Backends") gets
 /// its command. `dir` is the export's destination: `tehas export` runs into
@@ -2804,6 +2947,24 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// Whether `var` holds the key of one tehas factory's MCP server: the name
+/// [`mcp_key_env`] gives a factory, and any name of the same
+/// [`MCP_KEY_PREFIX`] shape.
+///
+/// A `[mcp] key_env` is refused for such a name. The caller's own key is named
+/// with [`GATEWAY_KEY_PREFIX`] by [`mcp_caller_key_env`], not this one: a
+/// variable that held the caller's inbound key and a factory's outbound key
+/// would give whoever is handed its value both, and the split is what keeps a
+/// caller out of the factory it reads.
+pub fn is_mcp_key_env(var: &str) -> bool {
+    var.strip_prefix(MCP_KEY_PREFIX).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
 }
 
 /// Whether two GitHub logins are one account: GitHub's logins do not care for
