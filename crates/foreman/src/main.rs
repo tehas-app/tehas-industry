@@ -523,6 +523,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
     }
     tokio::spawn(watch::keep_status(Arc::clone(&app), r.gate.clone()));
+    tokio::spawn(watch::keep_live(Arc::clone(&app), r.gate.clone()));
     tokio::spawn(watch::keep_usage(Arc::clone(&app), r.gate));
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     tokio::spawn(watch::keep_activity(

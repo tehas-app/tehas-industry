@@ -876,3 +876,132 @@ fn no_endpoints_draw_nothing() {
     let html = pages::landing(Some(&status()), &known(), &[], None, seconds_now(), "", "");
     assert!(!html.contains("Endpoints"), "{html}");
 }
+
+// --- The live stream of tokens per second ---------------------------------------
+
+/// A line of the gate's `live --json` with `factory`'s model `m` at `n` a
+/// second for all 300 seconds.
+fn live_line(rows: &[(&str, u64)]) -> Value {
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|(factory, n)| {
+            serde_json::json!({"factory": factory, "person": "-", "pool": "main",
+                               "model": "m", "tokens": vec![*n; 300]})
+        })
+        .collect();
+    serde_json::json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
+                       "seconds": {"end": "2026-11-01T12:00:06Z", "rows": rows}})
+}
+
+impl Server {
+    /// The `second` events of the stream at `path`, read until `count` came.
+    async fn seconds(&self, path: &str, count: usize, between: impl Fn(usize)) -> Vec<Value> {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .uri(path)
+            .header("host", "industry.example.org")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "text/event-stream");
+        let mut body = resp.into_body();
+        let mut text = String::new();
+        let mut out = Vec::new();
+        while out.len() < count {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+                .await
+                .expect("an event in time")
+                .unwrap()
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                text.push_str(std::str::from_utf8(&data).unwrap());
+            }
+            while let Some(end) = text.find("\n\n") {
+                let event: String = text.drain(..end + 2).collect();
+                if let Some(data) = event.strip_prefix("event: second\ndata: ") {
+                    out.push(serde_json::from_str(data.trim_end()).unwrap());
+                    between(out.len());
+                }
+            }
+        }
+        out
+    }
+}
+
+#[tokio::test]
+async fn the_live_stream_sends_the_block_now_and_with_each_line() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app
+        .set_live(&live_line(&[("acme-web", 7)]), seconds_now())
+        .unwrap();
+    let app = Arc::clone(&s.app);
+    let events = s
+        .seconds("/live", 2, move |n| {
+            if n == 1 {
+                app.set_live(&live_line(&[("acme-web", 9)]), seconds_now())
+                    .unwrap();
+            }
+        })
+        .await;
+    let first = events[0]["html"].as_str().unwrap();
+    assert!(first.contains("usage-figure\">7<"), "{first}");
+    assert!(first.contains("<polyline"), "{first}");
+    let second = events[1]["html"].as_str().unwrap();
+    assert!(second.contains("usage-figure\">9<"), "{second}");
+}
+
+#[tokio::test]
+async fn a_factorys_live_stream_has_only_its_seconds() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app
+        .set_live(
+            &live_line(&[("acme-web", 7), ("acme-api", 100)]),
+            seconds_now(),
+        )
+        .unwrap();
+    let events = s.seconds("/factory/acme-web/live", 1, |_| {}).await;
+    let html = events[0]["html"].as_str().unwrap();
+    assert!(html.contains("usage-figure\">7<"), "{html}");
+    assert_eq!(
+        s.get("/factory/nobody/live", "industry.example.org")
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn an_old_line_of_seconds_draws_no_line() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app
+        .set_live(&live_line(&[("acme-web", 7)]), seconds_now() - 31)
+        .unwrap();
+    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    assert!(!panel.contains("<polyline"), "{panel}");
+    assert!(panel.contains("No line"), "{panel}");
+}
+
+#[tokio::test]
+async fn the_panel_draws_the_line_once_seconds_have_come() {
+    let s = server().await;
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app
+        .set_live(&live_line(&[("acme-web", 7)]), seconds_now())
+        .unwrap();
+    let html = s.get("/", "industry.example.org").await.text();
+    assert!(html.contains("id=\"usage-second\""), "{html}");
+    assert!(html.contains("<polyline"), "{html}");
+    assert!(
+        s.app
+            .set_live(&serde_json::json!({}), seconds_now())
+            .is_err()
+    );
+}

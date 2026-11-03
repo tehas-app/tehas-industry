@@ -542,6 +542,39 @@ async fn a_json_answer_passes_unchanged_and_is_counted() {
     );
 }
 
+/// Every token in the last seconds, a moment after now so the second the
+/// answer ended in is whole.
+fn spent(gw: &Gw) -> u64 {
+    let later = chrono::Utc::now() + chrono::TimeDelta::seconds(2);
+    gw.live
+        .seconds(later)
+        .rows
+        .iter()
+        .flat_map(|r| r.tokens.iter())
+        .sum()
+}
+
+#[tokio::test]
+async fn a_counted_answer_goes_into_the_last_seconds() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"chat"}"#).await;
+    text(resp).await;
+    // The record is sent after the seconds are given their tokens.
+    gw.record().await;
+    assert_eq!(spent(&gw), 14, "input and output");
+}
+
+#[tokio::test]
+async fn an_answer_with_unknown_usage_adds_nothing_to_the_last_seconds() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"nousage","stream":true}"#).await;
+    text(resp).await;
+    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    assert_eq!(spent(&gw), 0);
+}
+
 #[tokio::test]
 async fn a_stream_that_asked_for_usage_passes_byte_for_byte() {
     let up = upstream().await;

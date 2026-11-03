@@ -230,6 +230,67 @@ pub async fn keep_usage(app: Arc<App>, gate: Gate) {
     }
 }
 
+/// How long to wait before opening the live stream again after it ends.
+const LIVE_AGAIN: Duration = Duration::from_secs(5);
+/// How long to wait after a gate refused the stream: an older gate, which
+/// only an upgrade changes.
+const LIVE_REFUSED_AGAIN: Duration = Duration::from_secs(600);
+/// The gate's exit code for a request it will never allow.
+const REFUSED: i32 = 77;
+
+/// Keeps the gate's `live --json` open and hands each line to the page. The
+/// gate ends it after an hour, and an older gate refuses it; either way it is
+/// opened again after `LIVE_AGAIN`, so one stream at a time, never a storm.
+pub async fn keep_live(app: Arc<App>, gate: Gate) {
+    loop {
+        let wait = match live_once(&app, &gate).await {
+            Ok(Some(REFUSED)) => {
+                eprintln!("industry-foreman: live tokens: the gate refuses live --json");
+                LIVE_REFUSED_AGAIN
+            }
+            Ok(Some(code)) => {
+                eprintln!("industry-foreman: live tokens: the gate's live --json exited {code}");
+                LIVE_AGAIN
+            }
+            Ok(None) => LIVE_AGAIN,
+            Err(e) => {
+                eprintln!("industry-foreman: live tokens: {e}");
+                LIVE_AGAIN
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// One `live --json` stream, read to its end: `None` when it ended well,
+/// else the gate's exit code.
+async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new(&gate.program)
+        .args(&gate.args)
+        .args(["live", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    let out = child.stdout.take().ok_or("the gate has no output")?;
+    let mut lines = tokio::io::BufReader::new(out).lines();
+    // A line a second is promised; none for this long is a stream that hangs.
+    while let Some(line) = tokio::time::timeout(STATUS_TIMEOUT, lines.next_line())
+        .await
+        .map_err(|_| "the gate's live stream went quiet".to_owned())?
+        .map_err(|e| format!("the gate's live stream: {e}"))?
+    {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let v: Value = serde_json::from_str(&line)
+            .map_err(|_| "a line of the gate's live stream is not JSON".to_owned())?;
+        app.set_live(&v, at)?;
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
+}
+
 /// Reads millwright's actions from its memory at `memory` every
 /// `STATUS_EVERY` for the landing page, off the async threads: SQLite
 /// blocks. A failed read keeps the last one, and the page says why.

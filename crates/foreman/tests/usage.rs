@@ -1,7 +1,7 @@
 //! The token panel, drawn from answers of the shape `usage --json` prints:
 //! every state of the design's table, what is never shown, and colours.
 
-use foreman::usage::{self, Book, Panel, Usage};
+use foreman::usage::{self, Book, Live, Panel, Usage};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -22,6 +22,7 @@ fn draw(v: &Value, age: i64, failed: bool) -> String {
         book: &book,
         age,
         failed,
+        live: None,
     })
 }
 
@@ -413,6 +414,7 @@ fn a_model_keeps_its_colour_when_the_ranks_swap() {
             book,
             age: 3,
             failed: false,
+            live: None,
         })
     };
     let before = draw_now(&v, &mut book);
@@ -700,6 +702,7 @@ fn a_narrowed_model_keeps_its_landing_colour_and_never_goes_to_other() {
         book: &copy,
         age: 5,
         failed: false,
+        live: None,
     });
     assert!(!html.contains(">other<"), "{html}");
 }
@@ -799,35 +802,142 @@ fn minute(at: &str, model: &str, input: u64, output: u64) -> Value {
            "unknown": 0, "input": input, "output": output, "cached": 0})
 }
 
-#[test]
-fn the_last_minutes_are_tokens_per_second() {
-    let mut v = fixture();
-    // At 12:00:07: a whole minute of 6,000 tokens, and 700 in the 7 seconds
-    // of the minute in progress. Both are 100 a second.
-    v["minutes"] = json!([
-        minute("2026-11-01T11:58", "m", 5000, 1000),
-        minute("2026-11-01T12:00", "m", 700, 0),
-        minute("2026-11-01T11:59", "-", 0, 0),
-    ]);
-    let html = draw(&v, 3, false);
-    let pace = &html[html.find("data-span=\"minutes\"").unwrap()..];
-    let pace = &pace[..pace.find("usage-graph").unwrap()];
-    assert!(pace.contains("Tokens per second, last 5 minutes"), "{pace}");
-    assert!(pace.contains("11:58 UTC\nm: 100 tokens/s"), "{pace}");
-    assert!(pace.contains("12:00 UTC\nm: 100 tokens/s"), "{pace}");
-    // Six slots, two with tokens; a minute with none draws nothing.
-    assert_eq!(pace.matches("<g class=\"bar\"").count(), 2, "{pace}");
-    assert!(!pace.contains("no model"), "{pace}");
+/// A line of `live --json`'s seconds: `rows` of (factory, model, tokens a
+/// second, the same for each of the 300).
+fn live(rows: &[(&str, &str, u64)]) -> Value {
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|(factory, model, n)| {
+            json!({"factory": factory, "person": "-", "pool": "main", "model": model,
+                   "tokens": vec![*n; usage::LIVE_SECONDS]})
+        })
+        .collect();
+    json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
+           "seconds": {"end": "2026-11-01T12:00:06Z", "rows": rows}})
+}
+
+fn draw_live(v: &Value, line: &Value) -> String {
+    let u = read(v);
+    let mut book = Book::default();
+    usage::keep_colours(&mut book, &u);
+    let live = Live::read(line).unwrap().unwrap();
+    usage::section(&Panel::Read {
+        usage: &u,
+        book: &book,
+        age: 3,
+        failed: false,
+        live: Some(&live),
+    })
+}
+
+/// The block of tokens per second, as drawn in `html`.
+fn second_of(html: &str) -> &str {
+    let at = html.find("id=\"usage-second\"").expect(html);
+    let rest = &html[at..];
+    &rest[..rest.find("Tokens per minute").expect(rest)]
 }
 
 #[test]
-fn no_minutes_from_an_older_gate_draw_no_chart() {
+fn the_row_is_in_flight_then_per_second_then_per_minute() {
     let html = draw(&fixture(), 3, false);
-    assert!(!html.contains("data-span=\"minutes\""), "{html}");
-    let mut v = fixture();
-    v["minutes"] = json!([minute("2026-11-01T11:58", "-", 0, 0)]);
-    let html = draw(&v, 3, false);
-    assert!(!html.contains("data-span=\"minutes\""), "{html}");
+    let nows = &html[html.find("usage-nows").unwrap()..];
+    let flight = nows.find("Requests in flight").unwrap();
+    let second = nows.find("Tokens per second, last 5 minutes").unwrap();
+    let minute = nows.find("Tokens per minute, last 5 minutes").unwrap();
+    assert!(flight < second && second < minute, "{nows}");
+    assert_eq!(nows.matches("class=\"usage-now\"").count(), 3, "{nows}");
+}
+
+#[test]
+fn the_seconds_draw_a_line_the_mean_and_the_models() {
+    let html = draw_live(&fixture(), &live(&[("f", "m", 30), ("f", "large", 12)]));
+    let block = second_of(&html);
+    assert!(block.contains("usage-figure\">42<"), "{block}");
+    assert!(
+        block.contains("<span>m</span><span class=\"n\">30</span>"),
+        "{block}"
+    );
+    assert!(
+        block.contains("<span>large</span><span class=\"n\">12</span>"),
+        "{block}"
+    );
+    let line = &block[block.find("<polyline").expect(block)..];
+    let points = attr(line, "points");
+    assert_eq!(
+        points.split(' ').count(),
+        usage::LIVE_SECONDS,
+        "a point a second"
+    );
+    assert!(block.contains("<span>peak 42</span>"), "{block}");
+    assert!(!block.contains("No line"), "{block}");
+}
+
+#[test]
+fn a_line_is_scaled_to_its_peak() {
+    let mut line = live(&[("f", "m", 0)]);
+    line["seconds"]["rows"][0]["tokens"][299] = json!(50);
+    line["seconds"]["rows"][0]["tokens"][0] = json!(25);
+    let html = draw_live(&fixture(), &line);
+    let block = second_of(&html);
+    let points: Vec<&str> = attr(&block[block.find("<polyline").unwrap()..], "points")
+        .split(' ')
+        .collect();
+    assert_eq!(points[0], "0,41.0", "half the peak is half way up");
+    assert_eq!(points[1], "1,80.0", "nothing is the floor");
+    assert_eq!(points[299], "299,2.0", "the peak is the top");
+}
+
+#[test]
+fn without_the_seconds_the_mean_comes_from_the_minutes_and_there_is_no_line() {
+    // 1,600 tokens over five minutes and seven seconds.
+    let html = draw(&fixture(), 3, false);
+    let block = second_of(&html);
+    assert!(block.contains("usage-figure\">5<"), "{block}");
+    assert!(!block.contains("<svg"), "{block}");
+    assert!(block.contains("No line"), "{block}");
+}
+
+#[test]
+fn a_line_of_seconds_reads_or_says_why_not() {
+    assert!(Live::read(&json!({"seconds": null})).unwrap().is_none());
+    assert!(Live::read(&json!({})).is_err(), "no seconds at all");
+    let mut short = live(&[("f", "m", 1)]);
+    short["seconds"]["rows"][0]["tokens"] = json!([1, 2, 3]);
+    assert!(Live::read(&short).is_err());
+    let mut bad = live(&[("f", "m", 1)]);
+    bad["seconds"]["end"] = json!("not a time");
+    assert!(Live::read(&bad).is_err());
+}
+
+#[test]
+fn a_factory_sees_only_its_own_seconds() {
+    let line = Live::read(&live(&[("mine", "m", 3), ("theirs", "m", 5)]))
+        .unwrap()
+        .unwrap();
+    let only = line.only("mine");
+    assert_eq!(only.rows.len(), 1);
+    assert_eq!(only.rows[0].factory, "mine");
+}
+
+#[test]
+fn the_live_stream_sends_the_block_alone() {
+    let u = read(&fixture());
+    let book = Book::default();
+    let line = Live::read(&live(&[("f", "m", 7)])).unwrap().unwrap();
+    let block = usage::second(&Panel::Read {
+        usage: &u,
+        book: &book,
+        age: 3,
+        failed: false,
+        live: Some(&line),
+    })
+    .unwrap();
+    assert!(
+        block.starts_with("<h3>Tokens per second, last 5 minutes</h3>"),
+        "{block}"
+    );
+    assert!(!block.contains("Tokens per minute"), "{block}");
+    assert_eq!(usage::second(&Panel::Unread), None);
 }
 
 #[test]
