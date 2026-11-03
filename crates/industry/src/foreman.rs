@@ -340,8 +340,19 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
 /// first, then renamed over it. It reads fd 0 with cat because under
 /// `incus exec` fd 0 is the host's pipe, which a process in an
 /// unprivileged container may read but not open again as `/dev/stdin`.
+/// The host's own files go the same way: `install /dev/stdin` failed there
+/// too, under `industry upgrade` on koala, with "No such file or directory".
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
+
+/// A root file on the host, written from the step's input by [`PUT_SH`].
+fn host_put(name: &str, path: &str, mode: &str) -> Step {
+    Step::new(
+        name,
+        "sh",
+        strings(&["-c", PUT_SH, "put", path, "root:root", mode]),
+    )
+}
 
 fn put(p: &Put) -> Step {
     incus(
@@ -851,10 +862,10 @@ pub fn foreman_steps(c: &ForemanMachine<'_>, f: &Found) -> Vec<Step> {
             .display()
             .to_string();
         steps.extend([
-            Step::new(
+            host_put(
                 "the gate's sudoers rule, beside the one in use",
-                "install",
-                strings(&["-m", "0440", "-o", "root", "-g", "root", "/dev/stdin", &new]),
+                &new,
+                "0440",
             )
             .input(rules),
             Step::new(
@@ -887,19 +898,10 @@ pub fn foreman_steps(c: &ForemanMachine<'_>, f: &Found) -> Vec<Step> {
     let want = gate_keys(&c.gate_command, &f.gate_public);
     if f.gate_keys != want {
         steps.push(
-            Step::new(
+            host_put(
                 "let the gate's key run the gate, and nothing else",
-                "install",
-                strings(&[
-                    "-m",
-                    "0644",
-                    "-o",
-                    "root",
-                    "-g",
-                    "root",
-                    "/dev/stdin",
-                    &keys,
-                ]),
+                &keys,
+                "0644",
             )
             .input(want),
         );

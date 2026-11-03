@@ -740,7 +740,8 @@ fn gate_key_is_forced_command() {
     let ran = f.ran();
     let install = &ran[position(&ran, &keys.display().to_string())];
     assert!(
-        install.starts_with("install -m 0644 -o root -g root /dev/stdin "),
+        install.starts_with("sh -c ")
+            && install.ends_with(&format!("put {} root:root 0644", keys.display())),
         "root's, so the gate's user cannot change its own key: {install}"
     );
     let dir = &ran[position(&ran, &w.l.gate_home().join(".ssh").display().to_string())];
@@ -749,7 +750,7 @@ fn gate_key_is_forced_command() {
         "{dir}"
     );
     let text = f
-        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .input_of(&format!("put {} root:root", keys.display()))
         .unwrap();
     let want = format!(
         "restrict,command=\"sudo -n -u industry {} millwright-gate --repo {} --state {}\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-foreman-gate\n",
@@ -776,7 +777,7 @@ fn the_gate_users_keys_hold_the_gate_key_only() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let text = f
-        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .input_of(&format!("put {} root:root", keys.display()))
         .unwrap();
     assert!(!text.contains("AAAAOther"), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
@@ -829,10 +830,14 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
     let new = "/etc/sudoers.d/.industry-gate.new";
     let install = &ran[position(
         &ran,
-        &format!("/dev/stdin {}", w.root.join(&new[1..]).display()),
+        &format!("put {} root:root", w.root.join(&new[1..]).display()),
     )];
     assert!(
-        install.starts_with("install -m 0440 -o root -g root /dev/stdin "),
+        install.starts_with("sh -c ")
+            && install.ends_with(&format!(
+                "put {} root:root 0440",
+                w.root.join(&new[1..]).display()
+            )),
         "{install}"
     );
     let text = f
@@ -870,7 +875,7 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
     assert!(
         position(
             &ran,
-            &format!("/dev/stdin {}", w.root.join(&new[1..]).display())
+            &format!("put {} root:root", w.root.join(&new[1..]).display())
         ) < check
     );
     assert!(check < mv && mv < keys, "{ran:#?}");
@@ -1421,7 +1426,7 @@ fn the_skills_commit_goes_in_when_the_release_has_one() {
 fn written_on_the_host(first: &Fake, w: &World) {
     let keys = w.l.gate_home().join(".ssh/authorized_keys");
     let text = first
-        .input_of(&format!("/dev/stdin {}", keys.display()))
+        .input_of(&format!("put {} root:root", keys.display()))
         .unwrap();
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
     std::fs::write(&keys, text).unwrap();
@@ -1432,10 +1437,11 @@ fn written_on_the_host(first: &Fake, w: &World) {
     std::fs::write(&at, text).unwrap();
 }
 
-/// Nothing run in the container opens `/dev/stdin`: under `incus exec` fd 0
-/// is the host's pipe, which an unprivileged container cannot open again.
+/// Nothing opens `/dev/stdin`: under `incus exec` fd 0 is the host's pipe,
+/// which an unprivileged container cannot open again, and on koala the
+/// host's own `install /dev/stdin` failed under `industry upgrade` too.
 #[test]
-fn nothing_in_the_container_opens_dev_stdin() {
+fn nothing_opens_dev_stdin() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
@@ -1444,7 +1450,7 @@ fn nothing_in_the_container_opens_dev_stdin() {
     let inside: Vec<String> = f
         .ran()
         .into_iter()
-        .filter(|l| l.starts_with("incus ") && l.contains("/dev/stdin"))
+        .filter(|l| l.contains("/dev/stdin"))
         .collect();
     assert!(inside.is_empty(), "{inside:#?}");
 }
