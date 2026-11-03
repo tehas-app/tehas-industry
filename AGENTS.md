@@ -24,6 +24,24 @@ priority between them. tehas is a separate product in its own repository.
    resources other than Secrets.
 6. **Nothing merges on its own.** Open a pull request and stop.
 
+## End-to-end tests
+
+tehas-app/tehas-e2e runs released parts of the tehas system together. Its
+`manifest.toml` names the versions that work together, and a green run on a
+pull request to it is the gate for adopting a new version. It is private:
+never name it or quote its runs in a public repository.
+
+- It builds this repository's `factory-api` crate at the commit the
+  manifest names and drives a factory made from a signed tehas release with
+  it (`tests/allowance.rs`). A change to the public items of `factory-api`,
+  or to the `tehas` arguments it builds, can break that run: say so in the
+  pull request, and update tehas-e2e in a pull request of its own.
+- Adopt a new tehas release (`industry factory upgrade`, a settings change)
+  only once tehas-e2e is green with that release in its manifest.
+- The samples under `crates/factory-api/tests/fixtures/tehas/` stay the
+  check of the same seam on every pull request here. Keep `SOURCE` naming
+  the tehas tag or commit they were copied from.
+
 ## Style
 
 Plain and direct prose, short sentences, no em dashes, no hype. Comments
