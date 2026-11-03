@@ -5,6 +5,7 @@ use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use foreman::achievements;
 use foreman::github::{self, Gh};
 use foreman::line::Kind;
 use queue::{Order, Pin, State};
@@ -545,7 +546,7 @@ async fn closed_issues_are_read_page_by_page() {
     // The same instant eight days back, as `closedSince` takes it.
     let now = 1_793_683_200;
     let got = gh(&fake)
-        .closed_issues(REPO, now - 8 * 86_400)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
         .await
         .unwrap();
     let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
@@ -574,15 +575,22 @@ async fn closed_issues_are_read_page_by_page() {
         40
     );
     assert_eq!(got[3]["stateReason"], "NOT_PLANNED");
-    // The queue's query was not asked, and neither was the other's.
+    // The queue's query was not asked, and neither was the other's: the read
+    // went to the closed handler and nowhere else.
     assert!(fake.graphql().is_empty());
+    assert_eq!(
+        fake.closed_queries().len(),
+        2,
+        "both pages were the closed read"
+    );
 }
 
 #[tokio::test]
 async fn closed_issues_of_a_second_that_names_no_date_are_refused() {
     let fake = fake_github::start(fake_github::Script::default());
-    // Past the last year chrono's clock can name a date of GitHub's shape.
-    let err = gh(&fake).closed_issues(REPO, u64::MAX).await.unwrap_err();
+    // A clock past the last year chrono can name a date of GitHub's shape: the
+    // read is refused rather than asking GitHub for a window it cannot name.
+    let err = gh(&fake).closed_issues(REPO, i64::MAX).await.unwrap_err();
     assert!(err.contains("not a GitHub time"), "{err}");
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
@@ -712,6 +720,9 @@ async fn a_closed_issues_answer_that_is_not_200_is_an_error() {
             .closed_issues(REPO, 1_793_277_005)
             .await
             .unwrap_err();
+        // The read reached the closed handler: were it answered by the queue's
+        // pages instead, this would assert the ceiling against the wrong one.
+        assert_eq!(fake.closed_queries().len(), 1, "{status}");
         assert!(
             err.contains(&format!("{status} to the closed issues query")),
             "{err}"

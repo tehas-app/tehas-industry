@@ -494,12 +494,16 @@ impl App {
 
     /// What the page keeps of `factory`'s achievements: its closed issues and
     /// history lines, each with its own failure, and when they were read.
-    /// None before the factory's first pass.
+    /// None before the factory's first pass. This is the surface the page
+    /// draws from: one factory per tab, with no clone of the other factories.
     pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
         lock(&self.achievements).factories.get(factory).cloned()
     }
 
-    /// The achievements reads of every factory, for the landing page's panel.
+    /// The achievements reads of every factory, for a view that walks them
+    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
+    /// is the surface a factory's own tab draws from, so a page that names
+    /// one factory does not copy the store of every other.
     pub fn achievements_kept(&self) -> Achievements {
         lock(&self.achievements).clone()
     }
