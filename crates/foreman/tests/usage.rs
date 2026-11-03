@@ -845,11 +845,14 @@ fn the_requests_in_flight_have_a_meter_when_a_speed_is_known() {
     v["last_5m"][0]["timed"] = json!(2);
     v["last_5m"][0]["rate_sum"] = json!(100_000);
     let html = draw(&v, 3, false);
-    assert!(html.contains("About 200 tokens/s"), "{html}");
+    assert!(
+        html.contains("<b>≈ 200</b><span>tokens/s now</span>"),
+        "{html}"
+    );
 
     // With no speed for any model in flight there is no meter, not a 0.
     let html = draw(&fixture(), 3, false);
-    assert!(!html.contains("tokens/s</p>"), "{html}");
+    assert!(!html.contains("usage-meter"), "{html}");
 }
 
 #[test]

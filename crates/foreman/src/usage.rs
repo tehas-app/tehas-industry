@@ -523,19 +523,37 @@ fn nice(max: u64) -> u64 {
 }
 
 const PLOT_TOP: f64 = 8.0;
-const PLOT_BASE: f64 = 170.0;
-const SVG_HEIGHT: u32 = 196;
 const AXIS_WIDTH: u32 = 46;
-/// How much of its slot a bar fills; the rest is air.
-const BAR_SHARE: f64 = 0.6;
+/// Below the base, room for the tick labels.
+const UNDER: u32 = 26;
+
+/// How a chart is drawn: where its base is, and how much of its slot a bar
+/// fills (the rest is air).
+#[derive(Clone, Copy)]
+struct Frame {
+    base: f64,
+    share: f64,
+}
+
+/// The spans' charts.
+const SPAN: Frame = Frame {
+    base: 170.0,
+    share: 0.6,
+};
+/// The last minutes: few bars, and the page's live figure, so taller and
+/// fuller.
+const LIVE: Frame = Frame {
+    base: 250.0,
+    share: 0.78,
+};
 const CORNER: f64 = 3.0;
 const GAP: f64 = 2.0;
 
-fn height_of(v: u64, top: u64) -> f64 {
+fn height_of(v: u64, top: u64, base: f64) -> f64 {
     if top == 0 {
-        return PLOT_BASE;
+        return base;
     }
-    PLOT_BASE - (PLOT_BASE - PLOT_TOP) * (v as f64 / top as f64)
+    base - (base - PLOT_TOP) * (v as f64 / top as f64)
 }
 
 fn rect(out: &mut String, class: &str, x: f64, w: f64, y: f64, h: f64, rx: Option<f64>) {
@@ -548,7 +566,7 @@ fn rect(out: &mut String, class: &str, x: f64, w: f64, y: f64, h: f64, rx: Optio
 
 /// One bar's stack, on a percentage x so it holds at any width while its
 /// labels keep their size. Its top is round and its foot square.
-fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) {
+fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64, base: f64) {
     let mut drawn = Vec::new();
     let mut below = 0u64;
     let held = |m: &str| parts.iter().any(|p| p.model.as_deref() == Some(m));
@@ -568,8 +586,8 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) 
         let up = below.saturating_add(size);
         drawn.push((
             class(p.slot),
-            height_of(up, top),
-            height_of(below, top),
+            height_of(up, top, base),
+            height_of(below, top, base),
             below > 0,
         ));
         below = up;
@@ -634,7 +652,7 @@ fn pace(u: &Usage, book: &Book) -> String {
          <h3>Tokens per second, last 5 minutes</h3>{}{}\
          <p class=\"usage-detail\" aria-live=\"polite\" hidden></p></div>\n",
         legend(&parts),
-        chart(&bars, &parts, "Tokens per second, by minute"),
+        chart(&bars, &parts, "Tokens per second, by minute", LIVE),
     )
 }
 
@@ -660,16 +678,18 @@ fn flight_rate(u: &Usage, flights: &[Flight]) -> Option<u64> {
     (any && sum >= 0.5).then(|| sum.round() as u64)
 }
 
-fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
+fn chart(bars: &[Bar], parts: &[Part], name: &str, frame: Frame) -> String {
     let max = bars.iter().map(Bar::tokens).max().unwrap_or(0);
     let top = nice(max);
+    let base = frame.base;
+    let height = base as u32 + UNDER;
     let mut axis = format!(
-        "<svg class=\"usage-axis\" width=\"{AXIS_WIDTH}\" height=\"{SVG_HEIGHT}\" aria-hidden=\"true\">"
+        "<svg class=\"usage-axis\" width=\"{AXIS_WIDTH}\" height=\"{height}\" aria-hidden=\"true\">"
     );
     let mut grid = String::new();
     let ticks: &[u64] = if top == 0 { &[0] } else { &[0, top / 2, top] };
     for &t in ticks {
-        let y = height_of(t, top);
+        let y = height_of(t, top, base);
         let _ = write!(
             axis,
             "<text x=\"{}\" y=\"{:.1}\">{}</text>",
@@ -686,7 +706,7 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
     axis.push_str("</svg>");
 
     let slot = 100.0 / bars.len() as f64;
-    let w = slot * BAR_SHARE;
+    let w = slot * frame.share;
     let mut marks = String::new();
     let mut labels = String::new();
     for (i, bar) in bars.iter().enumerate() {
@@ -696,7 +716,7 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
                 labels,
                 "<text class=\"tick\" x=\"{:.3}%\" y=\"{}\">{}</text>",
                 x + slot / 2.0,
-                SVG_HEIGHT - 6,
+                height - 6,
                 escape(tick)
             );
         }
@@ -709,13 +729,13 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
             escape(&bar.key),
             bar.detail()
         );
-        rect(&mut marks, "hit", x, slot, 0.0, PLOT_BASE, None);
-        stack(&mut marks, bar, parts, top, x + (slot - w) / 2.0, w);
+        rect(&mut marks, "hit", x, slot, 0.0, base, None);
+        stack(&mut marks, bar, parts, top, x + (slot - w) / 2.0, w, base);
         marks.push_str("</g>");
     }
     format!(
         "<div class=\"usage-plot\">{axis}<svg class=\"usage-bars\" width=\"100%\" \
-         height=\"{SVG_HEIGHT}\" role=\"group\" aria-label=\"{}\">{grid}{labels}{marks}</svg></div>",
+         height=\"{height}\" role=\"group\" aria-label=\"{}\">{grid}{labels}{marks}</svg></div>",
         escape(name)
     )
 }
@@ -843,7 +863,7 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
         "<div class=\"usage-span\" data-span=\"{key}\"><p class=\"usage-total\">{total}</p>\
          {}{}<p class=\"usage-detail\" aria-live=\"polite\" hidden></p>{}{}</div>\n",
         legend(&parts),
-        chart(&bars, &parts, name),
+        chart(&bars, &parts, name, SPAN),
         by_model(&bars, book),
         table(&bars, days),
     )
@@ -943,7 +963,11 @@ fn now_block(u: &Usage, book: &Book) -> String {
             let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
             let all = total(by_model.iter().map(|(_, n)| *n));
             let meter = flight_rate(u, flights).map_or_else(String::new, |v| {
-                format!("<p class=\"usage-unknown\">About {} tokens/s</p>", full(v))
+                format!(
+                    "<p class=\"usage-meter\"><i class=\"usage-live\" aria-hidden=\"true\"></i>\
+                     <b>≈ {}</b><span>tokens/s now</span></p>",
+                    full(v)
+                )
             });
             format!(
                 "<div class=\"usage-now\"><h3>Requests in flight</h3>\
