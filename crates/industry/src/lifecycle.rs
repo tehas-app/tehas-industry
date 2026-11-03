@@ -268,6 +268,60 @@ fn bump_tag<R: Runner>(
     Ok(())
 }
 
+/// The tag of the newest release of `repo`, as GitHub's latest release names
+/// it: no draft and no prerelease. Asked without a token, so the repository
+/// must be public; a failure says to pass `--tag`.
+fn newest_release<R: Runner>(runner: &R, repo: &str) -> Result<String, Stop> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let args = [
+        "-fsS",
+        "--max-time",
+        "30",
+        "-H",
+        "Accept: application/vnd.github+json",
+        &url,
+    ]
+    .map(str::to_owned);
+    let fail = |why: String| {
+        Stop::Failed(format!(
+            "could not find the newest release of {repo}: {why}. Pass --tag vX.Y.Z"
+        ))
+    };
+    let o = runner
+        .ask("curl", &args)
+        .map_err(|e| fail(format!("curl: {e}")))?;
+    if !o.ok() {
+        return Err(fail(o.stderr.trim().to_owned()));
+    }
+    let tag = serde_json::from_slice::<serde_json::Value>(&o.stdout)
+        .ok()
+        .and_then(|v| v.get("tag_name")?.as_str().map(str::to_owned))
+        .filter(|t| settings::is_tag(t))
+        .ok_or_else(|| fail("GitHub's answer names no release tag".to_owned()))?;
+    Ok(tag)
+}
+
+/// Whether release tag `a` comes after `b`. A tag that does not parse is
+/// never newer, so a lookup cannot move a factory to a value it cannot read.
+/// A prerelease comes before its release.
+pub fn newer(a: &str, b: &str) -> bool {
+    fn key(t: &str) -> Option<(u64, u64, u64, bool)> {
+        let rest = t.strip_prefix('v')?;
+        let (v, pre) = match rest.split_once('-') {
+            Some((v, _)) => (v, true),
+            None => (rest, false),
+        };
+        let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
+        let k = (n.next()??, n.next()??, n.next()??, !pre);
+        n.next().is_none().then_some(k)
+    }
+    match (key(a), key(b)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, move tehas to
 /// that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
@@ -276,6 +330,11 @@ fn bump_tag<R: Runner>(
 /// that tag is put in place of the one on the machine. A factory drained
 /// before the upgrade stays drained. Any failure leaves it drained, and
 /// says where it stopped.
+///
+/// Without `tag`, a factory from a release looks up the newest release of
+/// its release repository and, when that is newer than its `factory.toml`,
+/// takes it as if it were given as `--tag`. A tag in the file at or past the
+/// newest release is kept: a rollback or a release candidate is not undone.
 ///
 /// With `tag` (`--tag`) the factory's `factory.toml` is bumped to it first,
 /// and the machine then follows the file: factory.toml is the key. A
@@ -300,9 +359,28 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let Upgrade {
         repo, name, tag, ..
     } = target;
-    settings.factories.get(name).ok_or_else(|| {
+    let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
     })?;
+    let newest;
+    let tag = match (tag, &settings.backend) {
+        (
+            None,
+            settings::Backend::Incus {
+                source: settings::Source::Release { repo: from },
+                ..
+            },
+        ) => {
+            newest = newest_release(runner, from)?;
+            if newer(&newest, &f.tag) {
+                say(&format!("{newest} is the newest release of {from}"));
+                Some(newest.as_str())
+            } else {
+                None
+            }
+        }
+        _ => tag,
+    };
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
