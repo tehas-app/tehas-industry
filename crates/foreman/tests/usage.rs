@@ -308,7 +308,7 @@ fn height_is_input_plus_output_with_cached_not_added_again() {
     // m (1,200 + 300) + large (500 + 100) + m (100 + 20) + nothing unknown.
     assert!(hours.contains("<b>2,220</b> tokens"), "{hours}");
     assert!(
-        hours.contains("1,200 input (800 cached), 300 output, 9 requests"),
+        hours.contains("1,200 input (800 cached, 67%), 300 output, 9 requests"),
         "{hours}"
     );
 
@@ -715,4 +715,54 @@ fn a_persons_name_is_escaped() {
     v["hours"].as_array_mut().unwrap().push(theirs);
     let html = draw(&v, 3, false);
     assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
+}
+
+#[test]
+fn the_cache_share_is_of_input_and_said_per_span_and_model() {
+    let html = draw(&fixture(), 3, false);
+    let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
+    let hours = &hours[..hours.find("data-span=\"days\"").unwrap()];
+    // 800 cached of 1,800 input.
+    assert!(
+        hours.contains("<b>44%</b> of input came from the cache."),
+        "{hours}"
+    );
+    assert!(hours.contains("1,200 input (800 cached, 67%)"), "{hours}");
+    // m: 800 of 1,300 input over 10 requests; large: none of 500, over the
+    // 2 of its 4 requests whose usage is known.
+    let models = &hours[hours.find("usage-models").unwrap()..];
+    assert!(models.contains("data-label=\"Hits\">62%<"), "{models}");
+    assert!(models.contains("data-label=\"Hits\">0%<"), "{models}");
+    assert!(models.contains("data-label=\"Input\">130<"), "{models}");
+    assert!(models.contains("data-label=\"Input\">250<"), "{models}");
+    // No model, no usage known: nothing to average.
+    assert!(models.contains("data-label=\"Input\">-<"), "{models}");
+    // The last five minutes: 800 of 1,290.
+    assert!(html.contains("62% of input from the cache"), "{html}");
+}
+
+#[test]
+fn speed_is_a_mean_of_requests_and_absent_when_none_was_timed() {
+    // No speed in the fixture, as from an older gate: nothing is said.
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("tokens/s on average"), "{html}");
+    assert!(!html.contains("tokens/s a request,"), "{html}");
+
+    let mut v = fixture();
+    // Two timed requests at 50 and 250 tokens/s, in thousandths.
+    v["hours"][0]["timed"] = json!(2);
+    v["hours"][0]["rate_sum"] = json!(300_000);
+    v["last_5m"][0]["timed"] = json!(1);
+    v["last_5m"][0]["rate_sum"] = json!(1_234_567);
+    let html = draw(&v, 3, false);
+    let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
+    assert!(
+        hours.contains("ran at <b>150</b> tokens/s on average."),
+        "{hours}"
+    );
+    assert!(hours.contains(", 150 tokens/s a request"), "{hours}");
+    assert!(
+        html.contains("62% of input from the cache, 1,235 tokens/s a request</p>"),
+        "{html}"
+    );
 }

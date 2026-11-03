@@ -736,6 +736,8 @@ fn group(
         input,
         output,
         cached,
+        timed: 0,
+        rate_sum: 0,
     }
 }
 

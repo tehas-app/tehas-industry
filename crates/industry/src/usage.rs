@@ -85,6 +85,11 @@ pub struct Group {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    /// Requests whose speed is known: streamed and counted.
+    pub timed: u64,
+    /// Those requests' output tokens per second added up, in thousandths,
+    /// so a reader can take the mean per request.
+    pub rate_sum: u64,
 }
 
 /// The `person` of a row that is a factory's own, or millwright's, or the
@@ -380,6 +385,8 @@ fn groups(records: &[Record], span: Span, at: &str) -> Vec<Group> {
             input: t.input,
             output: t.output,
             cached: t.cached,
+            timed: t.timed,
+            rate_sum: t.rate_sum,
         })
         .collect()
 }
@@ -488,6 +495,10 @@ pub fn rows_of(r: &Record) -> [(Span, Key, String, Total); 3] {
         Tokens::Unknown => total.unknown = 1,
         Tokens::None => {}
     }
+    if let Some(rate) = r.rate() {
+        total.timed = 1;
+        total.rate_sum = rate;
+    }
     let (factory, person) = factory_and_person(&r.caller, r.project.as_deref());
     SPANS.map(|span| {
         let key = Key {
@@ -524,6 +535,8 @@ pub fn add(to: &mut Total, t: &Total) {
     to.input = to.input.saturating_add(t.input);
     to.output = to.output.saturating_add(t.output);
     to.cached = to.cached.saturating_add(t.cached);
+    to.timed = to.timed.saturating_add(t.timed);
+    to.rate_sum = to.rate_sum.saturating_add(t.rate_sum);
 }
 
 /// What a run of whole lines adds up to.
@@ -636,6 +649,8 @@ pub struct Flow {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    pub timed: u64,
+    pub rate_sum: u64,
 }
 
 /// What `usage --json` prints. Foreman is built from this shape on its own:
@@ -763,6 +778,8 @@ fn added_up(rows: &[Group]) -> Vec<Flow> {
                 input: g.input,
                 output: g.output,
                 cached: g.cached,
+                timed: g.timed,
+                rate_sum: g.rate_sum,
             },
         );
     }
@@ -777,6 +794,8 @@ fn added_up(rows: &[Group]) -> Vec<Flow> {
             input: t.input,
             output: t.output,
             cached: t.cached,
+            timed: t.timed,
+            rate_sum: t.rate_sum,
         })
         .collect()
 }
