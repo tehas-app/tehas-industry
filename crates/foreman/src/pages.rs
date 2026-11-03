@@ -274,9 +274,9 @@ pub fn tabs(body: &str) -> String {
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
-/// The page opens with how long ago industry last turned and `activity`,
-/// millwright's panel, drawn already; then `usage`, the token panel, drawn
-/// already, then the factories. The endpoints come last.
+/// The page opens with how long ago industry last turned, then the pools
+/// with their factories, then `usage`, the token panel, and `activity`,
+/// millwright's panel, both drawn already. The endpoints come last.
 pub fn landing(
     status: Option<&Value>,
     known: &Known,
@@ -294,8 +294,6 @@ pub fn landing(
             now.saturating_sub(at).max(0)
         );
     }
-    body.push_str(activity);
-    body.push_str(usage);
     match status {
         None => body.push_str(
             "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\
@@ -312,6 +310,8 @@ pub fn landing(
             }
         }
     }
+    body.push_str(usage);
+    body.push_str(activity);
     body.push_str(&endpoints(&known.endpoints));
     // The name, without the port the links keep.
     let title = domain.map_or_else(
