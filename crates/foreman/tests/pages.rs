@@ -215,7 +215,7 @@ async fn chat_page_is_served() {
 }
 
 #[tokio::test]
-async fn landing_opens_with_the_last_turn_and_millwrights_activity() {
+async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.set_status(status());
     s.app.set_activity(vec![foreman::activity::Act {
@@ -234,9 +234,9 @@ async fn landing_opens_with_the_last_turn_and_millwrights_activity() {
     let activity = html.find("id=\"activity\"").expect("the panel");
     let tokens = html.find("id=\"usage\"").expect("the token panel");
     let pools = html.find("id=\"pool-main\"").expect("the pools");
-    assert!(turn < activity, "{html}");
-    assert!(activity < tokens, "{html}");
-    assert!(tokens < pools, "{html}");
+    assert!(turn < pools, "{html}");
+    assert!(pools < tokens, "{html}");
+    assert!(tokens < activity, "{html}");
     assert!(
         html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
         "{html}"
@@ -488,14 +488,14 @@ async fn usage_is_only_on_the_landing_site() {
 }
 
 #[tokio::test]
-async fn the_panel_sits_above_the_factories_and_renders_in_the_first_page() {
+async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
     let s = server().await;
     s.app.set_status(status());
     s.app.set_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let panel = html.find("id=\"usage\"").unwrap();
     let pool = html.find("id=\"pool-main\"").unwrap();
-    assert!(panel < pool, "{html}");
+    assert!(pool < panel, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
         html.contains("<script src=\"/landing.js\" defer></script>"),
@@ -792,7 +792,7 @@ fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
 }
 
 #[test]
-fn the_endpoints_are_the_last_panel_of_the_landing_page() {
+fn the_landing_page_shows_pools_then_tokens_then_activity_then_endpoints() {
     let mut k = known();
     k.endpoints = vec![settings::Endpoint {
         pool: "main".to_owned(),
@@ -812,13 +812,10 @@ fn the_endpoints_are_the_last_panel_of_the_landing_page() {
         html.find(needle)
             .unwrap_or_else(|| panic!("{needle}: {html}"))
     };
-    assert!(
-        at("Industry's last turn was") < at("activity-mark"),
-        "{html}"
-    );
-    assert!(at("activity-mark") < at("usage-mark"), "{html}");
-    assert!(at("usage-mark") < at("<h2>Pool "), "{html}");
-    assert!(at("<h2>Pool ") < at("id=\"endpoints\""), "{html}");
+    assert!(at("Industry's last turn was") < at("<h2>Pool "), "{html}");
+    assert!(at("<h2>Pool ") < at("usage-mark"), "{html}");
+    assert!(at("usage-mark") < at("activity-mark"), "{html}");
+    assert!(at("activity-mark") < at("id=\"endpoints\""), "{html}");
 }
 
 #[test]
@@ -848,9 +845,12 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         .skip(1)
         .map(|h| h.split('"').next().unwrap())
         .collect();
-    assert_eq!(ids[..2], ["activity", "usage"], "{nav}");
-    assert_eq!(ids.last(), Some(&"endpoints"), "{nav}");
-    assert!(ids.iter().any(|i| i.starts_with("pool-")), "{nav}");
+    assert!(ids[0].starts_with("pool-"), "{nav}");
+    assert_eq!(
+        ids[ids.len() - 3..],
+        ["usage", "activity", "endpoints"],
+        "{nav}"
+    );
     for id in &ids {
         assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
     }
