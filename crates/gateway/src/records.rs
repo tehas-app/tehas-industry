@@ -55,35 +55,143 @@ pub enum Tokens {
     None,
 }
 
-/// Append each record as a line of JSON. A record that cannot be written
-/// is reported on standard error; the request it counts has already been
-/// answered.
-pub async fn write(path: &Path, mut records: mpsc::UnboundedReceiver<Record>) {
-    let mut file = match tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await
-    {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("records: cannot open {}: {e}", path.display());
-            return;
-        }
+/// The size past which the records file is rotated. The readers of the raw
+/// file stream it, and the gate follows a rotation by the file's inode, so
+/// this bounds one file, not what is kept.
+pub const ROTATE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Append each record as a line of JSON to `path`. Before a line would take
+/// the file past `max`, the file is renamed by `rotated_name` and a new one
+/// is started, so a line is never split between two files.
+///
+/// A record that cannot be written is reported on standard error; the request
+/// it counts has already been answered. A failed write reopens the file once
+/// and tries again. A failure is said once, not once per request, and the
+/// first write that works again says so.
+pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Record>) {
+    write_saying(path, max, records, |what| eprintln!("records: {what}")).await;
+}
+
+/// `write`, saying what goes wrong and right through `say`.
+pub async fn write_saying(
+    path: &Path,
+    max: u64,
+    mut records: mpsc::UnboundedReceiver<Record>,
+    say: impl FnMut(&str),
+) {
+    let mut out = Out {
+        path,
+        file: None,
+        size: 0,
+        failing: None,
+        say,
     };
+    out.reopen().await;
     while let Some(r) = records.recv().await {
         let mut line = serde_json::to_vec(&r).expect("a record serializes");
         line.push(b'\n');
-        // tokio writes a file in the background: flush, or the last
-        // records are lost when the gateway stops.
-        if let Err(e) = async {
-            file.write_all(&line).await?;
-            file.flush().await
+        if out.size > 0 && out.size.saturating_add(line.len() as u64) > max {
+            out.rotate().await;
         }
-        .await
-        {
-            eprintln!("records: cannot write {}: {e}", path.display());
+        let mut done = out.append(&line).await;
+        if done.is_err() {
+            out.reopen().await;
+            done = out.append(&line).await;
         }
+        match done {
+            Ok(()) => {
+                out.size = out.size.saturating_add(line.len() as u64);
+                if out.failing.take().is_some() {
+                    (out.say)(&format!("writing {} again", path.display()));
+                }
+            }
+            Err(e) => out.fail(&format!("cannot write {}: {e}", path.display())),
+        }
+    }
+}
+
+/// The records file being written, and whether its last failure was said.
+struct Out<'a, S: FnMut(&str)> {
+    path: &'a Path,
+    file: Option<tokio::fs::File>,
+    /// The file's size as this writer knows it: what it found plus what it
+    /// wrote.
+    size: u64,
+    /// The failure said last, until a write works again.
+    failing: Option<String>,
+    say: S,
+}
+
+impl<S: FnMut(&str)> Out<'_, S> {
+    async fn reopen(&mut self) {
+        let opened = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.path)
+            .await;
+        match opened {
+            Ok(f) => {
+                self.size = f.metadata().await.map_or(0, |m| m.len());
+                self.file = Some(f);
+            }
+            Err(e) => {
+                self.file = None;
+                self.fail(&format!("cannot open {}: {e}", self.path.display()));
+            }
+        }
+    }
+
+    async fn append(&mut self, line: &[u8]) -> std::io::Result<()> {
+        let Some(file) = self.file.as_mut() else {
+            return Err(std::io::Error::other("not open"));
+        };
+        file.write_all(line).await?;
+        // tokio writes a file in the background: flush, or the last records
+        // are lost when the gateway stops.
+        file.flush().await
+    }
+
+    /// Rename the file and start a new one. A rename that fails keeps the
+    /// file growing rather than losing a record.
+    async fn rotate(&mut self) {
+        if let Some(mut f) = self.file.take() {
+            let _ = f.flush().await;
+        }
+        let to = rotated_name(self.path, Utc::now());
+        if let Err(e) = tokio::fs::rename(self.path, &to).await {
+            self.fail(&format!(
+                "cannot rotate {} to {}: {e}",
+                self.path.display(),
+                to.display()
+            ));
+        }
+        self.reopen().await;
+    }
+
+    fn fail(&mut self, what: &str) {
+        if self.failing.is_none() {
+            (self.say)(what);
+            self.failing = Some(what.to_owned());
+        }
+    }
+}
+
+/// Where a rotated file goes: `records-20261103T120007.123Z.jsonl` beside
+/// `records.jsonl`. The stamp is when it was rotated, so names sort by age
+/// and a reader can tell which files may hold a given day. A name that is
+/// taken moves on a millisecond, which keeps that order.
+pub fn rotated_name(path: &Path, at: DateTime<Utc>) -> std::path::PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or("records".into(), |s| s.to_string_lossy());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut at = at;
+    loop {
+        let to = dir.join(format!("{stem}-{}.jsonl", at.format("%Y%m%dT%H%M%S%.3fZ")));
+        if !to.exists() {
+            return to;
+        }
+        at += chrono::TimeDelta::milliseconds(1);
     }
 }
 

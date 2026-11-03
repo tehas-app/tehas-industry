@@ -88,8 +88,8 @@ A new exact request beside `status --json`. It is separate from `status` so
 that a problem with the records cannot touch the factories panel, and the
 existing contract of `status --json` does not change.
 
-The records file is never rotated and grows for the gateway's whole life, so
-reading all of it every 30 seconds gets slower for ever. The gate keeps the
+The records file grows with every request, so reading all of it every 30
+seconds gets slower for ever. The gate keeps the
 totals in a SQLite database, `usage.db`, in the gateway's state directory, using
 `rusqlite` as the chat and millwright do. It is the long-term home of the
 totals: the graphs read it today, and a later view of months or years, or by
@@ -138,8 +138,19 @@ at once or one dies halfway. The database uses WAL, as the chat's does.
 chat's 20-second timeout, and a killed read that saved nothing would start again
 for ever. So each call reads at most 32 MiB, commits it, and answers. The answer
 carries `behind_bytes`, what is left to read, and the page says the totals are
-incomplete until it is 0. `usage::MAX_RECORDS_BYTES` does not apply here: it
-guards reading a whole file at once, and this never does.
+incomplete until it is 0.
+
+**Rotation.** Past 64 MiB the gateway renames `records.jsonl` to
+`records-<UTC stamp>.jsonl`, stamped to the millisecond, and starts a new one.
+It writes only whole lines, so no line is split. `kv` keeps the inode of the
+file the offset is in, which a rename keeps. When `records.jsonl` has another
+inode, the gate finds the rotated file with the stored inode, reads it to its
+end, and goes on with the next rotated file by name, then `records.jsonl`. So
+any number of rotations between two reads skip nothing. `behind_bytes` counts
+the files after the one being read. Bytes left at the end of a rotated file are
+a line the gateway never finished, counted as one that did not read. Nothing
+deletes a rotated file; once the gate has read past it, the owner can compress
+or delete it, but `usage.db` can then only be rebuilt from what is left.
 
 **Which time counts.** A record's `time` is when the answer's headers arrived,
 and the record is written when the answer ends. Bucketing on `time` would file a
@@ -161,13 +172,13 @@ The gateway's `--records` flag wins over `[gateway] records`, so the two can
 differ on a host `init` made. If both files exist and are not the same file, the
 gate exits 78 rather than read the one the gateway does not write.
 
-If the records file is shorter than the offset, it was replaced, and adding to
-the totals could count the same requests twice or lose them. The gate keeps the
-totals, adds nothing and reports it in `first_error`. That state is stored, so
-it holds even if the new file later grows past the offset. A replacement already
-larger than the offset when first seen cannot be told apart, as only sizes are
-compared. The owner decides: delete
-`usage.db` and it is rebuilt from the records file there is. The same goes for
+If the records file is shorter than the offset, or the file being read is gone
+before it was read to its end and no rotated file has its inode, it was
+replaced, and adding to the totals could count the same requests twice or lose
+them. The gate keeps the totals, adds nothing and reports it in `first_error`.
+That state is stored, so it holds even if the new file later grows past the
+offset. The owner decides: delete `usage.db` and it is rebuilt from the files
+there are. The same goes for
 a database that does not open. The gate never deletes it on its own, since it
 can hold days the records file no longer does.
 
