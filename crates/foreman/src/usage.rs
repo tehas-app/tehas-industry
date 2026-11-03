@@ -78,6 +78,10 @@ pub struct Usage {
     /// None when it is not known, which is not the same as empty.
     pub in_flight: Option<Vec<Flight>>,
     pub last_5m: Vec<Row>,
+    /// The same minutes one by one. An older gate has none, and then the
+    /// page draws no tokens per second.
+    #[serde(default)]
+    pub minutes: Vec<Row>,
     pub hours: Vec<Row>,
     pub days: Vec<Row>,
     pub unreadable: u64,
@@ -100,6 +104,10 @@ impl Usage {
             NaiveDateTime::parse_from_str(&format!("{}:00", r.at), "%Y-%m-%dT%H:%M")
                 .map_err(|_| format!("the gate's usage: {:?} is not an hour", r.at))?;
         }
+        for r in &u.minutes {
+            NaiveDateTime::parse_from_str(&r.at, "%Y-%m-%dT%H:%M")
+                .map_err(|_| format!("the gate's usage: {:?} is not a minute", r.at))?;
+        }
         for r in &u.days {
             NaiveDate::parse_from_str(&r.at, "%Y-%m-%d")
                 .map_err(|_| format!("the gate's usage: {:?} is not a day", r.at))?;
@@ -115,7 +123,7 @@ impl Usage {
 /// no factory, and before drawing so a mistake there cannot leak a row.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
-    for key in ["in_flight", "last_5m", "hours", "days"] {
+    for key in ["in_flight", "last_5m", "minutes", "hours", "days"] {
         if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
             rows.retain(|r| r["factory"] == factory);
         }
@@ -147,9 +155,11 @@ fn biggest<'a>(sized: impl IntoIterator<Item = (&'a str, u64, u64)>) -> Vec<&'a 
     all.into_iter().take(SLOTS).map(|(m, _)| m).collect()
 }
 
+/// A model with no tokens in the span is not shown, so it takes no colour.
 fn biggest_rows(rows: &[Row]) -> Vec<&str> {
     biggest(
         rows.iter()
+            .filter(|r| tokens(r) > 0)
             .map(|r| (r.model.as_str(), tokens(r), r.requests)),
     )
 }
@@ -163,6 +173,7 @@ pub fn keep_colours(book: &mut Book, u: &Usage) {
     let mut shown = biggest_rows(&u.hours);
     shown.extend(biggest_rows(&u.days));
     shown.extend(biggest_rows(&u.last_5m));
+    shown.extend(biggest_rows(&u.minutes));
     shown.extend(biggest(
         flights
             .iter()
@@ -325,9 +336,13 @@ impl Sum {
     /// The mean output speed of a request, `42.5`, or None when no request
     /// had one. A mean of requests, not the tokens over the hour: a slow
     /// request weighs as much as a fast one.
+    /// The mean output speed of a request, tokens per second.
+    fn rate(self) -> Option<f64> {
+        (self.timed > 0).then(|| self.rate_sum as f64 / self.timed as f64 / 1000.0)
+    }
+
     fn speed(self) -> Option<String> {
-        (self.timed > 0).then(|| {
-            let v = self.rate_sum as f64 / self.timed as f64 / 1000.0;
+        self.rate().map(|v| {
             if v < 100.0 {
                 format!("{v:.1}")
             } else {
@@ -354,6 +369,8 @@ struct Bar {
     models: BTreeMap<String, Sum>,
     /// The tokens of each person's local work in it, already in `models`.
     people: BTreeMap<String, u64>,
+    /// Whether its numbers are tokens per second rather than tokens.
+    per_second: bool,
 }
 
 impl Bar {
@@ -367,6 +384,12 @@ impl Bar {
         let mut models: Vec<_> = self.models.iter().collect();
         models.sort_by_key(|(name, s)| (Reverse(s.tokens()), name.as_str()));
         let mut out = self.when.clone();
+        if self.per_second {
+            for (name, s) in models {
+                let _ = write!(out, "\n{}: {} tokens/s", called(name), full(s.tokens()));
+            }
+            return out;
+        }
         for (name, s) in models {
             let _ = write!(
                 out,
@@ -431,10 +454,13 @@ fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
                 tick,
                 models: BTreeMap::new(),
                 people: BTreeMap::new(),
+                per_second: false,
             }
         })
         .collect();
-    for r in rows {
+    // A row with no tokens is not drawn, listed or detailed anywhere: its
+    // requests are in the span's total and its unknown ones in the note.
+    for r in rows.iter().filter(|r| tokens(r) > 0) {
         if let Some(b) = out.iter_mut().find(|b| b.key == r.at) {
             b.models.entry(r.model.clone()).or_default().add(r.into());
             if r.local() {
@@ -497,19 +523,37 @@ fn nice(max: u64) -> u64 {
 }
 
 const PLOT_TOP: f64 = 8.0;
-const PLOT_BASE: f64 = 170.0;
-const SVG_HEIGHT: u32 = 196;
 const AXIS_WIDTH: u32 = 46;
-/// How much of its slot a bar fills; the rest is air.
-const BAR_SHARE: f64 = 0.6;
+/// Below the base, room for the tick labels.
+const UNDER: u32 = 26;
+
+/// How a chart is drawn: where its base is, and how much of its slot a bar
+/// fills (the rest is air).
+#[derive(Clone, Copy)]
+struct Frame {
+    base: f64,
+    share: f64,
+}
+
+/// The spans' charts.
+const SPAN: Frame = Frame {
+    base: 170.0,
+    share: 0.6,
+};
+/// The last minutes: few bars, and the page's live figure, so taller and
+/// fuller.
+const LIVE: Frame = Frame {
+    base: 250.0,
+    share: 0.78,
+};
 const CORNER: f64 = 3.0;
 const GAP: f64 = 2.0;
 
-fn height_of(v: u64, top: u64) -> f64 {
+fn height_of(v: u64, top: u64, base: f64) -> f64 {
     if top == 0 {
-        return PLOT_BASE;
+        return base;
     }
-    PLOT_BASE - (PLOT_BASE - PLOT_TOP) * (v as f64 / top as f64)
+    base - (base - PLOT_TOP) * (v as f64 / top as f64)
 }
 
 fn rect(out: &mut String, class: &str, x: f64, w: f64, y: f64, h: f64, rx: Option<f64>) {
@@ -522,7 +566,7 @@ fn rect(out: &mut String, class: &str, x: f64, w: f64, y: f64, h: f64, rx: Optio
 
 /// One bar's stack, on a percentage x so it holds at any width while its
 /// labels keep their size. Its top is round and its foot square.
-fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) {
+fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64, base: f64) {
     let mut drawn = Vec::new();
     let mut below = 0u64;
     let held = |m: &str| parts.iter().any(|p| p.model.as_deref() == Some(m));
@@ -542,8 +586,8 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) 
         let up = below.saturating_add(size);
         drawn.push((
             class(p.slot),
-            height_of(up, top),
-            height_of(below, top),
+            height_of(up, top, base),
+            height_of(below, top, base),
             below > 0,
         ));
         below = up;
@@ -561,16 +605,91 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) 
     }
 }
 
-fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
+/// The last five whole minutes and the one in progress, each its tokens over
+/// its seconds: 60, or as many as the minute in progress has run. Rows are
+/// counted when an answer ended, so a long answer lands in one minute: this
+/// is a meter, not a measure.
+fn minute_bars(rows: &[Row], at: DateTime<Utc>) -> Vec<Bar> {
+    let mut out: Vec<Bar> = (0..=5)
+        .rev()
+        .map(|back| {
+            let t = at - Duration::minutes(back);
+            Bar {
+                key: t.format("%Y-%m-%dT%H:%M").to_string(),
+                when: t.format("%H:%M UTC").to_string(),
+                tick: Some(t.format("%H:%M").to_string()),
+                models: BTreeMap::new(),
+                people: BTreeMap::new(),
+                per_second: true,
+            }
+        })
+        .collect();
+    let elapsed = u64::from(at.second()).max(1);
+    let last = out.len() - 1;
+    for (i, b) in out.iter_mut().enumerate() {
+        let seconds = if i == last { elapsed } else { 60 };
+        let per = |n: u64| (n as f64 / seconds as f64).round() as u64;
+        for r in rows.iter().filter(|r| r.at == b.key) {
+            let s = b.models.entry(r.model.clone()).or_default();
+            s.input = s.input.saturating_add(per(r.input));
+            s.output = s.output.saturating_add(per(r.output));
+        }
+        b.models.retain(|_, s| s.tokens() > 0);
+    }
+    out
+}
+
+/// Tokens per second in the last minutes, by model, when the gate gives the
+/// minutes and any of them has tokens.
+fn pace(u: &Usage, book: &Book) -> String {
+    let bars = minute_bars(&u.minutes, u.at);
+    if bars.iter().all(|b| b.models.is_empty()) {
+        return String::new();
+    }
+    let parts = parts(&u.minutes, &bars, book);
+    format!(
+        "<div class=\"usage-span usage-pace\" data-span=\"minutes\">\
+         <h3>Tokens per second, last 5 minutes</h3>{}{}\
+         <p class=\"usage-detail\" aria-live=\"polite\" hidden></p></div>\n",
+        legend(&parts),
+        chart(&bars, &parts, "Tokens per second, by minute", LIVE),
+    )
+}
+
+/// About how many tokens a second the requests in flight make: each model's
+/// requests times its mean speed a request, from the last five minutes or
+/// else the last 24 hours. None when no model in flight has a speed.
+fn flight_rate(u: &Usage, flights: &[Flight]) -> Option<u64> {
+    let mean = |rows: &[Row], model: &str| {
+        let mut s = Sum::default();
+        for r in rows.iter().filter(|r| r.model == model) {
+            s.add(r.into());
+        }
+        s.rate()
+    };
+    let mut any = false;
+    let mut sum = 0.0;
+    for f in flights {
+        if let Some(v) = mean(&u.last_5m, &f.model).or_else(|| mean(&u.hours, &f.model)) {
+            any = true;
+            sum += v * f.requests as f64;
+        }
+    }
+    (any && sum >= 0.5).then(|| sum.round() as u64)
+}
+
+fn chart(bars: &[Bar], parts: &[Part], name: &str, frame: Frame) -> String {
     let max = bars.iter().map(Bar::tokens).max().unwrap_or(0);
     let top = nice(max);
+    let base = frame.base;
+    let height = base as u32 + UNDER;
     let mut axis = format!(
-        "<svg class=\"usage-axis\" width=\"{AXIS_WIDTH}\" height=\"{SVG_HEIGHT}\" aria-hidden=\"true\">"
+        "<svg class=\"usage-axis\" width=\"{AXIS_WIDTH}\" height=\"{height}\" aria-hidden=\"true\">"
     );
     let mut grid = String::new();
     let ticks: &[u64] = if top == 0 { &[0] } else { &[0, top / 2, top] };
     for &t in ticks {
-        let y = height_of(t, top);
+        let y = height_of(t, top, base);
         let _ = write!(
             axis,
             "<text x=\"{}\" y=\"{:.1}\">{}</text>",
@@ -587,7 +706,7 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
     axis.push_str("</svg>");
 
     let slot = 100.0 / bars.len() as f64;
-    let w = slot * BAR_SHARE;
+    let w = slot * frame.share;
     let mut marks = String::new();
     let mut labels = String::new();
     for (i, bar) in bars.iter().enumerate() {
@@ -597,7 +716,7 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
                 labels,
                 "<text class=\"tick\" x=\"{:.3}%\" y=\"{}\">{}</text>",
                 x + slot / 2.0,
-                SVG_HEIGHT - 6,
+                height - 6,
                 escape(tick)
             );
         }
@@ -610,13 +729,13 @@ fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
             escape(&bar.key),
             bar.detail()
         );
-        rect(&mut marks, "hit", x, slot, 0.0, PLOT_BASE, None);
-        stack(&mut marks, bar, parts, top, x + (slot - w) / 2.0, w);
+        rect(&mut marks, "hit", x, slot, 0.0, base, None);
+        stack(&mut marks, bar, parts, top, x + (slot - w) / 2.0, w, base);
         marks.push_str("</g>");
     }
     format!(
         "<div class=\"usage-plot\">{axis}<svg class=\"usage-bars\" width=\"100%\" \
-         height=\"{SVG_HEIGHT}\" role=\"group\" aria-label=\"{}\">{grid}{labels}{marks}</svg></div>",
+         height=\"{height}\" role=\"group\" aria-label=\"{}\">{grid}{labels}{marks}</svg></div>",
         escape(name)
     )
 }
@@ -699,12 +818,9 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     let bars = bars(rows, days, u.at);
     let parts = parts(rows, &bars, book);
     let mut sum = Sum::default();
-    let mut any = false;
-    for b in &bars {
-        for s in b.models.values() {
-            any = true;
-            sum.add(*s);
-        }
+    let any = !rows.is_empty();
+    for r in rows {
+        sum.add(r.into());
     }
     let mut total = if any {
         format!(
@@ -747,7 +863,7 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
         "<div class=\"usage-span\" data-span=\"{key}\"><p class=\"usage-total\">{total}</p>\
          {}{}<p class=\"usage-detail\" aria-live=\"polite\" hidden></p>{}{}</div>\n",
         legend(&parts),
-        chart(&bars, &parts, name),
+        chart(&bars, &parts, name, SPAN),
         by_model(&bars, book),
         table(&bars, days),
     )
@@ -801,7 +917,7 @@ fn total_of_local(bars: &[Bar]) -> u64 {
 fn split(rows: &[(String, u64)], book: &Book) -> String {
     let mut out = String::from("<ul class=\"usage-split\">");
     let mut rest = 0u64;
-    for (i, (model, n)) in rows.iter().enumerate() {
+    for (i, (model, n)) in rows.iter().filter(|(_, n)| *n > 0).enumerate() {
         if i < SLOTS {
             let _ = write!(
                 out,
@@ -846,9 +962,16 @@ fn now_block(u: &Usage, book: &Book) -> String {
         Some(flights) => {
             let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
             let all = total(by_model.iter().map(|(_, n)| *n));
+            let meter = flight_rate(u, flights).map_or_else(String::new, |v| {
+                format!(
+                    "<p class=\"usage-meter\"><i class=\"usage-live\" aria-hidden=\"true\"></i>\
+                     <b>≈ {}</b><span>tokens/s now</span></p>",
+                    full(v)
+                )
+            });
             format!(
                 "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-figure\">{}</p>{}</div>",
+                 <p class=\"usage-figure\">{}</p>{}{meter}</div>",
                 full(all),
                 split(&by_model, book)
             )
@@ -976,7 +1099,7 @@ pub fn body(v: &Panel<'_>) -> String {
                 ago(*age)
             )),
             notes(u, *age, *failed),
-            now_block(u, book),
+            now_block(u, book) + &pace(u, book),
             span(&u.hours, false, u, book),
             span(&u.days, true, u, book),
         ),
