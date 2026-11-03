@@ -22,11 +22,13 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
@@ -167,49 +169,35 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let out = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+            .stdin(Stdio::null());
+        bounded(program, command)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(stdin)?;
-        }
-        let out = child.wait_with_output()?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+            .stderr(Stdio::piped());
+        // A secret on its way in: written here, never through a shell. The
+        // child is asked for its answer with its input still open, because
+        // these are the programs that send only once they have read what
+        // they were given (`curl -fsS -H @-`, an `incus exec … tee`, `incus
+        // admin init --preseed`). The bytes go on a thread of their own, so
+        // a child that takes none of them is still ended by the bound.
+        let text = stdin.to_vec();
+        bounded_with(program, command, move |pipe| pipe.write_all(&text))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let out = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+        let mut command = Command::new(program);
+        command.args(args).stdin(Stdio::null());
+        bounded(program, command)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -379,10 +367,232 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
 /// enough for a loaded host, and short enough to tell a person soon.
 const BOOT_LIMIT: Duration = Duration::from_secs(300);
 const BOOT_PAUSE: Duration = Duration::from_secs(2);
-/// `timeout` ends one question: `incus exec` has no limit of its own, and
-/// [`BOOT_LIMIT`] is only looked at between questions.
+/// The two bounds on one question about the boot, and what each covers:
+/// [`ASK_BOUND`] is industry's own, on the call to `incus` (a wedged daemon
+/// never answers it); these two are `timeout`'s, on the program `incus exec`
+/// runs inside the container, which `incus` has no limit of its own for.
+/// [`BOOT_LIMIT`] is looked at only between questions, so a question with no
+/// answer at all is ended by [`ASK_BOUND`], not by it.
 const BOOT_ASK: &str = "20s";
 const BOOT_KILL: &str = "--kill-after=2s";
+/// How long any one question waits: past what `timeout` gives the program
+/// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
+/// to one that ignored the TERM), with room left for the transport.
+const ASK_BOUND: Duration = Duration::from_secs(25);
+/// How often the wait looks to see whether the child has exited.
+const ASK_POLL: Duration = Duration::from_millis(20);
+
+/// What a question that outlived [`ASK_BOUND`] says. The same shape as
+/// backend's timed-out `incus`, so a caller reads one form of failure.
+fn no_answer(program: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("{program}: no answer in {ASK_BOUND:?}"),
+    )
+}
+
+/// `bounded_with` with nothing to give: how a question of `ask` or `ask_env`
+/// reaches the child. The writer has nothing to write, so it lets the
+/// standard input go at once, which is how a program that reads to the end of
+/// its input learns there is no more of it.
+fn bounded(program: &str, command: Command) -> io::Result<Output> {
+    bounded_with(program, command, |_| Ok(()))
+}
+
+/// Spawn `command`, wait for it within [`ASK_BOUND`], and return what it
+/// printed. Nothing outlives the bound: a child still running when it goes
+/// by is killed and reaped, and the threads reading its output are joined.
+///
+/// `give` writes the child's standard input, on a thread of its own: a
+/// secret on its way into a credential reaches the command this way, never
+/// on its command line (AGENTS.md rule 5). The waiting thread touches
+/// neither of the child's pipes. The output is read on threads of its own, so
+/// a child that prints more than a pipe holds can still be waited for. The
+/// input is written on one for the same reason, against the opposite hazard:
+/// `write_all` comes back only when the child has taken the last of the
+/// bytes, so a child that reads none of them and is given more than a pipe
+/// holds — `tee` of the SSH rules into a wedged `incus exec`, a preseed to a
+/// daemon that never came up — parks the thread inside `write`, and a
+/// deadline looked at only by that thread is never reached: the question
+/// waits for the child to end of its own accord, and a wedged one never does.
+///
+/// The end of that input belongs to the writer alone, and goes with it. A
+/// question asked through [`Runner::ask`] or [`Runner::ask_env`] gives nothing,
+/// so the end goes at once and the child sees an empty input; a question of
+/// [`Runner::input`] is often waiting on the reader of what it was given —
+/// `curl -fsS -H @-` sends once it has read the header, an `incus exec … tee`
+/// writes the file as the bytes come, and `incus admin init --preseed`
+/// answers before the preseed is at its end — so such a child goes on waiting
+/// for the end of an input that has none left, unless the writer is the only
+/// one holding it. A second end of that pipe, held by the thread that waits,
+/// would never go: `Child` keeps its own copy of stdin, so it is dropped
+/// before the child is waited for, and the end the writer gives up is the last.
+///
+/// A question that outlived the bound is the one case where the writer is not
+/// waited for. Its child is dead, the read end of the input is gone, and the
+/// write ends of its own accord; waiting on it would put this thread back at
+/// the mercy of a child that has already refused to answer, which is what the
+/// bound exists to refuse. Nothing of the question needs what it was writing.
+///
+/// [`Runner::ask`]: Runner::ask
+/// [`Runner::ask_env`]: Runner::ask_env
+/// [`Runner::input`]: Runner::input
+fn bounded_with(
+    program: &str,
+    mut command: Command,
+    give: impl FnOnce(&mut dyn Write) -> io::Result<()> + Send + 'static,
+) -> io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+
+    // A channel each, never one queue for both pipes: whichever reader
+    // finished first would leave the other's answer to be waited for on a
+    // queue empty until it sends, and `recv` waits on an open queue but
+    // reports a closed one at once. A reader sends what it read, whether the
+    // read ended or failed: the wait takes the bytes of a child that is gone,
+    // and joins the readers before it reads at all, so a channel is closed
+    // only after its reader is done with it.
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+    let began = Instant::now();
+    let child_stdin = child.stdin.take();
+    let read = |pipe: Option<Box<dyn Read + Send>>, tx: mpsc::Sender<Vec<u8>>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let read = pipe.read_to_end(&mut bytes);
+                let _ = tx.send(bytes);
+                let _ = read;
+            }
+        })
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        out_tx.clone(),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        err_tx.clone(),
+    );
+    // Written on its own thread, and it holds the one end of that input: the
+    // write goes on while the deadline below is watched, and the child sees
+    // the end of what it was given when the write ends.
+    let gave = thread::spawn(move || match child_stdin {
+        Some(mut pipe) => give(&mut pipe).and_then(|()| pipe.flush()),
+        None => Ok(()),
+    });
+    // Our ends of the child's output go: the readers hold them, and a child
+    // would otherwise wait on a pipe whose reader never reads again.
+    drop((out_tx, err_tx));
+
+    // `try_wait` rather than `wait`: the deadline ends this, not the child.
+    // A failed poll is treated as no answer at all: a question whose exit
+    // cannot be told is not one whose output to trust.
+    let (status, failure) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (Some(status), None),
+            Ok(None) if began.elapsed() < ASK_BOUND => thread::sleep(ASK_POLL),
+            Ok(None) => break (None, Some(no_answer(program))),
+            Err(e) => {
+                break (
+                    None,
+                    Some(io::Error::new(e.kind(), format!("{program}: {e}"))),
+                );
+            }
+        }
+    };
+
+    if let Some(e) = failure {
+        // Nothing may keep running for a question that got no answer: the
+        // child is killed and reaped, and the readers are joined — their
+        // pipes close with it, so the join ends as soon as the kill does.
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = out.join();
+        let _ = err.join();
+        // The writer is left to come back on its own: the child is dead, the
+        // read end of its input is gone, and a write parked there ends with
+        // it. Nothing of the question waits for it — the answer is already
+        // known to be missing, and a standard input nobody took is a symptom
+        // of the same child, never the failure to tell. Joining it here would
+        // put this thread back at the mercy of the child's own timing, which
+        // is what the bound exists to refuse: the child of a wedged `incus`
+        // does not end until the daemon lets it.
+        let _ = gave;
+        return Err(e);
+    }
+
+    // The child exited, so both pipes are at their end. Joining before
+    // reading is what makes the read safe: each reader has sent what it read
+    // and let its sender go, so `recv` answers with the bytes and reports the
+    // channel closed only when a read failed with nothing in it.
+    let _ = out.join();
+    let _ = err.join();
+    let read_back = |rx: mpsc::Receiver<Vec<u8>>, what: &str| {
+        rx.recv().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{program}: {what} was not read"),
+            )
+        })
+    };
+    let (stdout, stderr) = (
+        read_back(out_rx, "its output")?,
+        read_back(err_rx, "its error output")?,
+    );
+    let status = status.expect("a question that answered has a status");
+    // A child that read all of what it was given is one that wanted it: a
+    // `cat` of the whole preseed, an `incus exec … tee` that wrote the file.
+    // Told before `child.wait` below, whose status is the one to report.
+    let accepted = status.code() == Some(0);
+    // The writer is joined before the child is waited for, for two reasons.
+    // It holds the end of the child's input, so a child that reads to the end
+    // of what it was given is waiting on this thread to finish; and its
+    // failure is taken from it here, where the child did answer and a standard
+    // input nobody took is the truth about the question. A thread that panicked
+    // has nothing to say about the write.
+    let wrote = gave
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::last_os_error()));
+    // `Child` holds a copy of that same end, and a child waiting for the end
+    // of its input would wait on it forever: gone before the wait below.
+    drop(child.stdin.take());
+    // This wait keeps the child the poll saw go from becoming a zombie; the
+    // status of that poll is the one to report.
+    child
+        .wait()
+        .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
+    // The child's own answer comes first. A child that ended before it took
+    // its input breaks the pipe on its way out, and that is the child saying
+    // no, not the question failing to be asked: `tee` of the SSH rules to an
+    // `incus exec` whose instance is gone exits at once, and the line a person
+    // reads has to name the step, not the write. So the write is told only of a
+    // child that accepted the whole of its input and was satisfied — the one
+    // case where a broken write has no other explanation.
+    if wrote.is_err() && !accepted {
+        return Ok(Output {
+            status: status.code(),
+            stdout,
+            stderr: first_line(&stderr),
+        });
+    }
+    wrote?;
+    Ok(Output {
+        status: status.code(),
+        stdout,
+        stderr: first_line(&stderr),
+    })
+}
+
 /// How `timeout` exits when it ended the question, by TERM or by KILL.
 const TIMED_OUT: [i32; 2] = [124, 137];
 
@@ -456,7 +666,10 @@ fn wait_for_boot<R: Runner>(
         let began = Instant::now();
         let out = runner
             .ask(step.program, &step.args)
-            .map_err(|e| format!("{}: {e}", step.what))?;
+            // A question the runner could not answer at all ends the wait:
+            // asking again would wait as long, and the machine is not there
+            // to say anything. The line names the step and the timeout.
+            .map_err(|e| format!("{}: {container}: {e}", step.what))?;
         let state = match boot_state(&out) {
             Boot::Done => return Ok(()),
             Boot::Degraded => {

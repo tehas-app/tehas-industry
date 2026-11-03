@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use decision::Priority;
 use industry::backend::Output;
@@ -318,6 +318,20 @@ fn machine() -> Machine<'static> {
         cpus: 4,
         memory_gib: 8,
     }
+}
+
+/// The bound a question gets, as `create` sets it: the test reads the same
+/// number so a change there shows up here. The slack is how much longer the
+/// wait may take before the test calls it too long.
+const ASK_BOUND: Duration = Duration::from_secs(25);
+const ASK_SLOP: Duration = Duration::from_secs(30);
+/// The environment of one `ask_env`: a value the command reads, never one of
+/// its arguments.
+const ANSWER: (&str, &str) = ("ANSWER", "the answer");
+
+/// `String` arguments of a command line.
+fn line(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
 }
 
 fn args(step: &Step) -> String {
@@ -2449,6 +2463,32 @@ fn openssh_named_in_packages_is_not_named_twice() {
     assert_eq!(args(&steps[1]).matches("openssh-server").count(), 1);
 }
 
+/// How a boot is answered when every question about it goes unanswered: the
+/// runner itself fails, as the real one does at [`ASK_BOUND`], rather than
+/// answering `waiting`.
+struct TimesOut;
+
+impl TimesOut {
+    fn made_the_user(&self) -> bool {
+        false
+    }
+}
+
+impl Runner for TimesOut {
+    fn ask(&self, program: &str, _args: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program}: no answer in {ASK_BOUND:?}"),
+        ))
+    }
+
+    fn run(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
+        unreachable!("a boot that never answers stops before anything runs")
+    }
+
+    fn pause(&self, _time: Duration) {}
+}
+
 /// A machine's systemd as it boots: each question about its state takes the
 /// next answer, and the last answer stays. Everything else exits 0.
 struct Booting {
@@ -2620,6 +2660,218 @@ fn each_question_about_the_boot_is_bounded_too() {
         args(&steps[2]),
         "--kill-after=2s 20s incus exec acme-web -- systemctl is-system-running"
     );
+}
+
+/// A child of this test process still running `program arg`: the direct
+/// children, which is where a spawned question lives until it is reaped. The
+/// name is split so the `grep` of the probe does not match its own command
+/// line. A timed-out question leaves one behind when the wait failed to kill
+/// and reap it.
+///
+/// It counts by hand rather than with `grep -c`: `grep -c` prints its count
+/// and exits 1 when the count is zero, and a command that exits 1 is not an
+/// answer this runner's caller would trust.
+fn still_running(program: &str, arg: &str) -> usize {
+    let probe = format!(
+        "ps --ppid {pid} -o args= | grep '{head}[{tail}]\\+ {arg}' | wc -l",
+        pid = std::process::id(),
+        head = &program[..1],
+        tail = &program[1..],
+    );
+    let out = industry::create::System
+        .ask("sh", &line(&["-c", &probe]))
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(usize::MAX)
+}
+
+/// The lock the two never-answered questions take one at a time.
+///
+/// These tests run on threads of one process, and that process is the parent
+/// of every question they ask, so a count of the children cannot tell a
+/// question this test left behind from a question another test is still
+/// waiting the bound out for. Both tests here ask a `sleep 60`, both start at
+/// once and both wait [`ASK_BOUND`], so either probe saw the other's `sleep`
+/// and called it the child that had not been killed and reaped: a runner that
+/// killed and reaped everything still failed.
+///
+/// The count stays the whole one on purpose: a child left under this process
+/// is the leak, and only the whole count of it sees one. What the lock takes
+/// away is the other test's question, so an empty count says this test's
+/// question is gone.
+static UNANSWERED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A question that is never answered: `sleep` stands for a wedged `incus`,
+/// which prints nothing and does not exit on its own.
+#[test]
+fn a_question_that_never_answers_times_out_within_the_bound() {
+    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let began = Instant::now();
+    let e = industry::create::System
+        .ask("sleep", &["60".to_owned()])
+        .unwrap_err();
+    let spent = began.elapsed();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
+    assert!(spent >= ASK_BOUND, "it gave up before the bound: {spent:?}");
+    assert!(spent < ASK_SLOP, "it waited {spent:?}, not {ASK_BOUND:?}");
+    assert_eq!(
+        still_running("sleep", "60"),
+        0,
+        "the child was left running"
+    );
+}
+
+/// The same through `ask_env`, which is how a question of a machine reaches
+/// the runner: with an environment, and a program that never answers.
+#[test]
+fn a_question_with_an_environment_that_never_answers_times_out_too() {
+    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let began = Instant::now();
+    let e = industry::create::System
+        .ask_env(
+            "sleep",
+            &["60".to_owned()],
+            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
+        )
+        .unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
+    assert!(began.elapsed() < ASK_SLOP, "{:?}", began.elapsed());
+    assert_eq!(
+        still_running("sleep", "60"),
+        0,
+        "the child was left running"
+    );
+}
+
+#[test]
+fn a_question_of_the_real_runner_is_still_answered() {
+    // The bound covers `ask`, `ask_env` and `input`: what they printed before
+    // the timeout still comes back, exit status and first line of error
+    // among them.
+    let out = industry::create::System
+        .ask("sh", &line(&["-c", "printf 'one\\ntwo\\n'"]))
+        .unwrap();
+    assert_eq!(out.status, Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\n");
+    assert!(out.stderr.is_empty());
+
+    let out = industry::create::System
+        .ask_env(
+            "sh",
+            &line(&["-c", "printf '%s' \"$ANSWER\""]),
+            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
+        )
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "the answer");
+
+    let out = industry::create::System
+        .input("cat", &line(&[]), b"a secret\n")
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a secret\n");
+
+    let out = industry::create::System
+        .ask("sh", &line(&["-c", "echo no good >&2; exit 3"]))
+        .unwrap();
+    assert_eq!(out.status, Some(3));
+    assert_eq!(out.stderr, "no good");
+}
+
+/// A question given more of its standard input than a pipe holds, to a child
+/// that reads none of it: `tee` of the SSH rules into a wedged `incus exec`,
+/// a preseed to a daemon that never came up.
+///
+/// `write_all` comes back only when the child has taken the last byte, so a
+/// write done on the thread that waits parks there until the child ends of its
+/// own accord — the deadline is looked at only in the loop below the write, and
+/// the thread never reaches it. `sleep 60` ends on a timer, so the question
+/// would come back in a minute rather than never: the bound is what tells the
+/// two apart, and the bound is what this asserts, on the clock. Past a pipe
+/// is what makes the write block at all, so a payload that fits in one would
+/// pass the test without the write ever being waited for.
+#[test]
+fn a_question_given_more_than_a_pipe_holds_and_no_answer_times_out_too() {
+    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
+    let began = Instant::now();
+    let e = industry::create::System
+        .input("sleep", &line(&["60"]), &payload)
+        .unwrap_err();
+    let spent = began.elapsed();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
+    assert!(spent >= ASK_BOUND, "it gave up before the bound: {spent:?}");
+    assert!(spent < ASK_SLOP, "it waited {spent:?}, not {ASK_BOUND:?}");
+}
+
+/// The bytes of a question that answered still go, in whole, and the child
+/// sees the end of them. `cat` prints what it was given only once its input is
+/// over, so a write end left open anywhere in this process — held by the thread
+/// that waits as well as by the thread that writes, say — leaves `cat` reading
+/// an input that has nothing left to give, and the question is never answered.
+/// Past a pipe again, so the write cannot be finished before the child takes
+/// it, which is the ordering that matters.
+#[test]
+fn a_question_given_more_than_a_pipe_holds_is_still_answered() {
+    let want = "the whole of a preseed\n".repeat(64 * 1024);
+    assert!(want.len() > 1024 * 1024, "only {} bytes", want.len());
+    let out = industry::create::System
+        .input("cat", &line(&[]), want.as_bytes())
+        .unwrap();
+    assert_eq!(out.status, Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+}
+
+/// Nothing of a question given more than a pipe holds outlives it: the child
+/// is killed and reaped at the bound. The child is the leak that matters — a
+/// `tee` into a wedged `incus exec` keeps the Incus call alive with it — and
+/// it is counted apart from the runner, which is what is under test here.
+#[test]
+fn nothing_of_a_question_given_more_than_a_pipe_holds_survives_it() {
+    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
+    let e = industry::create::System
+        .input("sleep", &line(&["60"]), &payload)
+        .unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert_eq!(
+        still_running("sleep", "60"),
+        0,
+        "the child of the question was left running"
+    );
+}
+
+/// A child that ends without taking what it was given still gives its own
+/// answer: `tee` of the SSH rules to an `incus exec` whose instance is gone
+/// exits at once, broken pipe and all, and what the create needs is that exit
+/// status, not the failure of a write the child never wanted. Reporting the
+/// write here would turn a step that failed into a question that could not be
+/// asked, and the line a person sees would name the wrong thing.
+#[test]
+fn a_child_that_ends_without_taking_its_input_still_gives_its_status() {
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
+    let out = industry::create::System
+        .input("sh", &line(&["-c", "exit 3"]), &payload)
+        .unwrap();
+    assert_eq!(out.status, Some(3), "the child's own answer was lost");
+}
+
+#[test]
+fn a_boot_whose_question_times_out_stops_with_the_step_and_the_timeout() {
+    let boot = TimesOut;
+    let mut said = Vec::new();
+    let e = run_steps(&boot, &after_the_wait(), &mut |l| said.push(l.to_owned())).unwrap_err();
+    assert!(e.contains("wait for systemd"), "{e}");
+    assert!(e.contains("acme-web"), "{e}");
+    assert!(e.contains("no answer in"), "{e}");
+    assert!(
+        said.iter().any(|l| l.contains("wait for systemd")),
+        "{said:#?}"
+    );
+    assert!(!boot.made_the_user(), "nothing runs past the wait");
 }
 
 #[test]
