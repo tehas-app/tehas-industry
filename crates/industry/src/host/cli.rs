@@ -38,17 +38,17 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
                   for the host, check its signature, copy it over ssh and
                   run init there, asking here
   doctor          the preflight and the check, changing nothing
-  upgrade         move this host's programs and the chat's skills to a
+  upgrade         move this host's programs and foreman's skills to a
                   release: checked, kept as .prev, and put back when the
-                  check fails. Then, when the chat's container is there,
-                  chat create gives it the new ones and restarts the chat.
-                  Factories are not touched
+                  check fails. Then, when foreman's container is there,
+                  foreman create gives it the new ones and restarts
+                  foreman. Factories are not touched
   secrets         set one secret, or list the names of a layer
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, and chat create as root
+  run as industry with that factory's secrets, and foreman create as root
   with millwright's";
 
 fn say(line: &str) {
@@ -109,13 +109,13 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
     a
 }
 
-/// `systemd-run`'s arguments for `chat create` as root, with the shared
-/// layer and, when the host has one, millwright's: the chat shares
+/// `systemd-run`'s arguments for `foreman create` as root, with the shared
+/// layer and, when the host has one, millwright's: foreman shares
 /// millwright's gateway key. Root, not industry: it writes the gate's
 /// sudoers rule and the gate user's key, which only root may change.
 /// industry is in incus-admin, root on the host, so this gives nothing
 /// away.
-pub fn elevate_chat(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+pub fn elevate_foreman(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
         "--wait",
@@ -137,13 +137,17 @@ pub fn elevate_chat(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<
     }
     a.push("--".to_owned());
     a.push(l.bin().join("industry").display().to_string());
-    a.extend(["chat".to_owned(), "create".to_owned(), "--repo".to_owned()]);
+    a.extend([
+        "foreman".to_owned(),
+        "create".to_owned(),
+        "--repo".to_owned(),
+    ]);
     a.push(settings.display().to_string());
     a
 }
 
-/// `chat create` on a host init set up: run as root, without `--repo`.
-fn chat(rest: &[String]) -> Option<ExitCode> {
+/// `foreman create` on a host init set up: run as root, without `--repo`.
+fn foreman(rest: &[String]) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
@@ -159,7 +163,7 @@ fn chat(rest: &[String]) -> Option<ExitCode> {
         .join(creds::layer(Some(settings::MILLWRIGHT)))
         .is_file();
     let ran = std::process::Command::new("systemd-run")
-        .args(elevate_chat(&l, &dir, layer))
+        .args(elevate_foreman(&l, &dir, layer))
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
@@ -415,7 +419,8 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
         return None;
     }
     match settings::load(Path::new(dir)) {
-        Ok(_) => {
+        Ok(s) => {
+            s.notes.iter().for_each(|n| say(n));
             say("the settings are good");
             code(0)
         }
@@ -567,7 +572,9 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             check_settings(&rest[1..])
         }
         "factory" => return factory(rest),
-        "chat" => return chat(rest),
+        "foreman" => return foreman(rest),
+        // Foreman's name before the rename, for one release.
+        "chat" => return foreman(rest),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.

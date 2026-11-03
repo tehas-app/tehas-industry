@@ -1,0 +1,452 @@
+//! `industry-foreman serve` as a whole: the example settings with `[foreman]`,
+//! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+
+mod fake_github;
+#[path = "../../mcp/tests/fake/mod.rs"]
+mod fake_mcp;
+
+const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
+const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
+const REPLY: &str = "It printed `hello-from-shell`.";
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "chat-serve-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn append(path: &Path, text: &str) {
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::write(path, format!("{old}{text}")).unwrap();
+}
+
+fn write_mode(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Setup {
+    d: Dir,
+    repo: PathBuf,
+    port: u16,
+}
+
+/// The example's pool, which ships with no servers, with one: `[foreman]` needs it.
+fn with_a_server(toml: &Path) {
+    let text = std::fs::read_to_string(toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    std::fs::write(toml, text).unwrap();
+}
+
+/// The example settings with `[foreman]` for acme-web, its MCP at `mcp_url`.
+fn setup(mcp_url: &str) -> Setup {
+    let d = dir();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let repo = d.0.join("repo");
+    copy_tree(&example, &repo);
+    with_a_server(&repo.join("industry.toml"));
+    let port = free_port();
+    append(
+        &repo.join("industry.toml"),
+        &format!(
+            "\n[foreman]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
+             app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        ),
+    );
+    let factory = repo.join("factories/acme-web");
+    append(
+        &factory.join("instance.env"),
+        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",
+    );
+    std::fs::write(
+        factory.join("millwright.env"),
+        format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.0.join("state")).unwrap();
+    std::fs::create_dir_all(d.0.join("log")).unwrap();
+    std::fs::create_dir_all(d.0.join("bin")).unwrap();
+    Setup { d, repo, port }
+}
+
+impl Setup {
+    fn secrets(&self) -> PathBuf {
+        let s = self.d.0.join("secrets");
+        std::fs::create_dir_all(&s).unwrap();
+        let pem = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../github-app/tests/fixtures/test-app-key.pem"),
+        )
+        .unwrap();
+        write_mode(&s.join("INDUSTRY_FOREMAN_APP_KEY"), &pem, 0o600);
+        write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
+        write_mode(
+            &s.join("INDUSTRY_FOREMAN_GATE_KEY"),
+            "not a real key",
+            0o600,
+        );
+        s
+    }
+
+    /// fake-pi, with its log folder, which the session's clean environment
+    /// would not pass; and a fake `ssh` that answers the gate's status.
+    fn fakes(&self) {
+        self.fakes_with(&fixtures().join("fake-pi"));
+    }
+
+    /// `fakes` with a copy of fake-pi, which answers a prompt with the
+    /// `pi-turn.jsonl` beside it, so a test can change what pi prints.
+    fn fakes_with_own_turn(&self) {
+        let bin = self.d.0.join("bin");
+        std::fs::copy(fixtures().join("fake-pi"), bin.join("fake-pi")).unwrap();
+        std::fs::copy(fixtures().join("pi-turn.jsonl"), bin.join("pi-turn.jsonl")).unwrap();
+        self.fakes_with(&bin.join("fake-pi"));
+    }
+
+    /// From now on pi answers a prompt with `records`. Moved into place, so
+    /// pi never reads half of them.
+    fn set_turn(&self, records: &[Value]) {
+        let bin = self.d.0.join("bin");
+        let text: Vec<String> = records.iter().map(Value::to_string).collect();
+        std::fs::write(bin.join("turn.new"), text.join("\n") + "\n").unwrap();
+        std::fs::rename(bin.join("turn.new"), bin.join("pi-turn.jsonl")).unwrap();
+    }
+
+    fn fakes_with(&self, fake_pi: &Path) {
+        let bin = self.d.0.join("bin");
+        write_mode(
+            &bin.join("pi"),
+            &format!(
+                "#!/bin/sh\necho \"$INDUSTRY_FOREMAN_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                fake_pi.display(),
+                log = self.d.0.join("log").display(),
+            ),
+            0o755,
+        );
+        write_mode(
+            &bin.join("ssh"),
+            "#!/bin/sh\necho '{\"pools\":[]}'\n",
+            0o755,
+        );
+    }
+
+    fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-foreman"));
+        let bin = self.d.0.join("bin");
+        c.arg("serve")
+            .arg("--repo")
+            .arg(&self.repo)
+            .arg("--state")
+            .arg(self.d.0.join("state"))
+            .arg("--secrets")
+            .arg(secrets)
+            .arg("--pi")
+            .arg(bin.join("pi"))
+            .arg("--github-api")
+            .arg(github)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        c
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "chat.example.org")
+            .header("x-viewer", "w1")
+            .body(Full::new(Bytes::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            )))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn up(&self) {
+        for _ in 0..200 {
+            if TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("industry-foreman did not listen");
+    }
+}
+
+#[tokio::test]
+async fn without_chat_is_78() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    std::fs::write(
+        s.repo.join("industry.toml"),
+        std::fs::read_to_string(s.repo.join("industry.toml"))
+            .unwrap()
+            .split("\n[foreman]")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    s.fakes();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[foreman]"));
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn missing_or_open_secrets_are_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    std::fs::remove_file(secrets.join("INDUSTRY_MCP_KEY_ACME_WEB")).unwrap();
+    std::fs::set_permissions(
+        secrets.join("INDUSTRY_FOREMAN_GATE_KEY"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
+    assert!(err.contains("INDUSTRY_FOREMAN_GATE_KEY"), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    // pi runs as the chat's user, so it could read a key left here.
+    write_mode(
+        &secrets.join("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"),
+        GATEWAY_KEY,
+        0o600,
+    );
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"), "{err}");
+    assert!(!err.contains(GATEWAY_KEY), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn serves_a_factory_end_to_end() {
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool("factory_status", json!({"status": "pass", "cycles": []}))
+            .tool("factory_events", json!({"events": [], "next": "c1"})),
+    );
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"__typename": "Issue", "number": 9, "title": "Fix <b>map</b>",
+                   "state": "OPEN", "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]},
+                   "subIssues": {"nodes": []}, "comments": {"nodes": []},
+                   "closedByPullRequestsReferences": {"nodes": []}}]}}}});
+    let gh = fake_github::start(fake_github::Script {
+        pages: vec![page],
+        ..Default::default()
+    });
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+
+    let (status, body) = s.ask("GET", "/api/factories", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web"}])
+    );
+
+    // The queue is read from GitHub, and the rule marks #9.
+    let mut q = Value::Null;
+    for _ in 0..200 {
+        q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
+        if !q["view"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
+    assert_eq!(q["next"], json!([9]));
+    assert!(gh.writes().contains(&("add".to_owned(), 9)));
+
+    // A message reaches pi and its reply comes back as a line.
+    let (status, _) = s
+        .ask("POST", "/api/acme-web/say", Some(json!({"text": "hello"})))
+        .await;
+    assert_eq!(status, 200);
+    let mut texts = Vec::new();
+    for _ in 0..200 {
+        let lines: Value =
+            serde_json::from_str(&s.ask("GET", "/api/acme-web/lines?after=0", None).await.1)
+                .unwrap();
+        texts = lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["line"]["text"].as_str().unwrap_or("").to_owned())
+            .collect();
+        if texts.iter().any(|t| t == REPLY) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
+
+    // pi was told where the server is, and its gh has the App's token.
+    let listen = std::fs::read_to_string(s.d.0.join("log/listen")).unwrap();
+    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
+    let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
+    assert!(hosts.contains(fake_github::TOKEN));
+}
+
+/// `Scrub` has tests of its own. This one is of the wiring: that what serve
+/// reads and what it mints reach the session's `Scrub`.
+#[tokio::test]
+async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes_with_own_turn();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_MCP_KEY_ACME_WEB"), MCP_KEY, 0o600);
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+
+    // pi cannot read a token before it is written, so neither does this.
+    let hosts = s.d.0.join("state/gh/hosts.yml");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake_github::TOKEN)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pem = std::fs::read_to_string(secrets.join("INDUSTRY_FOREMAN_APP_KEY")).unwrap();
+    let gate = std::fs::read_to_string(secrets.join("INDUSTRY_FOREMAN_GATE_KEY")).unwrap();
+    let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake_github::TOKEN);
+    let content = json!([{"type": "text", "text": printed}]);
+    s.set_turn(&[
+        json!({"type": "response", "command": "prompt", "success": true,
+               "data": {"disposition": "started"}}),
+        json!({"type": "tool_execution_start", "toolName": "bash",
+               "args": {"command": "cat secrets"}}),
+        json!({"type": "tool_execution_end", "toolName": "bash",
+               "result": {"content": content}}),
+        json!({"type": "message_update",
+               "assistantMessageEvent": {"type": "text_delta", "delta": printed}}),
+        json!({"type": "message_end", "message": {"role": "assistant",
+               "stopReason": "stop", "content": content}}),
+        json!({"type": "agent_settled"}),
+    ]);
+
+    let (status, _) = s
+        .ask("POST", "/api/acme-web/say", Some(json!({"text": "hello"})))
+        .await;
+    assert_eq!(status, 200);
+    let mut lines = String::new();
+    for _ in 0..200 {
+        lines = s.ask("GET", "/api/acme-web/lines?after=0", None).await.1;
+        if lines.contains("printed:") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(lines.contains("printed:"), "{lines}");
+    let transcript =
+        std::fs::read_to_string(s.d.0.join("state/transcripts/acme-web.jsonl")).unwrap();
+    assert!(transcript.contains("printed:"), "{transcript}");
+
+    // A shorter line of a key is not looked for alone: see `scrub`.
+    let mut held = vec![MCP_KEY, fake_github::TOKEN, gate.as_str()];
+    held.extend(pem.lines().filter(|l| l.len() >= 16));
+    assert!(held.len() > 3, "the key has no line to look for");
+    for secret in held {
+        assert!(!transcript.contains(secret), "{secret}: {transcript}");
+        assert!(!lines.contains(secret), "{secret}: {lines}");
+    }
+}

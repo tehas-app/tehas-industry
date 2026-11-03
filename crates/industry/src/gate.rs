@@ -1,6 +1,6 @@
-//! `industry millwright-gate`: the one command the chat's SSH key may run on
+//! `industry millwright-gate`: the one command foreman's SSH key may run on
 //! the host (spec `2026-10-29-millwright-chat.md`, "Changing: industry").
-//! What the chat asked for arrives as `SSH_ORIGINAL_COMMAND`, text the chat
+//! What foreman asked for arrives as `SSH_ORIGINAL_COMMAND`, text foreman
 //! wrote, so it is matched whole against the few forms allowed and never
 //! handed to a shell.
 
@@ -31,23 +31,23 @@ pub enum Gated {
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
-/// so the chat can tell a request the gate will never allow from one that
+/// so foreman can tell a request the gate will never allow from one that
 /// failed.
 pub const REFUSED: u8 = 77;
 
 /// The request in `command`: exactly `status --json`, `usage --json`,
 /// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
 /// `factory disk <p> [--full]` or `factory clean <p> [--dry-run]`, words split
-/// on single spaces, with `<p>` one of the chat's factories. Anything else is
+/// on single spaces, with `<p>` one of foreman's factories. Anything else is
 /// refused, with what was refused.
-pub fn parse(command: &str, chat: &settings::Chat) -> Result<Gated, String> {
+pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
     let words: Vec<&str> = command.split(' ').collect();
     let factory = |name: &str| {
         if chat.factories.iter().any(|f| f == name) {
             Ok(name.to_owned())
         } else {
             Err(format!(
-                "refused {}: {name:?} is not a factory of [chat]",
+                "refused {}: {name:?} is not a factory of [foreman]",
                 shown(command)
             ))
         }

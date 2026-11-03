@@ -17,7 +17,7 @@ use rusqlite::{
 use crate::usage::{self, Answer, Group, Stored, Tally};
 
 /// The most one call reads. The first read of a large file, or a rebuild,
-/// could outlast the chat's 20 seconds, and a read killed before it saved
+/// could outlast foreman's 20 seconds, and a read killed before it saved
 /// anything would start again for ever. Each call commits this much and says
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
@@ -67,7 +67,7 @@ const ADD: &str = "
       output = MIN(output + excluded.output, 9223372036854775807),
       cached = MIN(cached + excluded.cached, 9223372036854775807)";
 
-/// Longer than a call takes to read `MAX_READ_BYTES`, shorter than the chat's
+/// Longer than a call takes to read `MAX_READ_BYTES`, shorter than foreman's
 /// 20 seconds. A call that waits this long fails and the next one tries.
 const BUSY: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(10);

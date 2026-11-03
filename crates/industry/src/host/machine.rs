@@ -1,6 +1,6 @@
 //! init's machine phase: what the host needs before any setting is read.
 //! Incus with its storage, the tools `create` uses, the `industry` user and
-//! its directories, the chat gate's user `industry-gate`, the units written
+//! its directories, foreman's gate user `industry-gate`, the units written
 //! but not started, and the preflight's fixes. The network waits for the
 //! settings, which name its address.
 
@@ -110,11 +110,11 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
             ],
         ),
     );
-    // The chat's gate logs in as this user, never as industry. It is put in
+    // Foreman's gate logs in as this user, never as industry. It is put in
     // no group: it is sudoers that lets it run the gate as industry.
     out.push(
         Step::new(
-            "the chat gate's user",
+            "foreman's gate user",
             "useradd",
             vec![
                 "--system".to_owned(),

@@ -1,0 +1,893 @@
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use foreman::github::{self, Gh};
+use foreman::line::Kind;
+use queue::{Order, Pin, State};
+use serde_json::{Value, json};
+
+mod fake_github;
+#[path = "../../mcp/tests/fake/mod.rs"]
+mod fake_mcp;
+
+const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+const REPO: &str = "acme/acme-web";
+
+fn pages() -> Vec<Value> {
+    serde_json::from_str(include_str!("fixtures/issues-pages.json")).unwrap()
+}
+
+fn issues() -> Vec<Value> {
+    pages()
+        .iter()
+        .flat_map(|p| {
+            p["data"]["repository"]["issues"]["nodes"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .collect()
+}
+
+fn issue(n: u64) -> Value {
+    issues().into_iter().find(|i| i["number"] == n).unwrap()
+}
+
+fn set(ns: &[u64]) -> BTreeSet<u64> {
+    ns.iter().copied().collect()
+}
+
+/// The accounts whose blocked marker counts: an allowed labeller and the
+/// millwright, as its settings name it.
+fn markers() -> BTreeSet<String> {
+    ["acme-owner", "acme-millwright[bot]"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn none() -> BTreeSet<u64> {
+    BTreeSet::new()
+}
+
+fn gh(fake: &fake_github::Fake) -> Gh {
+    Gh::new(12345, 678, PEM.to_owned()).with_api(&fake.url)
+}
+
+fn status_running_one() -> Value {
+    json!({
+        "status": "pass", "stale": false, "repo": REPO, "paused": false,
+        "queue": {"inLine": 2, "building": 1},
+        "cycles": [{"issue": 6, "running": true}],
+    })
+}
+
+// --- parts ---
+
+#[test]
+fn parts_prefer_sub_issues() {
+    let epic = json!({
+        "body": "- #40\n- #41",
+        "subIssues": {"nodes": [{"number": 3}, {"number": 2}, {"number": 3}]},
+        "comments": {"nodes": [{"author": {"login": "x"}, "body": "<!-- tehas:blocked by=30 -->"}]},
+    });
+    assert_eq!(github::parts(&epic), vec![3, 2]);
+}
+
+#[test]
+fn parts_fall_back_to_marker() {
+    let epic = json!({
+        "body": "- #40\n- #41",
+        "subIssues": {"nodes": []},
+        "comments": {"nodes": [
+            {"author": {"login": "x"}, "body": "<!-- tehas:blocked by=30 -->"},
+            {"author": {"login": "x"}, "body": "no marker here"},
+            {"author": {"login": "y"}, "body": "Now: <!-- tehas:blocked by=32,31,32 -->"},
+        ]},
+    });
+    assert_eq!(github::parts(&epic), vec![32, 31]);
+}
+
+#[test]
+fn parts_fall_back_to_list() {
+    assert_eq!(github::parts(&issue(4)), vec![6, 7]);
+    let epic = json!({
+        "body": "Intro #1\n* #12 and #11\n  1. #13\n2. #12 again\n-#14 not a list item",
+        "subIssues": {"nodes": []},
+        "comments": {"nodes": []},
+    });
+    assert_eq!(github::parts(&epic), vec![12, 11, 13]);
+}
+
+// --- state ---
+
+#[test]
+fn state_reserved_wins() {
+    // In MW_RESERVED, with tehas:ready.
+    assert_eq!(
+        github::state(&issue(2), &set(&[2]), &none(), &markers()),
+        State::Reserved
+    );
+    // Running, but reserved still.
+    assert_eq!(
+        github::state(&issue(6), &set(&[6]), &none(), &markers()),
+        State::Reserved
+    );
+}
+
+#[test]
+fn state_reserved_by_pull_request_in_review() {
+    assert_eq!(
+        github::state(&issue(8), &none(), &none(), &markers()),
+        State::Reserved
+    );
+}
+
+/// An issue in review: `labels` on it, one open pull request from `head`
+/// with `pull_labels`.
+fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> Value {
+    let names = |l: &[&str]| -> Value { l.iter().map(|n| json!({"name": n})).collect() };
+    json!({
+        "number": number,
+        "labels": {"nodes": names(labels)},
+        "comments": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": [{
+            "number": number + 100,
+            "headRefName": head,
+            "labels": {"nodes": names(pull_labels)},
+        }]},
+    })
+}
+
+#[test]
+fn a_stopped_cycle_with_a_pull_request_is_stuck() {
+    let needs = "needs-human-attention";
+    let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
+    assert_eq!(
+        github::state(&i, &none(), &none(), &markers()),
+        State::Stuck(105)
+    );
+    // Reserved or not, the pull request is stuck and is shown so.
+    assert_eq!(
+        github::state(&i, &set(&[5]), &none(), &markers()),
+        State::Stuck(105)
+    );
+}
+
+#[test]
+fn a_pull_request_is_not_stuck_while_a_cycle_runs_or_nobody_is_needed() {
+    let needs = "needs-human-attention";
+    let head = "feature/issue-5-a-word";
+    for (labels, pull_labels) in [
+        (vec![needs, "tehas:running"], vec![]),
+        (vec![needs], vec!["tehas:refreshing"]),
+        (vec![], vec![]),
+        (vec!["tehas:running"], vec![]),
+    ] {
+        let i = in_review(5, &labels, head, &pull_labels);
+        assert_eq!(
+            github::state(&i, &none(), &none(), &markers()),
+            State::Reserved,
+            "{labels:?} {pull_labels:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
+    let needs = "needs-human-attention";
+    for head in [
+        "a-persons-branch",
+        "feature/issue-6-another",
+        "takeover/issue-5",
+    ] {
+        let i = in_review(5, &[needs], head, &[]);
+        assert_eq!(
+            github::state(&i, &none(), &none(), &markers()),
+            State::Reserved,
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn state_running() {
+    assert_eq!(
+        github::state(&issue(6), &none(), &none(), &markers()),
+        State::Running
+    );
+}
+
+#[test]
+fn state_planning() {
+    let mut planned = issue(6);
+    planned["labels"]["nodes"] = serde_json::json!([{"name": "tehas:planning"}]);
+    assert_eq!(
+        github::state(&planned, &none(), &none(), &markers()),
+        State::Planning
+    );
+}
+
+#[test]
+fn state_waits() {
+    assert_eq!(
+        github::state(&issue(3), &none(), &set(&[2, 3]), &markers()),
+        State::Waits(vec![2])
+    );
+}
+
+#[test]
+fn state_waits_not_on_closed_blockers() {
+    // #2 is not open: the hold is over, and tehas:ready lets it start.
+    assert_eq!(
+        github::state(&issue(3), &none(), &set(&[3]), &markers()),
+        State::CanStart
+    );
+}
+
+#[test]
+fn state_can_start() {
+    assert_eq!(
+        github::state(&issue(2), &none(), &none(), &markers()),
+        State::CanStart
+    );
+}
+
+#[test]
+fn state_needs_approval() {
+    assert_eq!(
+        github::state(&issue(10), &none(), &none(), &markers()),
+        State::NeedsApproval
+    );
+}
+
+#[test]
+fn marker_by_stranger_is_ignored() {
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+            {"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[2, 5]), &markers()),
+        State::Waits(vec![2])
+    );
+}
+
+#[test]
+fn newest_marker_edited_by_another_account_holds() {
+    // The dispatcher takes the newest marker by an allowed account and holds
+    // the issue when someone other than its author edited it.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+            {"author": {"login": "acme-owner"}, "editor": {"login": "acme-millwright"}, "body": "<!-- tehas:blocked by=10 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[2, 10]), &markers()),
+        State::Waits(vec![])
+    );
+    // Edited by its own author, it reads.
+    let mut j = i.clone();
+    j["comments"]["nodes"][1]["editor"] = json!({"login": "acme-owner"});
+    assert_eq!(
+        github::state(&j, &none(), &set(&[2, 10]), &markers()),
+        State::Waits(vec![10])
+    );
+}
+
+#[test]
+fn prose_mention_is_not_a_marker() {
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+            {"author": {"login": "acme-millwright"}, "editor": null, "body": "I set tehas:blocked by=3 on this one."},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[2, 3]), &markers()),
+        State::Waits(vec![2])
+    );
+}
+
+#[test]
+fn newest_marker_that_does_not_read_holds() {
+    // tehas holds an issue whose newest marker cannot be read, and does not
+    // fall back to an older one.
+    for bad in [
+        "<!-- tehas:blocked by=02 -->",
+        "<!-- tehas:blocked by=2,,3 -->",
+        "<!-- tehas:blocked by=2 and 3 -->",
+        "<!-- tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21 -->",
+    ] {
+        let i = json!({
+            "number": 11,
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+            "comments": {"nodes": [
+                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=2 -->"},
+                {"author": {"login": "acme-owner"}, "editor": null, "body": bad},
+            ]},
+            "closedByPullRequestsReferences": {"nodes": []},
+        });
+        assert_eq!(
+            github::state(&i, &none(), &set(&[2]), &markers()),
+            State::Waits(vec![]),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn state_blocked_only_with_closed_blockers_can_start() {
+    // The dispatcher lists an issue labelled tehas:blocked in no other flow
+    // as ready, and starts it once its blockers are closed.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[11]), &markers()),
+        State::CanStart
+    );
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5, 11]), &markers()),
+        State::Waits(vec![5])
+    );
+}
+
+#[test]
+fn state_blocked_in_another_flow_needs_approval() {
+    for flow in [
+        "tehas:awaiting-merge",
+        "tehas:question",
+        "tehas:refreshing",
+        "tehas:plan",
+        "tehas:refine",
+    ] {
+        let i = json!({
+            "number": 11,
+            "labels": {"nodes": [{"name": "tehas:blocked"}, {"name": flow}]},
+            "comments": {"nodes": [
+                {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            ]},
+            "closedByPullRequestsReferences": {"nodes": []},
+        });
+        assert_eq!(
+            github::state(&i, &none(), &set(&[11]), &markers()),
+            State::NeedsApproval,
+            "{flow}"
+        );
+    }
+}
+
+#[test]
+fn blocked_without_a_marker_that_counts_waits() {
+    // tehas holds a blocked issue whose marker is missing, so it is not
+    // offered to start.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5]), &markers()),
+        State::Waits(vec![])
+    );
+}
+
+#[test]
+fn marker_without_the_label_holds_nothing() {
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5]), &markers()),
+        State::CanStart
+    );
+}
+
+// --- view ---
+
+#[test]
+fn view_puts_parts_in_their_epic_and_rest_loose() {
+    let mut all = issues();
+    all.push(json!({"__typename": "PullRequest", "number": 9, "title": "A pull request", "state": "OPEN"}));
+    let v = github::view(&all, &none(), &markers());
+    assert_eq!(v.epics.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
+    let parts = |e: u64| -> Vec<(u64, State)> {
+        v.epics[&e]
+            .parts
+            .iter()
+            .map(|p| (p.issue, p.state.clone()))
+            .collect()
+    };
+    assert_eq!(v.epics[&1].title, "Checkout rework");
+    assert_eq!(
+        parts(1),
+        vec![(2, State::CanStart), (3, State::Waits(vec![2]))]
+    );
+    assert_eq!(
+        parts(4),
+        vec![(6, State::Running), (7, State::NeedsApproval)]
+    );
+    assert_eq!(
+        v.loose
+            .values()
+            .map(|i| (i.issue, i.state.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (5, State::CanStart),
+            (8, State::Reserved),
+            (10, State::NeedsApproval)
+        ]
+    );
+    // A title is kept as GitHub gives it; the page escapes it.
+    assert_eq!(
+        v.epics[&4].parts[1].title,
+        "Search page <script>alert(1)</script>"
+    );
+}
+
+#[test]
+fn view_leaves_out_parts_that_are_not_open() {
+    // Epic #1 names #2 and #3; only #3 is in the list of open issues.
+    let all: Vec<Value> = issues().into_iter().filter(|i| i["number"] != 2).collect();
+    let v = github::view(&all, &none(), &markers());
+    let parts: Vec<u64> = v.epics[&1].parts.iter().map(|p| p.issue).collect();
+    assert_eq!(parts, vec![3]);
+    // #2 is closed now, so #3 waits on nothing.
+    assert_eq!(v.epics[&1].parts[0].state, State::CanStart);
+}
+
+// --- the client ---
+
+#[tokio::test]
+async fn token_is_reused_until_near_expiry() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let g = gh(&fake);
+    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
+    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
+    assert_eq!(fake.mints(), 1);
+    assert_eq!(
+        fake.requests(),
+        vec!["POST /app/installations/678/access_tokens"]
+    );
+}
+
+#[tokio::test]
+async fn token_near_expiry_is_minted_again() {
+    let fake = fake_github::start(fake_github::Script {
+        expires_at: "2000-01-01T00:00:00Z".into(),
+        ..Default::default()
+    });
+    let g = gh(&fake);
+    g.token().await.unwrap();
+    g.token().await.unwrap();
+    assert_eq!(fake.mints(), 2);
+}
+
+#[tokio::test]
+async fn debug_of_gh_holds_no_key_or_token() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let g = gh(&fake);
+    g.token().await.unwrap();
+    let shown = format!("{g:?}");
+    assert!(!shown.contains(fake_github::TOKEN), "{shown}");
+    assert!(!shown.contains("PRIVATE KEY"), "{shown}");
+}
+
+#[tokio::test]
+async fn issues_are_read_page_by_page() {
+    let fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        ..Default::default()
+    });
+    let got = gh(&fake).issues(REPO).await.unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7, 8, 10]);
+    let asked = fake.graphql();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["variables"]["owner"], "acme");
+    assert_eq!(asked[0]["variables"]["name"], "acme-web");
+    assert_eq!(asked[0]["variables"]["after"], Value::Null);
+    assert_eq!(asked[1]["variables"]["after"], "c1");
+}
+
+#[tokio::test]
+async fn graphql_errors_are_an_error() {
+    let fake = fake_github::start(fake_github::Script {
+        pages: vec![json!({"errors": [{"message": "Something went wrong"}]})],
+        ..Default::default()
+    });
+    let err = gh(&fake).issues(REPO).await.unwrap_err();
+    assert!(err.contains("Something went wrong"), "{err}");
+}
+
+#[tokio::test]
+async fn a_repo_that_is_not_owner_name_is_refused() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let g = gh(&fake);
+    for bad in ["acme", "acme/web/x", "acme/../x", "acme/we b", "/x"] {
+        assert!(g.issues(bad).await.is_err(), "{bad}");
+        assert!(g.add_next(bad, 1).await.is_err(), "{bad}");
+    }
+    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+}
+
+#[tokio::test]
+async fn next_labels_are_open_issues_only() {
+    let fake = fake_github::start(fake_github::Script {
+        next: vec![5, 6],
+        ..Default::default()
+    });
+    assert_eq!(gh(&fake).next_labels(REPO).await.unwrap(), set(&[5, 6]));
+}
+
+#[tokio::test]
+async fn labels_are_added_and_removed() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let g = gh(&fake);
+    g.add_next(REPO, 2).await.unwrap();
+    g.remove_next(REPO, 5).await.unwrap();
+    assert_eq!(
+        fake.writes(),
+        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
+    );
+}
+
+#[tokio::test]
+async fn removing_a_label_that_is_gone_is_done() {
+    // The fake answers 404 for an issue it does not know, as GitHub does
+    // for a label the issue no longer has.
+    let fake = fake_github::start(fake_github::Script::default());
+    let g = gh(&fake);
+    let path_404 = g.remove_next("acme/other", 5).await;
+    assert!(path_404.is_ok(), "{path_404:?}");
+}
+
+// --- sync ---
+
+fn order_two_first() -> Order {
+    Order {
+        priority: vec![Pin::Issue(2)],
+        epics: vec![1, 4],
+        loose: vec![5, 8, 10],
+    }
+}
+
+#[tokio::test]
+async fn unreadable_status_changes_no_labels() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script {
+        status: Some(500),
+        ..Default::default()
+    });
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let got = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await;
+    assert!(got.is_err(), "{got:?}");
+    assert!(gh_fake.writes().is_empty(), "{:?}", gh_fake.writes());
+}
+
+#[tokio::test]
+async fn status_of_another_repo_changes_no_labels() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mut status = status_running_one();
+    status["repo"] = json!("acme/elsewhere");
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let err = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("acme/elsewhere"), "{err}");
+    assert!(gh_fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn sync_marks_what_pick_chose() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gh_fake.writes(),
+        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
+    );
+    assert_eq!(report.added, vec![2]);
+    assert_eq!(report.removed, vec![5]);
+    // What carries tehas:next now, for the page's "next up" line.
+    assert_eq!(report.next, vec![2]);
+    assert_eq!(report.view.loose.len(), 3);
+}
+
+#[tokio::test]
+async fn sync_notes_removed_label() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+    assert_eq!(report.notes[0].kind, Kind::Note);
+    assert_eq!(
+        report.notes[0].text,
+        "I took tehas:next off #5: the queue puts #2 first"
+    );
+}
+
+#[tokio::test]
+async fn sync_with_nothing_to_start_says_so() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    // One lane and it is taken: nothing is marked, #5 loses its label.
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        1,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 5)]);
+    assert_eq!(
+        report.notes[0].text,
+        "I took tehas:next off #5: no slot is free for it now"
+    );
+}
+
+#[tokio::test]
+async fn sync_takes_next_off_running_and_reserved_without_a_note() {
+    // tehas leaves tehas:next on an issue it starts, so the issue the queue
+    // just started still carries it. Taking it off is no news to anyone.
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![2, 6, 8],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gh_fake.writes(),
+        vec![("remove".to_owned(), 6), ("remove".to_owned(), 8)]
+    );
+    assert_eq!(report.removed, vec![6, 8]);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[tokio::test]
+async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![3],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    // Two lanes free, but #2 and #5 are reserved: nothing can start.
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        3,
+        &set(&[2, 5]),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 3)]);
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["I took tehas:next off #3: it waits on #2"]
+    );
+}
+
+#[tokio::test]
+async fn sync_says_an_epic_does_not_start_itself() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![2, 4],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 4)]);
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["I took tehas:next off #4: it is an epic, and only its parts start"]
+    );
+}
+
+#[tokio::test]
+async fn sync_already_in_step_writes_nothing() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![2],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        2,
+        &none(),
+        &markers(),
+    )
+    .await
+    .unwrap();
+    assert!(gh_fake.writes().is_empty());
+    assert!(report.notes.is_empty());
+}
+
+// --- gh's config ---
+
+fn dir() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "chat-gh-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn gh_config_is_mode_600() {
+    let d = dir();
+    github::write_gh_config(&d, "ghs_one").unwrap();
+    github::write_gh_config(&d, "ghs_two").unwrap();
+    let hosts = d.join("hosts.yml");
+    let mode = std::fs::metadata(&hosts).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let text = std::fs::read_to_string(&hosts).unwrap();
+    assert!(text.contains("oauth_token: ghs_two"), "{text}");
+    assert!(!text.contains("ghs_one"), "{text}");
+    // Without a config of version 1, gh tries to migrate the hosts file,
+    // which needs the account's name, and an installation token has none.
+    let config = std::fs::read_to_string(d.join("config.yml")).unwrap();
+    assert!(config.contains("version: \"1\""), "{config}");
+    let dir_mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    // Nothing is left beside them.
+    let mut names: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["config.yml", "hosts.yml"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn gh_config_refuses_a_token_that_could_break_the_file() {
+    let d = dir();
+    assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
+    assert!(github::write_gh_config(&d, "").is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}

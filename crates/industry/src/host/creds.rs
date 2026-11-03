@@ -59,6 +59,18 @@ pub fn set_value(text: &str, name: &str, value: &str) -> Result<String, String> 
     Ok(out)
 }
 
+/// `text` without the line that sets `name`, and every other line as it is.
+pub fn without(text: &str, name: &str) -> Result<String, String> {
+    if sets(&format!("{name}=")) != Some(name) {
+        return Err(format!("{name:?} is not a variable name"));
+    }
+    Ok(text
+        .lines()
+        .filter(|l| sets(l) != Some(name))
+        .map(|l| format!("{l}\n"))
+        .collect())
+}
+
 /// The names a layer sets, in order, never their values.
 pub fn names(text: &str) -> Vec<String> {
     text.lines()

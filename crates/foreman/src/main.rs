@@ -1,0 +1,535 @@
+//! `industry-foreman`: a millwright per factory, as a chat beside its queue,
+//! and the landing page.
+//!
+//! `serve` reads the settings and the secrets, refuses to start with any
+//! missing or malformed (78), then runs one pi per factory of `[foreman]`, the
+//! watch, the queue's sync and the web server. `queue` is how millwright's
+//! pi reads and moves a factory's queue: it asks the server on this machine.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use foreman::config::{self, FactoryConfig};
+use foreman::github::Gh;
+use foreman::pages::Known;
+use foreman::relay::{self, Relay};
+use foreman::scrub::Scrub;
+use foreman::session::{self, Reach, Session, Spec};
+use foreman::shift::{self, Shift};
+use foreman::store::Store;
+use foreman::watch::{self, Gate, Watched};
+use foreman::web::{App, Sink};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use tokio::sync::broadcast;
+
+const USAGE: &str =
+    "usage: industry-foreman serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
+                              [--github-api URL]
+       industry-foreman queue <factory> [<move json>]
+       industry-foreman relay --listen ADDRESS --gateway URL --key-file FILE
+  serve   run a millwright per factory of [foreman], and the web server
+          of the chat and the landing page
+          --repo     the settings repository
+          --state    where foreman keeps the chat's lines, transcripts and gh's token
+          --secrets  the secrets as files of mode 600, each named by its
+                     variable: INDUSTRY_FOREMAN_APP_KEY, each factory's MCP
+                     key and INDUSTRY_FOREMAN_GATE_KEY. The gateway key must
+                     not be here: pi could read it
+          --pi       pi's program (pi)
+          --gate     the SSH host of industry's gate (gate)
+          --github-api  GitHub's API root (https://api.github.com), for a
+                     stand-in in tests
+  queue   the factory's queue as JSON; with a move, make it first. The
+          server is at INDUSTRY_FOREMAN_LISTEN, which serve gives pi
+  relay   pi's way to the model gateway, under a user pi cannot read
+          --listen    the loopback address and port to listen on
+          --gateway   the gateway's root URL
+          --key-file  the gateway key, a file of mode 600
+exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
+      missing or wrong";
+
+/// The secret file of the gate's SSH key.
+const GATE_KEY: &str = "INDUSTRY_FOREMAN_GATE_KEY";
+/// Where `queue` finds the server; serve puts it in pi's environment.
+const LISTEN_ENV: &str = "INDUSTRY_FOREMAN_LISTEN";
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
+const ANSWER_MAX: usize = 4 << 20;
+
+struct Serve {
+    repo: PathBuf,
+    state: PathBuf,
+    secrets: PathBuf,
+    pi: PathBuf,
+    gate: String,
+    github_api: Option<String>,
+}
+
+struct RelayArgs {
+    listen: String,
+    gateway: String,
+    key_file: PathBuf,
+}
+
+enum Command {
+    Serve(Serve),
+    Relay(RelayArgs),
+    Queue {
+        factory: String,
+        m: Option<queue::Move>,
+    },
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    match args {
+        [verb, rest @ ..] if verb == "serve" => {
+            let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let name = match flag.as_str() {
+                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate"
+                    | "--github-api") => f,
+                    _ => return Err(USAGE.into()),
+                };
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{name} needs a value"))?;
+                if flags.insert(name, value).is_some() {
+                    return Err(format!("{name} is given twice"));
+                }
+            }
+            let need = |n: &str| {
+                flags
+                    .get(n)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| format!("serve needs {n}"))
+            };
+            if let Some(api) = flags.get("--github-api")
+                && !(api.starts_with("https://") || api.starts_with("http://"))
+            {
+                return Err(format!("--github-api {api:?} is not an http or https URL"));
+            }
+            Ok(Command::Serve(Serve {
+                repo: need("--repo")?,
+                state: need("--state")?,
+                secrets: need("--secrets")?,
+                pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
+                gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
+                github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
+            }))
+        }
+        [verb, rest @ ..] if verb == "relay" => {
+            let mut listen = None;
+            let mut gateway = None;
+            let mut key_file = None;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let slot = match flag.as_str() {
+                    "--listen" => &mut listen,
+                    "--gateway" => &mut gateway,
+                    "--key-file" => &mut key_file,
+                    _ => return Err(USAGE.into()),
+                };
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("{flag} is given twice"));
+                }
+            }
+            let (Some(listen), Some(gateway), Some(key_file)) = (listen, gateway, key_file) else {
+                return Err("relay needs --listen, --gateway and --key-file".into());
+            };
+            Ok(Command::Relay(RelayArgs {
+                listen,
+                gateway,
+                key_file: key_file.into(),
+            }))
+        }
+        [verb, factory, rest @ ..] if verb == "queue" && rest.len() <= 1 => {
+            if !settings::is_name(factory) {
+                return Err(format!("not a factory name: {factory:?}"));
+            }
+            let m = match rest.first() {
+                None => None,
+                Some(text) => Some(
+                    serde_json::from_str::<queue::Move>(text)
+                        .map_err(|e| format!("not a queue move: {e}"))?,
+                ),
+            };
+            Ok(Command::Queue {
+                factory: factory.clone(),
+                m,
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match parse(&args) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("industry-foreman: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    match command {
+        Command::Queue { factory, m } => queue_command(&factory, m).await,
+        Command::Serve(s) => serve(s).await,
+        Command::Relay(r) => relay_command(r).await,
+    }
+}
+
+// --- relay -------------------------------------------------------------------
+
+async fn relay_command(a: RelayArgs) -> ExitCode {
+    let checked = relay::listen_addr(&a.listen).and_then(|at| {
+        let key = relay::key(&a.key_file)?;
+        Ok((at, Relay::new(&a.gateway, &key)?))
+    });
+    let (at, relay) = match checked {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("industry-foreman: relay: {e}");
+            return ExitCode::from(78);
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(at).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-foreman: relay: listen {at}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    eprintln!("industry-foreman: relay listening on {at}");
+    relay.serve(listener).await;
+    ExitCode::SUCCESS
+}
+
+// --- queue -------------------------------------------------------------------
+
+async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
+    let addr = std::env::var(LISTEN_ENV)
+        .ok()
+        .and_then(|a| a.parse::<SocketAddr>().ok());
+    let Some(addr) = addr else {
+        eprintln!("industry-foreman: {LISTEN_ENV} is not an address and port");
+        return ExitCode::from(78);
+    };
+    let (method, body) = match &m {
+        None => (Method::GET, String::new()),
+        Some(m) => match serde_json::to_string(m) {
+            Ok(b) => (Method::POST, b),
+            Err(e) => {
+                eprintln!("industry-foreman: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let req = Request::builder()
+        .method(method)
+        .uri(format!("http://{addr}/api/{factory}/queue"))
+        // The server answers the chat by the Host's first label.
+        .header(hyper::header::HOST, "chat.localhost")
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)));
+    let req = match req {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("industry-foreman: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let client: Client<_, Full<Bytes>> =
+        Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let answer = async {
+        let resp = client
+            .request(req)
+            .await
+            .map_err(|e| format!("industry-foreman at {addr} could not be reached: {e}"))?;
+        let status = resp.status();
+        let body = Limited::new(resp.into_body(), ANSWER_MAX)
+            .collect()
+            .await
+            .map_err(|_| "the answer could not be read".to_owned())?
+            .to_bytes();
+        Ok::<_, String>((status, body))
+    };
+    let (status, body) = match tokio::time::timeout(QUEUE_TIMEOUT, answer).await {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => {
+            eprintln!("industry-foreman: {e}");
+            return ExitCode::from(1);
+        }
+        Err(_) => {
+            eprintln!("industry-foreman: industry-foreman at {addr} did not answer in time");
+            return ExitCode::from(1);
+        }
+    };
+    if status.is_success() {
+        println!("{}", String::from_utf8_lossy(&body));
+        return ExitCode::SUCCESS;
+    }
+    let why = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("the server answered {status}"));
+    eprintln!("industry-foreman: {why}");
+    ExitCode::from(1)
+}
+
+// --- serve -------------------------------------------------------------------
+
+/// Everything serve needs, read and checked before anything starts.
+struct Ready {
+    foreman: settings::Foreman,
+    known: Known,
+    factories: Vec<(FactoryConfig, Spec, settings::Schedule, String)>,
+    shift: Shift,
+    gh: Gh,
+    gate: Gate,
+    scrub: Scrub,
+}
+
+fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
+    let settings = settings::load(&s.repo).map_err(|p| p.0)?;
+    for note in &settings.notes {
+        eprintln!("industry-foreman: {note}");
+    }
+    let Some(foreman) = settings.foreman.clone() else {
+        return Err(vec!["industry.toml: no [foreman]".to_owned()]);
+    };
+    if settings.gateway.is_none() {
+        return Err(vec![
+            "industry.toml: [foreman] needs a [gateway]".to_owned(),
+        ]);
+    }
+    let mut problems = Vec::new();
+    let scrub = Scrub::default();
+    let secret = |name: &str, problems: &mut Vec<String>| {
+        let value = config::secret(&s.secrets.join(name))
+            .map_err(|e| problems.push(e))
+            .ok();
+        if let Some(v) = &value {
+            scrub.add(v);
+        }
+        value
+    };
+    let pem = secret(settings::FOREMAN_APP_KEY, &mut problems);
+    if let Some(pem) = &pem
+        && let Err(e) = github_app::jwt(foreman.app_id, pem, github_app::now())
+    {
+        problems.push(format!("{}: {e}", settings::FOREMAN_APP_KEY));
+    }
+    // Under foreman's user pi could read it. Only the relay holds this key.
+    let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
+    if std::fs::symlink_metadata(s.secrets.join(&gateway_key)).is_ok() {
+        problems.push(format!(
+            "{gateway_key}: must not be in {}, where pi can read it",
+            s.secrets.display()
+        ));
+    }
+    secret(GATE_KEY, &mut problems);
+    let listen = config::loopback(foreman.listen).to_string();
+
+    let mut known = Known {
+        factories: settings.factories.keys().cloned().collect(),
+        repos: BTreeMap::new(),
+        panels: settings::panels(&settings),
+        endpoints: settings::endpoints(&settings),
+    };
+    let mut factories = Vec::new();
+    for name in &foreman.factories {
+        let Some(f) = settings.factories.get(name) else {
+            problems.push(format!("factories/{name}: missing"));
+            continue;
+        };
+        let read = |file: &str, problems: &mut Vec<String>| {
+            std::fs::read_to_string(f.dir.join(file))
+                .map_err(|e| problems.push(format!("factories/{name}/{file}: {e}")))
+                .unwrap_or_default()
+        };
+        let instance = read("instance.env", &mut problems);
+        let millwright = read("millwright.env", &mut problems);
+        let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
+        let schedule =
+            settings::schedule(name, &millwright, foreman.pass_minutes).unwrap_or_else(|p| {
+                problems.extend(p);
+                settings::Schedule::default()
+            });
+        let c = match config::factory_config(name, &instance, &millwright, lanes, &foreman.login) {
+            Ok(c) => c,
+            Err(p) => {
+                problems.extend(p);
+                continue;
+            }
+        };
+        known.repos.insert(name.clone(), c.repo.clone());
+        let mcp_key_name = settings::mcp_key_env(name);
+        let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
+            continue;
+        };
+        let reach = Reach {
+            mcp_url: c.mcp_url.clone(),
+            mcp_key_file: s.secrets.join(&mcp_key_name),
+            instance_env: f.dir.join("instance.env"),
+            gh_config_dir: s.state.join("gh"),
+        };
+        let mut env = session::pi_env(name, &reach);
+        env.push((LISTEN_ENV.to_owned(), listen.clone()));
+        env.push((
+            "MW_CHAT_DB".to_owned(),
+            s.state.join("chat.db").display().to_string(),
+        ));
+        let spec = Spec {
+            factory: name.clone(),
+            program: s.pi.clone(),
+            args: session::pi_args(&s.state, &foreman.model),
+            env,
+            state: s.state.clone(),
+            skills: session::skills_dir(),
+            scrub: scrub.clone(),
+        };
+        factories.push((c, spec, schedule, mcp_key));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let gate = Gate {
+        program: "ssh".into(),
+        args: vec![
+            "-i".into(),
+            s.secrets.join(GATE_KEY).display().to_string(),
+            "-o".into(),
+            "BatchMode=yes".into(),
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+            s.gate.clone(),
+        ],
+    };
+    let mut gh = Gh::new(
+        foreman.app_id,
+        foreman.installation,
+        pem.unwrap_or_default(),
+    );
+    if let Some(api) = &s.github_api {
+        gh = gh.with_api(api);
+    }
+    let shift = shift::millwright(foreman.shift_hours, foreman.shift_context_tokens);
+    Ok(Ready {
+        gh,
+        shift,
+        foreman,
+        known,
+        factories,
+        gate,
+        scrub,
+    })
+}
+
+async fn serve(s: Serve) -> ExitCode {
+    let r = match ready(&s) {
+        Ok(r) => r,
+        Err(problems) => {
+            for p in problems {
+                eprintln!("industry-foreman: {p}");
+            }
+            return ExitCode::from(78);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&s.state) {
+        eprintln!("industry-foreman: {}: {e}", s.state.display());
+        return ExitCode::from(1);
+    }
+    let store = match Store::open(&s.state.join("chat.db")) {
+        Ok(st) => Arc::new(st),
+        Err(e) => {
+            eprintln!("industry-foreman: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    // Bound before any pi starts: a chat no one can reach runs no session.
+    let listener = match tokio::net::TcpListener::bind(r.foreman.listen).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-foreman: listen {}: {e}", r.foreman.listen);
+            return ExitCode::from(1);
+        }
+    };
+    let gh = Arc::new(r.gh);
+    tokio::spawn(watch::keep_token(
+        Arc::clone(&gh),
+        s.state.join("gh"),
+        r.scrub.clone(),
+    ));
+
+    let (notify, _) = broadcast::channel(1024);
+    let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
+    let mut watched = Vec::new();
+    for (c, spec, schedule, mcp_key) in r.factories {
+        let session: Arc<dyn Sink> = Arc::new(Session::start(
+            spec,
+            Arc::clone(&store),
+            schedule,
+            r.shift,
+            notify.clone(),
+        ));
+        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {
+            Ok(m) => Arc::new(m),
+            Err(e) => {
+                eprintln!("industry-foreman: {}: {e}", c.name);
+                return ExitCode::from(78);
+            }
+        };
+        tabs.push((c.name.clone(), Arc::clone(&session)));
+        watched.push((
+            Arc::new(Watched {
+                name: c.name,
+                repo: c.repo,
+                lanes: c.lanes,
+                reserved: c.reserved,
+                markers: c.markers,
+                mcp,
+            }),
+            session,
+        ));
+    }
+    let app = App::new(Arc::clone(&store), notify, tabs);
+    app.set_known(r.known);
+    for (w, session) in watched {
+        tokio::spawn(watch::watch(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&w),
+            session,
+        ));
+        tokio::spawn(watch::keep_queue(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&gh),
+            w,
+        ));
+    }
+    tokio::spawn(watch::keep_status(Arc::clone(&app), r.gate.clone()));
+    tokio::spawn(watch::keep_usage(Arc::clone(&app), r.gate));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    tokio::spawn(watch::keep_activity(
+        Arc::clone(&app),
+        foreman::activity::memory_path(&home),
+    ));
+    eprintln!("industry-foreman: listening on {}", r.foreman.listen);
+    app.serve(listener).await;
+    ExitCode::SUCCESS
+}
