@@ -2,6 +2,7 @@
 //! factory's queue, and the landing page. The name is
 //! `docs/plans/2026-11-03-foreman-rename.md`.
 
+pub mod achievements;
 pub mod activity;
 pub mod config;
 pub mod github;
