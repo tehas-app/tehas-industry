@@ -10,6 +10,7 @@ use std::time::Duration;
 use mcp::McpError;
 use serde_json::{Value, json};
 
+use crate::achievements;
 use crate::activity;
 use crate::github::{self, Gh};
 use crate::news::News;
@@ -33,6 +34,10 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Watched {
     pub name: String,
     pub repo: String,
+    /// The project as the gate's `factory history <p>` names it: the name of
+    /// its directory under `factories/`, which is `name` today and is kept
+    /// apart so a gate request never names the wrong factory.
+    pub project: String,
     /// Its size's `concurrency`.
     pub lanes: u32,
     /// `MW_RESERVED`, expanded.
@@ -174,33 +179,78 @@ pub struct Gate {
     pub args: Vec<String>,
 }
 
-/// What the gate prints for `verb`, once.
-async fn ask(gate: &Gate, verb: &str) -> Result<Value, String> {
+/// Industry's status once, as the gate prints it.
+pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+    ask(gate, &["status"]).await
+}
+
+/// What the gate prints for `words`, once: `<words...> --json`. Its exit
+/// code is the only thing the gate says of a read that went wrong, so the
+/// reason names the verb and the code, never what it printed: a line of the
+/// gate's could hold what a person typed on the machine.
+async fn ask(gate: &Gate, words: &[&str]) -> Result<Value, String> {
+    ask_ok(gate, words, &[0]).await
+}
+
+/// The same, treating the codes in `ok` as an answer rather than a failure.
+async fn ask_ok(gate: &Gate, words: &[&str], ok: &[i32]) -> Result<Value, String> {
     let mut command = tokio::process::Command::new(&gate.program);
     command
         .args(&gate.args)
-        .args([verb, "--json"])
+        .args(words)
+        .arg("--json")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
         .await
         .map_err(|_| "the gate did not answer in time".to_owned())?
         .map_err(|e| format!("{}: {e}", gate.program.display()))?;
-    if !out.status.success() {
-        return Err(format!("the gate's {verb} exited {}", out.status));
+    let asked = words.join(" ");
+    match out.status.code() {
+        Some(c) if ok.contains(&c) => {}
+        // 75: another read of this project holds its lock, so this is a read
+        // that was refused rather than one that broke. It is asked again on
+        // the next pass, which is what a failure does anyway.
+        Some(HISTORY_BUSY) => {
+            return Err("another history read of this factory is running".into());
+        }
+        Some(c) => return Err(format!("the gate's {asked} exited {c}")),
+        None => return Err(format!("the gate's {asked} was killed")),
     }
-    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {verb} is not JSON"))
-}
-
-/// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, "status").await
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
 }
 
 /// The token use once, as the gate prints it. An older gate refuses the
 /// verb, which is a failed read like any other.
 pub async fn usage_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, "usage").await
+    ask(gate, &["usage"]).await
+}
+
+/// The exit codes of the gate's `factory history <p>`: 1 when the factory
+/// gave no lines, 75 when another read of the project holds its lock.
+const HISTORY_NO_LINES: i32 = 1;
+const HISTORY_BUSY: i32 = 75;
+
+/// One factory's history, as the gate's `factory history <p>` prints it:
+/// `{"api":1,"lines":[...]}`, or `lines: null` for a factory with no history
+/// (which the gate answers with exit 1, not with an empty list, so the panel
+/// never reads a failure as no hours). The exit code alone is not the answer:
+/// [`achievements::gate_history`] reads the body, which asks it for the API
+/// version too, so a host fault that prints `lines: null` on exit 1 is a
+/// failed read and not a factory that did nothing. Any other exit, and any
+/// body that is not the gate's answer, is a failed read too; the reason names
+/// the read and never what the gate printed.
+pub async fn history_once(gate: &Gate, project: &str) -> Result<Value, String> {
+    let answer = ask_ok(
+        gate,
+        &["factory", "history", project],
+        &[0, HISTORY_NO_LINES],
+    )
+    .await?;
+    if achievements::gate_history(&answer).is_none() {
+        return Err("the gate's factory history is not an answer foreman reads".into());
+    }
+    Ok(answer)
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
@@ -289,6 +339,62 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
+}
+
+/// Reads the closed issues of `f` from GitHub and its history from the gate
+/// every `ACHIEVEMENTS_EVERY`, for the achievements panel. The two are read
+/// apart: one failing keeps the cards the other gave. A failed read keeps the
+/// last good one and records the failure and its time, so the panel says the
+/// read failed and when rather than showing a factory that did nothing.
+pub async fn keep_achievements(app: Arc<App>, gh: Arc<Gh>, gate: Gate, f: Arc<Watched>) {
+    let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        achievements_pass(&app, &gh, &gate, &f).await;
+    }
+}
+
+/// One pass of the achievements reads for one factory: the closed issues from
+/// GitHub, then the history from the gate, each kept as it comes. Its own
+/// function so a test can take two passes in a row and see a read fail against
+/// what the pass before it kept.
+pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched) {
+    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let since = achievements::since(at);
+    match gh
+        .closed_issues(&f.repo, u64::try_from(since).unwrap_or_default())
+        .await
+    {
+        Ok(issues) => {
+            app.closed_read(&f.name, achievements::Closed::read(issues, since), at);
+        }
+        Err(e) => {
+            eprintln!("industry-foreman: {}: closed issues: {e}", f.name);
+            app.closed_failed(&f.name, e, at);
+        }
+    }
+    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    match history_once(gate, &f.project).await {
+        Ok(answer) => match achievements::gate_history(&answer) {
+            Some(lines) => app.history_read(&f.name, lines, at),
+            None => {
+                eprintln!(
+                    "industry-foreman: {}: history: the answer has no lines",
+                    f.name
+                );
+                app.history_failed(
+                    &f.name,
+                    "the gate's factory history has no lines".to_owned(),
+                    at,
+                );
+            }
+        },
+        Err(e) => {
+            eprintln!("industry-foreman: {}: history: {e}", f.name);
+            app.history_failed(&f.name, e, at);
+        }
+    }
 }
 
 /// Reads millwright's actions from its memory at `memory` every

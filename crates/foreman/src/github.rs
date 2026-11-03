@@ -74,6 +74,28 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
           labels(first: 50) { nodes { name } } } }
       } } } }";
 
+/// The achievements read: the issues closed since `$since`, with what a card
+/// needs and the merged pull requests that closed each. One query a factory,
+/// paged, as `issues` is. 25 issues a page keeps a page under GitHub's node
+/// limit with two pull requests and 50 labels apiece.
+const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: GitTimestamp!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: CLOSED_AT, direction: DESC}, filter: {closedSince: $since}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { __typename number title state body closedAt stateReason
+        labels(first: 50) { nodes { name } }
+        subIssues(first: 50) { nodes { number } }
+        closedByPullRequestsReferences(first: 2, includeClosedPrs: true) { nodes { number mergedAt additions deletions } }
+      } } } }";
+
+/// How many pages the closed issues query may be answered before the read
+/// gives up. `hasNextPage` and `endCursor` come from the answer, so without a
+/// ceiling an answer that repeats - a proxy replaying one page, a GitHub edge
+/// holding a stale payload, a caller's own bug - keeps this loop asking, and
+/// the task that runs it asks forever. 40 pages of 25 is 1000 closes, past
+/// any eight-day window a factory has.
+const CLOSED_PAGES_MAX: usize = 40;
+
 /// The nodes of a GraphQL connection, none when it is missing.
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
@@ -342,6 +364,14 @@ fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     }
 }
 
+/// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
+/// form `closedSince` takes, and the form [`epoch_of`] reads back. None for a
+/// second no UTC date names.
+fn github_stamp(seconds: u64) -> Option<String> {
+    chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
 /// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
 fn epoch_of(t: &str) -> Option<u64> {
     let b = t.as_bytes();
@@ -542,6 +572,71 @@ impl Gh {
                 _ => return Ok(out),
             }
         }
+    }
+
+    /// The repository's issues closed since `since` (seconds since the
+    /// epoch), every page: number, title, state, body, `closedAt`,
+    /// `stateReason`, labels, sub-issues, and the merged pull requests that
+    /// closed each with their additions and deletions. The achievements
+    /// read, once a factory every `ACHIEVEMENTS_EVERY`.
+    pub async fn closed_issues(&self, repo: &str, since: u64) -> Result<Vec<Value>, String> {
+        let (owner, name) = split_repo(repo)?;
+        // Checked before the token is minted: a window no date names asks
+        // nothing of GitHub at all.
+        let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
+        let token = self.token().await?;
+        let url = format!("{}/graphql", self.api);
+        let mut out = Vec::new();
+        let mut after = Value::Null;
+        // The cursors already asked for: `endCursor` comes from the answer, so
+        // it is checked against those. The page count is this side's own.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for pages in 1..=CLOSED_PAGES_MAX {
+            let query = json!({
+                "query": CLOSED_QUERY,
+                "variables": {"owner": owner, "name": name, "since": since, "after": after},
+            });
+            let (status, body) = self.ask(Method::POST, &url, &token, Some(query)).await?;
+            if status != 200 {
+                return Err(format!(
+                    "GitHub answered {status} to the closed issues query"
+                ));
+            }
+            let v: Value = serde_json::from_slice(&body).map_err(|_| {
+                "GitHub's answer to the closed issues query could not be read".to_owned()
+            })?;
+            if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+                let why = e["message"].as_str().unwrap_or("no message");
+                return Err(format!("the closed issues query failed: {why}"));
+            }
+            let closed = &v["data"]["repository"]["issues"];
+            let page = closed["nodes"]
+                .as_array()
+                .ok_or("the closed issues query gave no issues")?;
+            out.extend(page.iter().cloned());
+            let more = closed["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+            if !more {
+                return Ok(out);
+            }
+            // A page that says there is another must name a cursor this read
+            // has not asked with yet: the same cursor twice asks the same page
+            // again, which is the loop that never ends. The cursor is asked
+            // for before the page bound is reported, so a reason never says
+            // "too many pages" of a read that was really stuck on one page.
+            let cursor = closed["pageInfo"]["endCursor"].as_str();
+            let next = match cursor {
+                Some(c) if seen.insert(c.to_owned()) => c.to_owned(),
+                Some(_) => return Err("the closed issues query repeated its page".into()),
+                None => return Err("the closed issues query gave no next page".into()),
+            };
+            after = Value::from(next);
+            if pages == CLOSED_PAGES_MAX {
+                return Err(format!(
+                    "the closed issues query gave more than {CLOSED_PAGES_MAX} pages"
+                ));
+            }
+        }
+        unreachable!("the page bound returns")
     }
 
     /// The open issues that carry `tehas:next`.
@@ -782,5 +877,17 @@ mod tests {
         );
         assert_eq!(marker("tehas:blocked by=,"), None);
         assert_eq!(marker("no marker"), None);
+    }
+
+    /// The window's start as `closedSince` takes it, and the reading back of
+    /// GitHub's own times: the two must be the same shape.
+    #[test]
+    fn github_times_are_written_as_they_are_read() {
+        assert_eq!(github_stamp(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(github_stamp(1_793_277_005).unwrap(), "2026-10-29T12:30:05Z");
+        let t = 1_793_277_005;
+        assert_eq!(epoch_of(&github_stamp(t).unwrap()), Some(t));
+        // Past the last year chrono's clock can name a date of this shape.
+        assert_eq!(github_stamp(u64::MAX), None);
     }
 }

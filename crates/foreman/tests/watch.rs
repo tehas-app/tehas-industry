@@ -4,16 +4,24 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foreman::achievements;
+use foreman::github::Gh;
 use foreman::line::Kind;
 use foreman::pacer::Input;
 use foreman::store::Store;
 use foreman::watch::{self, Gate, NO_WATCH, Watched};
 use foreman::web::{App, Sink};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+#[path = "fake_github/mod.rs"]
+mod fake_github;
 #[path = "../../mcp/tests/fake/mod.rs"]
 mod fake_mcp;
+
+/// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
+/// not its signature.
+const FAKE_PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 const FACTORY: &str = "acme-web";
 
@@ -52,10 +60,63 @@ struct Setup {
     app: Arc<App>,
     session: Arc<Double>,
     watched: Arc<Watched>,
+    gh: Arc<Gh>,
     _fake: fake_mcp::Fake,
+    github: Option<fake_github::Fake>,
+}
+
+impl Setup {
+    /// The fake GitHub API's answers, for a test that changes them between
+    /// two passes of the read.
+    fn answer_closed(&self, pages: Vec<Value>) {
+        self.github
+            .as_ref()
+            .expect("a test that asks GitHub")
+            .set(fake_github::Script {
+                closed: pages,
+                ..Default::default()
+            });
+    }
+}
+
+/// A closed-issue read that fails keeps the issues of the pass before, and
+/// says the read failed and when, rather than showing nothing.
+#[tokio::test]
+async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
+    let s = setup_with(
+        fake_mcp::Script::default(),
+        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
+    );
+    let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
+    watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched).await;
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    assert_eq!(kept.closed.as_ref().unwrap().issues.len(), 4);
+    assert_eq!(kept.closed.as_ref().unwrap().failed, None);
+
+    // GitHub answers a second query with nothing: the read fails.
+    s.answer_closed(vec![]);
+    watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched).await;
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let closed = kept.closed.as_ref().unwrap();
+    assert_eq!(
+        closed.issues.len(),
+        4,
+        "the issues of the pass before are kept"
+    );
+    let (why, at) = closed.failed.clone().unwrap();
+    assert!(why.contains("no such page"), "{why}");
+    assert!(at >= kept.history_at.unwrap().max(0), "{at}");
+    // The history of the same pass still reads: the panel keeps its hours.
+    assert_eq!(kept.history.as_ref().unwrap().failed, None);
 }
 
 fn setup(script: fake_mcp::Script) -> Setup {
+    setup_with(script, None)
+}
+
+/// The same, with the fake GitHub API answering `closed` for the closed
+/// issues query.
+fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
     let d = dir();
     let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -63,9 +124,20 @@ fn setup(script: fake_mcp::Script) -> Setup {
     let sink: Arc<dyn Sink> = session.clone();
     let app = App::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
     let fake = fake_mcp::start(script);
+    let github = closed.map(|pages| {
+        fake_github::start(fake_github::Script {
+            closed: pages,
+            ..Default::default()
+        })
+    });
+    let gh = Arc::new(match &github {
+        Some(f) => Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&f.url),
+        None => Gh::new(1, 1, FAKE_PEM.to_owned()),
+    });
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
+        project: FACTORY.into(),
         lanes: 1,
         reserved: Default::default(),
         markers: Default::default(),
@@ -77,7 +149,9 @@ fn setup(script: fake_mcp::Script) -> Setup {
         app,
         session,
         watched,
+        gh,
         _fake: fake,
+        github,
     }
 }
 
@@ -251,6 +325,45 @@ fn gate_running(script: &str) -> Gate {
     }
 }
 
+/// One pass of the achievements reads with the gate printing `answer`: what
+/// the panel keeps of it is returned, so a test can say what the read was
+/// taken for - a factory with no history, an answer with no lines at all -
+/// without the reader's reason for it. The answer is written to a file of the
+/// test's own and printed from there: the gate is a shell, and a shell would
+/// take `{"a":1,"b":2}` apart as brace expansion before it reached foreman.
+async fn pass_of(s: &Setup, answer: &str) -> Result<Value, String> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "foreman-history-{}-{}-{}.json",
+        process::id(),
+        std::thread::current().name().unwrap_or("t"),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&path, answer).expect("the answer is written");
+    let gate = gate_running(&format!("cat {}", shell_quote(&path.display().to_string())));
+    let got = watch::history_once(&gate, &s.watched.project).await;
+    // The same read a pass makes, so what the panel keeps is what the pass
+    // would have kept.
+    match &got {
+        Ok(answer) => match achievements::gate_history(answer) {
+            Some(lines) => s.app.history_read(&s.watched.name, lines, 0),
+            None => s.app.history_failed(
+                &s.watched.name,
+                "the gate's factory history has no lines".to_owned(),
+                0,
+            ),
+        },
+        Err(e) => s.app.history_failed(&s.watched.name, e.clone(), 0),
+    }
+    let _ = std::fs::remove_file(&path);
+    got
+}
+
+/// `s` quoted for the shell, so a path is one word whatever it holds.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r#"'\''"#))
+}
+
 async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
     let task = tokio::spawn(watch::keep_usage(s.app.clone(), gate));
     let app = s.app.clone();
@@ -284,4 +397,314 @@ async fn keep_usage_keeps_what_the_gate_printed() {
     let gate = gate_running(&format!("cat {}", fixture.display()));
     panel_says(&s, gate, "Through the gateway").await;
     assert_eq!(s.app.usage_json()["unreadable"], 0);
+}
+
+// --- the achievements reads ---------------------------------------------------
+
+/// The gate's `factory history <p>` is asked for by the project's name, and
+/// what it printed is kept. The answer names the gate's API version, as
+/// `industry` prints it: an answer that does not is not kept (see
+/// [`a_history_answer_of_another_api_version_is_a_failed_read`]).
+#[tokio::test]
+async fn gate_history_is_asked_for_by_project() {
+    let gate = Gate {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"printf '{"api":1,"asked":"%s %s %s","lines":[]}' "$1" "$2" "$3""#.into(),
+            "sh".into(),
+        ],
+    };
+    let v = watch::history_once(&gate, "acme-web").await.unwrap();
+    assert_eq!(v["asked"], "factory history acme-web");
+    assert_eq!(v["lines"], json!([]));
+    assert_eq!(achievements::gate_history(&v).unwrap().lines.len(), 0);
+}
+
+/// A factory whose tehas has no history answers `lines: null` with exit 1:
+/// that is an answer, not a failed read, and it says so rather than 0 hours.
+#[tokio::test]
+async fn gate_history_without_history_is_an_answer_and_not_a_failure() {
+    let gate = gate_running(r#"echo '{"api":1,"lines":null}'; exit 1"#);
+    let v = watch::history_once(&gate, "acme-web").await.unwrap();
+    let kept = achievements::gate_history(&v).unwrap();
+    assert!(kept.none, "{kept:?}");
+    assert!(kept.lines.is_empty());
+    assert_eq!(kept.failed, None);
+}
+
+#[tokio::test]
+async fn gate_history_that_exits_otherwise_is_a_failed_read() {
+    for (script, word) in [
+        ("exit 77", "exited 77"),
+        ("exit 78", "exited 78"),
+        ("exit 75", "another history read"),
+        ("echo not json", "not JSON"),
+    ] {
+        let err = watch::history_once(&gate_running(script), "acme-web")
+            .await
+            .unwrap_err();
+        assert!(err.contains(word), "{script}: {err}");
+        // A reason never holds what the gate printed, let alone a token.
+        assert!(!err.contains("Bearer"), "{err}");
+    }
+}
+
+/// A host fault, a wrapper or a gate of another version that prints
+/// `{"lines":null}` on exit 1 for a reason that is not "this factory has no
+/// history" is a failed read, not a factory that finished nothing: the exit
+/// code alone would have said the factory has no history and shown no hours.
+/// `industry`/`history.rs` makes the same split for the answer it reads from
+/// the factory; this is foreman's side of it.
+#[tokio::test]
+async fn a_history_answer_of_another_api_version_is_a_failed_read() {
+    for answer in [
+        r#"{"api":2,"lines":null}"#,
+        r#"{"lines":null}"#,
+        r#"{"api":"1","lines":null}"#,
+        r#"{"api":2,"lines":[{"finished":3}]}"#,
+        r#"{"api":2,"not":"what the gate gives"}"#,
+    ] {
+        let err = watch::history_once(
+            &gate_running(&format!("echo {}; exit 1", shell_quote(answer))),
+            "acme-web",
+        )
+        .await
+        .unwrap_err();
+        // The read itself checks the body, so it fails rather than handing a
+        // body the panel cannot use to the caller.
+        assert!(err.contains("foreman reads"), "{answer}: {err}");
+        // The body is not quoted back: it could hold what a person typed.
+        assert!(!err.contains("finished"), "{err}");
+        assert!(!err.contains("api"), "{err}");
+    }
+}
+
+/// The same read through a pass: what the panel keeps is the failure, and the
+/// `none` flag stays false, so the page never says "no history" for a factory
+/// whose read broke.
+#[tokio::test]
+async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
+    let s = setup(fake_mcp::Script::default());
+    s.app.history_read(
+        FACTORY,
+        achievements::Lines::read(vec![json!({"issue": 7})], false),
+        100,
+    );
+    pass_of(&s, r#"{"api":2,"lines":null}"#).await.unwrap_err();
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let history = kept.history.as_ref().unwrap();
+    let (why, _) = history.failed.clone().expect("the read failed");
+    assert!(why.contains("foreman reads"), "{why}");
+    assert!(
+        !history.none,
+        "a read that broke is not a factory with no history"
+    );
+    assert_eq!(history.lines.len(), 1, "and the last lines are kept");
+    assert_eq!(history.lines[0]["issue"], 7);
+}
+
+#[tokio::test]
+async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
+    let s = setup_with(
+        fake_mcp::Script::default(),
+        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
+    );
+    let task = tokio::spawn(watch::keep_achievements(
+        s.app.clone(),
+        s.gh.clone(),
+        gate_running(&format!("cat {}", fixture.display())),
+        s.watched.clone(),
+    ));
+    until("the closed issues", || {
+        s.app
+            .achievements_view(FACTORY)
+            .is_some_and(|f| f.closed.as_ref().is_some_and(|c| c.issues.len() == 4))
+    })
+    .await;
+    until("the history lines", || {
+        s.app
+            .achievements_view(FACTORY)
+            .is_some_and(|f| f.history.as_ref().is_some_and(|l| l.lines.len() == 5))
+    })
+    .await;
+    task.abort();
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    assert_eq!(kept.closed.as_ref().unwrap().failed, None);
+    assert_eq!(kept.history.as_ref().unwrap().failed, None);
+    assert!(!kept.history.as_ref().unwrap().none);
+    assert!(kept.closed_at.is_some() && kept.history_at.is_some());
+    // The closed issues are those of the window, with what a card reads, and
+    // the lines are those the gate printed.
+    assert_eq!(kept.closed.as_ref().unwrap().issues[0]["number"], 20);
+    assert_eq!(
+        kept.closed.as_ref().unwrap().since,
+        achievements::since(kept.closed_at.unwrap())
+    );
+    assert_eq!(kept.history.as_ref().unwrap().lines[0]["issue"], 21);
+    // The reads of every factory are what the landing page's panel is drawn
+    // from, so they reach it as well as the per-factory view.
+    assert_eq!(s.app.achievements_kept().factories[FACTORY], kept);
+}
+
+/// A read that fails keeps the last cards and records the failure and its
+/// time: the panel says the read failed and when, not that nothing was done.
+#[tokio::test]
+async fn a_failed_history_read_keeps_the_last_lines() {
+    let s = setup(fake_mcp::Script::default());
+    s.app.history_read(
+        FACTORY,
+        achievements::Lines::read(vec![json!({"issue": 7})], false),
+        100,
+    );
+    let task = tokio::spawn(watch::keep_achievements(
+        s.app.clone(),
+        s.gh.clone(),
+        gate_running("exit 77"),
+        s.watched.clone(),
+    ));
+    until("the failure", || {
+        s.app
+            .achievements_view(FACTORY)
+            .is_some_and(|f| f.history.as_ref().and_then(|l| l.failed.as_ref()).is_some())
+    })
+    .await;
+    task.abort();
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let history = kept.history.as_ref().unwrap();
+    assert_eq!(history.lines.len(), 1, "the last lines are kept");
+    assert_eq!(history.lines[0]["issue"], 7);
+    let (why, at) = history.failed.clone().unwrap();
+    assert!(why.contains("exited 77"), "{why}");
+    assert!(at >= 100, "{at}");
+}
+
+/// The same for GitHub: a closed-issue read that fails keeps the last issues,
+/// and the history of the same pass is untouched.
+#[tokio::test]
+async fn a_failed_closed_issue_read_keeps_the_last_issues() {
+    let s = setup_with(fake_mcp::Script::default(), Some(vec![]));
+    s.app.closed_read(
+        FACTORY,
+        achievements::Closed::read(vec![json!({"number": 9})], 50),
+        100,
+    );
+    let task = tokio::spawn(watch::keep_achievements(
+        s.app.clone(),
+        s.gh.clone(),
+        gate_running(r#"echo '{"api":1,"lines":[]}'"#),
+        s.watched.clone(),
+    ));
+    until("the failure", || {
+        s.app
+            .achievements_view(FACTORY)
+            .is_some_and(|f| f.closed.as_ref().and_then(|c| c.failed.as_ref()).is_some())
+    })
+    .await;
+    task.abort();
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let closed = kept.closed.as_ref().unwrap();
+    assert_eq!(closed.issues.len(), 1, "the last issues are kept");
+    assert_eq!(closed.issues[0]["number"], 9);
+    assert_eq!(closed.since, 50);
+    assert!(
+        closed
+            .failed
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("closed issues query")
+    );
+    // The other read of the same pass went through.
+    assert_eq!(kept.history.as_ref().unwrap().failed, None);
+}
+
+/// What the panel keeps of one factory's closed issues after a pass in which
+/// the gate answered and GitHub did not: the closed-issue read fails in its own
+/// way (these tests give it no GitHub to ask) and keeps what it had, so the two
+/// reads never meet. `github_ran` says whether the pass reached that read.
+async fn closed_read_kept_after_a_pass(s: &Setup, github_ran: bool) -> achievements::Closed {
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let closed = kept.closed.clone().unwrap();
+    if github_ran {
+        assert!(
+            closed
+                .failed
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("installation token")
+        );
+    }
+    closed
+}
+
+#[tokio::test]
+async fn a_history_answer_with_no_lines_at_all_is_a_failed_read() {
+    // One pass whose answer is `{"api":1}`, with no `lines` at all: not an
+    // answer, so nothing is kept and the read is recorded as a failure. The
+    // gate exits 0 for it, so the exit code alone would have read as success.
+    let s = setup(fake_mcp::Script::default());
+    s.app.closed_read(
+        FACTORY,
+        achievements::Closed::read(vec![json!({"number": 1})], 0),
+        1000,
+    );
+    let err = pass_of(&s, r#"{"api":1}"#).await.unwrap_err();
+    assert!(err.contains("foreman reads"), "{err}");
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    let history = kept.history.clone().unwrap();
+    let (why, _) = history.failed.unwrap();
+    assert!(why.contains("foreman reads"), "{why}");
+    assert!(history.lines.is_empty());
+    assert!(
+        !history.none,
+        "a broken answer is not a factory with no history"
+    );
+    // The other read of the pass fails in its own way (this test gives it no
+    // GitHub to ask) and keeps what it had: the two reads never meet.
+    let closed = closed_read_kept_after_a_pass(&s, false).await;
+    assert_eq!(
+        closed.issues.len(),
+        1,
+        "the issues of the pass before are kept"
+    );
+}
+
+/// A good answer of one pass stays when a later pass fails: the cards the
+/// panel showed are the ones it keeps, with the failure beside them.
+#[tokio::test]
+async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
+    let s = setup(fake_mcp::Script::default());
+    s.app.closed_read(
+        FACTORY,
+        achievements::Closed::read(vec![json!({"number": 1})], 0),
+        1000,
+    );
+    pass_of(&s, r#"{"api":1,"lines":[{"issue":3}]}"#)
+        .await
+        .expect("the gate's own answer reads");
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    assert_eq!(
+        kept.history.as_ref().unwrap().failed,
+        None,
+        "the answer of the first pass reads"
+    );
+    assert_eq!(kept.history.as_ref().unwrap().lines.len(), 1);
+    pass_of(&s, r#"{"api":1}"#).await.unwrap_err();
+    let history = s
+        .app
+        .achievements_view(FACTORY)
+        .unwrap()
+        .history
+        .clone()
+        .unwrap();
+    assert!(history.failed.unwrap().0.contains("foreman reads"));
+    assert_eq!(
+        history.lines.len(),
+        1,
+        "the lines of the pass before are kept"
+    );
 }
