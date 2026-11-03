@@ -1,5 +1,5 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
-//! and the units inside the chat's container, from `deploy/chat/`.
+//! and the units inside foreman's container, from `deploy/foreman/`.
 
 use std::path::Path;
 
@@ -74,35 +74,35 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
 
 const CHAT: [(&str, &str); 4] = [
     (
-        "industry-chat.service",
-        include_str!("../../../../deploy/chat/industry-chat.service"),
+        "industry-foreman.service",
+        include_str!("../../../../deploy/foreman/industry-foreman.service"),
     ),
     (
-        "industry-chat-relay.service",
-        include_str!("../../../../deploy/chat/industry-chat-relay.service"),
+        "industry-foreman-relay.service",
+        include_str!("../../../../deploy/foreman/industry-foreman-relay.service"),
     ),
     (
-        "industry-chat-pull.service",
-        include_str!("../../../../deploy/chat/industry-chat-pull.service"),
+        "industry-foreman-pull.service",
+        include_str!("../../../../deploy/foreman/industry-foreman-pull.service"),
     ),
     (
-        "industry-chat-pull.timer",
-        include_str!("../../../../deploy/chat/industry-chat-pull.timer"),
+        "industry-foreman-pull.timer",
+        include_str!("../../../../deploy/foreman/industry-foreman-pull.timer"),
     ),
 ];
 
-/// The units inside the chat's container, from `deploy/chat/`, as (file
+/// The units inside foreman's container, from `deploy/foreman/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
 /// the gateway's URL, which the relay forwards to.
-pub fn chat_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
+pub fn foreman_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@SETTINGS@", settings)
-            .replace("@CLONE@", crate::chat::CLONE)
-            .replace("@STATE@", crate::chat::STATE)
-            .replace("@RELAY_USER@", crate::chat::RELAY_USER)
-            .replace("@RELAY_LISTEN@", crate::chat::RELAY_LISTEN)
-            .replace("@RELAY_KEY@", crate::chat::RELAY_KEY)
+            .replace("@CLONE@", crate::foreman::CLONE)
+            .replace("@STATE@", crate::foreman::STATE)
+            .replace("@RELAY_USER@", crate::foreman::RELAY_USER)
+            .replace("@RELAY_LISTEN@", crate::foreman::RELAY_LISTEN)
+            .replace("@RELAY_KEY@", crate::foreman::RELAY_KEY)
             .replace("@GATEWAY@", gateway)
     };
     CHAT.iter()

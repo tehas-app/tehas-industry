@@ -78,10 +78,10 @@ A factory's settings come from two places. Run every script with
      The chat sets it from the factory's `TEHAS_MILLWRIGHT_LOGIN`. Unset,
      every touch counts, the millwright's too.
    - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`,
-     optional: how often `industry-chat` asks for the pass, the improve
+     optional: how often `industry-foreman` asks for the pass, the improve
      review and triage (10 minutes, 3 and 24 hours when unset). The
      scripts do not read them; `industry settings check` and
-     `industry-chat` refuse one that is not a whole number in range.
+     `industry-foreman` refuse one that is not a whole number in range.
 
    Beside it, `millwright.md` holds notes about this factory only, in prose:
    who decides what, what is held and why, quirks of its product. Every pass
@@ -147,7 +147,7 @@ around it.
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
-| `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-chat`, which keeps `tehas:next` on what it picks |
+| `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-foreman`, which keeps `tehas:next` on what it picks |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
@@ -399,7 +399,7 @@ factory's millwright grant, not as an account the owner approves with.
 Queue only what the grant allows: a retry of an issue a person approved,
 its body unchanged since, fewer times than the factory's
 `TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
-`scripts/queue`: `industry-chat` puts `tehas:next` on what it picks and
+`scripts/queue`: `industry-foreman` puts `tehas:next` on what it picks and
 takes it off every other issue, so never set or remove `tehas:next` by
 hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
 issue must wait for another; the queue reads it and does not start the

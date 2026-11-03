@@ -48,7 +48,7 @@ pub struct Step {
     /// The program `unless` runs: incus, unless a step says otherwise.
     pub check: &'static str,
     /// Given on its standard input, and never shown: a secret on its way
-    /// into a credential or a file of the chat's container travels here.
+    /// into a credential or a file of foreman's container travels here.
     pub stdin: Option<String>,
     /// The container whose boot this step waits for: the step asks for its
     /// state, again and again, until [`boot_state`] says it has booted.
@@ -879,7 +879,7 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// Switch the factory's MCP server on: it is in `[chat]`, and its
+    /// Switch the factory's MCP server on: it is in `[foreman]`, and its
     /// tokens carry the switch and the key.
     pub mcp: bool,
 }
@@ -1790,9 +1790,9 @@ pub fn factory_tokens(
     Ok(out)
 }
 
-/// The tokens of a factory in `[chat]`: `tokens` with its MCP server
+/// The tokens of a factory in `[foreman]`: `tokens` with its MCP server
 /// switched on and given the factory's key from industry's secrets
-/// (`all`), the one the chat reads with. tehas reads both from
+/// (`all`), the one foreman reads with. tehas reads both from
 /// `~/.config/tehas/env`; a line of the secrets that sets any of
 /// [`settings::MCP_SETTINGS`] is left out, so the server has industry's key
 /// alone.
@@ -1800,7 +1800,7 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     let key_env = settings::mcp_key_env(name);
     let key = value_of(all, &key_env).ok_or_else(|| {
         format!(
-            "{name} is in [chat] and has no MCP key: set {key_env} in industry's secrets (init generates it)"
+            "{name} is in [foreman] and has no MCP key: set {key_env} in industry's secrets (init generates it)"
         )
     })?;
     if !settings::is_mcp_key(&key) {
@@ -2025,7 +2025,7 @@ pub fn install<R: Runner>(
         tokens = without_github_token(&tokens);
     }
     let mcp = settings
-        .chat
+        .foreman
         .as_ref()
         .is_some_and(|c| c.factories.iter().any(|f| f == name));
     if mcp {

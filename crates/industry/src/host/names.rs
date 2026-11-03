@@ -8,15 +8,15 @@
 //! here. Plain HTTP: no authority signs a name under a made-up suffix, and
 //! the tailnet is the login. Caddy binds the bridge's address only.
 //!
-//! With `[chat]` (spec `2026-10-29-millwright-chat.md`, "The name"),
-//! `chat.<suffix>` and `industry.<suffix>` go to the chat's container on
-//! `[chat] listen`'s port, and each factory named in `[chat]` gets a site of
+//! With `[foreman]` (spec `2026-10-29-millwright-chat.md`, "The name"),
+//! `chat.<suffix>` and `industry.<suffix>` go to foreman's container on
+//! `[foreman] listen`'s port, and each factory named in `[foreman]` gets a site of
 //! its own that sends `/mcp` to the factory's MCP server on 8082 (tehas
 //! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
 //!
-//! With `[chat]` the chat's site refuses a client on the bridge; the rule,
+//! With `[foreman]` foreman's site refuses a client on the bridge; the rule,
 //! its one exception and its limits are written once in `deploy/README.md`,
 //! "The door".
 //!
@@ -29,20 +29,20 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::layout::Layout;
-use crate::chat::CONTAINER;
 use crate::create::{Runner, Step, run_steps};
+use crate::foreman::CONTAINER;
 
-/// What the names need of `[chat]`.
+/// What the names need of `[foreman]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChatNames {
-    /// The port of `[chat] listen`, in the chat's container.
+pub struct ForemanNames {
+    /// The port of `[foreman] listen`, in foreman's container.
     pub port: u16,
-    /// The factories with a session, whose MCP server the chat reads.
+    /// The factories with a session, whose MCP server foreman reads.
     pub factories: Vec<String>,
 }
 
-impl From<&settings::Chat> for ChatNames {
-    fn from(c: &settings::Chat) -> Self {
+impl From<&settings::Foreman> for ForemanNames {
+    fn from(c: &settings::Foreman) -> Self {
         Self {
             port: c.listen.port(),
             factories: c.factories.clone(),
@@ -57,7 +57,7 @@ const MCP_PORT: u16 = 8082;
 /// matches on it.
 pub const REFUSED: &str = "refused";
 
-/// The chat's site refuses a client on the bridge's network, other than `ip`
+/// Foreman's site refuses a client on the bridge's network, other than `ip`
 /// itself: a factory, a cycle's container or the millwright container are on
 /// the bridge, and a tailnet client is not (spec
 /// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
@@ -96,7 +96,7 @@ pub fn caddyfile(
     domain: &str,
     ip: Ipv4Addr,
     prefix: u8,
-    chat: Option<&ChatNames>,
+    chat: Option<&ForemanNames>,
     gateway: Option<std::net::SocketAddr>,
 ) -> String {
     let site = |pattern: &str, port: u16| {
@@ -169,7 +169,7 @@ pub fn apply<R: Runner>(
     l: &Layout,
     domain: &str,
     (ip, prefix): (Ipv4Addr, u8),
-    chat: Option<&ChatNames>,
+    chat: Option<&ForemanNames>,
     gateway: Option<std::net::SocketAddr>,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {

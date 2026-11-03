@@ -4,9 +4,9 @@
 pub mod adopt;
 pub mod archive;
 pub mod backend;
-pub mod chat;
 pub mod create;
 pub mod edit;
+pub mod foreman;
 pub mod gate;
 pub mod github_app;
 pub mod host;

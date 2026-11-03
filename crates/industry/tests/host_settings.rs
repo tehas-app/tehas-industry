@@ -266,13 +266,13 @@ fn gateway_keys_are_generated_not_asked() {
 #[test]
 fn chat_alone_gets_millwrights_gateway_key() {
     // The chat calls the gateway with millwright's key, so the key is
-    // generated for a [chat] even with no [millwright].
+    // generated for a [foreman] even with no [millwright].
     let (root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
-        "\n[chat]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
@@ -303,7 +303,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
-        "\n[chat]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
@@ -322,7 +322,10 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     })
     .unwrap();
     assert!(
-        needs.secrets.iter().any(|s| s == "INDUSTRY_CHAT_APP_KEY"),
+        needs
+            .secrets
+            .iter()
+            .any(|s| s == "INDUSTRY_FOREMAN_APP_KEY"),
         "{:?}",
         needs.secrets
     );

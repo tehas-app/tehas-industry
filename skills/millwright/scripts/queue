@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# The queue's order of the configured factory, kept by industry-chat. In
-# grant mode this is the only way to change it: industry-chat keeps
+# The queue's order of the configured factory, kept by industry-foreman. In
+# grant mode this is the only way to change it: industry-foreman keeps
 # tehas:next on what its queue rule picks.
 #
-# Usage: MW_FACTORY=<name> queue <industry-chat queue arguments>
-# Exit: industry-chat's; 78 settings missing or industry-chat not on PATH.
+# Usage: MW_FACTORY=<name> queue <industry-foreman queue arguments>
+# Exit: industry-foreman's; 78 settings missing or industry-foreman not on PATH.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-command -v industry-chat >/dev/null || { echo "millwright: queue needs industry-chat on PATH" >&2; exit 78; }
-exec industry-chat queue "$MW_FACTORY" "$@"
+command -v industry-foreman >/dev/null || { echo "millwright: queue needs industry-foreman on PATH" >&2; exit 78; }
+exec industry-foreman queue "$MW_FACTORY" "$@"

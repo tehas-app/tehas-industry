@@ -1,6 +1,6 @@
 //! `industry bootstrap <user@host>` from a laptop: download the release for
 //! the host's architecture with the laptop's own `gh`, check its signature
-//! here, copy the programs and the chat's skills over ssh and run `init`
+//! here, copy the programs and foreman's skills over ssh and run `init`
 //! there on this terminal.
 //! The host needs no token for it, and no secret is in a command line: the
 //! questions and their answers go through the ssh session.
@@ -16,7 +16,7 @@ const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 const PROGRAMS: [&str; 5] = [
     "industry",
     "industry-gateway",
-    "industry-chat",
+    "industry-foreman",
     "industry-mcp",
     "industry-millwright",
 ];

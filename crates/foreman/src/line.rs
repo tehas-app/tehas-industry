@@ -1,0 +1,46 @@
+//! What the page shows: one line of a factory's conversation.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// The model's reply text.
+    Millwright,
+    /// What the administrator typed.
+    Admin,
+    /// An event millwright was handed and said something about.
+    Factory,
+    /// Events that needed nothing, counted.
+    Folded,
+    /// Millwright is at work ("Reading #943").
+    Working,
+    /// A reply that asks a person for something.
+    Question,
+    /// A quiet note from industry-foreman itself, such as a restart.
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub kind: Kind,
+    pub text: String,
+    /// GitHub issue and pull request URLs a Question offers as buttons.
+    pub links: Vec<String>,
+    pub at: i64,
+}
+
+/// Events millwright said nothing about, as one line that counts them.
+pub fn fold(events: &[String], at: i64) -> Option<Line> {
+    let text = match events.len() {
+        0 => return None,
+        1 => "1 event, nothing to act on".to_string(),
+        n => format!("{n} events, nothing to act on"),
+    };
+    Some(Line {
+        kind: Kind::Folded,
+        text,
+        links: Vec::new(),
+        at,
+    })
+}
