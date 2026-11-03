@@ -107,9 +107,8 @@ struct KeptUsage {
     /// Whether the last time the gate was asked it gave no answer.
     failed: bool,
     book: Book,
-    /// The last seconds from the gate's `live --json`, and when the line was
-    /// read; `None` inside when the gate said they are not known.
-    live: Option<(Option<Live>, i64)>,
+    /// The last line of the gate's `live --json`, and when it was read.
+    live: Option<(Live, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -121,7 +120,7 @@ impl KeptUsage {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
-            .and_then(|(l, _)| l.as_ref())
+            .map(|(l, _)| l)
     }
 }
 
@@ -699,26 +698,29 @@ impl App {
         json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
-    /// The block of tokens per second, on the landing page or `factory`'s.
-    fn second_block(&self, factory: Option<&str>) -> Option<String> {
+    /// The blocks that move each second, on the landing page or
+    /// `factory`'s: requests in flight and the graph.
+    fn second_block(&self, factory: Option<&str>) -> Option<(String, String)> {
         match factory {
-            None => self.usage_view(|view, _| usage::second(view)),
-            Some(f) => self.factory_view(f, usage::second),
+            None => self.usage_view(|view, _| usage::live_parts(view)),
+            Some(f) => self.factory_view(f, usage::live_parts),
         }
     }
 
-    /// The page's live stream: the block of tokens per second each time a
-    /// line of seconds comes, and a comment when none has for a while, so a
+    /// The page's live stream: the blocks of requests in flight and tokens
+    /// per second each time a live line comes, and a comment when none has for a while, so a
     /// proxy does not close a quiet stream.
     fn live_stream(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
         let mut lines = self.live.subscribe();
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
-            let send = |block: Option<String>| {
+            let send = |block: Option<(String, String)>| {
                 let tx = tx.clone();
                 async move {
                     let b = match block {
-                        Some(html) => event("second", None, &json!({ "html": html })),
+                        Some((flight, graph)) => {
+                            event("second", None, &json!({ "flight": flight, "html": graph }))
+                        }
                         None => Bytes::from_static(b": keep\n\n"),
                     };
                     tx.send(b).await.is_ok()

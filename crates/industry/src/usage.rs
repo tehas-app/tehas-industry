@@ -679,6 +679,9 @@ pub struct Seconds {
 pub struct LiveLine {
     pub at: String,
     pub live_at: Option<String>,
+    /// What is in flight, as in `usage --json`, so the page's count and
+    /// rate move every second.
+    pub in_flight: Option<Vec<Flight>>,
     /// `None` when it is not known, as for `in_flight`.
     pub seconds: Option<Seconds>,
 }
@@ -713,6 +716,7 @@ pub fn live_line(text: Option<&str>, now: DateTime<Utc>) -> LiveLine {
     LiveLine {
         at: stamp(now),
         live_at,
+        in_flight: read_live(text, now).in_flight,
         seconds,
     }
 }
