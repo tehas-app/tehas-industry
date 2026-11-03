@@ -1,0 +1,39 @@
+[
+  {"data": {"repository": {"issues": {
+    "pageInfo": {"hasNextPage": true, "endCursor": "c1"},
+    "nodes": [
+      {"__typename": "Issue", "number": 20, "title": "Checkout rework", "state": "CLOSED",
+       "body": "## Why\n\nThe cart and the payment step are reworked together.\n\nMore words.",
+       "closedAt": "2026-11-02T09:00:00Z", "stateReason": "COMPLETED",
+       "labels": {"nodes": [{"name": "epic"}]},
+       "subIssues": {"nodes": [{"number": 21}, {"number": 22}]},
+       "closedByPullRequestsReferences": {"nodes": []}},
+      {"__typename": "Issue", "number": 21, "title": "Cart totals", "state": "CLOSED",
+       "body": "Totals are worked out once, in one place.",
+       "closedAt": "2026-11-01T10:30:00Z", "stateReason": "COMPLETED",
+       "labels": {"nodes": []},
+       "subIssues": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": [
+         {"number": 31, "mergedAt": "2026-10-30T10:00:00Z", "additions": 120, "deletions": 40}
+       ]}}
+    ]}}}},
+  {"data": {"repository": {"issues": {
+    "pageInfo": {"hasNextPage": false, "endCursor": "c2"},
+    "nodes": [
+      {"__typename": "Issue", "number": 22, "title": "Payment step", "state": "CLOSED",
+       "body": "",
+       "closedAt": "2026-10-30T08:00:00Z", "stateReason": "COMPLETED",
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
+       "subIssues": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": [
+         {"number": 32, "mergedAt": "2026-10-27T11:00:00Z", "additions": 15, "deletions": 3},
+         {"number": 33, "mergedAt": "2026-10-27T11:30:00Z", "additions": 5, "deletions": 0}
+       ]}},
+      {"__typename": "Issue", "number": 23, "title": "Typo in the footer", "state": "CLOSED",
+       "body": "Closed by hand.",
+       "closedAt": "2026-10-29T08:00:00Z", "stateReason": "NOT_PLANNED",
+       "labels": {"nodes": []},
+       "subIssues": {"nodes": []},
+       "closedByPullRequestsReferences": {"nodes": []}}
+    ]}}}}
+]

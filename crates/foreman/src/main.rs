@@ -296,7 +296,7 @@ async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
 struct Ready {
     foreman: settings::Foreman,
     known: Known,
-    factories: Vec<(FactoryConfig, Spec, settings::Schedule, String)>,
+    factories: Vec<(FactoryConfig, Spec, settings::Schedule, String, String)>,
     shift: Shift,
     gh: Gh,
     gate: Gate,
@@ -356,6 +356,12 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(format!("factories/{name}: missing"));
             continue;
         };
+        // The gate names the factory by its directory under `factories/`,
+        // which is the key the settings read it under and so a name of
+        // `settings::is_name`: no space, no shell word. The gate matches the
+        // request whole and only for a factory of [foreman]; this is the name
+        // it must find there.
+        let project = f.name.clone();
         let read = |file: &str, problems: &mut Vec<String>| {
             std::fs::read_to_string(f.dir.join(file))
                 .map_err(|e| problems.push(format!("factories/{name}/{file}: {e}")))
@@ -402,7 +408,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             skills: session::skills_dir(),
             scrub: scrub.clone(),
         };
-        factories.push((c, spec, schedule, mcp_key));
+        factories.push((c, spec, schedule, mcp_key, project));
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -474,11 +480,14 @@ async fn serve(s: Serve) -> ExitCode {
         s.state.join("gh"),
         r.scrub.clone(),
     ));
+    // The gate is asked for the status, the token use, the live stream and
+    // each factory's history: one handle, cloned for each loop that needs it.
+    let gate = r.gate.clone();
 
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
-    for (c, spec, schedule, mcp_key) in r.factories {
+    for (c, spec, schedule, mcp_key, project) in r.factories {
         let session: Arc<dyn Sink> = Arc::new(Session::start(
             spec,
             Arc::clone(&store),
@@ -498,6 +507,7 @@ async fn serve(s: Serve) -> ExitCode {
             Arc::new(Watched {
                 name: c.name,
                 repo: c.repo,
+                project,
                 lanes: c.lanes,
                 reserved: c.reserved,
                 markers: c.markers,
@@ -519,12 +529,18 @@ async fn serve(s: Serve) -> ExitCode {
             Arc::clone(&app),
             Arc::clone(&store),
             Arc::clone(&gh),
+            Arc::clone(&w),
+        ));
+        tokio::spawn(watch::keep_achievements(
+            Arc::clone(&app),
+            Arc::clone(&gh),
+            gate.clone(),
             w,
         ));
     }
-    tokio::spawn(watch::keep_status(Arc::clone(&app), r.gate.clone()));
-    tokio::spawn(watch::keep_live(Arc::clone(&app), r.gate.clone()));
-    tokio::spawn(watch::keep_usage(Arc::clone(&app), r.gate));
+    tokio::spawn(watch::keep_status(Arc::clone(&app), gate.clone()));
+    tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
+    tokio::spawn(watch::keep_usage(Arc::clone(&app), gate));
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     tokio::spawn(watch::keep_activity(
         Arc::clone(&app),

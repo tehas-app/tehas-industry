@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::line::{Kind, Line};
 use crate::pacer::Input;
@@ -135,6 +136,9 @@ pub struct App {
     /// Each new line of seconds, for the pages' live streams.
     live: broadcast::Sender<()>,
     activity: Mutex<activity::Kept>,
+    /// The achievements reads: the closed issues and the history lines of each
+    /// factory, each with the failure of its own.
+    achievements: Mutex<Achievements>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -365,6 +369,7 @@ impl App {
             }),
             live: broadcast::channel(16).0,
             activity: Mutex::new(activity::Kept::default()),
+            achievements: Mutex::new(Achievements::default()),
         })
     }
 
@@ -462,6 +467,41 @@ impl App {
     /// The memory did not read this time: the last read stays, with why.
     pub fn activity_failed(&self, why: String) {
         lock(&self.activity).failed = Some(why);
+    }
+
+    /// The closed issues `factory` has now, read at `at`: the last good read
+    /// of the achievements panel, replacing the failure of an earlier one.
+    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
+        lock(&self.achievements).set_closed(factory, closed, at);
+    }
+
+    /// The closed-issue read of `factory` failed: the cards it last gave stay,
+    /// with the failure and its time.
+    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).closed_failed(factory, why, at);
+    }
+
+    /// The history lines `factory` gave at `at`.
+    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
+        lock(&self.achievements).set_history(factory, lines, at);
+    }
+
+    /// The history read of `factory` failed: the lines it last gave stay, with
+    /// the failure and its time.
+    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).history_failed(factory, why, at);
+    }
+
+    /// What the page keeps of `factory`'s achievements: its closed issues and
+    /// history lines, each with its own failure, and when they were read.
+    /// None before the factory's first pass.
+    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
+        lock(&self.achievements).factories.get(factory).cloned()
+    }
+
+    /// The achievements reads of every factory, for the landing page's panel.
+    pub fn achievements_kept(&self) -> Achievements {
+        lock(&self.achievements).clone()
     }
 
     /// What `industry status --json` printed last, if it has been read.
