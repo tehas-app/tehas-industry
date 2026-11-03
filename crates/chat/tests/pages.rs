@@ -215,7 +215,7 @@ async fn chat_page_is_served() {
 }
 
 #[tokio::test]
-async fn landing_shows_millwrights_activity_below_the_factories() {
+async fn landing_opens_with_the_last_turn_and_millwrights_activity() {
     let s = server().await;
     s.app.set_status(status());
     s.app.set_activity(vec![chat::activity::Act {
@@ -226,10 +226,17 @@ async fn landing_shows_millwrights_activity_below_the_factories() {
         verb: "label".to_owned(),
         detail: "owner priority: queued with tehas:next".to_owned(),
     }]);
+    s.app.set_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
-    let pools = html.find("id=\"pool-main\"").expect("the pools");
+    let turn = html
+        .find("Industry's last turn was")
+        .expect("the last turn");
     let activity = html.find("id=\"activity\"").expect("the panel");
-    assert!(pools < activity, "{html}");
+    let tokens = html.find("id=\"usage\"").expect("the token panel");
+    let pools = html.find("id=\"pool-main\"").expect("the pools");
+    assert!(turn < activity, "{html}");
+    assert!(activity < tokens, "{html}");
+    assert!(tokens < pools, "{html}");
     assert!(
         html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
         "{html}"
@@ -805,9 +812,13 @@ fn the_endpoints_are_the_last_panel_of_the_landing_page() {
         html.find(needle)
             .unwrap_or_else(|| panic!("{needle}: {html}"))
     };
+    assert!(
+        at("Industry's last turn was") < at("activity-mark"),
+        "{html}"
+    );
+    assert!(at("activity-mark") < at("usage-mark"), "{html}");
     assert!(at("usage-mark") < at("<h2>Pool "), "{html}");
-    assert!(at("<h2>Pool ") < at("activity-mark"), "{html}");
-    assert!(at("activity-mark") < at("id=\"endpoints\""), "{html}");
+    assert!(at("<h2>Pool ") < at("id=\"endpoints\""), "{html}");
 }
 
 #[test]
@@ -837,9 +848,8 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         .skip(1)
         .map(|h| h.split('"').next().unwrap())
         .collect();
-    assert_eq!(ids.first(), Some(&"usage"), "{nav}");
+    assert_eq!(ids[..2], ["activity", "usage"], "{nav}");
     assert_eq!(ids.last(), Some(&"endpoints"), "{nav}");
-    assert_eq!(ids[ids.len() - 2], "activity", "{nav}");
     assert!(ids.iter().any(|i| i.starts_with("pool-")), "{nav}");
     for id in &ids {
         assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
