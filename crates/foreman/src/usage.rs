@@ -78,6 +78,10 @@ pub struct Usage {
     /// None when it is not known, which is not the same as empty.
     pub in_flight: Option<Vec<Flight>>,
     pub last_5m: Vec<Row>,
+    /// The same minutes one by one. An older gate has none, and then the
+    /// page draws no tokens per second.
+    #[serde(default)]
+    pub minutes: Vec<Row>,
     pub hours: Vec<Row>,
     pub days: Vec<Row>,
     pub unreadable: u64,
@@ -100,6 +104,10 @@ impl Usage {
             NaiveDateTime::parse_from_str(&format!("{}:00", r.at), "%Y-%m-%dT%H:%M")
                 .map_err(|_| format!("the gate's usage: {:?} is not an hour", r.at))?;
         }
+        for r in &u.minutes {
+            NaiveDateTime::parse_from_str(&r.at, "%Y-%m-%dT%H:%M")
+                .map_err(|_| format!("the gate's usage: {:?} is not a minute", r.at))?;
+        }
         for r in &u.days {
             NaiveDate::parse_from_str(&r.at, "%Y-%m-%d")
                 .map_err(|_| format!("the gate's usage: {:?} is not a day", r.at))?;
@@ -115,7 +123,7 @@ impl Usage {
 /// no factory, and before drawing so a mistake there cannot leak a row.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
-    for key in ["in_flight", "last_5m", "hours", "days"] {
+    for key in ["in_flight", "last_5m", "minutes", "hours", "days"] {
         if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
             rows.retain(|r| r["factory"] == factory);
         }
@@ -165,6 +173,7 @@ pub fn keep_colours(book: &mut Book, u: &Usage) {
     let mut shown = biggest_rows(&u.hours);
     shown.extend(biggest_rows(&u.days));
     shown.extend(biggest_rows(&u.last_5m));
+    shown.extend(biggest_rows(&u.minutes));
     shown.extend(biggest(
         flights
             .iter()
@@ -327,9 +336,13 @@ impl Sum {
     /// The mean output speed of a request, `42.5`, or None when no request
     /// had one. A mean of requests, not the tokens over the hour: a slow
     /// request weighs as much as a fast one.
+    /// The mean output speed of a request, tokens per second.
+    fn rate(self) -> Option<f64> {
+        (self.timed > 0).then(|| self.rate_sum as f64 / self.timed as f64 / 1000.0)
+    }
+
     fn speed(self) -> Option<String> {
-        (self.timed > 0).then(|| {
-            let v = self.rate_sum as f64 / self.timed as f64 / 1000.0;
+        self.rate().map(|v| {
             if v < 100.0 {
                 format!("{v:.1}")
             } else {
@@ -356,6 +369,8 @@ struct Bar {
     models: BTreeMap<String, Sum>,
     /// The tokens of each person's local work in it, already in `models`.
     people: BTreeMap<String, u64>,
+    /// Whether its numbers are tokens per second rather than tokens.
+    per_second: bool,
 }
 
 impl Bar {
@@ -369,6 +384,12 @@ impl Bar {
         let mut models: Vec<_> = self.models.iter().collect();
         models.sort_by_key(|(name, s)| (Reverse(s.tokens()), name.as_str()));
         let mut out = self.when.clone();
+        if self.per_second {
+            for (name, s) in models {
+                let _ = write!(out, "\n{}: {} tokens/s", called(name), full(s.tokens()));
+            }
+            return out;
+        }
         for (name, s) in models {
             let _ = write!(
                 out,
@@ -433,6 +454,7 @@ fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
                 tick,
                 models: BTreeMap::new(),
                 people: BTreeMap::new(),
+                per_second: false,
             }
         })
         .collect();
@@ -563,6 +585,79 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64) 
             rect(out, class, x, w, *y, h, None);
         }
     }
+}
+
+/// The last five whole minutes and the one in progress, each its tokens over
+/// its seconds: 60, or as many as the minute in progress has run. Rows are
+/// counted when an answer ended, so a long answer lands in one minute: this
+/// is a meter, not a measure.
+fn minute_bars(rows: &[Row], at: DateTime<Utc>) -> Vec<Bar> {
+    let mut out: Vec<Bar> = (0..=5)
+        .rev()
+        .map(|back| {
+            let t = at - Duration::minutes(back);
+            Bar {
+                key: t.format("%Y-%m-%dT%H:%M").to_string(),
+                when: t.format("%H:%M UTC").to_string(),
+                tick: Some(t.format("%H:%M").to_string()),
+                models: BTreeMap::new(),
+                people: BTreeMap::new(),
+                per_second: true,
+            }
+        })
+        .collect();
+    let elapsed = u64::from(at.second()).max(1);
+    let last = out.len() - 1;
+    for (i, b) in out.iter_mut().enumerate() {
+        let seconds = if i == last { elapsed } else { 60 };
+        let per = |n: u64| (n as f64 / seconds as f64).round() as u64;
+        for r in rows.iter().filter(|r| r.at == b.key) {
+            let s = b.models.entry(r.model.clone()).or_default();
+            s.input = s.input.saturating_add(per(r.input));
+            s.output = s.output.saturating_add(per(r.output));
+        }
+        b.models.retain(|_, s| s.tokens() > 0);
+    }
+    out
+}
+
+/// Tokens per second in the last minutes, by model, when the gate gives the
+/// minutes and any of them has tokens.
+fn pace(u: &Usage, book: &Book) -> String {
+    let bars = minute_bars(&u.minutes, u.at);
+    if bars.iter().all(|b| b.models.is_empty()) {
+        return String::new();
+    }
+    let parts = parts(&u.minutes, &bars, book);
+    format!(
+        "<div class=\"usage-span usage-pace\" data-span=\"minutes\">\
+         <h3>Tokens per second, last 5 minutes</h3>{}{}\
+         <p class=\"usage-detail\" aria-live=\"polite\" hidden></p></div>\n",
+        legend(&parts),
+        chart(&bars, &parts, "Tokens per second, by minute"),
+    )
+}
+
+/// About how many tokens a second the requests in flight make: each model's
+/// requests times its mean speed a request, from the last five minutes or
+/// else the last 24 hours. None when no model in flight has a speed.
+fn flight_rate(u: &Usage, flights: &[Flight]) -> Option<u64> {
+    let mean = |rows: &[Row], model: &str| {
+        let mut s = Sum::default();
+        for r in rows.iter().filter(|r| r.model == model) {
+            s.add(r.into());
+        }
+        s.rate()
+    };
+    let mut any = false;
+    let mut sum = 0.0;
+    for f in flights {
+        if let Some(v) = mean(&u.last_5m, &f.model).or_else(|| mean(&u.hours, &f.model)) {
+            any = true;
+            sum += v * f.requests as f64;
+        }
+    }
+    (any && sum >= 0.5).then(|| sum.round() as u64)
 }
 
 fn chart(bars: &[Bar], parts: &[Part], name: &str) -> String {
@@ -847,9 +942,12 @@ fn now_block(u: &Usage, book: &Book) -> String {
         Some(flights) => {
             let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
             let all = total(by_model.iter().map(|(_, n)| *n));
+            let meter = flight_rate(u, flights).map_or_else(String::new, |v| {
+                format!("<p class=\"usage-unknown\">About {} tokens/s</p>", full(v))
+            });
             format!(
                 "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-figure\">{}</p>{}</div>",
+                 <p class=\"usage-figure\">{}</p>{}{meter}</div>",
                 full(all),
                 split(&by_model, book)
             )
@@ -977,7 +1075,7 @@ pub fn body(v: &Panel<'_>) -> String {
                 ago(*age)
             )),
             notes(u, *age, *failed),
-            now_block(u, book),
+            now_block(u, book) + &pace(u, book),
             span(&u.hours, false, u, book),
             span(&u.days, true, u, book),
         ),

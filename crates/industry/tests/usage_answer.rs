@@ -286,6 +286,7 @@ fn the_answer_is_the_shape_the_design_gives() {
                 r#"{{"at":"2026-11-01T12:00:07Z","live_at":"2026-11-01T12:00:05Z","#,
                 r#""behind_bytes":0,"in_flight":[{{{who},"requests":3}}],"#,
                 r#""last_5m":[{{{who},{row}}}],"#,
+                r#""minutes":[{{"at":"2026-11-01T12:00",{who},{row}}}],"#,
                 r#""hours":[{{"at":"2026-11-01T11",{who},{row}}}],"#,
                 r#""days":[{{"at":"2026-11-01",{who},{row}}}],"#,
                 r#""unreadable":0,"first_error":null}}"#,
@@ -307,6 +308,7 @@ fn the_empty_answer_has_every_field() {
             "behind_bytes": 0,
             "in_flight": null,
             "last_5m": [],
+            "minutes": [],
             "hours": [],
             "days": [],
             "unreadable": 0,
@@ -335,6 +337,22 @@ fn last_5m_is_five_whole_minutes_and_the_one_in_progress_added_up() {
         .map(|f| (f.model.as_str(), f.requests, f.input))
         .collect();
     assert_eq!(got, [("m", 6, 60), ("n", 7, 70)]);
+
+    // The same minutes, one by one: the window is the same, the rows apart.
+    let minutes: Vec<(&str, &str)> = a
+        .minutes
+        .iter()
+        .map(|g| (g.at.as_str(), g.model.as_str()))
+        .collect();
+    assert_eq!(
+        minutes,
+        [
+            ("2026-11-01T11:55", "m"),
+            ("2026-11-01T11:57", "m"),
+            ("2026-11-01T11:57", "n"),
+            ("2026-11-01T12:00", "m"),
+        ]
+    );
 }
 
 #[test]

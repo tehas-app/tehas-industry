@@ -602,6 +602,8 @@ pub struct Answer {
     /// `None` when it is not known, which is not the same as nothing.
     pub in_flight: Option<Vec<Flight>>,
     pub last_5m: Vec<Flow>,
+    /// The same minutes one by one, for the page's tokens per second.
+    pub minutes: Vec<Group>,
     pub hours: Vec<Group>,
     pub days: Vec<Group>,
     pub unreadable: u64,
@@ -696,6 +698,7 @@ pub fn answer(
         behind_bytes,
         in_flight: live.in_flight,
         last_5m: added_up(&within(&stored.minutes, &shown.minute, Span::Minute)),
+        minutes: within(&stored.minutes, &shown.minute, Span::Minute),
         hours: within(&stored.hours, &shown.hour, Span::Hour),
         days: within(&stored.days, &shown.day, Span::Day),
         unreadable,
