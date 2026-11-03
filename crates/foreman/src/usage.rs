@@ -147,9 +147,11 @@ fn biggest<'a>(sized: impl IntoIterator<Item = (&'a str, u64, u64)>) -> Vec<&'a 
     all.into_iter().take(SLOTS).map(|(m, _)| m).collect()
 }
 
+/// A model with no tokens in the span is not shown, so it takes no colour.
 fn biggest_rows(rows: &[Row]) -> Vec<&str> {
     biggest(
         rows.iter()
+            .filter(|r| tokens(r) > 0)
             .map(|r| (r.model.as_str(), tokens(r), r.requests)),
     )
 }
@@ -434,7 +436,9 @@ fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
             }
         })
         .collect();
-    for r in rows {
+    // A row with no tokens is not drawn, listed or detailed anywhere: its
+    // requests are in the span's total and its unknown ones in the note.
+    for r in rows.iter().filter(|r| tokens(r) > 0) {
         if let Some(b) = out.iter_mut().find(|b| b.key == r.at) {
             b.models.entry(r.model.clone()).or_default().add(r.into());
             if r.local() {
@@ -699,12 +703,9 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     let bars = bars(rows, days, u.at);
     let parts = parts(rows, &bars, book);
     let mut sum = Sum::default();
-    let mut any = false;
-    for b in &bars {
-        for s in b.models.values() {
-            any = true;
-            sum.add(*s);
-        }
+    let any = !rows.is_empty();
+    for r in rows {
+        sum.add(r.into());
     }
     let mut total = if any {
         format!(
@@ -801,7 +802,7 @@ fn total_of_local(bars: &[Bar]) -> u64 {
 fn split(rows: &[(String, u64)], book: &Book) -> String {
     let mut out = String::from("<ul class=\"usage-split\">");
     let mut rest = 0u64;
-    for (i, (model, n)) in rows.iter().enumerate() {
+    for (i, (model, n)) in rows.iter().filter(|(_, n)| *n > 0).enumerate() {
         if i < SLOTS {
             let _ = write!(
                 out,
