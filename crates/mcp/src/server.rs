@@ -21,7 +21,7 @@
 //! say which half of it the code there enforces.
 //!
 //! The accept loop here is the fifth copy of it in the workspace, after
-//! `gateway::proxy`, `chat::relay`, `chat::web` and `front::server`. It is
+//! `gateway::proxy`, `foreman::relay`, `foreman::web` and `front::server`. It is
 //! named so on purpose: the place a bearer is checked is the place a
 //! reviewer should not have to read five times, and lifting it is a step for
 //! whoever touches two of them together.
@@ -319,8 +319,8 @@ impl Config {
     }
 
     /// The address and port to bind, as `[mcp] listen` gives it. A server of
-    /// the family binds the loopback: the chat runs its address through
-    /// `chat::config::loopback` at the bind, and whoever wires this one to a
+    /// the family binds the loopback: foreman runs its address through
+    /// `foreman::config::loopback` at the bind, and whoever wires this one to a
     /// `TcpListener` does the same, or the section refuses what is not
     /// loopback.
     pub fn listen(&self) -> SocketAddr {
