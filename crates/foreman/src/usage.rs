@@ -54,6 +54,12 @@ pub struct Row {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    /// Requests whose speed is known. An older gate has none.
+    #[serde(default)]
+    pub timed: u64,
+    /// Their output tokens per second added up, in thousandths.
+    #[serde(default)]
+    pub rate_sum: u64,
 }
 
 /// One row of `in_flight`.
@@ -274,6 +280,8 @@ struct Sum {
     input: u64,
     output: u64,
     cached: u64,
+    timed: u64,
+    rate_sum: u64,
 }
 
 impl From<&Row> for Sum {
@@ -284,6 +292,8 @@ impl From<&Row> for Sum {
             input: r.input,
             output: r.output,
             cached: r.cached,
+            timed: r.timed,
+            rate_sum: r.rate_sum,
         }
     }
 }
@@ -295,10 +305,44 @@ impl Sum {
         self.input = self.input.saturating_add(o.input);
         self.output = self.output.saturating_add(o.output);
         self.cached = self.cached.saturating_add(o.cached);
+        self.timed = self.timed.saturating_add(o.timed);
+        self.rate_sum = self.rate_sum.saturating_add(o.rate_sum);
     }
 
     fn tokens(self) -> u64 {
         self.input.saturating_add(self.output)
+    }
+
+    /// The share of input that came from the cache, `67%`, or None with no
+    /// input to share.
+    fn hits(self) -> Option<String> {
+        (self.input > 0).then(|| {
+            let cached = self.cached.min(self.input) as f64;
+            format!("{:.0}%", 100.0 * cached / self.input as f64)
+        })
+    }
+
+    /// The mean output speed of a request, `42.5`, or None when no request
+    /// had one. A mean of requests, not the tokens over the hour: a slow
+    /// request weighs as much as a fast one.
+    fn speed(self) -> Option<String> {
+        (self.timed > 0).then(|| {
+            let v = self.rate_sum as f64 / self.timed as f64 / 1000.0;
+            if v < 100.0 {
+                format!("{v:.1}")
+            } else {
+                full(v.round() as u64)
+            }
+        })
+    }
+
+    /// `n` over the requests whose usage is known: an unknown one has
+    /// tokens, just not counted ones.
+    fn per_request(self, n: u64) -> String {
+        match self.requests.saturating_sub(self.unknown) {
+            0 => "-".to_owned(),
+            counted => full(n / counted),
+        }
     }
 }
 
@@ -326,14 +370,13 @@ impl Bar {
         for (name, s) in models {
             let _ = write!(
                 out,
-                "\n{}: {} tokens, {} input{}, {} output, {}{}",
+                "\n{}: {} tokens, {} input{}, {} output, {}{}{}",
                 called(name),
                 full(s.tokens()),
                 full(s.input),
-                if s.cached > 0 {
-                    format!(" ({} cached)", full(s.cached))
-                } else {
-                    String::new()
+                match s.hits() {
+                    Some(hits) if s.cached > 0 => format!(" ({} cached, {hits})", full(s.cached)),
+                    _ => String::new(),
                 },
                 full(s.output),
                 plural(s.requests, "request"),
@@ -342,6 +385,8 @@ impl Bar {
                 } else {
                     String::new()
                 },
+                s.speed()
+                    .map_or_else(String::new, |v| format!(", {v} tokens/s a request")),
             );
         }
         for (person, tokens) in &self.people {
@@ -609,12 +654,16 @@ fn table(bars: &[Bar], days: bool) -> String {
                  <td class=\"n\" data-label=\"Input\">{}</td>\
                  <td class=\"n\" data-label=\"Output\">{}</td>\
                  <td class=\"n\" data-label=\"Cached\">{}</td>\
+                 <td class=\"n\" data-label=\"Hits\">{}</td>\
+                 <td class=\"n\" data-label=\"Tokens/s\">{}</td>\
                  <td class=\"n\" data-label=\"Requests\">{}</td>",
                 escape(&b.when),
                 called(name),
                 full(s.input),
                 full(s.output),
                 full(s.cached),
+                s.hits().unwrap_or_else(|| "-".to_owned()),
+                s.speed().unwrap_or_else(|| "-".to_owned()),
                 full(s.requests),
             );
             if unknown {
@@ -631,6 +680,7 @@ fn table(bars: &[Bar], days: bool) -> String {
         "<details class=\"usage-table\"><summary>Every bar by model</summary>\
          <div class=\"table-wrap\"><table><thead><tr><th>{head}</th><th>Model</th>\
          <th class=\"n\">Input</th><th class=\"n\">Output</th><th class=\"n\">Cached</th>\
+         <th class=\"n\">Hits</th><th class=\"n\">Tokens/s</th>\
          <th class=\"n\">Requests</th>{}</tr></thead><tbody>\n{rows}</tbody></table></div></details>",
         if unknown {
             "<th class=\"n\">Unknown</th>"
@@ -668,6 +718,15 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     } else {
         format!("No requests through the gateway in {words}.")
     };
+    if let Some(hits) = sum.hits() {
+        let _ = write!(total, " <b>{hits}</b> of input came from the cache.");
+    }
+    if let Some(speed) = sum.speed() {
+        let _ = write!(
+            total,
+            " A streamed answer ran at <b>{speed}</b> tokens/s on average."
+        );
+    }
     if sum.unknown > 0 {
         let _ = write!(
             total,
@@ -686,10 +745,50 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     }
     format!(
         "<div class=\"usage-span\" data-span=\"{key}\"><p class=\"usage-total\">{total}</p>\
-         {}{}<p class=\"usage-detail\" aria-live=\"polite\" hidden></p>{}</div>\n",
+         {}{}<p class=\"usage-detail\" aria-live=\"polite\" hidden></p>{}{}</div>\n",
         legend(&parts),
         chart(&bars, &parts, name),
+        by_model(&bars, book),
         table(&bars, days),
+    )
+}
+
+/// Each model's span added up, with what a request of it was like: the
+/// typical size, how much came from the cache and how fast it streamed.
+fn by_model(bars: &[Bar], book: &Book) -> String {
+    let mut all: BTreeMap<&str, Sum> = BTreeMap::new();
+    for (name, s) in bars.iter().flat_map(|b| b.models.iter()) {
+        all.entry(name).or_default().add(*s);
+    }
+    if all.is_empty() {
+        return String::new();
+    }
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_by_key(|(name, s)| (Reverse(s.tokens()), *name));
+    let mut rows = String::new();
+    for (name, s) in all {
+        let _ = writeln!(
+            rows,
+            "<tr><td data-label=\"Model\">{}{}</td>\
+             <td class=\"n\" data-label=\"Requests\">{}</td>\
+             <td class=\"n\" data-label=\"Input\">{}</td>\
+             <td class=\"n\" data-label=\"Output\">{}</td>\
+             <td class=\"n\" data-label=\"Hits\">{}</td>\
+             <td class=\"n\" data-label=\"Tokens/s\">{}</td></tr>",
+            swatch(slot_of(book, name)),
+            called(name),
+            full(s.requests),
+            s.per_request(s.input),
+            s.per_request(s.output),
+            s.hits().unwrap_or_else(|| "-".to_owned()),
+            s.speed().unwrap_or_else(|| "-".to_owned()),
+        );
+    }
+    format!(
+        "<div class=\"usage-models table-wrap\"><table><thead><tr><th>Model</th>\
+         <th class=\"n\">Requests</th><th class=\"n\">Input a request</th>\
+         <th class=\"n\">Output a request</th><th class=\"n\">Cache hits</th>\
+         <th class=\"n\">Tokens/s a request</th></tr></thead><tbody>\n{rows}</tbody></table></div>"
     )
 }
 
@@ -764,6 +863,22 @@ fn now_block(u: &Usage, book: &Book) -> String {
         .into_iter()
         .map(|(m, n)| (m, per_minute(n)))
         .collect();
+    let mut five = Sum::default();
+    for r in &u.last_5m {
+        five.add(r.into());
+    }
+    let mut said = Vec::new();
+    if let Some(hits) = five.hits() {
+        said.push(format!("{hits} of input from the cache"));
+    }
+    if let Some(speed) = five.speed() {
+        said.push(format!("{speed} tokens/s a request"));
+    }
+    let cache = if said.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"usage-unknown\">{}</p>", said.join(", "))
+    };
     let unknown = total(u.last_5m.iter().map(|r| r.unknown));
     let unknown = if unknown > 0 {
         format!(
@@ -777,7 +892,7 @@ fn now_block(u: &Usage, book: &Book) -> String {
         "<p class=\"usage-none\">Nothing read yet</p>".to_owned()
     } else {
         format!(
-            "<p class=\"usage-figure\">{}</p>{}{unknown}",
+            "<p class=\"usage-figure\">{}</p>{}{cache}{unknown}",
             full(per_minute(all)),
             split(&rates, book)
         )
