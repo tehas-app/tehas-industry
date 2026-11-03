@@ -281,10 +281,12 @@ none:
 
 - `WIP: ` while the linked issue carries `tehas:running` or the pull request
   carries `tehas:refreshing`;
-- `STUCK: ` when no cycle runs and the linked issue carries
+- `HALT: ` when no cycle runs and the linked issue carries
   `needs-human-attention`;
 - no prefix otherwise. That is what ok to merge looks like, and a person
   clearing the label clears the prefix.
+
+`HALT: ` was `STUCK: ` before; an old `STUCK: ` is taken off like the others.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
 author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
@@ -293,7 +295,7 @@ A cycle's pull request that does not close the issue its branch names is a
 
 A factory whose `tehas api` lists the feature `pr-title` keeps the prefixes
 itself. `factory titles` then writes nothing and only says where a title
-differs (`differs`), which a poll will mend. Such a factory also takes `STUCK: `
+differs (`differs`), which a poll will mend. Such a factory also takes `HALT: `
 off a pull request it has proven fine to merge, on more than the labels show,
 so a title with no prefix is never a `differs` line. Without the feature the verb keeps
 them by the same rule, so the two never fight over a title. When the features
@@ -308,7 +310,7 @@ history shows it. The millwright's grant in tehas is about starts and does not
 come into it.
 
 The prefix follows the state only as often as the verb runs, once a pass. A
-cycle that starts on a `STUCK: ` pull request keeps that title until the next
+cycle that starts on a `HALT: ` pull request keeps that title until the next
 pass, or the next poll of a factory with the feature. Read the state from
 `factory stuck`, which goes by the labels and not by the title.
 

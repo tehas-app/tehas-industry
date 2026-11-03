@@ -1,6 +1,7 @@
 //! industry-chat: one millwright per factory, shown as a chat beside the
 //! factory's queue.
 
+pub mod activity;
 pub mod config;
 pub mod github;
 pub mod line;

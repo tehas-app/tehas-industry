@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::activity;
 use crate::line::{Kind, Line};
 use crate::pacer::Input;
 use crate::pages::{self, Known};
@@ -116,6 +117,7 @@ pub struct App {
     status: Mutex<Option<Value>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
+    activity: Mutex<activity::Kept>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-chat
@@ -344,6 +346,7 @@ impl App {
                 book,
                 ..KeptUsage::default()
             }),
+            activity: Mutex::new(activity::Kept::default()),
         })
     }
 
@@ -423,6 +426,24 @@ impl App {
     /// the chat speaks to. Their tags come from the status, not from here.
     pub fn set_known(&self, known: Known) {
         *lock(&self.known) = known;
+    }
+
+    /// The factories the settings name, whose activity the page shows.
+    pub fn known_factories(&self) -> std::collections::BTreeSet<String> {
+        lock(&self.known).factories.clone()
+    }
+
+    /// What millwright's memory held of its actions, read just now.
+    pub fn set_activity(&self, acts: Vec<activity::Act>) {
+        *lock(&self.activity) = activity::Kept {
+            acts: Some(acts),
+            failed: None,
+        };
+    }
+
+    /// The memory did not read this time: the last read stays, with why.
+    pub fn activity_failed(&self, why: String) {
+        lock(&self.activity).failed = Some(why);
     }
 
     /// What `industry status --json` printed last, if it has been read.
@@ -602,13 +623,16 @@ impl App {
         let status = self.status();
         let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
+        let at = now();
+        let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
         page(pages::landing(
             status.as_ref(),
             &known,
             &chat,
             domain,
-            now(),
+            at,
             &self.usage_view(|view, _| usage::section(view)),
+            &activity,
         ))
     }
 
