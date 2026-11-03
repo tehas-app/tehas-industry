@@ -238,7 +238,7 @@ fn total(numbers: impl Iterator<Item = u64>) -> u64 {
 }
 
 /// `1 min ago` and the like, for a person.
-fn ago(seconds: i64) -> String {
+pub(crate) fn ago(seconds: i64) -> String {
     let s = seconds.max(0);
     match s {
         0..=119 => format!("{s} s ago"),

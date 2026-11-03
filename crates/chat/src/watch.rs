@@ -3,13 +3,14 @@
 //! for pi's `gh`, and industry's status and token use for the landing page.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use mcp::McpError;
 use serde_json::{Value, json};
 
+use crate::activity;
 use crate::github::{self, Gh};
 use crate::news::News;
 use crate::pacer::Input;
@@ -224,6 +225,28 @@ pub async fn keep_usage(app: Arc<App>, gate: Gate) {
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-chat: token use: {e}");
             app.usage_failed();
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
+/// Reads millwright's actions from its memory at `memory` every
+/// `STATUS_EVERY` for the landing page, off the async threads: SQLite
+/// blocks. A failed read keeps the last one, and the page says why.
+pub async fn keep_activity(app: Arc<App>, memory: PathBuf) {
+    let memory: Arc<Path> = memory.into();
+    loop {
+        let factories = app.known_factories();
+        let path = Arc::clone(&memory);
+        let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
+            .await
+            .unwrap_or_else(|e| Err(format!("read: {e}")));
+        match read {
+            Ok(acts) => app.set_activity(acts),
+            Err(e) => {
+                eprintln!("industry-chat: millwright activity: {e}");
+                app.activity_failed(e);
+            }
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }

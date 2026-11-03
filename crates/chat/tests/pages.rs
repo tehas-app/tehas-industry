@@ -215,6 +215,38 @@ async fn chat_page_is_served() {
 }
 
 #[tokio::test]
+async fn landing_shows_millwrights_activity_below_the_factories() {
+    let s = server().await;
+    s.app.set_status(status());
+    s.app.set_activity(vec![chat::activity::Act {
+        seq: 1,
+        at: seconds_now() - 60,
+        factory: "acme-web".to_owned(),
+        issue: 42,
+        verb: "label".to_owned(),
+        detail: "owner priority: queued with tehas:next".to_owned(),
+    }]);
+    let html = s.get("/", "industry.example.org").await.text();
+    let pools = html.find("Pool main").expect("the pools");
+    let activity = html.find("Millwright activity").expect("the panel");
+    assert!(pools < activity, "{html}");
+    assert!(
+        html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("owner priority: queued with tehas:next"),
+        "{html}"
+    );
+    for f in ["acme-api", "acme-docs", "acme-web"] {
+        assert!(
+            html.contains(&format!("value=\"{f}\">{f}</label>")),
+            "{html}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn landing_lists_factories_from_status() {
     let s = server().await;
     let before = s.get("/", "industry.example.org").await;
@@ -300,6 +332,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
         Some("example.org"),
         1793280030,
         "",
+        "",
     );
     assert!(html.contains("v0.21.0"), "{html}");
     assert!(
@@ -322,6 +355,7 @@ fn a_reported_tag_is_escaped() {
         &[FACTORY.to_owned()],
         Some("example.org"),
         1793280030,
+        "",
         "",
     );
     assert!(
@@ -351,6 +385,7 @@ fn landing_without_a_domain_has_no_links() {
         &[FACTORY.to_owned()],
         None,
         1793280030,
+        "",
         "",
     );
     assert!(html.contains("acme-web"));
@@ -752,6 +787,6 @@ fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
 #[test]
 fn no_endpoints_draw_nothing() {
     assert_eq!(pages::endpoints(&[]), "");
-    let html = pages::landing(Some(&status()), &known(), &[], None, seconds_now(), "");
+    let html = pages::landing(Some(&status()), &known(), &[], None, seconds_now(), "", "");
     assert!(!html.contains("Endpoints"), "{html}");
 }

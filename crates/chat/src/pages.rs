@@ -243,7 +243,8 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
-/// `usage` is the token panel, drawn already, above the factories.
+/// `usage` is the token panel, drawn already, above the factories, and
+/// `activity` millwright's, drawn already, below them.
 pub fn landing(
     status: Option<&Value>,
     known: &Known,
@@ -251,6 +252,7 @@ pub fn landing(
     domain: Option<&str>,
     now: i64,
     usage: &str,
+    activity: &str,
 ) -> String {
     let mut body = usage.to_owned();
     body.push_str(&endpoints(&known.endpoints));
@@ -277,6 +279,7 @@ pub fn landing(
             }
         }
     }
+    body.push_str(activity);
     // The name, without the port the links keep.
     let title = domain.map_or_else(
         || "Industry".to_owned(),
