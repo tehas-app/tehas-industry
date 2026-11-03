@@ -303,7 +303,8 @@ change while waiting on an answer they did not need.
      the report. When the owner answers, `mw-mem ask answer <id> "<answer>"`
      and act on it.
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
-   and `mw-mem act` for each change you made. A lesson that held again gets
+   and `mw-mem act` for each change you made, one short line each (see
+   "Actions as data" in `references/learning.md`). A lesson that held again gets
    `mw-mem lesson seen <id|topic> <case>` (check the lesson it prints). A new
    pattern gets `mw-mem lesson add`
    (see `references/learning.md` for scope).

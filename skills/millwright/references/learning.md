@@ -28,7 +28,14 @@ them apart: the database holds install-specific facts and is never committed.
 - **Evidence a stranger can check.** A file and line, a test name, a commit,
   a pull request. Not "it looked flaky".
 - **Actions as data.** `mw-mem act` for every label, body edit, block and
-  comment. It is the audit trail when something goes wrong.
+  comment. It is the audit trail when something goes wrong, and the owner
+  reads it on the landing page. So log changes only, one per change, with a
+  verb that names it (`label`, `body`, `file`, `block`, `comment`,
+  `decide`, ...) and one short line of what and why, under 160 characters:
+  `file 449 "second env-file parser in millwright.rs; twin of envfile.rs"`.
+  A check that found nothing to do is not an action: log nothing. Working
+  notes, rejected candidates and evidence go in the case, an `observe` or
+  the report. The page leaves out `note`, `check`, `ok` and the like.
 - **Decisions as data.** Each choice the millwright took for the owner
   (`millwright-brainstorm`) is `mw-mem act <issue> decide "<the decision>"`,
   and the case's outcome says whether it held. A decision the owner
