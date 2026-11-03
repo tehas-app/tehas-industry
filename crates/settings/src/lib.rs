@@ -620,7 +620,7 @@ pub fn mcp_key_env(project: &str) -> String {
 ///
 /// `industry init` does not generate it, and does not generate a factory's
 /// [`mcp_key_env`] for a `[mcp]` section either: the keys that section names
-/// are the ones `[chat]` and `[concierge]` already generate for the factories
+/// are the ones `[foreman]` and `[concierge]` already generate for the factories
 /// they read, and no release program starts this server yet (issue #112,
 /// "Later parts"). An operator sets the caller's key by hand, as docs/mcp.md
 /// says.
