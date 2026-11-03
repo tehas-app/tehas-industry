@@ -54,6 +54,20 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+The sweep ends with three `merges` lines from the same read as `factory
+merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
+They are an addition, not one of the shared lines every adapter must answer:
+where `industry-millwright` is not on PATH, or `MW_FACTORY_LOGIN` is unset, or
+the read fails, the sweep prints no `merges` line at all rather than a zero a
+pass could mistake for a free line. A pass that must decide reads
+`factory merges`, which fails its verb instead of saying nothing. The rule
+that uses them is SKILL.md's "Stop feeding when the line waits on merges";
+`waiting` there compares against `queued` above, which is this adapter's
+startable count, and over MCP against `inLine` (see the MCP note: check what
+is in line before taking it). `queued 0` is not a blocked line: there is no
+queue to clear, so the waits on merges give no reason to hold, and `industry
+status` says so by naming no `merges` reason for it.
+
 `factory overlap` reads every backticked path, Out of scope included, and a
 directory matches everything: read the hits against the deliverables' paths.
 A mention does not block a ready; a real shared file does. It compares against
@@ -91,6 +105,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `takeover` | exits 69: the factory would open the pull request itself, tehas-app/tehas#1131 |
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
+| `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
 | `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3 |
 
 The server does not say how many slots are free. The sweep's `free` is 0
@@ -346,7 +361,12 @@ come into it.
 The prefix follows the state only as often as the verb runs, once a pass. A
 cycle that starts on a `HALT: ` pull request keeps that title until the next
 pass, or the next poll of a factory with the feature. Read the state from
-`factory stuck`, which goes by the labels and not by the title.
+`factory stuck`, which goes by the labels and not by the title, and from
+`factory merges`, which counts the same states for the queue and never looks
+at a title either. A title with no prefix is not a pull request that is merged:
+the merged list of the same read says that, and where GitHub gives no
+`mergedAt` to read for one of them, `factory merges` counts it neither as a
+merge nor as a row for the owner.
 
 ## Taking over a finished cycle
 

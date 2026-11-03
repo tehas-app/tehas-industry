@@ -4,11 +4,15 @@
 //! local checkout. `stuck` and `titles` read a factory's pull requests through
 //! `gh` too, and `titles` writes their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
+//! `merges` reads the factory's pull requests waiting for a person and those
+//! GitHub says it merged within some hours, for "Stop feeding when the line
+//! waits on merges".
 
 use std::io::Read;
 use std::process::ExitCode;
 
 use millwright::github::Gh;
+use millwright::merge;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
 use millwright::stale;
@@ -19,6 +23,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
        industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
+       industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -71,6 +76,23 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            issue a run owns, or one whose last touch cannot be known, is left
            out.
   exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
+        the hours are not one
+  merges   whether the line is blocked on merges: the factory's open pull
+           requests waiting for a person, and its own pull requests GitHub
+           says it merged since H hours ago (1 to 720). The word is the
+           label, never the title, and the time is GitHub's mergedAt, so no
+           cycle outcome is read. One a line:
+             waiting <n> <pr,...|->
+             merged <n> <pr,...|->
+             left <n> <pr,...|->
+             merge #<pr> issue=<n|-> mergeable=<yes|no|unknown> draft=<yes|no>
+               url=<url> <title>
+           The merge rows are the waiting ones: what GitHub says merges goes
+           first, then a state it has not computed or a draft, and a conflict
+           last, so it is the owner's list. A pull request GitHub put among the
+           merged counts as a merge only on a mergedAt that reads. A pull
+           request whose state was not read is a left line and counts nowhere.
+  exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
         the hours are not one";
 
 struct Overlap {
@@ -89,6 +111,7 @@ enum Verb {
     Stuck(Factory),
     Titles(Factory),
     Stale(Stale),
+    Merges(Merges),
 }
 
 struct Stale {
@@ -98,12 +121,23 @@ struct Stale {
     ignore: Vec<String>,
 }
 
+/// The merge read takes no one's login to ignore: whose touch a ticket had is
+/// not what the count asks.
+struct Merges {
+    repo: String,
+    login: String,
+    hours: String,
+}
+
 fn parse(args: &[String]) -> Result<Verb, String> {
     let [verb, rest @ ..] = args else {
         return Err(USAGE.into());
     };
     if verb == "stale" {
         return parse_stale(rest);
+    }
+    if verb == "merges" {
+        return parse_merges(rest);
     }
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
@@ -192,6 +226,24 @@ fn parse_stale(args: &[String]) -> Result<Verb, String> {
     }))
 }
 
+fn parse_merges(args: &[String]) -> Result<Verb, String> {
+    let (mut repo, mut login, mut hours) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--repo" if repo.is_none() => repo = Some(checked_repo(&value()?)?),
+            "--login" if login.is_none() => login = Some(value()?),
+            "--hours" if hours.is_none() => hours = Some(value()?),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(repo), Some(login), Some(hours)) = (repo, login, hours) else {
+        return Err(USAGE.into());
+    };
+    Ok(Verb::Merges(Merges { repo, login, hours }))
+}
+
 fn checked_repo(r: &str) -> Result<String, String> {
     let word = |w: &str| {
         !w.is_empty()
@@ -220,6 +272,7 @@ fn main() -> ExitCode {
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f),
         Ok(Verb::Stale(s)) => stale_verb(&s),
+        Ok(Verb::Merges(s)) => merges_verb(&s),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -288,6 +341,49 @@ fn stale_verb(s: &Stale) -> ExitCode {
     match found {
         Ok(items) => {
             for line in stale::stale(&items, &s.ignore, hours, now()) {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The window's bound: `hours` before `now`, in seconds since the epoch.
+/// The same bound goes to the rule of [`merge::line`], which is where the
+/// window is kept: the read asks for the newest merges there are.
+fn merges_window(hours: u64, now: i64) -> i64 {
+    let seconds = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
+    now.saturating_sub(seconds)
+}
+
+fn merges_verb(s: &Merges) -> ExitCode {
+    // A malformed setting stops the verb before it reads anything (rule 2).
+    let hours = match merge::hours(&s.hours) {
+        Ok(h) => h,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    if !pulls::is_login(&s.login) {
+        eprintln!(
+            "industry-millwright: the factory's login is <name> or <slug>[bot], not {:?}",
+            s.login
+        );
+        return ExitCode::from(78);
+    }
+    let now = now();
+    let window = merges_window(hours, now);
+    let found = Gh::ambient()
+        .merge_answer(&s.repo)
+        .and_then(|a| merge::changes(&a, &s.login));
+    match found {
+        Ok(changes) => {
+            for line in merge::line(&changes, window, now) {
                 println!("{line}");
             }
             ExitCode::SUCCESS

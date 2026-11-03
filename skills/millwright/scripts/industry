@@ -10,7 +10,11 @@
 #               free slot and fewer queued than free slots plus one), health
 #               (a warn, fail or stale health line, or no answer), disk (a
 #               file system under the floor, MW_DISK_FLOOR), stale (a
-#               ticket or an ask untouched for MW_STALE_HOURS), or ok.
+#               ticket or an ask untouched for MW_STALE_HOURS), merges (a
+#               queue to clear, the factory's own pull requests waiting for a
+#               person in a number that queue cannot clear, and nothing merged
+#               in the window, so feeding it more only parks pull requests), or
+#               ok.
 #               The industry is the argument, else MW_INDUSTRY of the
 #               factory MW_FACTORY or MW_FACTORY_FILE names.
 #
@@ -24,7 +28,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=mw-env.sh
 . "$here/mw-env.sh"
-usage() { sed -n '6,15p' "$0" >&2; exit 64; }
+usage() { sed -n '6,18p' "$0" >&2; exit 64; }
 dir=${MW_CONFIG_DIR:-$HOME/.config/millwright}
 factory_cmd=${MW_FACTORY_CMD:-$here/factory}
 
@@ -108,6 +112,23 @@ for f in "$dir"/*.env; do
   low=$(awk '$1 == "disk" && NF == 5 && $3 + 0 < $5 + 0 { printf "; disk %s %.1f GiB free, floor %.0f", $2, $3 / 1073741824, $5 / 1073741824 }' <<<"$out")
   [ -z "$low" ] || reasons+=" disk" detail+=$low
   grep -q '^disk unknown' <<<"$out" && detail+="; disk unknown"
+  # Blocked on merges: the factory's own pull requests wait for a person in a
+  # number the queue cannot clear, and nothing of its own merged within the
+  # window (the pass reads `factory merges` for the list). A queue of none is
+  # no queue to block: labelling is what fills it, so the wait on merges is not
+  # yet the reason to hold. `merges unknown` when the count could not be read
+  # is named, not held against the factory: the number is not the sweep's to
+  # invent, and the pass holds rather than labelling on a count it does not
+  # have.
+  blocked=$(awk -v q="${queued:-0}" '
+    $1 == "merges" && $2 == "waiting" { w = $3 + 0; got = 1 }
+    $1 == "merges" && $2 == "merged" { m = $3 + 0; got = 1 }
+    END { if (got && q > 0 && w > 0 && w >= q && m == 0) print w }' <<<"$out")
+  if [ -n "$blocked" ]; then
+    reasons+=" merges"
+    detail+="; $blocked wait for a merge, none in the window"
+  fi
+  grep -q '^merges unknown' <<<"$out" && detail+="; merges unknown"
   echo "$fac${reasons:- ok} | free ${free:-?}, queued ${queued:-?}$detail"
   # Every sweep's reading, so a pass can see the trend with `observed disk`.
   reading=$(awk '$1 == "disk" && NF == 5 { printf "%s%s=%s", s, $2, $3; s = " " }' <<<"$out")
