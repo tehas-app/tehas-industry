@@ -19,6 +19,15 @@ use crate::usage::ago;
 /// factory's.
 pub const LATEST: u32 = 20;
 
+/// Verbs that log no change to a ticket: a pass's own notes and its
+/// checks that found nothing to do. The panel leaves them out, so it reads
+/// as what millwright did, not what it looked at.
+pub const NOT_ACTIONS: [&str; 7] = ["note", "check", "checked", "ok", "pass", "idle", "nothing"];
+
+/// How long a row's why may run before it is cut, in characters. Every row
+/// reads as one short line; the whole text stays in the row's title.
+pub const LINE: usize = 160;
+
 /// One action millwright logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Act {
@@ -69,11 +78,12 @@ pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, Strin
     // `at` is mw-mem's ISO time in UTC; a row whose time does not read is
     // left out rather than shown at the epoch.
     let mut q = db
-        .prepare(
+        .prepare(&format!(
             "SELECT rowid, CAST(strftime('%s', at) AS INTEGER) AS t, factory, issue, verb, detail
-             FROM actions WHERE factory = ?1 AND t IS NOT NULL
+             FROM actions WHERE factory = ?1 AND t IS NOT NULL AND lower(verb) NOT IN ({})
              ORDER BY t DESC, rowid DESC LIMIT ?2",
-        )
+            NOT_ACTIONS.map(|v| format!("'{v}'")).join(", ")
+        ))
         .map_err(err)?;
     let mut out = Vec::new();
     for f in factories {
@@ -96,12 +106,46 @@ pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, Strin
     Ok(out)
 }
 
+/// Whether `a` changed something, and so belongs on the panel.
+pub fn is_action(a: &Act) -> bool {
+    !NOT_ACTIONS.contains(&a.verb.to_lowercase().as_str())
+}
+
+/// `detail` as one line of at most `LINE` characters: its first line, its
+/// spaces run together, cut at a word with an ellipsis when it is longer.
+/// The second is true when something was left out.
+pub fn line(detail: &str) -> (String, bool) {
+    let first = detail.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let words: Vec<&str> = first.split_whitespace().collect();
+    let joined = words.join(" ");
+    let more = detail.trim() != joined;
+    if joined.chars().count() <= LINE {
+        return (joined, more);
+    }
+    let mut out = String::new();
+    for w in words {
+        let n = out.chars().count() + usize::from(!out.is_empty()) + w.chars().count();
+        if n > LINE - 1 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out = joined.chars().take(LINE - 1).collect();
+    }
+    out.push('…');
+    (out, true)
+}
+
 /// The newest `LATEST` of `acts`, of `factory` alone when given, newest
 /// first.
 pub fn latest<'a>(acts: &'a [Act], factory: Option<&str>) -> Vec<&'a Act> {
     let mut picked: Vec<&Act> = acts
         .iter()
-        .filter(|a| factory.is_none_or(|f| a.factory == f))
+        .filter(|a| is_action(a) && factory.is_none_or(|f| a.factory == f))
         .collect();
     picked.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
     picked.truncate(LATEST as usize);
@@ -139,13 +183,19 @@ fn row(a: &Act, repos: &BTreeMap<String, String>, now: i64) -> String {
         ),
         (n, None) => format!("<span class=\"act-ticket\">#{n}</span>"),
     };
+    let (why, cut) = line(&a.detail);
+    let title = if cut {
+        format!(" title=\"{}\"", escape(a.detail.trim()))
+    } else {
+        String::new()
+    };
     format!(
         "<li>{}<span class=\"act-factory\">{}</span>{ticket}<b class=\"act-verb\">{}</b>\
-         <p class=\"act-why\">{}</p></li>\n",
+         <p class=\"act-why\"{title}>{}</p></li>\n",
         when(a.at, now),
         escape(&a.factory),
         escape(&a.verb),
-        escape(&a.detail),
+        escape(&why),
     )
 }
 

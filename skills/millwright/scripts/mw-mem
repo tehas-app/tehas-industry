@@ -24,7 +24,8 @@
 #                                           industry, global), then past
 #                                           cases and how each action ended
 #   act <issue> <verb> <detail>             log a change you made (label,
-#                                           body, block, comment, ...)
+#                                           body, block, comment, ...), one
+#                                           short line; not checks or notes
 #   ask add <issue> <question>              a decision only the owner can make,
 #                                           which holds the issue; prints its id
 #   ask open                                this factory's unanswered asks
