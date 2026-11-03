@@ -16,7 +16,7 @@
 # runs industry-millwright, which reads it as gh is logged in. takeover runs
 # it too, with the ssh settings above. disk and clean run on the machine, so
 # over MCP they go through industry's gate, MW_GATE, the SSH host `industry
-# chat create` writes; without it they exit 69 too. stuck and titles read
+# foreman create` writes; without it they exit 69 too. stuck and titles read
 # GitHub, either way, through industry-millwright, and need MW_FACTORY_LOGIN.
 # So does stale, which also takes MW_STALE_HOURS and MW_MILLWRIGHT_LOGIN.
 # titles reads `tehas api` over ssh, or through the gate; a read that fails

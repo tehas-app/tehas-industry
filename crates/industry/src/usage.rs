@@ -638,7 +638,7 @@ pub struct Flow {
     pub cached: u64,
 }
 
-/// What `usage --json` prints. The chat is built from this shape on its own:
+/// What `usage --json` prints. Foreman is built from this shape on its own:
 /// see `docs/specs/2026-11-01-token-dashboard.md`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Answer {

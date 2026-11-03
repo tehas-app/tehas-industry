@@ -1,5 +1,5 @@
 //! The factories' names on the tailnet: Caddy on the bridge address picks
-//! the factory by the name's second label from the right, and with `[chat]`
+//! the factory by the name's second label from the right, and with `[foreman]`
 //! sends the chat's names to its container and each chat factory's `/mcp`
 //! to that factory's MCP server. The chat's site refuses the bridge, other
 //! than the bridge's own address (spec `2026-11-01-chat-messages.md`,
@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
-use industry::chat::CONTAINER;
+use industry::foreman::CONTAINER;
 use industry::host::layout::Layout;
-use industry::host::names::{ChatNames, REFUSED, apply, caddyfile};
+use industry::host::names::{ForemanNames, REFUSED, apply, caddyfile};
 use industry::host::settings_phase::PREFIX;
 
 fn root() -> PathBuf {
@@ -43,7 +43,7 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
         "{c}"
     );
     assert!(!c.contains("/mcp") && !c.contains("8082"), "{c}");
-    // The refusal is the chat's site alone, so without [chat] there is none.
+    // The refusal is the chat's site alone, so without [foreman] there is none.
     assert!(!refuses(&c), "{c}");
 }
 
@@ -52,7 +52,7 @@ fn with_chat_its_names_go_to_the_container() {
     let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None);
     let s = site(&c, CHAT_SITE);
     assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
-    assert_eq!(CONTAINER, "millwright");
+    assert_eq!(CONTAINER, "foreman");
     assert!(
         s.contains("port 8490") && s.contains("resolvers 192.0.2.1:53"),
         "{s}"
@@ -88,8 +88,8 @@ fn on(a: Ipv4Addr, net: Ipv4Addr, prefix: u8) -> bool {
     u32::from(a) & mask == u32::from(net) & mask
 }
 
-fn chat() -> ChatNames {
-    ChatNames {
+fn chat() -> ForemanNames {
+    ForemanNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
     }
@@ -197,7 +197,7 @@ fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
         assert!(rest.contains(&format!("name {f}.incus")) && rest.contains("port 8080"));
         assert!(!rest.contains("8082"), "{rest}");
     }
-    // A factory not in [chat] keeps only the wildcard: no /mcp for it.
+    // A factory not in [foreman] keeps only the wildcard: no /mcp for it.
     assert_eq!(c.matches("handle /mcp {").count(), 2, "{c}");
 }
 
@@ -233,7 +233,7 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(!apply(&h, &l, "tehas", (ip, PREFIX), None, None, &mut |_| {}).unwrap());
     assert!(!h.ran("systemctl restart caddy") && !h.ran("apt-get") && !h.ran("systemctl enable"));
 
-    // [chat] added: the file changes and Caddy is restarted for it.
+    // [foreman] added: the file changes and Caddy is restarted for it.
     let h = Host::default();
     assert!(
         apply(

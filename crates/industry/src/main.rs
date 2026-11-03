@@ -30,7 +30,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
-       industry chat create --repo DIR --secrets DIR [--skills DIR]
+       industry foreman create --repo DIR --secrets DIR [--skills DIR]
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -96,30 +96,33 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
-  millwright-gate the forced command of the chat's SSH key: runs
+  millwright-gate the forced command of foreman's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   usage --json, or factory drain, undrain, disk [--full] or
-                  clean [--dry-run] <project> for a factory of [chat], with
+                  clean [--dry-run] <project> for a factory of [foreman], with
                   --state for status, and for usage unless [gateway] records
                   is set: the gateway's state directory is beside it.
-                  Anything else exits 77, and settings without [chat] exit 78,
+                  Anything else exits 77, and settings without [foreman] exit 78,
                   as does usage --json when it cannot read the totals
-  chat create     make the chat's container, millwright, or bring it up to
+  foreman create  make foreman's container, foreman, or bring it up to
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
-                  /usr/local/share/industry/skills), industry-chat,
+                  /usr/local/share/industry/skills), industry-foreman,
                   industry-mcp and industry-millwright from
                   /usr/local/bin, all as the release installs them, the
                   secrets as files of mode 600,
                   a clone of the settings, the gate's key as the
                   industry-gate user's one key with the gate forced, and
                   a sudoers rule that lets that user run the gate as
-                  industry. Settings without [chat], a secret it needs
+                  industry. Settings without [foreman], a secret it needs
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  With [chat] url, ends by setting each factory's Tokens
-                  panel; a panel that fails is said and changes no exit
+                  With [foreman] url, ends by setting each factory's Tokens
+                  panel; a panel that fails is said and changes no exit.
+                  A container made under the old name, millwright, is
+                  renamed foreman first. chat create is its old name and
+                  does the same, for one release
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -189,7 +192,7 @@ enum Args {
         repo: PathBuf,
         state: Option<PathBuf>,
     },
-    Chat {
+    Foreman {
         repo: PathBuf,
         secrets: PathBuf,
         skills: PathBuf,
@@ -255,7 +258,8 @@ fn args() -> Option<Args> {
             }
             return Some(Args::Gate { repo: repo?, state });
         }
-        "chat" if it.next().as_deref() == Some("create") => {
+        // `chat` is foreman's name before the rename, for one release.
+        "foreman" | "chat" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -265,7 +269,7 @@ fn args() -> Option<Args> {
                     _ => return None,
                 }
             }
-            return Some(Args::Chat {
+            return Some(Args::Foreman {
                 repo: repo?,
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| industry::host::layout::Layout::system().skills()),
@@ -446,11 +450,11 @@ async fn main() -> ExitCode {
             secrets,
         } => millwright(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
-        Args::Chat {
+        Args::Foreman {
             repo,
             secrets,
             skills,
-        } => chat_create(&repo, &secrets, &skills),
+        } => foreman_create(&repo, &secrets, &skills),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -484,12 +488,14 @@ async fn main() -> ExitCode {
 /// Settings, or exit 78 as tehas does for missing or malformed ones: checked
 /// before anything touches a factory.
 fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
-    settings(repo).map_err(|problems| {
+    let s = settings(repo).map_err(|problems| {
         for p in problems.lines() {
             log(p);
         }
         ExitCode::from(78)
-    })
+    })?;
+    s.notes.iter().for_each(|n| log(n));
+    Ok(s)
 }
 
 /// The flags of a factory command besides its name: only the ones that
@@ -711,8 +717,8 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `chat create`: 78 for a setting or secret, before anything is touched.
-fn chat_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
+/// `foreman create`: 78 for a setting or secret, before anything is touched.
+fn foreman_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -727,27 +733,27 @@ fn chat_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     };
     let l = industry::host::layout::Layout::system();
     let runner = industry::create::System;
-    let mut say = |line: &str| log(&format!("chat: {line}"));
-    match industry::chat::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
+    let mut say = |line: &str| log(&format!("foreman: {line}"));
+    match industry::foreman::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
         Ok(()) => {
-            say("the chat's container is up to date");
+            say("foreman's container is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::chat::Stop::Settings(e)) => {
+        Err(industry::foreman::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::chat::Stop::Failed(e)) => {
+        Err(industry::foreman::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
     }
 }
 
-/// The chat's request, run when the gate allows it. Each request leaves one
+/// Foreman's request, run when the gate allows it. Each request leaves one
 /// line on stderr: the request and its outcome, never the environment. What
 /// a drain says while it waits, a read of the disk and what the cleaner
-/// removed go to stdout, for the chat to read.
+/// removed go to stdout, for foreman to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
@@ -762,16 +768,16 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return ExitCode::from(78);
         }
     };
-    let Some(chat) = &s.chat else {
+    let Some(foreman) = &s.foreman else {
         record(&format!(
-            "stopped: no [chat] in {}/industry.toml",
+            "stopped: no [foreman] in {}/industry.toml",
             repo.display()
         ));
         return ExitCode::from(78);
     };
     // A missing variable is a request for nothing, refused like any other.
     let command = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
-    let request = match parse(&command, chat) {
+    let request = match parse(&command, foreman) {
         Ok(r) => r,
         Err(e) => {
             record(&e);
@@ -846,7 +852,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     }
 }
 
-/// What a command on the machine printed, for the chat, and its exit status,
+/// What a command on the machine printed, for foreman, and its exit status,
 /// which the cleaner's 3 (another run holds its lock) makes worth keeping.
 fn pass_through(
     out: std::io::Result<industry::backend::Output>,
