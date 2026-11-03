@@ -227,8 +227,8 @@ async fn landing_shows_millwrights_activity_below_the_factories() {
         detail: "owner priority: queued with tehas:next".to_owned(),
     }]);
     let html = s.get("/", "industry.example.org").await.text();
-    let pools = html.find("Pool main").expect("the pools");
-    let activity = html.find("Millwright activity").expect("the panel");
+    let pools = html.find("id=\"pool-main\"").expect("the pools");
+    let activity = html.find("id=\"activity\"").expect("the panel");
     assert!(pools < activity, "{html}");
     assert!(
         html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
@@ -487,7 +487,7 @@ async fn the_panel_sits_above_the_factories_and_renders_in_the_first_page() {
     s.app.set_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let panel = html.find("id=\"usage\"").unwrap();
-    let pool = html.find("Pool main").unwrap();
+    let pool = html.find("id=\"pool-main\"").unwrap();
     assert!(panel < pool, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
@@ -748,7 +748,7 @@ fn industry_version() -> String {
 #[tokio::test]
 async fn every_page_names_the_release_in_its_foot() {
     let foot = "<footer class=\"foot";
-    let release = format!("industry v{}", industry_version());
+    let release = format!("tehas industry v{}", industry_version());
     assert_eq!(pages::VERSION, industry_version());
     let s = server().await;
     for (path, host) in [
@@ -782,6 +782,82 @@ fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
     assert!(html.contains("qwen3.8-flash-next, &lt;x&gt;"), "{html}");
     assert!(html.contains("sudo industry developer key"), "{html}");
     assert!(!html.to_lowercase().contains("bearer"), "{html}");
+}
+
+#[test]
+fn the_endpoints_are_the_last_panel_of_the_landing_page() {
+    let mut k = known();
+    k.endpoints = vec![settings::Endpoint {
+        pool: "main".to_owned(),
+        url: "http://gateway.tehas/main/v1".to_owned(),
+        models: vec!["m".to_owned()],
+    }];
+    let html = pages::landing(
+        Some(&status()),
+        &k,
+        &[],
+        None,
+        seconds_now(),
+        "<section id=\"usage-mark\"></section>",
+        "<section id=\"activity-mark\"></section>",
+    );
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {html}"))
+    };
+    assert!(at("usage-mark") < at("<h2>Pool "), "{html}");
+    assert!(at("<h2>Pool ") < at("activity-mark"), "{html}");
+    assert!(at("activity-mark") < at("id=\"endpoints\""), "{html}");
+}
+
+#[test]
+fn each_section_with_an_id_is_a_menu_item_in_page_order() {
+    let mut k = known();
+    k.endpoints = vec![settings::Endpoint {
+        pool: "main".to_owned(),
+        url: "http://gateway.tehas/main/v1".to_owned(),
+        models: vec!["m".to_owned()],
+    }];
+    let html = pages::landing(
+        Some(&status()),
+        &k,
+        &[],
+        None,
+        seconds_now(),
+        "<section class=\"panel\" id=\"usage\"><h2>Token use</h2></section>",
+        "<section class=\"panel\" id=\"activity\"><h2>Millwright activity</h2></section>",
+    );
+    let nav = html
+        .split_once("<nav class=\"tabs\" aria-label=\"Sections\">")
+        .and_then(|(_, n)| n.split_once("</nav>"))
+        .map(|(n, _)| n)
+        .unwrap_or_else(|| panic!("{html}"));
+    let ids: Vec<&str> = nav
+        .split("href=\"#")
+        .skip(1)
+        .map(|h| h.split('"').next().unwrap())
+        .collect();
+    assert_eq!(ids.first(), Some(&"usage"), "{nav}");
+    assert_eq!(ids.last(), Some(&"endpoints"), "{nav}");
+    assert_eq!(ids[ids.len() - 2], "activity", "{nav}");
+    assert!(ids.iter().any(|i| i.starts_with("pool-")), "{nav}");
+    for id in &ids {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
+    }
+    assert!(nav.contains(">Token use</a>"), "{nav}");
+    assert!(nav.contains(">Endpoints</a>"), "{nav}");
+}
+
+#[test]
+fn a_section_without_an_id_is_no_menu_item() {
+    assert_eq!(
+        pages::tabs("<section class=\"panel\"><h2>Factories</h2></section>"),
+        ""
+    );
+    assert_eq!(
+        pages::tabs("<section id=\"a\"><h2>A</h2></section><section><h2>B</h2></section>"),
+        "<a class=\"tab\" href=\"#a\">A</a>"
+    );
 }
 
 #[test]

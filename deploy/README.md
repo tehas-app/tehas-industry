@@ -663,7 +663,7 @@ the tailnet is not enough.
 
 What they use shows on the landing page and on the project's page, said apart
 as local work. It counts against no budget, the factory's or the pool's. With
-`[chat] url`, the landing page lists the endpoints and their models.
+`[chat] url`, the landing page lists the endpoints and their models, at the bottom.
 
 `industry doctor` says when a person has no key yet, when a
 `INDUSTRY_GATEWAY_KEY_DEV_*` key belongs to no one in the settings, and when
