@@ -1252,19 +1252,18 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
 }
 
 #[test]
-fn a_rotated_name_that_is_taken_gets_a_number() {
+fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     let dir = records_dir("rotated-name");
     let path = dir.join("records.jsonl");
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
     let first = gateway::records::rotated_name(&path, at);
-    assert_eq!(first, dir.join("records-20261103T120007Z.jsonl"));
+    assert_eq!(first, dir.join("records-20261103T120007.000Z.jsonl"));
     std::fs::write(&first, "").unwrap();
-    assert_eq!(
-        gateway::records::rotated_name(&path, at),
-        dir.join("records-20261103T120007Z-2.jsonl")
-    );
+    let second = gateway::records::rotated_name(&path, at);
+    assert_eq!(second, dir.join("records-20261103T120007.001Z.jsonl"));
+    assert!(second > first);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

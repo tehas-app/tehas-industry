@@ -176,28 +176,22 @@ impl<S: FnMut(&str)> Out<'_, S> {
     }
 }
 
-/// Where a rotated file goes: `records-20261103T120007Z.jsonl` beside
-/// `records.jsonl`, with `-2` and on added if that name is taken. The stamp
-/// is when it was rotated, so names sort by age and a reader can tell which
-/// files may hold a given day.
+/// Where a rotated file goes: `records-20261103T120007.123Z.jsonl` beside
+/// `records.jsonl`. The stamp is when it was rotated, so names sort by age
+/// and a reader can tell which files may hold a given day. A name that is
+/// taken moves on a millisecond, which keeps that order.
 pub fn rotated_name(path: &Path, at: DateTime<Utc>) -> std::path::PathBuf {
     let stem = path
         .file_stem()
         .map_or("records".into(), |s| s.to_string_lossy());
-    let stamp = at.format("%Y%m%dT%H%M%SZ");
     let dir = path.parent().unwrap_or(Path::new("."));
-    let mut n = 1;
+    let mut at = at;
     loop {
-        let name = if n == 1 {
-            format!("{stem}-{stamp}.jsonl")
-        } else {
-            format!("{stem}-{stamp}-{n}.jsonl")
-        };
-        let to = dir.join(name);
+        let to = dir.join(format!("{stem}-{}.jsonl", at.format("%Y%m%dT%H%M%S%.3fZ")));
         if !to.exists() {
             return to;
         }
-        n += 1;
+        at += chrono::TimeDelta::milliseconds(1);
     }
 }
 
