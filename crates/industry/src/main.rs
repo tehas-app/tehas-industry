@@ -98,10 +98,18 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   through the gateway and act on GitHub as its account
   millwright-gate the forced command of foreman's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  usage --json, or factory drain, undrain, disk [--full] or
-                  clean [--dry-run] <project> for a factory of [foreman], with
+                  usage --json, or factory drain, undrain, api, disk [--full],
+                  clean [--dry-run] or history <project> for a factory of
+                  [foreman], with
                   --state for status, and for usage unless [gateway] records
                   is set: the gateway's state directory is beside it.
+                  factory history reads the factory's finished cycles into
+                  [archive] dir and keeps its cursor, then prints its answer
+                  with the lines of the last 8 days: an empty list for a
+                  factory with none, and lines null with exit 1 for one that
+                  has no history or did not answer, so the panel never reads a
+                  failure as no hours. Without [archive] it exits 78 before it
+                  touches the machine.
                   Anything else exits 77, and settings without [foreman] exit 78,
                   as does usage --json when it cannot read the totals
   foreman create  make foreman's container, foreman, or bring it up to
@@ -852,6 +860,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Clean { name, dry_run } => {
             return pass_through(backend.clean(name, *dry_run).await, &asked, record);
         }
+        Gated::History(name) => {
+            return gate_history(&backend, name, &s, &asked, record).await;
+        }
     };
     match done {
         Ok(()) => {
@@ -860,6 +871,75 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The gate's `factory history <p>`: one factory's finished cycles, read into
+/// the archive and printed as `{"api":1,"lines":[...]}`. The line is all
+/// foreman reads; what went wrong is the one line on stderr, and a history
+/// that cannot be read prints `lines: null` and exits 1 rather than an empty
+/// list, which the panel would read as a factory that did nothing.
+async fn gate_history<B: industry::backend::Backend>(
+    backend: &B,
+    name: &str,
+    s: &Settings,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    use industry::history;
+    // Fail closed, as `factory archive` does: without the archive the lines
+    // have nowhere to be kept, so the command does not read the factory.
+    let Some(archive) = s.archive.as_ref() else {
+        record(&format!("{asked}: stopped: no [archive] in industry.toml"));
+        return ExitCode::from(78);
+    };
+    let dir = &archive.dir;
+    if let Err(e) = industry::archive::check_dir(dir) {
+        record(&format!("{asked}: stopped: {e}"));
+        return ExitCode::from(78);
+    }
+    // One read per project, the way `factory archive` holds its lock: the
+    // cursor is read, moved and written by this command alone. 75, as there:
+    // try again later, since the other run is doing the same work.
+    let _lock = match history::lock(dir, name) {
+        Ok(l) => l,
+        Err(industry::Locked::Held(path)) => {
+            record(&format!(
+                "{asked}: another read holds {path}; only one may read {name}'s history"
+            ));
+            return ExitCode::from(75);
+        }
+        Err(industry::Locked::Failed(e)) => {
+            record(&format!("{asked}: stopped: {e}"));
+            return ExitCode::from(78);
+        }
+    };
+    let now = match utc_of(now()) {
+        Ok(stamp) => stamp,
+        Err(_) => {
+            record(&format!("{asked}: stopped: the clock is out of range"));
+            return ExitCode::from(78);
+        }
+    };
+    match history::read(backend, name, dir, now).await {
+        // The lines kept and 0, or `lines: null` and 1: the panel says it has
+        // no history for this factory, never 0 hours. The line on stderr tells
+        // a person whether the factory has no history or did not answer.
+        Ok(kept) => {
+            println!("{}", kept.print());
+            record(&format!("{asked}: {}", kept.said()));
+            ExitCode::from(kept.status())
+        }
+        // The read stopped before it could ask the factory: the archive is not
+        // there, its directory cannot be made, or its cursor is not a cursor.
+        // The answer is the one the gate gives any factory whose history it
+        // could not read — `lines: null` and 1 — so the panel never sees an
+        // empty list where the host failed; stderr says which it was.
+        Err(e) => {
+            println!("{}", history::no_answer());
+            record(&format!("{asked}: stopped: {e}"));
             ExitCode::from(1)
         }
     }

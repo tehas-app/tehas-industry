@@ -9,6 +9,7 @@ pub mod edit;
 pub mod foreman;
 pub mod gate;
 pub mod github_app;
+pub mod history;
 pub mod host;
 pub mod lifecycle;
 pub mod millwright;

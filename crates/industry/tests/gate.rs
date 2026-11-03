@@ -140,6 +140,14 @@ fn gate_allows_the_disk_read_and_the_cleaner() {
 }
 
 #[test]
+fn gate_allows_the_history_of_a_factory() {
+    assert_eq!(
+        parse("factory history acme-web", &chat()),
+        Ok(Gated::History("acme-web".to_owned()))
+    );
+}
+
+#[test]
 fn gate_refuses_other_factory() {
     for command in [
         "factory drain other",
@@ -166,6 +174,17 @@ fn gate_refuses_other_commands() {
         "factory api acme-web --json",
         "factory disk",
         "factory clean",
+        "factory history",
+        "factory history acme-web --json",
+        "factory history acme-web --after 1-1-1",
+        "factory history acme-web /tmp",
+        "factory  history acme-web",
+        "factory history  acme-web",
+        " history acme-web",
+        "factory history acme-web\n",
+        "factory history\tacme-web",
+        "factory history acme-web; rm -rf /",
+        "history --json",
         "factory disk acme-web --dry-run",
         "factory clean acme-web --full",
         "factory clean acme-web --dry-run --force",
@@ -712,4 +731,86 @@ fn a_gate_killed_at_any_moment_counts_each_record_once() {
     let v = answer_of(&out);
     assert_eq!(v["behind_bytes"], 0);
     assert_eq!(v["days"][0]["requests"], lines as u64);
+}
+
+// --- factory history ---------------------------------------------------------
+
+/// `industry.toml` with `[archive] dir` pointing at `dir`.
+fn with_archive(repo: &Path, dir: &Path) {
+    append(
+        &repo.join("industry.toml"),
+        &format!("\n[archive]\ndir = \"{}\"\n", dir.display()),
+    );
+}
+
+/// The gate's `factory history`, run against `repo`.
+fn history_of(repo: &Path) -> (i32, String, String) {
+    gate(
+        Some("factory history acme-web"),
+        &[Path::new("--repo"), repo],
+    )
+}
+
+/// Settings with `[foreman]` and an `[archive]` dir that exists, as the gate
+/// finds it on a host that set the archive up.
+fn archive_repo(d: &Dir) -> (PathBuf, PathBuf) {
+    let repo = settings_repo(d, true);
+    let dir = d.0.join("archive");
+    std::fs::create_dir_all(&dir).unwrap();
+    with_archive(&repo, &dir);
+    (repo, dir)
+}
+
+#[test]
+fn gate_history_without_archive_exits_78_before_the_machine() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    assert_stopped(history_of(&repo), "no [archive] in industry.toml");
+    assert!(
+        !d.0.join("archive").exists(),
+        "nothing is made in the archive's place"
+    );
+}
+
+#[test]
+fn gate_history_without_an_archive_directory_exits_78() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    with_archive(&repo, &d.0.join("no-such-archive"));
+    assert_stopped(history_of(&repo), "no archive directory");
+}
+
+#[test]
+fn gate_history_of_a_factory_that_does_not_answer_prints_null_lines_and_exits_1() {
+    // No incus on this host: the factory's history did not answer, and the
+    // panel must be told there is no history rather than shown 0 hours.
+    let d = dir();
+    let (repo, dir) = archive_repo(&d);
+    let (code, out, err) = history_of(&repo);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(answer_of(&out)["lines"], serde_json::Value::Null, "{out}");
+    assert_eq!(answer_of(&out)["api"], 1, "{out}");
+    assert_eq!(err.lines().count(), 1, "one line per request: {err}");
+    assert!(err.contains("no history"), "{err}");
+    assert!(
+        !err.contains("s3cr3t-value"),
+        "never the environment: {err}"
+    );
+    // The cursor is not moved by a read that brought nothing.
+    let cursor = dir.join("history/acme-web/lines.cursor");
+    assert!(!cursor.exists(), "the cursor stays unread: {cursor:?}");
+}
+
+#[test]
+fn one_history_of_a_project_holds_its_lock() {
+    // A second read of the same project meets 75, the way a second archive
+    // run does: the cursor of the lines is moved by one reader alone.
+    let d = dir();
+    let (repo, dir) = archive_repo(&d);
+    let held = industry::history::lock(&dir, "acme-web").unwrap();
+    let (code, out, err) = history_of(&repo);
+    assert_eq!(code, 75, "{err}");
+    assert!(out.is_empty(), "nothing printed: {out}");
+    assert!(err.contains("only one may read"), "{err}");
+    drop(held);
 }

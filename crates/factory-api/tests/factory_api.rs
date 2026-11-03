@@ -3,7 +3,9 @@
 //! The other cases change one field of those examples, as agreed with the
 //! session building tehas #299 to #301.
 
-use factory_api::{Api, Drain, Error, LimitSet, LimitShow, LimitState, Status, panel_set};
+use factory_api::{
+    Api, Drain, Error, LimitSet, LimitShow, LimitState, Status, history_after, panel_set,
+};
 use serde_json::{Value, json};
 
 const API_JSON: &str = include_str!("fixtures/api.json");
@@ -517,5 +519,31 @@ fn panel_set_refuses_what_tehas_would_refuse() {
         ("tokens", "Label", &long),
     ] {
         assert_eq!(panel_set(id, label, url), None, "{id:?} {label:?} {url:?}");
+    }
+}
+
+// --- tehas history --json ---------------------------------------------------
+
+#[test]
+fn history_after_is_the_shape_of_tehas_history() {
+    assert_eq!(
+        history_after("0-1-1").unwrap(),
+        ["history", "--json", "--after", "0-1-1"]
+    );
+    assert_eq!(
+        history_after("1731-42-9").unwrap(),
+        ["history", "--json", "--after", "1731-42-9"]
+    );
+}
+
+/// The cursor reaches tehas as one argument of its own, so a word that is not
+/// one is refused here rather than run as a question tehas would reject.
+#[test]
+fn history_after_refuses_what_is_not_a_cursor() {
+    for bad in [
+        "", "1-1", "1-1-1-1", "a-1-1", "1--1", "0-1-1 ", " 0-1-1", "--after", "$(x)", "1-1-1;rm",
+        "-1-1-1", "1-1-1\n",
+    ] {
+        assert_eq!(history_after(bad), None, "{bad:?} was taken as a cursor");
     }
 }
