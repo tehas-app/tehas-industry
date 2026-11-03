@@ -211,8 +211,26 @@ if (activity?.querySelector(".act-switch")) {
 // factory's page the block is redrawn from usage.json beside the page.
 const achievements = document.getElementById("achievements");
 
+// The achievements block the page holds, so a poll that answers the same cards
+// does not tear down and rebuild a grid that cannot have changed. The panel's
+// reads refresh every 10 minutes; the poll runs every 30 seconds, so most
+// polls carry a body identical to the one on screen.
+let achHtml;
+
 function swapAchievements(html) {
-  if (typeof html !== "string" || !achievements) {
+  if (!achievements) {
+    return;
+  }
+  // A poll with no achievements body is not a panel with nothing to show: it is
+  // the server answering the token panel and not the cards, and the cards still
+  // on screen are from the last good poll. Mark them stale rather than leave
+  // them looking current; a fetch that failed never reaches here.
+  if (typeof html !== "string") {
+    achievements.classList.add("is-stale");
+    return;
+  }
+  // Nothing changed since the last swap: leave the live grid alone.
+  if (html === achHtml) {
     return;
   }
   const fresh = document.createElement("div");
@@ -224,6 +242,9 @@ function swapAchievements(html) {
   }
   const on = achievements.querySelector("input[name=achievements]:checked")?.value ?? "";
   now.replaceWith(next);
+  achHtml = html;
+  // The cards the server just drew are current, so any earlier stale mark goes.
+  achievements.classList.remove("is-stale");
   // The choice is kept when the redrawn panel has the switch it was made from.
   const again = next.querySelector("input[name=achievements][value=\"\"]");
   if (again && on) {

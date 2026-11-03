@@ -471,26 +471,42 @@ impl App {
 
     /// `factory`'s closed issues, as GitHub gave them at `at`: the last good
     /// read, which replaces the failure of an earlier one.
+    ///
+    /// The reader that calls this, with the closed-issues query it fills
+    /// (`github::ISSUES_QUERY` reads `states: OPEN` today), is the loop of
+    /// issue #376/#385; until it lands, only the tests feed the panel and the
+    /// shipped page draws `Panel::Unread`. `READ_DAYS` bounds how far back that
+    /// query must reach so `cards`' own filter cannot drop the window's edge.
     pub fn set_closed(&self, factory: &str, issues: Vec<Value>, at: i64) {
         lock(&self.achievements).set_closed(factory, issues, at);
     }
 
     /// The closed-issue read of `factory` failed at `at`: the issues it last
-    /// gave stay on the page, with why and when.
+    /// gave stay on the page, with why and when. The reader of #376/#385 is the
+    /// only production caller; the tests reach the panel by this and its
+    /// setters directly, which is what exercises the fail-closed retention.
     pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
         lock(&self.achievements).closed_failed(factory, why, at);
     }
 
     /// The history lines `factory` gave at `at`. `no_history` is the gate's
     /// answer that the factory has none at all, which is not an empty list.
+    /// The reader of #376/#385 is the only production caller.
     pub fn set_history(&self, factory: &str, lines: Vec<Value>, no_history: bool, at: i64) {
         lock(&self.achievements).set_history(factory, lines, no_history, at);
     }
 
     /// The history read of `factory` failed at `at`: the lines it last gave
-    /// stay, and whether it has no history is what the last good read said.
+    /// stay, and whether it has no history is what the last good read said. The
+    /// reader of #376/#385 is the only production caller.
     pub fn history_failed(&self, factory: &str, why: String, at: i64) {
         lock(&self.achievements).history_failed(factory, why, at);
+    }
+
+    /// The gate's `by_issue` rows for `factory` would not read at `at`: the
+    /// page says so rather than let the tokens line vanish in silence.
+    pub fn tokens_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).tokens_failed(factory, why, at);
     }
 
     /// What `industry status --json` printed last, if it has been read.
@@ -589,26 +605,51 @@ impl App {
         at: i64,
         then: impl FnOnce(&achievements::Panel<'_>) -> T,
     ) -> T {
-        let kept = lock(&self.achievements);
         // The gate's tokens come from the usage read, not the achievements
         // reads, so they are gathered here: `by_issue` per factory, and a
         // factory whose gate did not answer simply has no rows. The rows are
         // keyed by factory at the gate, so a factory's page gets its own rows
         // and no other's: handing one factory the whole `by_issue` would add
-        // every other factory's tokens to its head line.
+        // every other factory's tokens to its head line. A row that does not
+        // read is refused whole, and the reason is recorded on the factory so
+        // the note says the tokens did not read rather than leaving the line
+        // out and looking like a factory that spent none. The rows are read
+        // before `kept` is locked, since recording a failure needs the lock too.
         let mut tokens = BTreeMap::new();
+        let mut read: Vec<String> = Vec::new();
+        let mut failed: Vec<(String, String)> = Vec::new();
         if let Some((answer, _, _)) = &lock(&self.usage).last {
             for factory in &factories {
+                // A factory the gate gave no `by_issue` for simply has no rows:
+                // that reads as an empty set, not a failure. Only rows that are
+                // there and do not read are a failure to say.
                 let rows = answer
                     .get("by_issue")
                     .and_then(|b| b.get(factory))
                     .cloned()
-                    .unwrap_or(Value::Null);
-                if let Ok(one) = achievements::read_tokens(&rows) {
-                    tokens.insert(factory.clone(), one);
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                match achievements::read_tokens(&rows) {
+                    Ok(one) => {
+                        tokens.insert(factory.clone(), one);
+                        read.push(factory.clone());
+                    }
+                    Err(why) => failed.push((factory.clone(), why)),
                 }
             }
         }
+        // Record the outcome on the kept reads before locking `kept` to draw:
+        // a factory whose rows did not read carries the reason, and one whose
+        // rows read clears an earlier note.
+        {
+            let mut keeper = lock(&self.achievements);
+            for (factory, why) in &failed {
+                keeper.tokens_failed(factory, why.clone(), at);
+            }
+            for factory in &read {
+                keeper.tokens_read(factory);
+            }
+        }
+        let kept = lock(&self.achievements);
         let lines: BTreeMap<String, achievements::History> = factories
             .iter()
             .filter_map(|f| kept.factories.get(f).map(|k| (f.clone(), k.history())))

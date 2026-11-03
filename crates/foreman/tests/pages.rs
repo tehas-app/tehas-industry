@@ -1037,6 +1037,32 @@ async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
 }
 
 #[tokio::test]
+async fn a_factorys_tokens_that_would_not_read_are_said_not_dropped() {
+    // `read_tokens` refuses a row that half reads, and the page is its only
+    // caller. The reason must reach the note: a factory whose row is malformed
+    // shows no tokens line, which without the note reads as a factory that
+    // spent none.
+    let s = server().await;
+    read_one(&s.app);
+    // A by_issue row whose `input` is not a number: the row does not read.
+    let mut answer = usage();
+    answer["by_issue"][FACTORY]["31"]["input"] = serde_json::json!("1200");
+    s.app.set_usage(answer, seconds_now()).unwrap();
+    let html = s.get("/", HOST).await.text();
+    assert!(
+        html.contains("acme-web's tokens did not read"),
+        "the omission is said: {html}"
+    );
+    assert!(html.contains("has no input count"), "and named: {html}");
+    // A factory whose rows read carries no such note.
+    let s2 = server().await;
+    read_one(&s2.app);
+    s2.app.set_usage(usage(), seconds_now()).unwrap();
+    let ok = s2.get("/", HOST).await.text();
+    assert!(!ok.contains("tokens did not read"), "{ok}");
+}
+
+#[tokio::test]
 async fn the_panel_says_so_before_any_read() {
     let s = server().await;
     let html = s.get("/", "industry.example.org").await.text();
@@ -1086,31 +1112,12 @@ fn closed_issue(n: u64, title: &str) -> Value {
 fn iso_ago(secs: i64) -> String {
     let at = seconds_now() - secs.max(0);
     // The gate prints RFC 3339; the panel reads only that, so the fixture must
-    // print it too rather than lean on the panel's tolerance.
-    let days = at.div_euclid(86_400);
-    let secs_of_day = at.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        secs_of_day / 3_600,
-        secs_of_day / 60 % 60,
-        secs_of_day % 60
-    )
-}
-
-/// The day, month and year of a count of days since 1970-01-01, by Howard
-/// Hinnant's civil-from-days. No calendar in the crate's own dependencies.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
+    // print it too rather than lean on the panel's tolerance. chrono is the
+    // crate's own dependency and `achievements::time` is its mirror, so the
+    // calendar is not hand-rolled here.
+    chrono::DateTime::from_timestamp(at, 0)
+        .expect("a moment the panel reads")
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 // --- The live stream of tokens per second ---------------------------------------
