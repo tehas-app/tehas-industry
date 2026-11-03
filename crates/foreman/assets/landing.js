@@ -11,7 +11,11 @@ const WAIT_MS = 10000;
 const panel = document.getElementById("usage");
 const body = document.getElementById("usage-body");
 const offline = document.getElementById("usage-offline");
-const answerAt = `${location.pathname.replace(/\/$/, "")}/usage.json`;
+const base = location.pathname.replace(/\/$/, "");
+const answerAt = `${base}/usage.json`;
+// The block of tokens per second, a new one each second, apart from the
+// 30-second redraw of the rest.
+const liveAt = `${base}/live`;
 
 function bars(span) {
   return [...span.querySelectorAll(".bar")];
@@ -146,6 +150,21 @@ if (panel) {
   panel.addEventListener("keydown", keyMove);
   setUp();
   setInterval(redraw, EVERY_MS);
+  // EventSource connects again on its own when the stream drops.
+  if (window.EventSource) {
+    new EventSource(liveAt).addEventListener("second", (e) => {
+      const block = document.getElementById("usage-second");
+      let html;
+      try {
+        html = JSON.parse(e.data).html;
+      } catch {
+        return;
+      }
+      if (block && typeof html === "string") {
+        block.innerHTML = html;
+      }
+    });
+  }
 }
 
 // Millwright's activity, one view at a time: the whole industry's or one

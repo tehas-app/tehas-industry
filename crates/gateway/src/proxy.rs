@@ -285,7 +285,7 @@ impl Gateway {
                     ended: None,
                 }),
                 records: self.records.clone(),
-                _open: open,
+                open,
             }
             .boxed(),
         };
@@ -415,7 +415,7 @@ struct Metered {
     record: Option<Record>,
     records: mpsc::UnboundedSender<Record>,
     /// Let go with the body, when the record is sent.
-    _open: Open,
+    open: Open,
 }
 
 impl Metered {
@@ -504,7 +504,12 @@ impl Drop for Metered {
         let Some(mut record) = self.record.take() else {
             return;
         };
-        record.ended = Some(chrono::Utc::now());
+        let ended = chrono::Utc::now();
+        record.ended = Some(ended);
+        if let Some(u) = self.usage {
+            self.open
+                .spent(record.time, ended, u.input.saturating_add(u.output));
+        }
         let ok = (200..300).contains(&record.status);
         record.tokens = match self.usage {
             Some(u) => Tokens::Counted(u),

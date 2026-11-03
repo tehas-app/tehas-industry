@@ -35,7 +35,7 @@ use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
 use crate::session::Session;
 use crate::store::Store;
-use crate::usage::{self, Book, Panel, Usage};
+use crate::usage::{self, Book, Live, Panel, Usage};
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -107,6 +107,22 @@ struct KeptUsage {
     /// Whether the last time the gate was asked it gave no answer.
     failed: bool,
     book: Book,
+    /// The last seconds from the gate's `live --json`, and when the line was
+    /// read; `None` inside when the gate said they are not known.
+    live: Option<(Option<Live>, i64)>,
+}
+
+/// The oldest line of seconds still drawn, by the server's clock. The gate
+/// sends one a second, so this is a stream that has stopped, not a slow one.
+const LIVE_MAX_AGE: i64 = 30;
+
+impl KeptUsage {
+    fn live(&self) -> Option<&Live> {
+        self.live
+            .as_ref()
+            .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
+            .and_then(|(l, _)| l.as_ref())
+    }
 }
 
 pub struct App {
@@ -117,6 +133,8 @@ pub struct App {
     status: Mutex<Option<Value>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
+    /// Each new line of seconds, for the pages' live streams.
+    live: broadcast::Sender<()>,
     activity: Mutex<activity::Kept>,
 }
 
@@ -346,6 +364,7 @@ impl App {
                 book,
                 ..KeptUsage::default()
             }),
+            live: broadcast::channel(16).0,
             activity: Mutex::new(activity::Kept::default()),
         })
     }
@@ -468,6 +487,15 @@ impl App {
         Ok(())
     }
 
+    /// A line of the gate's `live --json`, read at `at`. A line that does
+    /// not read changes nothing and is the caller's to report.
+    pub fn set_live(&self, line: &Value, at: i64) -> Result<(), String> {
+        let live = Live::read(line)?;
+        lock(&self.usage).live = Some((live, at));
+        let _ = self.live.send(());
+        Ok(())
+    }
+
     /// The gate gave no answer this time: the last one stays.
     pub fn usage_failed(&self) {
         lock(&self.usage).failed = true;
@@ -484,6 +512,7 @@ impl App {
                     book: &k.book,
                     age,
                     failed: k.failed,
+                    live: k.live(),
                 };
                 then(&view, Some((answer, age)))
             }
@@ -511,11 +540,13 @@ impl App {
         };
         let mut book = k.book.clone();
         usage::keep_colours(&mut book, &read);
+        let live = k.live().map(|l| l.only(factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
             age: now().saturating_sub(*at).max(0),
             failed: k.failed,
+            live: live.as_ref(),
         })
     }
 
@@ -585,9 +616,16 @@ impl App {
             return Ok(match (&method, path.as_str()) {
                 (&Method::GET, "/") => self.landing(domain.as_deref()),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
+                (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
                 (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
                     ["", "factory", name] => self.factory_page(name),
                     ["", "factory", name, "usage.json"] => self.factory_usage(name),
+                    ["", "factory", name, "live"] => {
+                        if !lock(&self.known).factories.contains(*name) {
+                            return Ok(not_found());
+                        }
+                        Arc::clone(&self).live_stream(Some((*name).to_owned()))
+                    }
                     _ => not_found(),
                 },
                 _ => not_found(),
@@ -659,6 +697,62 @@ impl App {
         }
         let panel = self.factory_view(name, usage::body);
         json_answer(StatusCode::OK, &json!({ "panel": panel }))
+    }
+
+    /// The block of tokens per second, on the landing page or `factory`'s.
+    fn second_block(&self, factory: Option<&str>) -> Option<String> {
+        match factory {
+            None => self.usage_view(|view, _| usage::second(view)),
+            Some(f) => self.factory_view(f, usage::second),
+        }
+    }
+
+    /// The page's live stream: the block of tokens per second each time a
+    /// line of seconds comes, and a comment when none has for a while, so a
+    /// proxy does not close a quiet stream.
+    fn live_stream(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
+        let mut lines = self.live.subscribe();
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let send = |block: Option<String>| {
+                let tx = tx.clone();
+                async move {
+                    let b = match block {
+                        Some(html) => event("second", None, &json!({ "html": html })),
+                        None => Bytes::from_static(b": keep\n\n"),
+                    };
+                    tx.send(b).await.is_ok()
+                }
+            };
+            if !send(self.second_block(factory.as_deref())).await {
+                return;
+            }
+            loop {
+                let block = tokio::select! {
+                    () = tx.closed() => return,
+                    r = tokio::time::timeout(STREAM_TICK, lines.recv()) => match r {
+                        Err(_) => None,
+                        Ok(Err(broadcast::error::RecvError::Closed)) => return,
+                        Ok(_) => self.second_block(factory.as_deref()),
+                    },
+                };
+                // A slow page skips a second rather than holding the rest.
+                if tx.capacity() == 0 {
+                    continue;
+                }
+                if !send(block).await {
+                    return;
+                }
+            }
+        });
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
     }
 
     fn chat_page(&self) -> Response<Out> {

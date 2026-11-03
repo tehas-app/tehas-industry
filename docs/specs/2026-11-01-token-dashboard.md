@@ -53,7 +53,7 @@ These make it a failure even if the graph looks right:
 
 ```
 gateway ── records.jsonl (as today)
-   └────── live.json (in flight, every 5 s)
+   └────── live.json (in flight, every 1 s; see 2026-11-03-live-token-line.md)
                  │
 gate: `usage --json`  reads both, keeps usage.db, prints the totals
                  │  every 30 s
@@ -70,7 +70,7 @@ off, the same moment its record is sent (`Metered`'s drop, and the failure
 paths that call `Proxy::record`). `/v1/cluster` reads are not counted, as they
 are not recorded.
 
-Every 5 seconds it writes `live.json` beside the records file, to a temporary
+Every second (5 before `2026-11-03-live-token-line.md`) it writes `live.json` beside the records file, to a temporary
 file and then a rename, so a reader never sees half of one:
 
 ```json
