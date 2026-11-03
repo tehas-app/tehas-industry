@@ -31,6 +31,10 @@ pub enum Gated {
         name: String,
         dry_run: bool,
     },
+    /// The factory's finished cycles, read a whole window at a time and kept
+    /// under its history in the archive, for the achievements panel. No options:
+    /// tehas chooses the range from the cursor this command keeps.
+    History(String),
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
@@ -45,7 +49,9 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// The request in `command`: exactly `status --json`, `usage --json`,
 /// `live --json`,
 /// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
-/// `factory disk <p> [--full]` or `factory clean <p> [--dry-run]`, words split
+/// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
+/// `factory history <p>` — which takes no options, tehas choosing the range
+/// from the cursor this command keeps — words split
 /// on single spaces, with `<p>` one of foreman's factories. Anything else is
 /// refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
@@ -77,8 +83,9 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
             name,
             dry_run: true,
         }),
+        ["factory", "history", p] => factory(p).map(Gated::History),
         _ => Err(format!(
-            "refused {}: only status --json, usage --json, live --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
+            "refused {}: only status --json, usage --json, live --json, and factory drain, undrain, api, disk [--full], clean [--dry-run] or history of a project",
             shown(command)
         )),
     }
