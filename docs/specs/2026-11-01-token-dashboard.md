@@ -142,10 +142,13 @@ incomplete until it is 0.
 
 **Rotation.** Past 64 MiB the gateway renames `records.jsonl` to
 `records-<UTC stamp>.jsonl`, stamped to the millisecond, and starts a new one.
-It writes only whole lines, so no line is split. `kv` keeps the inode of the
-file the offset is in, which a rename keeps. When `records.jsonl` has another
-inode, the gate finds the rotated file with the stored inode, reads it to its
-end, and goes on with the next rotated file by name, then `records.jsonl`. So
+It writes only whole lines, so no line is split. `kv` keeps the first 64 bytes
+of the file the offset is in, which a rename keeps. Every record starts with
+its own time to the nanosecond, so two files never start alike; an inode would
+not do, as a file system can give a new file the inode of one just removed.
+When `records.jsonl` starts otherwise, the gate finds the rotated file that
+starts with the stored bytes, reads it to its end, and goes on with the next
+rotated file by name, then `records.jsonl`. So
 any number of rotations between two reads skip nothing. `behind_bytes` counts
 the files after the one being read. Bytes left at the end of a rotated file are
 a line the gateway never finished, counted as one that did not read. Nothing
@@ -173,7 +176,7 @@ differ on a host `init` made. If both files exist and are not the same file, the
 gate exits 78 rather than read the one the gateway does not write.
 
 If the records file is shorter than the offset, or the file being read is gone
-before it was read to its end and no rotated file has its inode, it was
+before it was read to its end and no rotated file starts as it did, it was
 replaced, and adding to the totals could count the same requests twice or lose
 them. The gate keeps the totals, adds nothing and reports it in `first_error`.
 That state is stored, so it holds even if the new file later grows past the
