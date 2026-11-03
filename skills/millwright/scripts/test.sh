@@ -523,9 +523,6 @@ done
 
 # The tehas adapter's sweep form, against stub ssh and gh.
 printf 'MW_INDUSTRY=i1\nMW_FACTORY=t1\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_SSH_HOST=h\nMW_SSH_USER=u\n' >"$tmp/other/t1.env"
-# The host's stub, the one text every case below reads. It must not be written
-# in place by a helper: the file is a hard link of the test's own ssh, and a
-# case that replaced it would leave later cases reading what it wrote.
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 # The host's own grep, byte and all: a log whose bytes are not text names no
