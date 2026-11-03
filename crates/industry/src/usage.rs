@@ -15,12 +15,6 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use gateway::records::{Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
 
-/// The largest records file `read` takes. The gateway appends one line per
-/// request for its whole life and nothing prunes the file, so an
-/// operator-supplied `--records` path has no bound of its own; past this the
-/// command says the file is too large rather than using all the memory.
-pub const MAX_RECORDS_BYTES: u64 = 64 * 1024 * 1024;
-
 /// The model column of the report, padded so the counters line up. The
 /// factory and pool columns take their width from the factories above.
 const MODEL_WIDTH: usize = 20;
@@ -96,31 +90,40 @@ pub struct Group {
 /// concierge's.
 pub const NO_PERSON: &str = "-";
 
-/// Read the gateway's records in `path` and total them for the day and the
-/// hour of `now`: both sections are the totals of one read of one file at
-/// one instant. The file is read line by line, so the day's records count
-/// as soon as the gateway has written any, and no whole file is held: the
-/// gateway appends one line per request for its whole life.
+/// Read the gateway's records in `path`, and the files rotated from it
+/// today, and total them for the day and the hour of `now`: both sections are
+/// the totals of one read at one instant. The files are read line by line
+/// and only the records of the day are kept, so no file size is too large. A
+/// file rotated before today holds nothing of today: a record is written
+/// after its own time.
 pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
-    // The gateway makes the file; an operator points `--records` at it, so
-    // nothing bounds its size for us. A file past the limit is said, not
-    // read: a total that was never counted is not a total of zero either.
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if size.len() > MAX_RECORDS_BYTES {
-        return Err(format!(
-            "{}: {} bytes is more than {}",
-            path.display(),
-            size.len(),
-            MAX_RECORDS_BYTES,
-        ));
+    let today = now.format("%Y%m%d").to_string();
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let mut files: Vec<PathBuf> = crate::usage_db::rotated_files(path)?
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix(&format!("{stem}-")))
+                .is_some_and(|stamp| stamp.get(..8).is_some_and(|day| day >= today.as_str()))
+        })
+        .collect();
+    files.push(path.to_path_buf());
+    let mut opened = Vec::new();
+    for f in &files {
+        let file = std::fs::File::open(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        // A directory opens and reads as nothing at all, which would be
+        // reported as a file of no records. It is said instead.
+        if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
+            return Err(format!("{}: not a file", f.display()));
+        }
+        opened.push(file);
     }
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // A directory opens and reads as nothing at all, which would be reported
-    // as a file of no records. It is said instead.
-    if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
-        return Err(format!("{}: not a file", path.display()));
-    }
-    Ok(totals_from(lines_of(file), now))
+    // Line numbers in `first_error` count through the files, oldest first.
+    Ok(totals_from(opened.into_iter().flat_map(lines_of), now))
 }
 
 /// The lines of an open records file, one at a time, so nothing holds the
@@ -276,79 +279,13 @@ impl Spending {
             .fold(0, |spent, (_, tokens)| spent.saturating_add(*tokens))
     }
 
-    fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64) {
+    /// `tokens` spent by `name` on `day`, as a pool when `as_pool`.
+    pub fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64) {
         let spent = self
             .days
             .entry((as_pool, name.to_owned(), day))
             .or_default();
         *spent = spent.saturating_add(tokens);
-    }
-}
-
-/// Everything spent, in one pass over the records file, so a turn reads it
-/// once however many budgets there are. The same size bound as `read`.
-pub fn spending(path: &Path) -> Result<Spending, String> {
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if size.len() > MAX_RECORDS_BYTES {
-        return Err(format!(
-            "{}: {} bytes is more than {}",
-            path.display(),
-            size.len(),
-            MAX_RECORDS_BYTES,
-        ));
-    }
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // A directory reads as nothing at all, which would be a spent total of
-    // zero: the budget would never spend.
-    if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
-        return Err(format!("{}: not a file", path.display()));
-    }
-    spending_from(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// The same over any source of lines.
-///
-/// Tokens are what the model server reported, input plus output: cached tokens
-/// are input the server did not do again. A request whose usage could not be
-/// read adds nothing, because one cut-off answer must not hold a factory for
-/// the rest of a month.
-///
-/// A total that may be short is no total, so a failed read or a line that does
-/// not parse is an error, and the loop holds what has a budget. The one
-/// exception is a last line with no newline, which is an append in flight.
-pub fn spending_from(mut lines: impl BufRead) -> Result<Spending, String> {
-    let mut spending = Spending::default();
-    let mut line = String::new();
-    let mut number = 0u64;
-    loop {
-        line.clear();
-        if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Ok(spending);
-        }
-        number += 1;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let r = match serde_json::from_str::<Record>(&line) {
-            Ok(r) => r,
-            Err(_) if !line.ends_with('\n') => return Ok(spending),
-            Err(e) => return Err(format!("line {number}: {}", bound(&e.to_string()))),
-        };
-        // A person's local work counts against no budget, the factory's or
-        // the pool's: a laptop must not stop the factory's cycles (spec
-        // `2026-11-02-developer-callers.md`, "Budgets").
-        if r.project.is_some() {
-            continue;
-        }
-        if let Tokens::Counted(u) = r.tokens {
-            // The tokens were spent when the answer ended, which is the moment
-            // the gateway's own totals and the dashboard count by (`rows_of`,
-            // spec `2026-11-01-token-dashboard.md`, "Which time counts").
-            let tokens = u.input.saturating_add(u.output);
-            let day = day(&r.finished());
-            spending.add(false, &r.caller, day.clone(), tokens);
-            spending.add(true, &r.pool, day, tokens);
-        }
     }
 }
 

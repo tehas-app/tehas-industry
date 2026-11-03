@@ -209,6 +209,17 @@ fn gateway(path: &std::path::Path) -> settings::Gateway {
     }
 }
 
+/// Add to the records file, as the gateway does: it never rewrites one.
+fn append(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
 /// One line of the gateway's records file: `name` spent `tokens` of input
 /// and none of output, in the moment `time`.
 fn record(time: &str, name: &str, tokens: u64) -> String {
@@ -270,7 +281,7 @@ async fn a_factory_over_its_budget_is_limited_to_what_runs() {
 
     // At the budget: the limit says what runs, which here is nothing, and
     // the reason is the spec's own words.
-    std::fs::write(&records, record(&today(T), "spent", BUDGET_TOKENS)).unwrap();
+    append(&records, &record(&today(T), "spent", 1));
     let log = tick(&fake, &s, &mut m, T + 30).await;
     assert!(
         log.iter()
@@ -359,8 +370,9 @@ async fn a_pool_hold_is_said_once_and_leaves_the_factory_s_problem_alone() {
         "{second:?}"
     );
 
-    std::fs::write(&records, "").unwrap();
-    let freed = tick(&fake, &s, &mut m, T + 60).await;
+    // A new day: the day budget starts again. The gateway only appends, so
+    // a total goes down only this way.
+    let freed = tick(&fake, &s, &mut m, T + 86_400).await;
     assert!(
         freed
             .iter()
@@ -591,11 +603,10 @@ async fn a_day_budget_is_not_measured_against_its_pool_s_month_total() {
     // clean and the pool's month budget is spent. A single read under one
     // name could only take one of the two spans, so one of these two answers
     // would be wrong.
-    std::fs::write(
+    append(
         &records,
-        record_in(&yesterday(), "a", "main", BUDGET_TOKENS),
-    )
-    .unwrap();
+        &record_in(&yesterday(), "a", "main", BUDGET_TOKENS),
+    );
     let log = tick(&fake, &s, &mut m, T + 30).await;
     assert!(
         log.iter()

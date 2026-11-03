@@ -604,7 +604,10 @@ fn spent_totals(
         Err(e) => return failed(&wanted, &e, log, memory),
     };
 
-    let spending = match usage::spending(&records) {
+    let Some(at) = chrono::DateTime::from_timestamp(now, 0) else {
+        return failed(&wanted, "the clock is out of range", log, memory);
+    };
+    let spending = match crate::usage_db::spending(&records, at) {
         Ok(spending) => spending,
         Err(e) => return failed(&wanted, &e, log, memory),
     };
