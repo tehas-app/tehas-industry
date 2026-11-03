@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
+use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::line::{Kind, Line};
 use crate::pacer::Input;
@@ -135,6 +136,9 @@ pub struct App {
     /// Each new line of seconds, for the pages' live streams.
     live: broadcast::Sender<()>,
     activity: Mutex<activity::Kept>,
+    /// What the achievements reads gave of each factory: the closed issues and
+    /// the history lines, each with the failure of its own.
+    achievements: Mutex<Achievements>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -365,6 +369,7 @@ impl App {
             }),
             live: broadcast::channel(16).0,
             activity: Mutex::new(activity::Kept::default()),
+            achievements: Mutex::new(Achievements::default()),
         })
     }
 
@@ -464,6 +469,30 @@ impl App {
         lock(&self.activity).failed = Some(why);
     }
 
+    /// `factory`'s closed issues, as GitHub gave them at `at`: the last good
+    /// read, which replaces the failure of an earlier one.
+    pub fn set_closed(&self, factory: &str, issues: Vec<Value>, at: i64) {
+        lock(&self.achievements).set_closed(factory, issues, at);
+    }
+
+    /// The closed-issue read of `factory` failed at `at`: the issues it last
+    /// gave stay on the page, with why and when.
+    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).closed_failed(factory, why, at);
+    }
+
+    /// The history lines `factory` gave at `at`. `no_history` is the gate's
+    /// answer that the factory has none at all, which is not an empty list.
+    pub fn set_history(&self, factory: &str, lines: Vec<Value>, no_history: bool, at: i64) {
+        lock(&self.achievements).set_history(factory, lines, no_history, at);
+    }
+
+    /// The history read of `factory` failed at `at`: the lines it last gave
+    /// stay, and whether it has no history is what the last good read said.
+    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).history_failed(factory, why, at);
+    }
+
     /// What `industry status --json` printed last, if it has been read.
     pub fn status(&self) -> Option<Value> {
         lock(&self.status).clone()
@@ -546,6 +575,59 @@ impl App {
             age: now().saturating_sub(*at).max(0),
             failed: k.failed,
             live: live.as_ref(),
+        })
+    }
+
+    /// The achievements panel, drawn from what the readers kept. The cards are
+    /// made here, from the closed issues, the history lines and the gate's
+    /// tokens, so the panel always says what the reads said just now.
+    fn achievements_view<T>(
+        &self,
+        known: &Known,
+        factories: Vec<String>,
+        tabs: bool,
+        at: i64,
+        then: impl FnOnce(&achievements::Panel<'_>) -> T,
+    ) -> T {
+        let kept = lock(&self.achievements);
+        // The gate's tokens come from the usage read, not the achievements
+        // reads, so they are gathered here: `by_issue` per factory, and a
+        // factory whose gate did not answer simply has no rows. The rows are
+        // keyed by factory at the gate, so a factory's page gets its own rows
+        // and no other's: handing one factory the whole `by_issue` would add
+        // every other factory's tokens to its head line.
+        let mut tokens = BTreeMap::new();
+        if let Some((answer, _, _)) = &lock(&self.usage).last {
+            for factory in &factories {
+                let rows = answer
+                    .get("by_issue")
+                    .and_then(|b| b.get(factory))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if let Ok(one) = achievements::read_tokens(&rows) {
+                    tokens.insert(factory.clone(), one);
+                }
+            }
+        }
+        let lines: BTreeMap<String, achievements::History> = factories
+            .iter()
+            .filter_map(|f| kept.factories.get(f).map(|k| (f.clone(), k.history())))
+            .collect();
+        let issues: BTreeMap<String, Vec<Value>> = factories
+            .iter()
+            .filter_map(|f| kept.factories.get(f).map(|k| (f.clone(), k.issues.clone())))
+            .collect();
+        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        if kept.factories.is_empty() {
+            return then(&achievements::Panel::Unread);
+        }
+        then(&achievements::Panel::Read {
+            cards: &cards,
+            kept: &kept,
+            repos: &known.repos,
+            factories: &factories,
+            tabs,
+            now: at,
         })
     }
 
@@ -662,15 +744,20 @@ impl App {
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         let at = now();
         let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
-        page(pages::landing(
-            status.as_ref(),
-            &known,
-            &chat,
-            domain,
-            at,
-            &self.usage_view(|view, _| usage::section(view)),
-            &activity,
-        ))
+        let opts = pages::Landing {
+            now: at,
+            domain: domain.map(str::to_owned),
+            usage: self.usage_view(|view, _| usage::section(view)),
+            activity,
+            achievements: self.achievements_view(
+                &known,
+                known.factories.iter().cloned().collect(),
+                true,
+                at,
+                achievements::section,
+            ),
+        };
+        page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
@@ -683,8 +770,20 @@ impl App {
             }
             known.panels.get(name).cloned()
         };
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The whole section, not its body: a factory's page holds the panel in
+        // its own template, which writes it out as it stands, and the poll's
+        // swap looks the block up by its id.
+        let panel = self.achievements_view(
+            &known,
+            vec![name.to_owned()],
+            false,
+            at,
+            achievements::section,
+        );
         framed_by(
-            pages::factory(name, &self.factory_view(name, usage::section)),
+            pages::factory(name, &self.factory_view(name, usage::section), &panel),
             origin.as_deref(),
         )
     }
@@ -695,7 +794,16 @@ impl App {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
-        json_answer(StatusCode::OK, &json!({ "panel": panel }))
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The body alone: the page already holds the section, and the script
+        // swaps the block inside it rather than the section around it.
+        let achievements =
+            self.achievements_view(&known, vec![name.to_owned()], false, at, achievements::body);
+        json_answer(
+            StatusCode::OK,
+            &json!({ "panel": panel, "achievements": achievements }),
+        )
     }
 
     /// The blocks that move each second, on the landing page or

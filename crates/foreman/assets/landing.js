@@ -134,6 +134,7 @@ async function redraw() {
     body.innerHTML = answer.panel;
     setUp();
     restore(seen);
+    swapAchievements(answer.achievements);
   }
 }
 
@@ -203,4 +204,53 @@ if (activity?.querySelector(".act-switch")) {
   activity.classList.add("is-switched");
   activity.addEventListener("change", chooseView);
   chooseView();
+}
+
+// The achievements: one factory's cards at a time, as the activity panel's
+// views are. The server draws every tab, so with no script they all show. On a
+// factory's page the block is redrawn from usage.json beside the page.
+const achievements = document.getElementById("achievements");
+
+function swapAchievements(html) {
+  if (typeof html !== "string" || !achievements) {
+    return;
+  }
+  const fresh = document.createElement("div");
+  fresh.innerHTML = html;
+  const next = fresh.querySelector(".ach-body");
+  const now = achievements.querySelector(".ach-body");
+  if (!next || !now) {
+    return;
+  }
+  const on = achievements.querySelector("input[name=achievements]:checked")?.value ?? "";
+  now.replaceWith(next);
+  // The choice is kept when the redrawn panel has the switch it was made from.
+  const again = next.querySelector("input[name=achievements][value=\"\"]");
+  if (again && on) {
+    for (const input of next.querySelectorAll("input[name=achievements]")) {
+      input.checked = input.value === on;
+    }
+  }
+  // The script shows one tab at a time by holding the class up the sheet needs
+  // to hide the rest, so it is on the panel only while the panel holds a switch
+  // and tabs to choose between. A redraw that loses the switch drops the class
+  // too: with no radio left checked, choosing would match no tab and leave the
+  // panel holding nothing but cards no rule shows. Today the switch cannot come
+  // and go between redraws - it is drawn for the settings' factories, which do
+  // not change while the process runs - so this is the seam, not a live path.
+  achievements.classList.toggle("is-switched", Boolean(again));
+  chooseFactory();
+}
+
+function chooseFactory() {
+  const on = achievements.querySelector("input[name=achievements]:checked")?.value ?? "";
+  for (const view of achievements.querySelectorAll(".ach-tab")) {
+    view.hidden = view.dataset.tab !== on;
+  }
+}
+
+if (achievements?.querySelector(".ach-switch")) {
+  achievements.classList.add("is-switched");
+  achievements.addEventListener("change", chooseFactory);
+  chooseFactory();
 }

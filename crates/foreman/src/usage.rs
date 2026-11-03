@@ -124,6 +124,10 @@ impl Usage {
 /// the records. The count in `unreadable` stays, and a null `in_flight` stays
 /// null, since "not known" is not "none". On the JSON because a drawn row has
 /// no factory, and before drawing so a mistake there cannot leak a row.
+///
+/// `by_issue` is keyed by factory above its rows, so it keeps that factory's
+/// entry and no other's: on the same JSON the achievements panel is drawn from
+/// the narrowed answer, and a row of another factory would be its tokens.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
     for key in [
@@ -137,6 +141,9 @@ pub fn narrow(v: &Value, factory: &str) -> Value {
         if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
             rows.retain(|r| r["factory"] == factory);
         }
+    }
+    if let Some(rows) = out.get_mut("by_issue").and_then(Value::as_object_mut) {
+        rows.retain(|name, _| name == factory);
     }
     if let Some(o) = out.as_object_mut() {
         o.remove("first_error");
