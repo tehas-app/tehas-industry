@@ -35,9 +35,6 @@ const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
 /// A person's key, whose calls count toward factory-a.
 const PERSON_KEY: &str = "person-key-0123456789abcdef0123456";
 const TOKEN: &str = "the-pool-token";
-/// The status a record carries when the caller was there and the gateway gave
-/// up on the wait: the gateway's number for it, not one a server sent.
-const CALLER_GONE: u16 = 499;
 
 // --- A fake model server ------------------------------------------------------
 
@@ -741,16 +738,12 @@ async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
         waited < head * 2,
         "the head bound of {head:?} did not fire: {waited:?}"
     );
-    // The answer that never came, and the caller's own end, which a wait that
-    // got no answer owes as it does for a hang-up. Two records of one request,
-    // no more: no second server was asked, so no third.
+    // One record of one request: no second server was asked.
     let r = gw.record().await;
     assert_eq!((r.status, r.tokens), (502, Tokens::None));
-    let r = gw.record().await;
-    assert_eq!((r.status, r.tokens), (CALLER_GONE, Tokens::Unknown));
     assert!(
         matches!(gw.records.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-        "a third record"
+        "a second record"
     );
     gw.in_flight(NOTHING).await;
     // A server that answers the connection but not the request is not passed
