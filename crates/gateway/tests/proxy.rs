@@ -1163,7 +1163,7 @@ async fn records_are_written_as_lines() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, rx).await }
+        async move { gateway::records::write(&path, gateway::records::ROTATE_BYTES, rx).await }
     });
     let r = Record {
         time: chrono::Utc::now(),
@@ -1186,5 +1186,119 @@ async fn records_are_written_as_lines() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines, vec![r.clone(), r]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn a_record() -> Record {
+    Record {
+        time: chrono::Utc::now(),
+        caller: "a".into(),
+        project: None,
+        pool: "main".into(),
+        model: None,
+        status: 200,
+        stream: false,
+        tokens: Tokens::Unknown,
+        ended: None,
+    }
+}
+
+/// A directory of its own for one test, empty.
+fn records_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("gateway-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_full_records_file_is_rotated_and_no_line_is_split() {
+    let dir = records_dir("rotate");
+    let path = dir.join("records.jsonl");
+    let line = serde_json::to_vec(&a_record()).unwrap().len() as u64 + 1;
+    // Room for two lines a file, and five lines written.
+    let (tx, rx) = mpsc::unbounded_channel();
+    let writer = tokio::spawn({
+        let path = path.clone();
+        async move { gateway::records::write(&path, 2 * line, rx).await }
+    });
+    for _ in 0..5 {
+        tx.send(a_record()).unwrap();
+    }
+    drop(tx);
+    writer.await.unwrap();
+
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert_eq!(files.last().unwrap(), "records.jsonl", "{files:?}");
+    let mut total = 0;
+    for name in &files {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        for l in text.lines() {
+            serde_json::from_str::<Record>(l).unwrap();
+            total += 1;
+        }
+        assert!(text.len() as u64 <= 2 * line, "{name}: {text}");
+    }
+    assert_eq!(total, 5);
+    // Rotated files are named by when, so they sort by age.
+    assert!(files[0].starts_with("records-") && files[0].ends_with(".jsonl"));
+    assert!(files[1].starts_with("records-") && files[1] > files[0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_rotated_name_that_is_taken_gets_a_number() {
+    let dir = records_dir("rotated-name");
+    let path = dir.join("records.jsonl");
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-03T12:00:07Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let first = gateway::records::rotated_name(&path, at);
+    assert_eq!(first, dir.join("records-20261103T120007Z.jsonl"));
+    std::fs::write(&first, "").unwrap();
+    assert_eq!(
+        gateway::records::rotated_name(&path, at),
+        dir.join("records-20261103T120007Z-2.jsonl")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
+    let dir = records_dir("unwritable");
+    // A directory where the file should be: every open fails.
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let writer = tokio::spawn({
+        let path = path.clone();
+        let said = said.clone();
+        async move {
+            gateway::records::write_saying(&path, gateway::records::ROTATE_BYTES, rx, |w| {
+                said.lock().unwrap().push(w.to_owned())
+            })
+            .await
+        }
+    });
+    tx.send(a_record()).unwrap();
+    tx.send(a_record()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The way is clear again: the next record is written.
+    std::fs::remove_dir(&path).unwrap();
+    tx.send(a_record()).unwrap();
+    drop(tx);
+    writer.await.unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 2, "one failure and one recovery: {said:?}");
+    assert!(said[0].starts_with("cannot open"), "{said:?}");
+    assert!(said[1].starts_with("writing"), "{said:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
