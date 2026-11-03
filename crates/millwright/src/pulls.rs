@@ -135,7 +135,7 @@ pub fn keep(
             // The factory also reads what the labels do not show: a bare
             // title on a pull request that needs a person is its call.
             let cleared =
-                p.mark(issue) == Mark::Stuck && pull::titled(&p.title, Mark::Clear) == p.title;
+                p.mark(issue) == Mark::Halt && pull::titled(&p.title, Mark::Clear) == p.title;
             if !cleared {
                 lines.push(format!("differs #{} {want}", p.number));
             }
@@ -189,7 +189,7 @@ pub fn stuck(pulls: &[Pull], login: &str, now: i64) -> Vec<String> {
                 continue;
             }
         };
-        if p.mark(issue) != Mark::Stuck {
+        if p.mark(issue) != Mark::Halt {
             continue;
         }
         let cap = issue

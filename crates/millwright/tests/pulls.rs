@@ -76,16 +76,16 @@ fn the_millwright_keeps_each_state_and_writes_only_what_differs() {
         pull(1, 11, "a", &[RUNNING]),
         pull(2, 12, "b", &[NEEDS]),
         pull(3, 13, "WIP: c", &[]),
-        pull(4, 14, "STUCK: d", &[NEEDS]),
+        pull(4, 14, "HALT: d", &[NEEDS]),
         pull(5, 15, "e", &[]),
-        pull(6, 16, "STUCK: f", &[NEEDS, RUNNING]),
+        pull(6, 16, "HALT: f", &[NEEDS, RUNNING]),
     ]);
     let lines = keep(&h, "o/r", BOT, Keeper::Millwright).unwrap();
     assert_eq!(
         h.writes(),
         vec![
             (1, "WIP: a".to_owned()),
-            (2, "STUCK: b".to_owned()),
+            (2, "HALT: b".to_owned()),
             (3, "c".to_owned()),
             (6, "WIP: f".to_owned()),
         ]
@@ -94,7 +94,7 @@ fn the_millwright_keeps_each_state_and_writes_only_what_differs() {
         lines,
         vec![
             "titled #1 WIP: a",
-            "titled #2 STUCK: b",
+            "titled #2 HALT: b",
             "titled #3 c",
             "titled #6 WIP: f"
         ]
@@ -109,7 +109,7 @@ fn a_factory_that_keeps_the_titles_gets_no_write_and_a_difference_is_only_said()
     assert_eq!(lines, vec!["differs #1 a"]);
 }
 
-// tehas clears STUCK from a pull request proven fine to merge, on what the
+// tehas clears HALT from a pull request proven fine to merge, on what the
 // labels here do not show. A bare title is that call, not a difference.
 #[test]
 fn a_factory_may_leave_stuck_off_a_pull_request_that_needs_a_person() {
@@ -119,7 +119,7 @@ fn a_factory_may_leave_stuck_off_a_pull_request_that_needs_a_person() {
     ]);
     let lines = keep(&h, "o/r", BOT, Keeper::Factory).unwrap();
     assert!(h.writes().is_empty());
-    assert_eq!(lines, vec!["differs #2 STUCK: b"]);
+    assert_eq!(lines, vec!["differs #2 HALT: b"]);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_persons_pull_request_is_never_touched() {
 
 #[test]
 fn the_title_of_a_state_that_cannot_be_read_is_left_alone() {
-    let mut p = pull(1, 11, "STUCK: a", &[]);
+    let mut p = pull(1, 11, "HALT: a", &[]);
     p.issues.clear();
     let mut other = pull(2, 12, "WIP: b", &[]);
     other.issues[0].number = 99;
@@ -159,9 +159,9 @@ fn a_failed_write_is_reported_and_holds_nothing() {
     h.refuses = Some(1);
     assert_eq!(
         keep(&h, "o/r", BOT, Keeper::Millwright).unwrap(),
-        vec!["failed #1 gh api: HTTP 403", "titled #2 STUCK: b"]
+        vec!["failed #1 gh api: HTTP 403", "titled #2 HALT: b"]
     );
-    assert_eq!(h.writes(), vec![(2, "STUCK: b".to_owned())]);
+    assert_eq!(h.writes(), vec![(2, "HALT: b".to_owned())]);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn time_stopped_comes_from_the_label_event() {
 
 #[test]
 fn a_stuck_pull_request_reports_its_cap_and_how_long_it_stopped() {
-    let mut p = pull(7, 5, "STUCK: a", &[NEEDS]);
+    let mut p = pull(7, 5, "HALT: a", &[NEEDS]);
     p.issues[0].stopped = Some("2026-10-31T13:15:07Z".into());
     p.issues[0].notes = vec![
         Note {
@@ -266,7 +266,7 @@ fn a_stuck_pull_request_reports_its_cap_and_how_long_it_stopped() {
     assert_eq!(
         stuck(&[p, running, unread, pull(10, 8, "d", &[])], BOT, now),
         vec![
-            "stuck #7 issue=5 cap=lens-fix-reposition draft=yes since=2026-10-31T13:15:07Z for=3h5m STUCK: a",
+            "stuck #7 issue=5 cap=lens-fix-reposition draft=yes since=2026-10-31T13:15:07Z for=3h5m HALT: a",
             "left #9 it does not close issue #7"
         ]
     );
@@ -370,12 +370,12 @@ fn titles_writes_through_the_rest_endpoint() {
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_eq!(
         out(&o),
-        "titled #7 STUCK: a\ntitled #8 b \"quoted\"\n",
+        "titled #7 HALT: a\ntitled #8 b \"quoted\"\n",
         "the third is by a person of the same name"
     );
     assert_eq!(
         writes(&d),
-        "api -X PATCH repos/o/r/pulls/7 --input -\n{\"title\":\"STUCK: a\"}\n\
+        "api -X PATCH repos/o/r/pulls/7 --input -\n{\"title\":\"HALT: a\"}\n\
          api -X PATCH repos/o/r/pulls/8 --input -\n{\"title\":\"b \\\"quoted\\\"\"}\n"
     );
 }
