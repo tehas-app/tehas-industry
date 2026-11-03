@@ -216,7 +216,7 @@ fn stuck_pull(issue: &Value) -> Option<u64> {
     let labels = labels_of(issue);
     nodes(&issue["closedByPullRequestsReferences"])
         .filter(|p| pull::issue_of(p["headRefName"].as_str().unwrap_or("")) == Some(number))
-        .find(|p| pull::mark(&labels, &labels_of(p)) == Mark::Stuck)
+        .find(|p| pull::mark(&labels, &labels_of(p)) == Mark::Halt)
         .and_then(|p| p["number"].as_u64())
 }
 

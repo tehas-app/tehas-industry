@@ -27,7 +27,7 @@ fn a_cycle_that_runs_is_never_stuck() {
 
 #[test]
 fn needs_human_attention_with_no_cycle_is_stuck() {
-    assert_eq!(mark(&labels(&[NEEDS]), &labels(NONE)), Mark::Stuck);
+    assert_eq!(mark(&labels(&[NEEDS]), &labels(NONE)), Mark::Halt);
 }
 
 #[test]
@@ -46,15 +46,15 @@ fn nothing_else_marks_a_title() {
 #[test]
 fn each_state_on_a_plain_title() {
     assert_eq!(titled("fix: x", Mark::Wip), "WIP: fix: x");
-    assert_eq!(titled("fix: x", Mark::Stuck), "STUCK: fix: x");
+    assert_eq!(titled("fix: x", Mark::Halt), "HALT: fix: x");
     assert_eq!(titled("fix: x", Mark::Clear), "fix: x");
 }
 
 #[test]
 fn each_state_on_a_title_with_either_prefix() {
-    for old in ["WIP: fix: x", "STUCK: fix: x"] {
+    for old in ["WIP: fix: x", "HALT: fix: x", "STUCK: fix: x"] {
         assert_eq!(titled(old, Mark::Wip), "WIP: fix: x");
-        assert_eq!(titled(old, Mark::Stuck), "STUCK: fix: x");
+        assert_eq!(titled(old, Mark::Halt), "HALT: fix: x");
         assert_eq!(titled(old, Mark::Clear), "fix: x");
     }
 }
@@ -63,7 +63,7 @@ fn each_state_on_a_title_with_either_prefix() {
 fn a_title_already_right_comes_back_unchanged() {
     for (title, m) in [
         ("WIP: fix: x", Mark::Wip),
-        ("STUCK: fix: x", Mark::Stuck),
+        ("HALT: fix: x", Mark::Halt),
         ("fix: x", Mark::Clear),
     ] {
         assert_eq!(titled(title, m), title);
@@ -72,8 +72,8 @@ fn a_title_already_right_comes_back_unchanged() {
 
 #[test]
 fn a_prefix_is_never_doubled_and_a_doubled_one_is_mended() {
-    assert_eq!(titled("WIP: STUCK: WIP: x", Mark::Stuck), "STUCK: x");
-    assert_eq!(titled("STUCK: STUCK: x", Mark::Clear), "x");
+    assert_eq!(titled("WIP: STUCK: HALT: x", Mark::Halt), "HALT: x");
+    assert_eq!(titled("HALT: STUCK: x", Mark::Clear), "x");
 }
 
 #[test]

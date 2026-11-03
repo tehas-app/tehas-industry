@@ -147,3 +147,21 @@ if (panel) {
   setUp();
   setInterval(redraw, EVERY_MS);
 }
+
+// Millwright's activity, one view at a time: the whole industry's or one
+// factory's. The server draws every view, so with no script they all show,
+// one under the other.
+const activity = document.getElementById("activity");
+
+function chooseView() {
+  const on = activity.querySelector("input[name=activity]:checked")?.value ?? "";
+  for (const view of activity.querySelectorAll(".act-tab")) {
+    view.hidden = view.dataset.tab !== on;
+  }
+}
+
+if (activity?.querySelector(".act-switch")) {
+  activity.classList.add("is-switched");
+  activity.addEventListener("change", chooseView);
+  chooseView();
+}

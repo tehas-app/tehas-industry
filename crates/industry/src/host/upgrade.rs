@@ -1,12 +1,14 @@
 //! `industry upgrade` (spec, "upgrade"): when a person runs it. The release
 //! is checked before anything changes, the programs and the chat's skills
-//! before it are kept as `.prev`, and a failed check puts them back. It
-//! never touches a factory.
+//! before it are kept as `.prev`, and a failed check puts them back. Then,
+//! when the chat's container is there, `chat create` gives it the new
+//! programs and skills and restarts the chat. It never touches a factory.
 
 use std::path::Path;
 
 use super::answers;
 use super::check;
+use super::cli::elevate_chat;
 use super::creds;
 use super::layout::Layout;
 use super::release;
@@ -216,7 +218,12 @@ pub fn run<R: Runner>(
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
-            Ok(())
+            chat(r, l, &s, &dir, say).map_err(|e| {
+                format!(
+                    "upgraded to {tag}, but the chat's container did not take it: {e}\n\
+                     the chat still runs the old release: sudo industry chat create"
+                )
+            })
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
@@ -335,6 +342,45 @@ fn restore<R: Runner>(
         ));
     }
     run_steps(r, &back, say)
+}
+
+/// The chat's container brought up to date by the program now in place,
+/// when the settings have a chat and its container is there: the host's
+/// copies of its programs and skills are new, but the chat runs the copies
+/// in the container until `chat create` puts them there. That step is safe
+/// to repeat and restarts the chat only when what it installs changed. A
+/// container that is not there is left to a person's `chat create`: an
+/// upgrade makes nothing new.
+fn chat<R: Runner>(
+    r: &R,
+    l: &Layout,
+    current: &settings::Settings,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if current.chat.is_none() {
+        return Ok(());
+    }
+    let there = r
+        .ask("incus", &s(&["info", crate::chat::CONTAINER]))
+        .is_ok_and(|o| o.ok());
+    if !there {
+        say("no chat container here; chat create makes it");
+        return Ok(());
+    }
+    let layer = l
+        .credstore()
+        .join(creds::layer(Some(settings::MILLWRIGHT)))
+        .is_file();
+    run_steps(
+        r,
+        &[Step::new(
+            "bring the chat's container up to date",
+            "systemd-run",
+            elevate_chat(l, dir, layer),
+        )],
+        say,
+    )
 }
 
 /// The units from the program in place, restarted, then the check.

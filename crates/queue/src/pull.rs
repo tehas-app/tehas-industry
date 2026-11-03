@@ -10,7 +10,9 @@ const REFRESHING: &str = "tehas:refreshing";
 const NEEDS_PERSON: &str = "needs-human-attention";
 
 const WIP: &str = "WIP: ";
-const STUCK: &str = "STUCK: ";
+const HALT: &str = "HALT: ";
+/// What `HALT: ` was called before; it comes off and is never written.
+const OLD_HALT: &str = "STUCK: ";
 const CYCLE_BRANCH: &str = "feature/issue-";
 
 /// Which prefix a pull request's state asks for.
@@ -19,7 +21,7 @@ pub enum Mark {
     /// A cycle works on it.
     Wip,
     /// No cycle runs, and it needs someone.
-    Stuck,
+    Halt,
     /// No prefix: ok to merge.
     Clear,
 }
@@ -29,7 +31,7 @@ pub fn mark(issue: &BTreeSet<&str>, pull: &BTreeSet<&str>) -> Mark {
     if issue.contains(RUNNING) || pull.contains(REFRESHING) {
         Mark::Wip
     } else if issue.contains(NEEDS_PERSON) {
-        Mark::Stuck
+        Mark::Halt
     } else {
         Mark::Clear
     }
@@ -38,12 +40,16 @@ pub fn mark(issue: &BTreeSet<&str>, pull: &BTreeSet<&str>) -> Mark {
 /// `title` with the prefix `mark` asks for and no other.
 pub fn titled(title: &str, mark: Mark) -> String {
     let mut bare = title;
-    while let Some(rest) = bare.strip_prefix(WIP).or_else(|| bare.strip_prefix(STUCK)) {
+    while let Some(rest) = bare
+        .strip_prefix(WIP)
+        .or_else(|| bare.strip_prefix(HALT))
+        .or_else(|| bare.strip_prefix(OLD_HALT))
+    {
         bare = rest;
     }
     match mark {
         Mark::Wip => format!("{WIP}{bare}"),
-        Mark::Stuck => format!("{STUCK}{bare}"),
+        Mark::Halt => format!("{HALT}{bare}"),
         Mark::Clear => bare.to_owned(),
     }
 }

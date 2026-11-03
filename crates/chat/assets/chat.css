@@ -34,6 +34,8 @@ code { font: 0.92em var(--font-code); background: var(--surface-quiet); border: 
 .tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }
 .tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }
 .tab:hover { color: var(--bar-text); }
+a.tab { text-decoration: none; }
+.landing section[id] { scroll-margin-top: 104px; }
 .tab[aria-selected="true"] { color: var(--text-cool); border-bottom-color: var(--good); font-weight: 600; }
 .tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }
 .links { display: flex; gap: 18px; white-space: nowrap; font-size: max(var(--type-small), 13px); }
@@ -264,6 +266,27 @@ p.usage-unknown { margin-top: 6px; }
 .landing .usage-table th, .landing .usage-table td { padding: 6px 10px; }
 .usage-table .n { text-align: right; }
 
+/* Millwright's activity. Without the script every view shows under its
+   heading; with it, the switch picks one and the headings go. */
+.act-body { padding: 14px 20px 16px; display: grid; gap: 12px; min-width: 0; }
+.act-switch { flex-wrap: wrap; max-width: 100%; }
+.activity:not(.is-switched) .act-switch { display: none; }
+.activity.is-switched .act-tab h3 { display: none; }
+.act-tab { display: grid; gap: 6px; min-width: 0; }
+.act-tab[hidden] { display: none; }
+.act-tab h3 { margin: 6px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.act-tab .lede { margin: 0; }
+.act-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.act-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 0; border-bottom: var(--edge) solid var(--rule); min-width: 0; }
+.act-list li:last-child { border-bottom: 0; }
+.act-list time { min-width: 6.5em; font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; color: var(--text-quiet); }
+.act-factory { font-size: max(var(--type-small), 13px); font-weight: 600; }
+/* A factory's own view needs no factory name on every row. */
+.act-tab:not([data-tab=""]) .act-factory { display: none; }
+.act-ticket { font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; }
+.act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }
+.act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
   .layout > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
@@ -294,6 +317,7 @@ p.usage-unknown { margin-top: 6px; }
   .usage-nows { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; gap: 14px; }
   .usage-note { padding: 9px 16px; }
   .usage-graph { padding: 12px 16px 14px; }
+  .act-body { padding: 12px 16px 14px; }
   .usage-axis { width: 38px; }
   .landing .usage-table tr { padding: 8px 0; }
   .landing .usage-table td { padding: 2px 0; }
