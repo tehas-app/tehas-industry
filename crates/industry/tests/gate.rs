@@ -51,6 +51,53 @@ fn gate_allows_the_token_totals() {
 }
 
 #[test]
+fn gate_allows_the_live_seconds() {
+    assert_eq!(parse("live --json", &chat()), Ok(Gated::Live));
+    assert!(parse("live", &chat()).is_err());
+    assert!(parse("live --json --follow", &chat()).is_err());
+}
+
+#[test]
+fn gate_live_prints_a_line_a_second_and_ends_when_the_reader_goes() {
+    use std::io::BufRead;
+    let h = host();
+    let mut tokens = vec![0u64; 300];
+    tokens[299] = 5;
+    let live = format!(
+        r#"{{"at":"{}","in_flight":[],"seconds":{{"end":"2026-11-01T12:00:04Z","rows":[{{"caller":"acme-web","pool":"main","model":"m","tokens":{}}}]}}}}"#,
+        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        serde_json::to_string(&tokens).unwrap()
+    );
+    std::fs::write(h.gateway().join("live.json"), live).unwrap();
+    let mut child = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .arg("millwright-gate")
+        .arg("--repo")
+        .arg(&h.repo)
+        .arg("--state")
+        .arg(&h.state)
+        .env("SSH_ORIGINAL_COMMAND", "live --json")
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    for _ in 0..2 {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).expect(&line);
+        assert_eq!(v["seconds"]["rows"][0]["factory"], "acme-web", "{line}");
+        assert_eq!(v["seconds"]["rows"][0]["tokens"][299], 5);
+    }
+    // The reader goes: the next write fails and the gate ends on its own.
+    drop(out);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(err.contains("the reader went away"), "{err}");
+}
+
+#[test]
 fn gate_allows_a_read_of_the_factory_api() {
     assert_eq!(
         parse("factory api acme-web", &chat()),

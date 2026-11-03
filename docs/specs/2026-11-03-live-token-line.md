@@ -1,0 +1,111 @@
+# A live line of tokens per second
+
+Date: 2026-11-03. Builds on `2026-11-01-token-dashboard.md`.
+
+## What the owner asked for
+
+The Token use panel shows three things on one row: requests in flight,
+tokens per second over the last 5 minutes, and tokens per minute over the last
+5 minutes. Tokens per second is a line with one point a second, and it moves
+every second.
+
+Today tokens per second is a bar chart of six minutes under the row, drawn
+from `usage --json`, which foreman reads every 30 seconds. A record is counted
+in the minute its answer ended, so a long answer is one tall bar. Neither a
+30-second read nor a minute bucket can give a point a second.
+
+## The path
+
+```
+gateway ──── live.json, every 1 s: in flight, and the last 300 seconds
+                 │
+gate: `live --json`   reads live.json once a second and prints it as a line,
+                 │    for as long as the reader stays, at most an hour
+foreman ──── one SSH stream, kept open, the last line kept
+                 │
+landing page ─ GET live, an event stream: the block of tokens per second
+               each time a line comes
+```
+
+`usage --json` and the 30-second redraw of the panel stay as they are.
+
+### Gateway: the last 300 seconds
+
+When an answer ends with counted usage, its tokens, input and output, are
+spread evenly over the seconds from its headers (`time`) to its end (`ended`):
+each second gets its share of the time, and the rounding goes to the last
+second so the sum is the record's. An answer shorter than a millisecond lands
+in its end second. Only the last 300 whole seconds are kept, in memory, by
+caller, project, pool and model, as in flight is.
+
+A long answer adds to seconds already drawn when it ends, so the last tens of
+seconds of the line rise as answers finish. That is the price of a line that
+shows when the tokens were made rather than when they were counted.
+
+`live.json` is written every second, not 5, and gains `seconds`:
+
+```json
+{"at":"2026-11-03T12:00:05Z","in_flight":[],
+ "seconds":{"end":"2026-11-03T12:00:04Z",
+  "rows":[{"caller":"acme-web","pool":"main","model":"m","tokens":[0,0,812,...]}]}}
+```
+
+`end` is the last whole second. Each `tokens` has 300 numbers, the last for
+`end`. A row with no tokens in any of them is left out.
+
+### Gate: `live --json`
+
+A new exact request. It prints one JSON line a second, flushed, until its
+output closes or an hour has passed, so a reader that went away without
+closing cannot keep it running. Each line:
+
+```json
+{"at":"2026-11-03T12:00:05Z","live_at":"2026-11-03T12:00:05Z",
+ "seconds":{"end":"2026-11-03T12:00:04Z",
+  "rows":[{"factory":"acme-web","person":"-","pool":"main","model":"m","tokens":[...]}]}}
+```
+
+`seconds` is null when `live.json` is missing, does not read, has no
+`seconds` (an older gateway), or is more than 30 seconds from the gate's clock,
+as for `in_flight`. Caller and project become factory and person as in
+`usage --json`.
+
+### Foreman
+
+`keep_live` holds one `live --json` stream open and keeps the last line read.
+When the stream ends or fails it waits 5 seconds and opens another. A gate
+that refuses the verb (exit 77, an older gate) is asked again after 10
+minutes, so the log does not fill. A stream with no line for 20 seconds is
+closed and opened again. A line older than 30 seconds by foreman's clock is
+not drawn.
+
+`GET live` beside the page, on the landing page and on a factory's page, is an
+event stream. It sends `event: second` with `{"html": "..."}`, the block of
+tokens per second drawn by the server, at once and each time a line comes,
+narrowed to the factory on a factory's page. A page that has not taken the
+last one yet skips a second rather than queueing them. With no line for 15
+seconds it sends a comment, so a proxy does not close a quiet stream. The page
+swaps the block, apart from the 30-second redraw of the rest of the panel, and
+the browser reconnects on its own when the stream drops. With no script, the
+block shows as it was when the page was drawn.
+
+### The row
+
+Three blocks on one row, one column at phone width:
+
+1. **Requests in flight**, as today.
+2. **Tokens per second, last 5 minutes**: the mean over the 300 seconds as
+   the figure, the line under it with the peak named, and the split by model.
+   With no fresh seconds (an older gateway or gate, or a stream that
+   stopped) the mean comes from `usage --json`'s last five minutes, and the
+   block says there is no line.
+3. **Tokens per minute, last 5 minutes**, as today.
+
+The bar chart of minutes under the row goes. The line is the total of all
+models, so it reads at a glance; the split names the models.
+
+## Left out
+
+- Tabs by factory on the landing page's panel: a separate change.
+- Counting tokens while an answer streams: the gateway reads usage only at
+  the end.

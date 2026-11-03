@@ -827,6 +827,19 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
             };
         }
+        Gated::Live => {
+            let live = match live_path(s.gateway.as_ref(), state) {
+                Ok(path) => path,
+                Err(e) => {
+                    record(&format!("{asked}: stopped: {e}"));
+                    return ExitCode::from(78);
+                }
+            };
+            record(&format!("{asked}: started"));
+            let why = live_lines(&live, industry::gate::LIVE_FOR).await;
+            record(&format!("{asked}: ended: {why}"));
+            return ExitCode::SUCCESS;
+        }
         Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
         Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
         Gated::Api(name) => {
@@ -893,6 +906,36 @@ fn usage_json(
     industry::usage_db::check_records(&records, state)?;
     let answer = industry::usage_db::answer_at(&records, now)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
+}
+
+/// `live.json`, beside the records file.
+fn live_path(gateway: Option<&settings::Gateway>, state: Option<&Path>) -> Result<PathBuf, String> {
+    let gateway = gateway.ok_or("no [gateway] in the settings")?;
+    let records = usage::records_path(gateway.records.as_deref(), state)?;
+    Ok(records.with_file_name("live.json"))
+}
+
+/// A line of `live --json` a second, read from `live`, until the reader goes
+/// or `run_for` has passed; then why it ended. Each line is flushed, so
+/// foreman sees it as it comes.
+async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
+    use std::io::Write;
+    let until = tokio::time::Instant::now() + run_for;
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if tokio::time::Instant::now() >= until {
+            return "its hour is up";
+        }
+        let text = tokio::fs::read_to_string(live).await.ok();
+        let line = usage::live_line(text.as_deref(), Utc::now());
+        let line = serde_json::to_string(&line).expect("a line is JSON");
+        let mut out = std::io::stdout().lock();
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            return "the reader went away";
+        }
+    }
 }
 
 fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChange) -> ExitCode {

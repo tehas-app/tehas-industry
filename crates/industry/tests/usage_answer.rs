@@ -536,3 +536,66 @@ fn only_a_streamed_answer_with_output_and_time_has_a_speed() {
     let unknown = record("2026-11-01T12:00:00Z", ended, Some("m"), Tokens::Unknown);
     assert_eq!(speed(&unknown), 0);
 }
+
+// --- `live --json` ----------------------------------------------------------------
+
+/// A `live.json` at `stamp` with one row of 300 seconds, the last `last`.
+fn live_with_seconds(stamp: &str, caller: &str, project: Option<&str>, last: u64) -> String {
+    let mut tokens = vec![0u64; usage::LIVE_SECONDS];
+    tokens[usage::LIVE_SECONDS - 1] = last;
+    let project = project.map_or_else(String::new, |p| format!(r#""project":"{p}","#));
+    format!(
+        r#"{{"at":"{stamp}","in_flight":[],"seconds":{{"end":"2026-11-01T12:00:04Z","rows":[{{"caller":"{caller}",{project}"pool":"main","model":"m","tokens":{}}}]}}}}"#,
+        serde_json::to_string(&tokens).unwrap()
+    )
+}
+
+#[test]
+fn a_live_line_is_the_shape_the_design_gives() {
+    let text = live_with_seconds("2026-11-01T12:00:05Z", "acme-web", None, 812);
+    let line = usage::live_line(Some(&text), now());
+    let v = serde_json::to_value(&line).unwrap();
+    assert_eq!(v["at"], "2026-11-01T12:00:07Z");
+    assert_eq!(v["live_at"], "2026-11-01T12:00:05Z");
+    assert_eq!(v["seconds"]["end"], "2026-11-01T12:00:04Z");
+    let row = &v["seconds"]["rows"][0];
+    assert_eq!(
+        (&row["factory"], &row["person"], &row["pool"], &row["model"]),
+        (&json!("acme-web"), &json!("-"), &json!("main"), &json!("m"))
+    );
+    assert_eq!(row["tokens"].as_array().unwrap().len(), 300);
+    assert_eq!(row["tokens"][299], 812);
+}
+
+#[test]
+fn a_persons_seconds_are_under_their_project() {
+    let text = live_with_seconds("2026-11-01T12:00:05Z", "alice", Some("acme-web"), 1);
+    let s = usage::live_line(Some(&text), now()).seconds.unwrap();
+    assert_eq!(
+        (s.rows[0].factory.as_str(), s.rows[0].person.as_str()),
+        ("acme-web", "alice")
+    );
+}
+
+#[test]
+fn seconds_are_not_known_when_live_json_cannot_say() {
+    let old = r#"{"at":"2026-11-01T12:00:05Z","in_flight":[]}"#;
+    let stale = live_with_seconds("2026-11-01T11:59:30Z", "a", None, 1);
+    let ahead = live_with_seconds("2026-11-01T12:00:40Z", "a", None, 1);
+    let short = live_with_seconds("2026-11-01T12:00:05Z", "a", None, 1).replace("[0,", "[");
+    for (why, text) in [
+        ("no file", None),
+        ("not JSON", Some("{")),
+        ("an older gateway", Some(old)),
+        ("too old", Some(stale.as_str())),
+        ("ahead of the clock", Some(ahead.as_str())),
+        ("a row of the wrong length", Some(short.as_str())),
+    ] {
+        assert_eq!(usage::live_line(text, now()).seconds, None, "{why}");
+    }
+    // An older gateway's file still says when it was written.
+    assert_eq!(
+        usage::live_line(Some(old), now()).live_at.as_deref(),
+        Some("2026-11-01T12:00:05Z")
+    );
+}

@@ -134,6 +134,70 @@ pub fn narrow(v: &Value, factory: &str) -> Value {
     out
 }
 
+/// How many seconds the line holds, as the gate's `live --json` gives them.
+pub const LIVE_SECONDS: usize = 300;
+
+/// One row of a `live --json` line: a factory, person, pool and model's
+/// tokens a second, the last for `Live::end`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LiveRow {
+    pub factory: String,
+    pub model: String,
+    pub tokens: Vec<u64>,
+}
+
+/// The `seconds` of a `live --json` line.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Live {
+    pub end: DateTime<Utc>,
+    pub rows: Vec<LiveRow>,
+}
+
+impl Live {
+    /// The `seconds` of `line`, a line of `live --json`. `Ok(None)` when the
+    /// gate says it is not known; an error for a line that does not read or
+    /// a row of the wrong length.
+    pub fn read(line: &Value) -> Result<Option<Live>, String> {
+        let seconds = line
+            .get("seconds")
+            .ok_or("the gate's live line has no seconds")?;
+        if seconds.is_null() {
+            return Ok(None);
+        }
+        let live = Live::deserialize(seconds).map_err(|e| format!("the gate's live line: {e}"))?;
+        if live.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
+            return Err(format!(
+                "the gate's live line: a row is not {LIVE_SECONDS} seconds"
+            ));
+        }
+        Ok(Some(live))
+    }
+
+    /// The rows of `factory` only.
+    pub fn only(&self, factory: &str) -> Live {
+        Live {
+            end: self.end,
+            rows: self
+                .rows
+                .iter()
+                .filter(|r| r.factory == factory)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// All models added up, a number a second.
+    fn line(&self) -> Vec<u64> {
+        let mut out = vec![0u64; LIVE_SECONDS];
+        for r in &self.rows {
+            for (o, n) in out.iter_mut().zip(&r.tokens) {
+                *o = o.saturating_add(*n);
+            }
+        }
+        out
+    }
+}
+
 /// Which model holds which colour. Kept between reads and restarts: a
 /// colour follows its model, not its rank.
 pub type Book = [Option<String>; SLOTS];
@@ -206,6 +270,8 @@ pub enum Panel<'a> {
         age: i64,
         /// Whether the last time the gate was asked it gave no answer.
         failed: bool,
+        /// The last seconds, when a fresh line of them is kept.
+        live: Option<&'a Live>,
     },
 }
 
@@ -540,12 +606,6 @@ const SPAN: Frame = Frame {
     base: 170.0,
     share: 0.6,
 };
-/// The last minutes: few bars, and the page's live figure, so taller and
-/// fuller.
-const LIVE: Frame = Frame {
-    base: 250.0,
-    share: 0.78,
-};
 const CORNER: f64 = 3.0;
 const GAP: f64 = 2.0;
 
@@ -603,57 +663,6 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64, 
             rect(out, class, x, w, *y, h, None);
         }
     }
-}
-
-/// The last five whole minutes and the one in progress, each its tokens over
-/// its seconds: 60, or as many as the minute in progress has run. Rows are
-/// counted when an answer ended, so a long answer lands in one minute: this
-/// is a meter, not a measure.
-fn minute_bars(rows: &[Row], at: DateTime<Utc>) -> Vec<Bar> {
-    let mut out: Vec<Bar> = (0..=5)
-        .rev()
-        .map(|back| {
-            let t = at - Duration::minutes(back);
-            Bar {
-                key: t.format("%Y-%m-%dT%H:%M").to_string(),
-                when: t.format("%H:%M UTC").to_string(),
-                tick: Some(t.format("%H:%M").to_string()),
-                models: BTreeMap::new(),
-                people: BTreeMap::new(),
-                per_second: true,
-            }
-        })
-        .collect();
-    let elapsed = u64::from(at.second()).max(1);
-    let last = out.len() - 1;
-    for (i, b) in out.iter_mut().enumerate() {
-        let seconds = if i == last { elapsed } else { 60 };
-        let per = |n: u64| (n as f64 / seconds as f64).round() as u64;
-        for r in rows.iter().filter(|r| r.at == b.key) {
-            let s = b.models.entry(r.model.clone()).or_default();
-            s.input = s.input.saturating_add(per(r.input));
-            s.output = s.output.saturating_add(per(r.output));
-        }
-        b.models.retain(|_, s| s.tokens() > 0);
-    }
-    out
-}
-
-/// Tokens per second in the last minutes, by model, when the gate gives the
-/// minutes and any of them has tokens.
-fn pace(u: &Usage, book: &Book) -> String {
-    let bars = minute_bars(&u.minutes, u.at);
-    if bars.iter().all(|b| b.models.is_empty()) {
-        return String::new();
-    }
-    let parts = parts(&u.minutes, &bars, book);
-    format!(
-        "<div class=\"usage-span usage-pace\" data-span=\"minutes\">\
-         <h3>Tokens per second, last 5 minutes</h3>{}{}\
-         <p class=\"usage-detail\" aria-live=\"polite\" hidden></p></div>\n",
-        legend(&parts),
-        chart(&bars, &parts, "Tokens per second, by minute", LIVE),
-    )
 }
 
 /// About how many tokens a second the requests in flight make: each model's
@@ -954,7 +963,87 @@ fn added(pairs: impl Iterator<Item = (String, u64)>) -> Vec<(String, u64)> {
     all
 }
 
-fn now_block(u: &Usage, book: &Book) -> String {
+/// The line of the last seconds: an area under a line on a fixed box that
+/// stretches to the width, with the peak and the ends named. The page's
+/// policy refuses inline styles, so this is attributes and classes only.
+fn line_chart(line: &[u64]) -> String {
+    const W: usize = LIVE_SECONDS - 1;
+    const H: f64 = 80.0;
+    let peak = line.iter().copied().max().unwrap_or(0);
+    let y = |n: u64| {
+        if peak == 0 {
+            H
+        } else {
+            H - (H - 2.0) * (n as f64 / peak as f64)
+        }
+    };
+    let mut points = String::new();
+    for (x, n) in line.iter().enumerate() {
+        let _ = write!(points, "{}{x},{:.1}", if x == 0 { "" } else { " " }, y(*n));
+    }
+    let last = line.last().copied().unwrap_or(0);
+    format!(
+        "<figure class=\"usage-line\">\
+         <svg viewBox=\"0 0 {W} {H}\" preserveAspectRatio=\"none\" role=\"img\" \
+         aria-label=\"Tokens per second, a point a second for 5 minutes: peak {peak}, last {last}\">\
+         <polygon class=\"usage-line-area\" points=\"0,{H} {points} {W},{H}\"/>\
+         <polyline class=\"usage-line-stroke\" points=\"{points}\" \
+         vector-effect=\"non-scaling-stroke\"/></svg>\
+         <figcaption><span>5 min ago</span><span>peak {}</span><span>now</span></figcaption>\
+         </figure>",
+        full(peak)
+    )
+}
+
+/// Tokens per second over the last 5 minutes: the mean, the line when the
+/// seconds are known, and the mean by model. Without the seconds, the mean
+/// comes from the minutes and there is no line.
+fn second_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
+    let head = "<h3>Tokens per second, last 5 minutes</h3>";
+    if let Some(live) = live {
+        let by_model = added(
+            live.rows
+                .iter()
+                .map(|r| (r.model.clone(), total(r.tokens.iter().copied()))),
+        );
+        let mean = |n: u64| (n as f64 / LIVE_SECONDS as f64).round() as u64;
+        let all = total(by_model.iter().map(|(_, n)| *n));
+        let means: Vec<(String, u64)> = by_model.into_iter().map(|(m, n)| (m, mean(n))).collect();
+        return format!(
+            "{head}<p class=\"usage-figure\">{}</p>{}{}",
+            full(mean(all)),
+            line_chart(&live.line()),
+            split(&means, book)
+        );
+    }
+    if u.last_5m.is_empty() && u.behind_bytes > 0 {
+        return format!("{head}<p class=\"usage-none\">Nothing read yet</p>");
+    }
+    // `last_5m` is five whole minutes and the one in progress.
+    let seconds = 300.0 + f64::from(u.at.second());
+    let mean = |n: u64| (n as f64 / seconds).round() as u64;
+    let by_model = added(u.last_5m.iter().map(|r| (r.model.clone(), tokens(r))));
+    let all = total(by_model.iter().map(|(_, n)| *n));
+    let means: Vec<(String, u64)> = by_model.into_iter().map(|(m, n)| (m, mean(n))).collect();
+    format!(
+        "{head}<p class=\"usage-figure\">{}</p>{}\
+         <p class=\"usage-unknown\">No line: no seconds have come from the gateway.</p>",
+        full(mean(all)),
+        split(&means, book)
+    )
+}
+
+/// The block of tokens per second alone, as the page's live stream sends it.
+pub fn second(v: &Panel<'_>) -> Option<String> {
+    match v {
+        Panel::Read {
+            usage, book, live, ..
+        } => Some(second_block(usage, book, *live)),
+        _ => None,
+    }
+}
+
+fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
     let flying = match &u.in_flight {
         None => "<div class=\"usage-now\"><h3>Requests in flight</h3>\
                  <p class=\"usage-none\">In flight: not known</p></div>"
@@ -1021,8 +1110,10 @@ fn now_block(u: &Usage, book: &Book) -> String {
         )
     };
     format!(
-        "<div class=\"usage-nows\">{flying}<div class=\"usage-now\"><h3>Tokens per minute, last 5 \
-         minutes</h3>{rate}</div></div>\n"
+        "<div class=\"usage-nows\">{flying}\
+         <div class=\"usage-now\" id=\"usage-second\">{}</div>\
+         <div class=\"usage-now\"><h3>Tokens per minute, last 5 minutes</h3>{rate}</div></div>\n",
+        second_block(u, book, live)
     )
 }
 
@@ -1088,6 +1179,7 @@ pub fn body(v: &Panel<'_>) -> String {
             book,
             age,
             failed,
+            live,
         } => format!(
             "{}{}{}<div class=\"usage-graph\">\n\
              <fieldset class=\"usage-switch\"><legend>Span shown</legend>\
@@ -1099,7 +1191,7 @@ pub fn body(v: &Panel<'_>) -> String {
                 ago(*age)
             )),
             notes(u, *age, *failed),
-            now_block(u, book) + &pace(u, book),
+            now_block(u, book, *live),
             span(&u.hours, false, u, book),
             span(&u.days, true, u, book),
         ),
