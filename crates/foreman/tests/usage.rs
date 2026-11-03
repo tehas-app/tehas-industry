@@ -310,15 +310,20 @@ fn an_empty_rate_while_catching_up_is_not_zero() {
     v["last_5m"] = json!([]);
     v["in_flight"] = json!([{"factory": "f", "pool": "main", "model": "m", "requests": 2}]);
     let html = draw(&v, 3, false);
-    assert!(!html.contains("usage-figure\">0<"), "{html}");
+    let avg = rate_in(second_of(&html), "usage-avg");
+    assert!(avg.contains("<b>–</b>"), "{avg}");
     assert!(
-        html.contains("<p class=\"usage-none\">Nothing read yet</p>"),
+        html.contains("<p class=\"usage-noline\">Nothing read yet</p>"),
         "{html}"
     );
 
     v["behind_bytes"] = json!(0);
     let html = draw(&v, 3, false);
-    assert!(html.contains("usage-figure\">0<"), "a real zero: {html}");
+    let avg = rate_in(second_of(&html), "usage-avg");
+    assert!(
+        avg.contains("<b>0</b><small>t/s</small>"),
+        "a real zero: {avg}"
+    );
     assert!(!html.contains("Nothing read yet"), "{html}");
 }
 
@@ -376,7 +381,8 @@ fn unknown_stands_beside_the_total_of_the_span_shown() {
     v["days"] = json!([row("2026-11-01", "m", 5)]);
     v["last_5m"] = json!([]);
     v["last_60m"] = json!([]);
-    assert!(!draw(&v, 3, false).contains("unknown usage"));
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("unknown usage"), "{html}");
 }
 
 #[test]
@@ -833,7 +839,7 @@ fn minute(at: &str, model: &str, input: u64, output: u64) -> Value {
 }
 
 /// A line of `live --json`'s seconds: `rows` of (factory, model, tokens a
-/// second, the same for each of the 300).
+/// second, the same for each of the 300). Nothing about what is in flight.
 fn live(rows: &[(&str, &str, u64)]) -> Value {
     let rows: Vec<Value> = rows
         .iter()
@@ -850,7 +856,7 @@ fn draw_live(v: &Value, line: &Value) -> String {
     let u = read(v);
     let mut book = Book::default();
     usage::keep_colours(&mut book, &u);
-    let live = Live::read(line).unwrap().unwrap();
+    let live = Live::read(line).unwrap();
     usage::section(&Panel::Read {
         usage: &u,
         book: &book,
@@ -860,38 +866,51 @@ fn draw_live(v: &Value, line: &Value) -> String {
     })
 }
 
-/// The block of tokens per second, as drawn in `html`.
+/// The graph of tokens per second, as drawn in `html`.
 fn second_of(html: &str) -> &str {
     let at = html.find("id=\"usage-second\"").expect(html);
     let rest = &html[at..];
     &rest[..rest.find("Tokens, last 60 minutes").expect(rest)]
 }
 
+/// The block of requests in flight, as drawn in `html`.
+fn flight_of(html: &str) -> &str {
+    let at = html.find("id=\"usage-flight\"").expect(html);
+    let rest = &html[at..];
+    &rest[..rest.find("id=\"usage-second\"").expect(rest)]
+}
+
+/// The figure of `class` in a graph, with its unit.
+fn rate_in(block: &str, class: &str) -> String {
+    let at = block
+        .find(&format!("<div class=\"{class}\">"))
+        .unwrap_or_else(|| panic!("no {class} in {block}"));
+    let rest = &block[at..];
+    rest[..rest.find("</div>").unwrap()].to_owned()
+}
+
 #[test]
-fn the_row_is_in_flight_then_per_second_then_the_last_hour() {
+fn the_row_is_in_flight_and_the_graph_then_the_last_hour() {
     let html = draw(&fixture(), 3, false);
     let nows = &html[html.find("usage-nows").unwrap()..];
     let flight = nows.find("Requests in flight").unwrap();
     let second = nows
-        .find("Output tokens per second, 5-minute average")
+        .find("Output tokens per second, last 5 minutes")
         .unwrap();
-    let minute = nows.find("Tokens, last 60 minutes").unwrap();
-    assert!(flight < second && second < minute, "{nows}");
-    assert_eq!(nows.matches("class=\"usage-now\"").count(), 3, "{nows}");
+    let hour = nows
+        .find("<div class=\"usage-hour\"><h3>Tokens, last 60 minutes")
+        .unwrap();
+    assert!(flight < second && second < hour, "{nows}");
 }
 
 #[test]
-fn the_seconds_draw_a_line_the_mean_and_the_models() {
+fn the_graph_has_the_line_and_the_mean_with_their_unit() {
     let html = draw_live(&fixture(), &live(&[("f", "m", 30), ("f", "large", 12)]));
     let block = second_of(&html);
-    assert!(block.contains("usage-figure\">42<"), "{block}");
+    let avg = rate_in(block, "usage-avg");
     assert!(
-        block.contains("<span>m</span><span class=\"n\">30</span>"),
-        "{block}"
-    );
-    assert!(
-        block.contains("<span>large</span><span class=\"n\">12</span>"),
-        "{block}"
+        avg.contains("<b>42</b><small>t/s</small></p><p class=\"usage-sub\">5-minute average"),
+        "{avg}"
     );
     let line = &block[block.find("<polyline").expect(block)..];
     let points = attr(line, "points");
@@ -925,15 +944,65 @@ fn without_the_seconds_the_mean_comes_from_the_minutes_and_there_is_no_line() {
     // not counted.
     let html = draw(&fixture(), 3, false);
     let block = second_of(&html);
-    assert!(block.contains("usage-figure\">1<"), "{block}");
+    assert!(
+        rate_in(block, "usage-avg").contains("<b>1</b><small>t/s</small>"),
+        "{block}"
+    );
     assert!(!block.contains("<svg"), "{block}");
     assert!(block.contains("No line"), "{block}");
 }
 
 #[test]
-fn a_line_of_seconds_reads_or_says_why_not() {
-    assert!(Live::read(&json!({"seconds": null})).unwrap().is_none());
+fn the_rate_now_is_the_requests_in_flight_times_their_speed() {
+    // m has 4 in flight at 50 a second a request; large has no speed.
+    let mut v = fixture();
+    v["last_5m"][0]["timed"] = json!(2);
+    v["last_5m"][0]["rate_sum"] = json!(100_000);
+    let html = draw(&v, 3, false);
+    let now = rate_in(second_of(&html), "usage-now-rate");
+    assert!(
+        now.contains(
+            "<b>200</b><small>t/s</small></p><p class=\"usage-sub\">now, 6 requests in flight"
+        ),
+        "{now}"
+    );
+    // With no speed for any model there is no number, not a 0.
+    let html = draw(&fixture(), 3, false);
+    let now = rate_in(second_of(&html), "usage-now-rate");
+    assert!(now.contains("<b>–</b>"), "{now}");
+}
+
+#[test]
+fn what_is_in_flight_comes_from_the_live_line_when_it_says() {
+    let mut line = live(&[("f", "m", 1)]);
+    line["in_flight"] = json!([{"factory": "f", "person": "-", "pool": "main", "model": "m",
+                                "requests": 9}]);
+    let html = draw_live(&fixture(), &line);
+    let flight = flight_of(&html);
+    assert!(flight.contains("usage-figure\">9<"), "{flight}");
+    assert!(
+        !flight.contains("large"),
+        "the 30-second answer is not used: {flight}"
+    );
+    assert!(
+        rate_in(second_of(&html), "usage-now-rate").contains("now, 9 requests in flight"),
+        "{html}"
+    );
+    // A line that does not say keeps the 30-second answer's.
+    let html = draw_live(&fixture(), &live(&[("f", "m", 1)]));
+    assert!(flight_of(&html).contains("usage-figure\">6<"), "{html}");
+}
+
+#[test]
+fn a_live_line_reads_or_says_why_not() {
+    let l = Live::read(&json!({"seconds": null})).unwrap();
+    assert!(l.seconds.is_none() && l.in_flight.is_none());
+    let l = Live::read(&json!({"seconds": null, "in_flight": null})).unwrap();
+    assert!(l.in_flight.is_none());
+    let l = Live::read(&json!({"seconds": null, "in_flight": []})).unwrap();
+    assert_eq!(l.in_flight.map(|f| f.len()), Some(0), "a real none");
     assert!(Live::read(&json!({})).is_err(), "no seconds at all");
+    assert!(Live::read(&json!({"seconds": null, "in_flight": [{"model": 1}]})).is_err());
     let mut short = live(&[("f", "m", 1)]);
     short["seconds"]["rows"][0]["tokens"] = json!([1, 2, 3]);
     assert!(Live::read(&short).is_err());
@@ -943,21 +1012,27 @@ fn a_line_of_seconds_reads_or_says_why_not() {
 }
 
 #[test]
-fn a_factory_sees_only_its_own_seconds() {
-    let line = Live::read(&live(&[("mine", "m", 3), ("theirs", "m", 5)]))
-        .unwrap()
-        .unwrap();
-    let only = line.only("mine");
-    assert_eq!(only.rows.len(), 1);
-    assert_eq!(only.rows[0].factory, "mine");
+fn a_factory_sees_only_its_own_live_line() {
+    let mut v = live(&[("mine", "m", 3), ("theirs", "m", 5)]);
+    v["in_flight"] = json!([
+        {"factory": "mine", "model": "m", "requests": 1},
+        {"factory": "theirs", "model": "m", "requests": 2}
+    ]);
+    let only = Live::read(&v).unwrap().only("mine");
+    let rows = only.seconds.unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].factory, "mine");
+    let flights = only.in_flight.unwrap();
+    assert_eq!(flights.len(), 1);
+    assert_eq!(flights[0].factory, "mine");
 }
 
 #[test]
-fn the_live_stream_sends_the_block_alone() {
+fn the_live_stream_sends_in_flight_and_the_graph() {
     let u = read(&fixture());
     let book = Book::default();
-    let line = Live::read(&live(&[("f", "m", 7)])).unwrap().unwrap();
-    let block = usage::second(&Panel::Read {
+    let line = Live::read(&live(&[("f", "m", 7)])).unwrap();
+    let (flight, graph) = usage::live_parts(&Panel::Read {
         usage: &u,
         book: &book,
         age: 3,
@@ -966,11 +1041,15 @@ fn the_live_stream_sends_the_block_alone() {
     })
     .unwrap();
     assert!(
-        block.starts_with("<h3>Output tokens per second, 5-minute average</h3>"),
-        "{block}"
+        flight.starts_with("<h3>Requests in flight</h3>"),
+        "{flight}"
     );
-    assert!(!block.contains("last 60 minutes"), "{block}");
-    assert_eq!(usage::second(&Panel::Unread), None);
+    assert!(
+        graph.starts_with("<h3>Output tokens per second, last 5 minutes</h3>"),
+        "{graph}"
+    );
+    assert!(!graph.contains("last 60 minutes"), "{graph}");
+    assert_eq!(usage::live_parts(&Panel::Unread), None);
 }
 
 #[test]

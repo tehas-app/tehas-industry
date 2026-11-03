@@ -95,7 +95,19 @@ block shows as it was when the page was drawn.
 
 ### The row
 
-Three blocks on one row, one column at phone width:
+Since 0.8.7: Requests in flight in the left third, and the graph in the
+right two thirds. The graph has two figures beside the line, each with a
+small `t/s`: the rate now, big, moving every second, with how many requests
+are in flight under it, and the 5-minute average, lighter grey, which the
+page moves only every 10 seconds so it does not read as noise. The rate now
+is the in-flight estimate below, added up over the models. The gate's
+`live --json` line carries `in_flight` too, as `usage --json` does, so the
+count, the rates and the rate now move every second; with an older gate they
+move with the 30-second answer. The live stream's event carries both blocks,
+`{"flight": "...", "html": "..."}`. The 60 minutes are a slim row of their
+own under the two. The list below is how 0.8.6 drew the same figures.
+
+Three blocks on one row, one column at phone width (0.8.6):
 
 1. **Requests in flight**: the count, and by model the count and about how
    many output tokens a second they make, `≈ 116 tok/s`, on the model's row:

@@ -219,7 +219,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .usage .panel-head > span { color: var(--text-quiet); }
 .usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
 
-.usage-nows { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
+.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
 .usage-pace { padding: 14px 20px 16px; border-bottom: var(--edge) solid var(--rule); }
 .usage-pace { display: grid; gap: 8px; }
 .usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
@@ -235,8 +235,25 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 p.usage-unknown { margin-top: 6px; }
 /* The line of the last seconds: a box that stretches to the column, with a
    stroke that keeps its width. */
-.usage-line { margin: 8px 0 0; }
-.usage-line svg { display: block; width: 100%; height: 64px; overflow: visible; }
+.usage-line { margin: 0; min-width: 0; display: flex; flex-direction: column; }
+.usage-line svg { display: block; width: 100%; height: 100%; min-height: 96px; flex: 1; overflow: visible; }
+/* The graph: the rate now and the 5-minute mean beside the line. */
+.usage-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 24px; margin-top: 6px; }
+.usage-figures { display: flex; flex-direction: column; gap: 12px; min-width: 8ch; }
+.usage-rate { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+.usage-rate b { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; }
+.usage-rate small { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-avg .usage-rate b { font-size: clamp(24px, 3.2vw, 32px); font-weight: 600; color: var(--text-faint); }
+.usage-avg .usage-rate small { color: var(--text-faint); }
+.usage-sub { font-size: var(--type-small); color: var(--text-quiet); }
+.usage-avg .usage-sub { color: var(--text-faint); }
+.usage-noline { align-self: center; color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
+/* The last hour: one slim line under the row. */
+.usage-hour { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; padding-top: 12px; border-top: var(--edge) solid var(--rule); }
+.usage-hour h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-hour .usage-figure { font-size: clamp(22px, 3vw, 28px); }
+.usage-hour .usage-split { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }
+.usage-hour p.usage-unknown { margin: 0; }
 .usage-line-area { fill: color-mix(in srgb, var(--text-cool) 14%, transparent); }
 .usage-line-stroke { fill: none; stroke: var(--text-cool); stroke-width: 1.5; stroke-linejoin: round; }
 .usage-line figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: var(--type-small); color: var(--text-faint); font-variant-numeric: tabular-nums; }
@@ -329,6 +346,8 @@ p.usage-unknown { margin-top: 6px; }
   .landing .problem { flex-basis: 100%; }
   /* One column: a model's name and number stay on one line. */
   .usage-nows { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; gap: 14px; }
+  .usage-pair { grid-template-columns: minmax(0, 1fr); }
+  .usage-figures { flex-direction: row; flex-wrap: wrap; gap: 8px 28px; }
   .usage-note { padding: 9px 16px; }
   .usage-graph, .usage-pace { padding: 12px 16px 14px; }
   .act-body { padding: 12px 16px 14px; }

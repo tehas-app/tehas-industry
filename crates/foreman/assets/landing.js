@@ -137,6 +137,22 @@ async function redraw() {
   }
 }
 
+// The 5-minute mean moves every AVERAGE_MS, the rest of the graph every
+// second: a mean that changes each second reads as noise.
+const AVERAGE_MS = 10000;
+let averageAt = 0;
+
+function swapGraph(graph, html) {
+  const kept = graph.querySelector(".usage-avg");
+  graph.innerHTML = html;
+  const now = Date.now();
+  if (kept && now - averageAt < AVERAGE_MS) {
+    graph.querySelector(".usage-avg")?.replaceWith(kept);
+  } else {
+    averageAt = now;
+  }
+}
+
 if (panel) {
   panel.addEventListener("pointerover", (e) => barOf(e) && show(barOf(e)));
   panel.addEventListener("click", (e) => barOf(e) && show(barOf(e)));
@@ -153,15 +169,19 @@ if (panel) {
   // EventSource connects again on its own when the stream drops.
   if (window.EventSource) {
     new EventSource(liveAt).addEventListener("second", (e) => {
-      const block = document.getElementById("usage-second");
-      let html;
+      let data;
       try {
-        html = JSON.parse(e.data).html;
+        data = JSON.parse(e.data);
       } catch {
         return;
       }
-      if (block && typeof html === "string") {
-        block.innerHTML = html;
+      const flight = document.getElementById("usage-flight");
+      if (flight && typeof data.flight === "string") {
+        flight.innerHTML = data.flight;
+      }
+      const graph = document.getElementById("usage-second");
+      if (graph && typeof data.html === "string") {
+        swapGraph(graph, data.html);
       }
     });
   }
