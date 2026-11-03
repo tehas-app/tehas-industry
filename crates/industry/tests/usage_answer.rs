@@ -621,3 +621,21 @@ fn the_last_hour_is_the_last_60_whole_minutes() {
     assert_eq!(a.last_60m.len(), 1);
     assert_eq!((a.last_60m[0].requests, a.last_60m[0].input), (2, 110));
 }
+
+#[test]
+fn a_live_line_says_what_is_in_flight_or_null() {
+    let text = live_with_seconds("2026-11-01T12:00:05Z", "acme-web", None, 1)
+        .replace(
+            r#""in_flight":[]"#,
+            r#""in_flight":[{"caller":"alice","project":"acme-web","pool":"main","model":"m","requests":2}]"#,
+        );
+    let v = serde_json::to_value(usage::live_line(Some(&text), now())).unwrap();
+    assert_eq!(
+        v["in_flight"],
+        json!([{"factory": "acme-web", "person": "alice", "pool": "main", "model": "m",
+                "requests": 2}])
+    );
+    let stale = live_with_seconds("2026-11-01T11:59:30Z", "a", None, 1);
+    let v = serde_json::to_value(usage::live_line(Some(&stale), now())).unwrap();
+    assert!(v["in_flight"].is_null(), "{v}");
+}

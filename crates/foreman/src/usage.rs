@@ -147,10 +147,10 @@ pub fn narrow(v: &Value, factory: &str) -> Value {
 /// How many seconds the line holds, as the gate's `live --json` gives them.
 pub const LIVE_SECONDS: usize = 300;
 
-/// One row of a `live --json` line: a factory, person, pool and model's
-/// tokens a second, the last for `Live::end`.
+/// One row of a `live --json` line's seconds: a factory, person, pool and
+/// model's output tokens a second, the last for `Seconds::end`.
 #[derive(Clone, Debug, Deserialize)]
-pub struct LiveRow {
+pub struct SecondsRow {
     pub factory: String,
     pub model: String,
     pub tokens: Vec<u64>,
@@ -158,44 +158,78 @@ pub struct LiveRow {
 
 /// The `seconds` of a `live --json` line.
 #[derive(Clone, Debug, Deserialize)]
-pub struct Live {
+pub struct Seconds {
     pub end: DateTime<Utc>,
-    pub rows: Vec<LiveRow>,
+    pub rows: Vec<SecondsRow>,
+}
+
+/// One row of a `live --json` line's `in_flight`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LiveFlight {
+    pub factory: String,
+    pub model: String,
+    pub requests: u64,
+}
+
+/// A line of the gate's `live --json`: the last seconds and what is in
+/// flight, each `None` when the gate says it is not known. An older gate
+/// sends no `in_flight`, which is not known too.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    pub seconds: Option<Seconds>,
+    pub in_flight: Option<Vec<LiveFlight>>,
 }
 
 impl Live {
-    /// The `seconds` of `line`, a line of `live --json`. `Ok(None)` when the
-    /// gate says it is not known; an error for a line that does not read or
-    /// a row of the wrong length.
-    pub fn read(line: &Value) -> Result<Option<Live>, String> {
+    /// `line`, a line of `live --json`, or why it is not one: a line that
+    /// does not read, or a row of the wrong length.
+    pub fn read(line: &Value) -> Result<Live, String> {
         let seconds = line
             .get("seconds")
             .ok_or("the gate's live line has no seconds")?;
-        if seconds.is_null() {
-            return Ok(None);
-        }
-        let live = Live::deserialize(seconds).map_err(|e| format!("the gate's live line: {e}"))?;
-        if live.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
-            return Err(format!(
-                "the gate's live line: a row is not {LIVE_SECONDS} seconds"
-            ));
-        }
-        Ok(Some(live))
+        let seconds = if seconds.is_null() {
+            None
+        } else {
+            let s =
+                Seconds::deserialize(seconds).map_err(|e| format!("the gate's live line: {e}"))?;
+            if s.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
+                return Err(format!(
+                    "the gate's live line: a row is not {LIVE_SECONDS} seconds"
+                ));
+            }
+            Some(s)
+        };
+        let in_flight = match line.get("in_flight") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                Vec::<LiveFlight>::deserialize(v)
+                    .map_err(|e| format!("the gate's live line: {e}"))?,
+            ),
+        };
+        Ok(Live { seconds, in_flight })
     }
 
     /// The rows of `factory` only.
     pub fn only(&self, factory: &str) -> Live {
         Live {
-            end: self.end,
-            rows: self
-                .rows
-                .iter()
-                .filter(|r| r.factory == factory)
-                .cloned()
-                .collect(),
+            seconds: self.seconds.as_ref().map(|s| Seconds {
+                end: s.end,
+                rows: s
+                    .rows
+                    .iter()
+                    .filter(|r| r.factory == factory)
+                    .cloned()
+                    .collect(),
+            }),
+            in_flight: self
+                .in_flight
+                .as_ref()
+                .map(|f| f.iter().filter(|r| r.factory == factory).cloned().collect()),
         }
     }
+}
 
+impl Seconds {
     /// All models added up, a number a second.
     fn line(&self) -> Vec<u64> {
         let mut out = vec![0u64; LIVE_SECONDS];
@@ -1018,50 +1052,103 @@ fn line_chart(line: &[u64]) -> String {
     )
 }
 
-/// Output tokens per second over the last 5 minutes: the mean, the line when the
-/// seconds are known, and the mean by model. Without the seconds, the mean
-/// comes from the minutes and there is no line.
-fn second_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
-    let head = "<h3>Output tokens per second, 5-minute average</h3>";
-    if let Some(live) = live {
-        let by_model = added(
-            live.rows
-                .iter()
-                .map(|r| (r.model.clone(), total(r.tokens.iter().copied()))),
-        );
-        let mean = |n: u64| (n as f64 / LIVE_SECONDS as f64).round() as u64;
-        let all = total(by_model.iter().map(|(_, n)| *n));
-        let means: Vec<(String, u64)> = by_model.into_iter().map(|(m, n)| (m, mean(n))).collect();
-        return format!(
-            "{head}<p class=\"usage-figure\">{}</p>{}{}",
-            full(mean(all)),
-            line_chart(&live.line()),
-            split(&means, book)
-        );
+/// `(model, requests)` in flight, biggest first: the live line's when it
+/// says, else the 30-second answer's. None when neither knows.
+fn flights(u: &Usage, live: Option<&Live>) -> Option<Vec<(String, u64)>> {
+    if let Some(f) = live.and_then(|l| l.in_flight.as_ref()) {
+        return Some(added(f.iter().map(|f| (f.model.clone(), f.requests))));
     }
-    if u.last_5m.is_empty() && u.behind_bytes > 0 {
-        return format!("{head}<p class=\"usage-none\">Nothing read yet</p>");
-    }
-    // `last_5m` is five whole minutes and the one in progress.
-    let seconds = 300.0 + f64::from(u.at.second());
-    let mean = |n: u64| (n as f64 / seconds).round() as u64;
-    let by_model = added(u.last_5m.iter().map(|r| (r.model.clone(), r.output)));
+    u.in_flight
+        .as_ref()
+        .map(|f| added(f.iter().map(|f| (f.model.clone(), f.requests))))
+}
+
+/// Requests in flight: the count, and by model the count and its rate.
+fn flight_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
+    let head = "<h3>Requests in flight</h3>";
+    let Some(by_model) = flights(u, live) else {
+        return format!("{head}<p class=\"usage-none\">In flight: not known</p>");
+    };
     let all = total(by_model.iter().map(|(_, n)| *n));
-    let means: Vec<(String, u64)> = by_model.into_iter().map(|(m, n)| (m, mean(n))).collect();
+    let requests: BTreeMap<&str, u64> = by_model.iter().map(|(m, n)| (m.as_str(), *n)).collect();
     format!(
-        "{head}<p class=\"usage-figure\">{}</p>{}\
-         <p class=\"usage-unknown\">No line: no seconds have come from the gateway.</p>",
-        full(mean(all)),
-        split(&means, book)
+        "{head}<p class=\"usage-figure\">{}</p>{}",
+        full(all),
+        split_with(&by_model, book, |m| {
+            flight_rate(u, m, requests.get(m).copied().unwrap_or(0))
+        })
     )
 }
 
-/// The block of tokens per second alone, as the page's live stream sends it.
-pub fn second(v: &Panel<'_>) -> Option<String> {
+/// A figure with its unit in small, and what it is under it.
+fn rate_figure(class: &str, n: Option<u64>, what: &str) -> String {
+    let n = n.map_or_else(|| "–".to_owned(), full);
+    format!(
+        "<div class=\"{class}\"><p class=\"usage-rate\"><b>{n}</b><small>t/s</small></p>\
+         <p class=\"usage-sub\">{what}</p></div>"
+    )
+}
+
+/// Output tokens per second: the rate now, the mean of the last 5 minutes,
+/// and the line of them, a point a second. The rate now is an estimate,
+/// each model's requests in flight times its mean speed a request, since
+/// the line's last seconds are short while answers still stream. Without
+/// the seconds, the mean comes from the minutes and there is no line.
+fn graph_block(u: &Usage, live: Option<&Live>) -> String {
+    let head = "<h3>Output tokens per second, last 5 minutes</h3>";
+    let now = flights(u, live).and_then(|f| {
+        let rates: Vec<u64> = f
+            .iter()
+            .filter_map(|(m, n)| flight_rate(u, m, *n))
+            .collect();
+        (!rates.is_empty()).then(|| total(rates.into_iter()))
+    });
+    let now_said = match flights(u, live) {
+        None => "now; in flight not known".to_owned(),
+        Some(f) => {
+            let n = total(f.iter().map(|(_, n)| *n));
+            format!("now, {} in flight", plural(n, "request"))
+        }
+    };
+    let (mean, chart) = match live.and_then(|l| l.seconds.as_ref()) {
+        Some(s) => {
+            let line = s.line();
+            let all = total(line.iter().copied());
+            (
+                Some((all as f64 / LIVE_SECONDS as f64).round() as u64),
+                line_chart(&line),
+            )
+        }
+        None if u.last_5m.is_empty() && u.behind_bytes > 0 => (
+            None,
+            "<p class=\"usage-noline\">Nothing read yet</p>".to_owned(),
+        ),
+        None => {
+            // `last_5m` is five whole minutes and the one in progress.
+            let seconds = 300.0 + f64::from(u.at.second());
+            let out = total(u.last_5m.iter().map(|r| r.output));
+            (
+                Some((out as f64 / seconds).round() as u64),
+                "<p class=\"usage-noline\">No line: no seconds have come from the \
+                 gateway.</p>"
+                    .to_owned(),
+            )
+        }
+    };
+    format!(
+        "{head}<div class=\"usage-pair\"><div class=\"usage-figures\">{}{}</div>{chart}</div>",
+        rate_figure("usage-now-rate", now, &now_said),
+        rate_figure("usage-avg", mean, "5-minute average"),
+    )
+}
+
+/// The two blocks the page's live stream sends each second: requests in
+/// flight, and the graph of output tokens per second.
+pub fn live_parts(v: &Panel<'_>) -> Option<(String, String)> {
     match v {
         Panel::Read {
             usage, book, live, ..
-        } => Some(second_block(usage, book, *live)),
+        } => Some((flight_block(usage, book, *live), graph_block(usage, *live))),
         _ => None,
     }
 }
@@ -1112,32 +1199,14 @@ fn hour_block(u: &Usage, book: &Book) -> String {
 }
 
 fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
-    let flying = match &u.in_flight {
-        None => "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-none\">In flight: not known</p></div>"
-            .to_owned(),
-        Some(flights) => {
-            let by_model = added(flights.iter().map(|f| (f.model.clone(), f.requests)));
-            let all = total(by_model.iter().map(|(_, n)| *n));
-            let requests: BTreeMap<&str, u64> =
-                by_model.iter().map(|(m, n)| (m.as_str(), *n)).collect();
-            format!(
-                "<div class=\"usage-now\"><h3>Requests in flight</h3>\
-                 <p class=\"usage-figure\">{}</p>{}</div>",
-                full(all),
-                split_with(&by_model, book, |m| {
-                    flight_rate(u, m, requests.get(m).copied().unwrap_or(0))
-                })
-            )
-        }
-    };
-    // `last_5m` is five whole minutes and the one in progress.
-    let hour = hour_block(u, book);
     format!(
-        "<div class=\"usage-nows\">{flying}\
-         <div class=\"usage-now\" id=\"usage-second\">{}</div>\
-         <div class=\"usage-now\"><h3>Tokens, last 60 minutes</h3>{hour}</div></div>\n",
-        second_block(u, book, live)
+        "<div class=\"usage-nows\">\
+         <div class=\"usage-now\" id=\"usage-flight\">{}</div>\
+         <div class=\"usage-now usage-graph-now\" id=\"usage-second\">{}</div>\
+         <div class=\"usage-hour\"><h3>Tokens, last 60 minutes</h3>{}</div></div>\n",
+        flight_block(u, book, live),
+        graph_block(u, live),
+        hour_block(u, book)
     )
 }
 

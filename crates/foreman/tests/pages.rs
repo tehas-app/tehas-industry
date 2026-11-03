@@ -950,10 +950,15 @@ async fn the_live_stream_sends_the_block_now_and_with_each_line() {
         })
         .await;
     let first = events[0]["html"].as_str().unwrap();
-    assert!(first.contains("usage-figure\">7<"), "{first}");
+    assert!(first.contains("<b>7</b><small>t/s</small>"), "{first}");
+    let flight = events[0]["flight"].as_str().unwrap();
+    assert!(
+        flight.starts_with("<h3>Requests in flight</h3>"),
+        "{flight}"
+    );
     assert!(first.contains("<polyline"), "{first}");
     let second = events[1]["html"].as_str().unwrap();
-    assert!(second.contains("usage-figure\">9<"), "{second}");
+    assert!(second.contains("<b>9</b><small>t/s</small>"), "{second}");
 }
 
 #[tokio::test]
@@ -968,7 +973,7 @@ async fn a_factorys_live_stream_has_only_its_seconds() {
         .unwrap();
     let events = s.seconds("/factory/acme-web/live", 1, |_| {}).await;
     let html = events[0]["html"].as_str().unwrap();
-    assert!(html.contains("usage-figure\">7<"), "{html}");
+    assert!(html.contains("<b>7</b><small>t/s</small>"), "{html}");
     assert_eq!(
         s.get("/factory/nobody/live", "industry.example.org")
             .await
