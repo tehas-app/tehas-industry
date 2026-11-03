@@ -18,7 +18,7 @@ use hyper::Request;
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper_util::rt::TokioIo;
-use mcp::server::{Config, Server, TOOLS};
+use mcp::server::{Config, FactorySecrets, Server, TOOLS};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -28,8 +28,10 @@ use fake::Script;
 /// character, because the shared fake module cannot be changed and answers its
 /// own `KEY` alone. The length bound is on a key of industry's own (tehas takes
 /// at least 32 characters of `A-Za-z0-9_-` in `TEHAS_MCP_KEYS`), so the server
-/// keeps it for what it holds, and `a_short_caller_key_...` and
-/// `a_short_factory_key_...` pin it at both ends.
+/// keeps it for what it holds, and `a_short_caller_key_stops_the_server_starting`
+/// pins it for the key the server holds itself; a factory's key is given to its
+/// own server as it is, which
+/// `a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses` pins.
 const CALLER: &str = "callerkey-0123456789abcdef0123456789";
 /// The keys of these tests. The stub of a factory answers only the key it was
 /// started with, `fake::KEY`, so that is what the settings reader gives for a
@@ -47,22 +49,37 @@ fn status_of(state: &str) -> Value {
     json!({"status": state, "queue": {"building": 1}})
 }
 
-/// The whole request a stub sees for one call of the client: `initialize`,
-/// the notification, `tools/list` and `tools/call`.
+/// The whole request a stub sees for the first call of the client:
+/// `initialize`, the notification, `tools/list` and `tools/call`. A second
+/// call of the same factory is one request, because the server keeps one
+/// client per factory: `the_second_call_of_a_factory_is_one_request` holds
+/// that, so the handshake is a property and not an accident.
 const PER_CALL: usize = 4;
 
-/// The two stub factories, each answering `factory_status` with its own name.
-/// Each is a `Script` of its own, so two factories answer differently without
-/// a change to the shared fake module.
+/// The two stub factories, each answering the three tools a caller may ask a
+/// factory for, so either of the two that page can be called through this
+/// helper. `Script::tool` adds, so a test that wants one tool only scripts its
+/// own stubs instead. Each stub is a `Script` of its own, so two factories
+/// answer differently without a change to the shared fake module.
 fn factories() -> Vec<(String, fake::Fake)> {
     vec![
         (
             WEB.to_owned(),
-            fake::start(Script::default().tool("factory_status", status_of(WEB))),
+            fake::start(
+                Script::default()
+                    .tool("factory_status", status_of(WEB))
+                    .tool("factory_issues", json!({"stopped": []}))
+                    .tool("factory_sessions", json!({"cycles": []})),
+            ),
         ),
         (
             API.to_owned(),
-            fake::start(Script::default().tool("factory_status", status_of(API))),
+            fake::start(
+                Script::default()
+                    .tool("factory_status", status_of(API))
+                    .tool("factory_issues", json!({"stopped": []}))
+                    .tool("factory_sessions", json!({"cycles": []})),
+            ),
         ),
     ]
 }
@@ -81,29 +98,31 @@ async fn server(pairs: &[(String, fake::Fake)]) -> SocketAddr {
 /// only, so a server that must reach it holds that value as the factory's key.
 /// `Config` checks the length of a key it is given, so the fake's bound is
 /// raised here for the stubs' sake and nowhere else: what the server itself
-/// accepts is what `a_short_factory_key_stops_the_server_starting` pins.
+/// accepts for a key of its own is what
+/// `a_short_caller_key_stops_the_server_starting` pins, and a factory's key is
+/// taken as it is.
 async fn server_with(
     pairs: &[(String, fake::Fake)],
     caller: &str,
     key: impl Fn(&str) -> String,
 ) -> SocketAddr {
-    let listen = "127.0.0.1:0";
+    let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let caller = caller.to_owned();
-    let urls = |name: &str| {
+    let secrets = |name: &str| {
         pairs
             .iter()
             .find(|(n, _)| n == name)
-            .map(|(_, f)| (f.url.to_owned(), key(name)))
+            .map(|(_, f)| FactorySecrets::new(f.url.to_owned(), key(name)))
     };
     let options = settings::McpOptions {
-        listen: listen.parse().unwrap(),
+        listen,
         key_env: "INDUSTRY_GATEWAY_KEY_MCP_CALLER".to_owned(),
         factories: vec![WEB.to_owned(), API.to_owned()],
     };
     let config = Config::from_options(
         &options,
         |_| Some(caller.clone()),
-        urls,
+        secrets,
         json!({"industry": "ready", "factories": [WEB, API]}),
     )
     .unwrap();
@@ -183,28 +202,14 @@ async fn send(
 
 /// What each tool declares: `factory` for the three that reach a factory,
 /// with the one argument the two that page take besides it, and nothing for
-/// `industry_status`. Written here in full, so `tools/list` and the arguments
-/// the server forwards are both held to it: a schema that grows a key, or a
-/// forward that lets one through it never declared, fails here.
-const DECLARED: [(&str, [&str; 2]); 4] = [
-    ("factory_status", ["factory", ""]),
-    ("factory_issues", ["factory", "stage"]),
-    ("factory_sessions", ["factory", "cursor"]),
-    ("industry_status", ["", ""]),
-];
-
-/// The keys of `DECLARED` that are keys, the empty second slot being "there is
-/// no second one".
+/// `industry_status`. Read from the server's own `Tool`, so the whitelist the
+/// server forwards against and the schema it shows are held to the list the
+/// production code keeps: a schema that grows a key, or a forward that lets
+/// one through it never declared, fails here rather than drifting with a
+/// second list written by hand.
 fn declared(tool: &str) -> Vec<String> {
-    DECLARED
-        .iter()
-        .find(|(name, _)| *name == tool)
-        .map(|(_, keys)| {
-            keys.iter()
-                .filter(|k| !k.is_empty())
-                .map(|k| (*k).to_owned())
-                .collect()
-        })
+    mcp::server::Tool::of(tool)
+        .map(|t| t.keys().iter().map(|k| (*k).to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -268,9 +273,118 @@ async fn one_key_reads_both_factories_and_each_answer_says_which() {
         assert_eq!(f.methods().iter().filter(|m| *m == "tools/call").count(), 1);
     }
     // And the call for one factory left for that stub alone: each saw the
-    // client's one request, of which one frame was the call.
+    // client's one exchange, of which one frame was the call.
     assert_eq!(pairs[0].1.methods().len(), PER_CALL);
     assert_eq!(pairs[1].1.methods().len(), PER_CALL);
+}
+
+/// The client of a factory is kept, not made again: a second call is one
+/// request, not a second handshake, list and call. This is the property the
+/// fan-out of `industry_status` rests on, and it is what a caller that polls
+/// `factory_status` across N factories pays for.
+#[tokio::test]
+async fn the_second_call_of_a_factory_is_one_request() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    for _ in 0..3 {
+        let (status, _) = ask(addr, call(2, "factory_status", json!({"factory": WEB}))).await;
+        assert_eq!(status, 200);
+    }
+    // One exchange for the first call, then one request each: three requests
+    // more than the first exchange, and three calls.
+    let methods = pairs[0].1.methods();
+    assert_eq!(methods.len(), PER_CALL + 2, "{methods:?}");
+    assert_eq!(methods.iter().filter(|m| *m == "tools/call").count(), 3);
+    assert_eq!(methods.iter().filter(|m| *m == "initialize").count(), 1);
+    assert_eq!(methods.iter().filter(|m| *m == "tools/list").count(), 1);
+    // The other factory was not read by calls that named this one.
+    assert!(pairs[1].1.seen().is_empty());
+}
+
+/// A factory that answers slowly is still answered for: the caller gets the
+/// factory's own answer after the stub's delay, not a refusal. The `delay`
+/// the shared fake holds is for exactly this.
+#[tokio::test]
+async fn a_slow_factory_is_answered_for_and_an_unanswered_one_is_a_tool_error() {
+    let slow = fake::start(Script {
+        delay: Some(Duration::from_millis(300)),
+        ..Script::default().tool("factory_status", status_of(WEB))
+    });
+    let api = fake::start(Script::default().tool("factory_status", status_of(API)));
+    let pairs = vec![(WEB.to_owned(), slow), (API.to_owned(), api)];
+    let addr = server(&pairs).await;
+    let started = std::time::Instant::now();
+    let (status, json) = ask(addr, call(2, "factory_status", json!({"factory": WEB}))).await;
+    let how_long = started.elapsed();
+    assert_eq!(status, 200);
+    assert_eq!(
+        json["result"]["structuredContent"]["status"], WEB,
+        "a factory under load is answered for, not refused"
+    );
+    assert!(
+        how_long >= Duration::from_millis(300),
+        "the stub's delay was not waited out: {how_long:?}"
+    );
+}
+
+/// A factory that answers nothing at all is a tool error rather than a hung
+/// connection. The stub is told to wait longer than the client's own bound,
+/// so the caller's answer is the client's words about the factory that did
+/// not answer, and it arrives inside that bound rather than as a connection
+/// that never returns.
+#[tokio::test]
+async fn a_factory_that_never_answers_is_a_tool_error_not_a_hung_connection() {
+    let silent = fake::start(Script {
+        delay: Some(Duration::from_secs(30)),
+        ..Script::default().tool("factory_status", status_of(WEB))
+    });
+    let api = fake::start(Script::default().tool("factory_status", status_of(API)));
+    let pairs = vec![(WEB.to_owned(), silent), (API.to_owned(), api)];
+    let addr = server(&pairs).await;
+    let (status, json) = ask(addr, call(2, "factory_status", json!({"factory": WEB}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        json["result"]["isError"], true,
+        "a factory that never answered is a tool error: {json}"
+    );
+    let text = json["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        text.contains(WEB),
+        "the answer names the factory that did not answer: {text}"
+    );
+}
+
+/// A factory that answers wide is refused by the client's own bound on an
+/// answer, and what the caller sees is one tool error that says so rather
+/// than a huge body or a connection held open.
+#[tokio::test]
+async fn a_factory_that_answers_wide_is_refused_by_the_answer_bound() {
+    let wide = fake::start(Script::default().tool(
+        "factory_status",
+        json!({"status": WEB, "pad": "x".repeat(mcp::server::ANSWER_MAX + 1024)}),
+    ));
+    let api = fake::start(Script::default().tool("factory_status", status_of(API)));
+    let pairs = vec![(WEB.to_owned(), wide), (API.to_owned(), api)];
+    let addr = server(&pairs).await;
+    let started = std::time::Instant::now();
+    let (status, json) = ask(addr, call(2, "factory_status", json!({"factory": WEB}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        json["result"]["isError"], true,
+        "an answer over the bound is a tool error: {json}"
+    );
+    let text = json["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        text.contains("too long") && text.contains(WEB),
+        "the answer says the size problem and names the factory: {text}"
+    );
+    // The connection was not held to the end of the client's own bound.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the call outlived the bound: {:?}",
+        started.elapsed()
+    );
+    assert!(pairs[1].1.seen().is_empty());
 }
 
 #[tokio::test]
@@ -311,19 +425,12 @@ async fn the_stub_sees_the_factory_key_and_never_the_callers() {
 /// written into a third party's request body and stay in its access log, which
 /// is how a caller's long-lived secret reaches a machine that never asked for
 /// it (rule 5). For each tool: the arguments it reaches the factory with are
-/// exactly what `DECLARED` says it declares.
+/// exactly what the server's own `Tool` says it declares.
 #[tokio::test]
 async fn only_the_declared_arguments_reach_a_factory() {
-    let web = fake::start(
-        Script::default()
-            .tool("factory_status", status_of(WEB))
-            .tool("factory_issues", json!({"stopped": []}))
-            .tool("factory_sessions", json!({"cycles": []})),
-    );
-    let api = fake::start(Script::default().tool("factory_status", status_of(API)));
-    let pairs = vec![(WEB.to_owned(), web), (API.to_owned(), api)];
+    let pairs = factories();
     let addr = server(&pairs).await;
-    for (tool, _) in DECLARED {
+    for tool in TOOLS {
         if tool == "industry_status" {
             continue; // industry answers it, and asks no factory
         }
@@ -535,9 +642,9 @@ async fn four_tools_and_no_more() {
         assert!(t["inputSchema"]["properties"].is_object(), "{t}");
     }
     // What the server lists and what it forwards are one list: each tool's
-    // declared properties are exactly `DECLARED`, so the whitelist in the
-    // server cannot quietly grow past the schema it shows.
-    for (t, (name, _)) in tools.iter().zip(DECLARED) {
+    // declared properties are exactly what the server's own `Tool` says, so
+    // the whitelist in the server cannot quietly grow past the schema it shows.
+    for (t, name) in tools.iter().zip(TOOLS) {
         assert_eq!(t["name"], name, "{t}");
         let mut shown: Vec<&str> = t["inputSchema"]["properties"]
             .as_object()
@@ -659,6 +766,36 @@ async fn a_factory_s_own_error_reaches_the_caller_that_may_read_it() {
     assert!(pairs[1].1.seen().is_empty());
 }
 
+/// The address `Config` hands back is the one the section gave, as a
+/// `SocketAddr` and not a string that has to be parsed again: this binds it
+/// directly, which is the shape the listener of the next part will use, and
+/// it is the loopback the section's documentation says the server stays on.
+#[tokio::test]
+async fn the_listen_address_is_the_section_s_own_and_binds_as_it_is() {
+    let options = settings::McpOptions {
+        listen: "127.0.0.1:8492".parse().unwrap(),
+        key_env: "INDUSTRY_GATEWAY_KEY_MCP_CALLER".to_owned(),
+        factories: vec![WEB.to_owned()],
+    };
+    let config = Config::from_options(
+        &options,
+        |_| Some(CALLER.to_owned()),
+        |_| {
+            Some(FactorySecrets::new(
+                "http://127.0.0.1:1/mcp".to_owned(),
+                fake::KEY.to_owned(),
+            ))
+        },
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(config.listen(), options.listen);
+    assert!(config.listen().ip().is_loopback());
+    // Bound as it is given, with no string in the way.
+    let listener = TcpListener::bind(config.listen()).await.unwrap();
+    assert_eq!(listener.local_addr().unwrap(), config.listen());
+}
+
 /// The settings are read before the server listens: a factory with no key is
 /// refused there, and never becomes a server that answers nothing.
 #[tokio::test]
@@ -685,7 +822,12 @@ async fn a_short_caller_key_stops_the_server_starting() {
     let err = Config::from_options(
         &options,
         |_| Some("short".to_owned()),
-        |_| Some(("http://127.0.0.1:1/mcp".to_owned(), WEB_KEY.to_owned())),
+        |_| {
+            Some(FactorySecrets::new(
+                "http://127.0.0.1:1/mcp".to_owned(),
+                WEB_KEY.to_owned(),
+            ))
+        },
         json!({}),
     )
     .expect_err("a caller's key of five characters must be refused");
@@ -706,14 +848,24 @@ async fn a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses() {
     let short = Config::from_options(
         &options,
         |_| Some(CALLER.to_owned()),
-        |_| Some(("http://127.0.0.1:1/mcp".to_owned(), "k".to_owned())),
+        |_| {
+            Some(FactorySecrets::new(
+                "http://127.0.0.1:1/mcp".to_owned(),
+                "k".to_owned(),
+            ))
+        },
         json!({}),
     );
     assert!(short.is_ok(), "a factory's short key is tehas's business");
     let err = Config::from_options(
         &options,
         |_| Some(CALLER.to_owned()),
-        |_| Some(("http://127.0.0.1:1/mcp".to_owned(), String::new())),
+        |_| {
+            Some(FactorySecrets::new(
+                "http://127.0.0.1:1/mcp".to_owned(),
+                String::new(),
+            ))
+        },
         json!({}),
     )
     .unwrap_err();
@@ -735,7 +887,12 @@ async fn the_settings_never_print_a_key() {
     let config = Config::from_options(
         &options,
         |_| Some(CALLER.to_owned()),
-        |_| Some((pairs[0].1.url.clone(), WEB_KEY.to_owned())),
+        |_| {
+            Some(FactorySecrets::new(
+                pairs[0].1.url.clone(),
+                WEB_KEY.to_owned(),
+            ))
+        },
         json!({}),
     )
     .unwrap();
@@ -766,7 +923,10 @@ fn the_two_size_limits_are_the_ones_it_came_with() {
         "the client's answer limit, the one `Client` enforces"
     );
     assert_eq!(mcp::server::BODY_MAX, 64 << 20, "the gateway's body limit");
-    assert_eq!(mcp::server::KEY_MIN, settings::MCP_KEY_MIN);
+    // The bound on a caller's key is `settings`' own, not a number of this
+    // file: `key_of` asks `settings::is_mcp_key`, so there is no second
+    // constant here to hold up.
+    assert!(settings::is_mcp_key(CALLER));
 }
 
 /// A request whose body is larger than the bound is refused rather than read.

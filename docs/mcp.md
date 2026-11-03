@@ -33,6 +33,12 @@ text is forwarded only for a factory the caller may read.
 `industry_status` is answered by industry itself, for its own settings. It
 does not fan out across the factories: that is the next part.
 
+A factory's MCP URL is what the caller of the server supplies, not something
+the `[mcp]` section holds: the settings own the URL of a factory's server
+already, as `ConciergeFactory::mcp_url` shows, and the step that wires this
+server to a `TcpListener` reads it from there rather than teaching this crate
+to resolve a URL of its own.
+
 ## Refusals
 
 A factory the caller's key does not name, a factory name that is nowhere in
@@ -69,7 +75,7 @@ factories = ["acme-web", "acme-api"]           # the factories that key may read
 
 | Key | What it is |
 | --- | --- |
-| `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[chat]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route |
+| `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[chat]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route. `Config::listen` hands the address back as a `SocketAddr`, and whoever binds it does so through the same helper the chat uses at its bind (`chat::config::loopback`), which is what makes "the loopback is where it stays" a rule of the code and not of the example. There is no listener yet, so that is the step that owns it |
 | `key_env` | The name of the variable in industry's secrets that holds the caller's key. It must be an `INDUSTRY_` variable, so nothing named so is ever pushed to a factory. It must not be an `INDUSTRY_MCP_KEY_...` name, which is what a factory's own key starts with: one variable cannot open this server and read a factory with it. `settings::mcp_caller_key_env` is the name it wants |
 | `factories` | The factories the caller key may read. Each must be one of `factories/`. The list is never empty |
 
@@ -100,10 +106,11 @@ same one the chat reads with. `industry init` generates it. For a factory the
 caller may read, the request to that factory carries this key and never the
 caller's, the way the gateway swaps a caller's key for a model server's token.
 
-Neither key is ever printed: a `Config` formats its keys as `Secret(..)`, no
-problem names a value, and nothing reads a key from a command line. A
-factory's URL is behind an accessor rather than a public field for the same
-reason: a log line of a server's settings names factories, not hosts.
+Neither key is ever printed: a `Config` holds its caller's key only as a
+SHA-256 digest and a `Factory` holds its key as a `Secret` that has no
+`Debug`, no problem names a value, and nothing reads a key from a command
+line. A factory's URL is behind an accessor rather than a public field for the
+same reason: a log line of a server's settings names factories, not hosts.
 
 What the server forwards is also bounded. Only the arguments a tool declares
 (`factory`, and a `stage` or a `cursor` for the two that page) go on to a
@@ -114,7 +121,9 @@ value the caller holds on to is never written into a factory's request body.
 
 - No release program, no systemd unit, no Caddy route, and no `[mcp]` entry in
   the factory settings of tehas-settings. Those are the owner's steps in issue
-  #112, "Later parts".
+  #112, "Later parts". Nothing constructs a `Server` yet either, so the bind of
+  `Config::listen()` and its exit code for an address already in use belong to
+  that step, as they do for the gateway's records file.
 - No `factory_events`, `factory_decisions` or `factory_park`: tehas does not
   serve them yet.
 - No scheduler, gateway or millwright tools, and no fan-out of
@@ -124,6 +133,10 @@ value the caller holds on to is never written into a factory's request body.
 
 `crates/mcp/tests/server.rs` starts the server against stub factories: what a
 caller gets back, what a stub records as its bearer, that no request carries a
-key of industry's, and that every refusal of a factory is one indistinguishable
-answer. `crates/mcp/tests/settings_mcp.rs` holds the `[mcp]` section's own
+key of industry's, that every refusal of a factory is one indistinguishable
+answer, that a factory's client is kept across calls, and that a factory which
+is slow, silent or wide is a tool error and not a hung connection. It binds
+`Config::listen()` rather than an address of its own, so the address the
+section gives is the one the server actually answers on.
+`crates/mcp/tests/settings_mcp.rs` holds the `[mcp]` section's own
 fail-closed cases.

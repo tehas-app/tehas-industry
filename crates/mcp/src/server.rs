@@ -12,10 +12,22 @@
 //! answers one with 403), and `mcp-protocol-version` on every request after
 //! `initialize`.
 //!
-//! The tool list is the server's own, in [`TOOLS`] below. Nothing in the
+//! The tool list is the server's own, in [`Tool`] below. Nothing in the
 //! workspace is consulted for tool names.
+//!
+//! Neither key is ever printed, logged or put on a command line (AGENTS.md
+//! rule 5), and no problem names a value. That policy is stated once, here;
+//! the comments on [`Secret`], [`Factory::url`] and [`Config`]'s `Debug` each
+//! say which half of it the code there enforces.
+//!
+//! The accept loop here is the fifth copy of it in the workspace, after
+//! `gateway::proxy`, `chat::relay`, `chat::web` and `front::server`. It is
+//! named so on purpose: the place a bearer is checked is the place a
+//! reviewer should not have to read five times, and lifting it is a step for
+//! whoever touches two of them together.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -27,17 +39,21 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::{Client, PROTOCOL};
 
 /// The tools this server answers, and all it answers. A call naming anything
-/// else is refused, and `tools/list` names no more than these.
+/// else is refused, and `tools/list` names no more than these. Each name is
+/// written once, as a row of [`Tool`], and derived here so the two cannot
+/// drift.
 pub const TOOLS: [&str; 4] = [
-    "factory_status",
-    "factory_issues",
-    "factory_sessions",
-    "industry_status",
+    Tool::FactoryStatus.name(),
+    Tool::FactoryIssues.name(),
+    Tool::FactorySessions.name(),
+    Tool::IndustryStatus.name(),
 ];
 /// The largest answer the server reads from a factory, copied from the client
 /// of this crate. The bound that does the work is `ANSWER_MAX` in `lib.rs`,
@@ -50,13 +66,14 @@ pub const ANSWER_MAX: usize = 32 << 20;
 /// naming a size nothing enforces.
 const _: () = assert!(ANSWER_MAX == crate::ANSWER_MAX);
 /// The largest request body the server takes, the gateway's bound on a body
-/// it forwards.
+/// it forwards. These requests are small JSON-RPC messages; the bound is
+/// industry's, not a size this traffic needs.
 pub const BODY_MAX: usize = 64 << 20;
-/// A caller's key is at least this long, so it cannot be guessed.
-pub const KEY_MIN: usize = settings::MCP_KEY_MIN;
-/// The same for the bound on the caller's key: it is `settings`' bound on what
-/// tehas takes in `TEHAS_MCP_KEYS`, not a number of this file's own.
-const _: () = assert!(KEY_MIN == settings::MCP_KEY_MIN);
+/// The connections served at once. Each may hold one request's body, so the
+/// bound is what keeps `BODY_MAX` from being multiplied by however many
+/// sockets one caller opens; there is no other rate limit until the Caddy
+/// route of issue #112 "Later parts" exists.
+const CONNECTIONS_MAX: usize = 64;
 /// What the factory's answer belongs to, added to every forwarded answer.
 const FACTORY: &str = "factory";
 /// What `industry_status` says its answer belongs to.
@@ -70,7 +87,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NO_FACTORY: &str = "no such factory for this key";
 /// A tool outside [`TOOLS`], said the same way whatever was asked for.
 const NO_TOOL: &str = "there is no such tool";
-/// The request is well formed JSON-RPC but not a method this server knows.
+/// The message of the JSON-RPC error for a method this server does not know,
+/// and [`METHOD_NOT_FOUND`] its code. The two are one pair, used at the one
+/// place that answers such a request.
 const NO_METHOD: &str = "Method not found";
 /// A body that is not JSON-RPC at all.
 const NOT_JSONRPC: &str = "the request is not JSON-RPC";
@@ -80,13 +99,19 @@ const NO_KEY: &str = "the factory could not be read";
 /// A JSON-RPC error whose meaning is "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
-/// A value that never prints. A key of industry's or a caller's is never
-/// shown, logged or put on a command line (AGENTS.md rule 5).
+/// A value that never prints, as the module doc's rule requires. `Config`
+/// holds a caller's key only as its digest, so the value that survives in a
+/// `Config` is a factory's, in [`Factory::key`].
+///
+/// `expose` is `pub(crate)` so the value leaves only through
+/// [`Factory::client`], and the type is the only thing standing between a key
+/// and an `eprintln!`: a struct that holds one and forgets its own `Debug`
+/// prints `Secret(..)` rather than the key.
 pub struct Secret(String);
 
 impl Secret {
     /// The value itself, for the one place that puts it in a header.
-    pub fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.0
     }
 }
@@ -97,12 +122,17 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// A factory the caller may read: its name, the URL of its MCP server, and
-/// industry's key for it.
+/// A factory the caller may read: its name, the URL of its MCP server,
+/// industry's key for it, and the one client it is read with.
 pub struct Factory {
     pub name: String,
     url: String,
     key: Secret,
+    /// One client per factory, held across calls the way `concierge::reach`
+    /// holds one `Site` per factory: `Client` keeps its handshake and its
+    /// tool list, so a warm call is one round trip and not a fresh TLS
+    /// handshake plus four requests. Built at the first call and kept after.
+    client: OnceLock<Result<Arc<Client>, String>>,
 }
 
 impl Factory {
@@ -123,18 +153,62 @@ impl Factory {
             name: name.to_owned(),
             url: url.to_owned(),
             key: Secret(key),
+            client: OnceLock::new(),
         })
     }
 
-    /// The URL of the factory's own MCP server. It is not printed by
-    /// `Debug`: an operator's log line names factories, and a host that only
-    /// answers on the management network is not for it.
+    /// The URL of the factory's own MCP server. Not printed by `Debug`, per
+    /// the module's rule: an operator's log line names factories, and a host
+    /// that only answers on the management network is not for it.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    fn client(&self) -> Result<Client, String> {
-        Client::new(self.url(), self.key.expose().to_owned())
+    /// The client of this factory, made once and kept. A URL or a key that
+    /// cannot build one is remembered as the words it failed with, so every
+    /// call says the same thing rather than trying the same thing again.
+    fn client(&self) -> Result<Arc<Client>, String> {
+        self.client
+            .get_or_init(|| {
+                Client::new(&self.url, self.key.expose().to_owned())
+                    .map(Arc::new)
+                    .map_err(|e| format!("{}: {e}", settings::mcp_key_env(&self.name)))
+            })
+            .clone()
+    }
+}
+
+/// What the secrets reader gives for one factory: the URL of its MCP server
+/// and the key industry holds for it. Named fields, because the two are
+/// strings and a reader that answered with one where the other belongs must
+/// not compile. The key is a [`Secret`], so it has no `Debug` to reach: a
+/// `FactorySecrets` cannot print what it carries.
+pub struct FactorySecrets {
+    pub url: String,
+    key: Secret,
+}
+
+impl FactorySecrets {
+    pub fn new(url: String, key: String) -> FactorySecrets {
+        FactorySecrets {
+            url,
+            key: Secret(key),
+        }
+    }
+
+    /// The key itself, for the one place that puts it in a header:
+    /// [`Factory::client`].
+    pub(crate) fn key(&self) -> &str {
+        self.key.expose()
+    }
+}
+
+impl std::fmt::Debug for FactorySecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FactorySecrets")
+            .field("url", &self.url)
+            .field("key", &self.key)
+            .finish()
     }
 }
 
@@ -146,15 +220,15 @@ impl Factory {
 /// does not depend on which part of it matched. One key is all this server
 /// takes, which is why `[mcp]` holds one `key_env` and not a list of callers.
 pub struct Config {
-    listen: String,
-    caller: [u8; 32],
+    listen: SocketAddr,
+    caller: KeyDigest,
     factories: Vec<Factory>,
     industry: Value,
 }
 
 impl std::fmt::Debug for Config {
-    /// Neither key shows: a log line of a server's settings is not where a
-    /// secret belongs.
+    /// Names only, per the module's rule: a log line of a server's settings
+    /// is not where a secret belongs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("listen", &self.listen)
@@ -167,15 +241,22 @@ impl std::fmt::Debug for Config {
 }
 
 /// The SHA-256 of a key, which is how a presented bearer is looked up: the
-/// cost of a wrong key does not depend on which part of it matched.
-fn digest(key: &str) -> [u8; 32] {
-    Sha256::digest(key.as_bytes()).into()
+/// cost of a wrong key does not depend on which part of it matched. Its field
+/// is private and [`KeyDigest::of`] is the only way to make one, so what a
+/// `Config` compares a bearer against can only ever be a digest of a key.
+#[derive(PartialEq, Eq)]
+struct KeyDigest([u8; 32]);
+
+impl KeyDigest {
+    fn of(key: &str) -> KeyDigest {
+        KeyDigest(Sha256::digest(key.as_bytes()).into())
+    }
 }
 
 /// The bound on the caller's key, which is a secret of industry's own: at
-/// least [`KEY_MIN`] characters of `A-Za-z0-9_-`, which is what tehas takes in
-/// `TEHAS_MCP_KEYS`. `at` names whose key it is in the problem, and the value
-/// is never in it (rule 5).
+/// least `settings::MCP_KEY_MIN` characters of `A-Za-z0-9_-`, which is what
+/// tehas takes in `TEHAS_MCP_KEYS`. `at` names whose key it is in the problem,
+/// and the value is never in it (rule 5).
 ///
 /// Only a caller's key is held to it. A factory's key is read from industry's
 /// secrets and given to the client as it is, because tehas, not industry,
@@ -184,7 +265,8 @@ fn digest(key: &str) -> [u8; 32] {
 fn key_of(key: &str, at: &str) -> Result<String, String> {
     if !settings::is_mcp_key(key) {
         return Err(format!(
-            "{at}: a key is at least {KEY_MIN} characters of A-Za-z0-9_-"
+            "{at}: a key is at least {} characters of A-Za-z0-9_-",
+            settings::MCP_KEY_MIN
         ));
     }
     Ok(key.to_owned())
@@ -193,7 +275,7 @@ fn key_of(key: &str, at: &str) -> Result<String, String> {
 impl Config {
     /// The server's settings, from the `[mcp]` section and the secrets it
     /// names: `key` gives the value of the section's `key_env` and
-    /// `factory_keys` each factory's MCP URL and the value of
+    /// `factory_secrets` each factory's MCP URL and the value of
     /// `settings::mcp_key_env(name)`; `industry` is what `industry_status`
     /// answers with.
     ///
@@ -203,37 +285,46 @@ impl Config {
     pub fn from_options(
         options: &settings::McpOptions,
         key: impl Fn(&str) -> Option<String>,
-        factory_keys: impl Fn(&str) -> Option<(String, String)>,
+        factory_secrets: impl Fn(&str) -> Option<FactorySecrets>,
         industry: Value,
     ) -> Result<Config, String> {
-        let listen = options.listen.to_string();
         let value = key(&options.key_env)
             .ok_or_else(|| format!("mcp key_env: {} is not set", options.key_env))?;
-        let caller = Secret(key_of(&value, &format!("mcp key_env {}", options.key_env))?);
         // Only the digest is kept, so a `Config` cannot print or hand on the
         // key it was given.
-        let caller = digest(caller.expose());
+        let caller = KeyDigest::of(&key_of(
+            &value,
+            &format!("mcp key_env {}", options.key_env),
+        )?);
         let mut out = Vec::new();
         for name in &options.factories {
-            let (url, factory_key) = factory_keys(name).ok_or_else(|| {
+            let secrets = factory_secrets(name).ok_or_else(|| {
                 format!("factory {name}: {} is not set", settings::mcp_key_env(name))
             })?;
-            out.push(Factory::new(name, &url, factory_key)?);
+            out.push(Factory::new(name, &secrets.url, secrets.key().to_owned())?);
         }
+        // `settings::mcp` refuses an empty list before an `McpOptions` is
+        // built, so this is the guard for a caller that assembles the options
+        // itself: a server that reads nothing is a mistake, not a server with
+        // no factories.
         if out.is_empty() {
             return Err("mcp factories names no factory".to_owned());
         }
         Ok(Config {
-            listen,
+            listen: options.listen,
             caller,
             factories: out,
             industry,
         })
     }
 
-    /// The address and port to bind, as `[mcp] listen` gives it.
-    pub fn listen(&self) -> &str {
-        &self.listen
+    /// The address and port to bind, as `[mcp] listen` gives it. A server of
+    /// the family binds the loopback: the chat runs its address through
+    /// `chat::config::loopback` at the bind, and whoever wires this one to a
+    /// `TcpListener` does the same, or the section refuses what is not
+    /// loopback.
+    pub fn listen(&self) -> SocketAddr {
+        self.listen
     }
 
     /// The factories the caller key may read.
@@ -243,7 +334,7 @@ impl Config {
 
     /// Whether `key` is the caller's: the digests are compared, never the key.
     fn is_caller(&self, key: &str) -> bool {
-        self.caller == digest(key)
+        self.caller == KeyDigest::of(key)
     }
 
     fn factory(&self, name: &str) -> Option<&Factory> {
@@ -261,24 +352,40 @@ impl Server {
         Server { config }
     }
 
-    /// Answers connections on `listener` for ever.
+    /// Answers connections on `listener` for ever. At most
+    /// [`CONNECTIONS_MAX`] are served at once, because each may hold one
+    /// request's body and one call to a factory: with no bound here, one
+    /// caller decides how many TLS handshakes industry opens to each factory.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        let room = Arc::new(Semaphore::new(CONNECTIONS_MAX));
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let server = Arc::clone(&self);
+                    let room = Arc::clone(&room);
+                    let listen = self.config.listen();
+                    // Waiting for a permit happens on this task, so a caller
+                    // that opens more sockets is queued rather than served.
                     tokio::spawn(async move {
+                        let Ok(_permit) = room.acquire_owned().await else {
+                            return; // the semaphore is never closed
+                        };
                         let service = hyper::service::service_fn(move |req| {
                             let server = Arc::clone(&server);
                             async move { Ok::<_, Infallible>(server.handle(req).await) }
                         });
-                        // A caller that hangs up is not the server's error.
-                        let _ = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await;
+                        let io = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(stream), service);
+                        // A caller that hangs up cleanly is not the server's
+                        // error; anything else the transport went wrong on is
+                        // worth one line, since this server keeps no usage
+                        // record to read instead.
+                        if let Err(e) = io.await {
+                            eprintln!("industry-mcp: {listen}: connection: {e}");
+                        }
                     });
                 }
-                Err(e) => eprintln!("industry-mcp: accept: {e}"),
+                Err(e) => eprintln!("industry-mcp: {}: accept: {e}", self.config.listen()),
             }
         }
     }
@@ -306,10 +413,12 @@ impl Server {
             Err(_) => return text(StatusCode::PAYLOAD_TOO_LARGE, "request too large"),
         };
         let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+            eprintln!("industry-mcp: the request is not JSON-RPC: {NOT_JSONRPC}");
             return rpc_error(Value::Null, PARSE_ERROR, NOT_JSONRPC);
         };
         let id = message["id"].clone();
-        match message["method"].as_str().unwrap_or("") {
+        let method = message["method"].as_str().unwrap_or("").to_owned();
+        match method.as_str() {
             // The handshake is what says the caller speaks this revision, so
             // it is the one request that may come without the version header.
             "initialize" => rpc_result(
@@ -326,21 +435,27 @@ impl Server {
             }
             "tools/list" => rpc_result(id, json!({"tools": tools()})),
             "tools/call" => self.call(&message, &id).await,
-            _ => rpc_error(id, METHOD_NOT_FOUND, NO_METHOD),
+            _ => {
+                // The caller is told the answer, and so is the host: a 200 in
+                // the transport log alone says nothing about who asked what.
+                // The body is never in the line, only the method it named.
+                eprintln!("industry-mcp: {method}: {NO_METHOD}");
+                rpc_error(id, METHOD_NOT_FOUND, NO_METHOD)
+            }
         }
     }
 
     /// One `tools/call`. Everything that is refused is refused here, before a
     /// request leaves.
     async fn call(self: &Arc<Self>, message: &Value, id: &Value) -> Response<Body> {
-        let name = message["params"]["name"].as_str().unwrap_or("");
-        if !TOOLS.contains(&name) {
+        let asked = message["params"]["name"].as_str().unwrap_or("");
+        let Some(tool) = Tool::of(asked) else {
             return tool_error(id, NO_TOOL);
-        }
+        };
         let args = message["params"]["arguments"].clone();
         // `industry_status` is industry's own answer, so it asks no factory
         // and its `factory` is the one word the server fills in.
-        if name == INDUSTRY_STATUS {
+        if tool == Tool::IndustryStatus {
             return rpc_result(
                 id.clone(),
                 json!({"structuredContent": industry_status(&self.config.industry)}),
@@ -354,36 +469,49 @@ impl Server {
         let wanted = args.get(FACTORY).and_then(Value::as_str);
         match wanted.filter(|w| settings::is_name(w)) {
             Some(wanted) => match self.config.factory(wanted) {
-                Some(f) => self.forward(f, name, &args, id).await,
+                Some(f) => self.forward(f, tool, &args, id).await,
                 None => tool_error(id, NO_FACTORY),
             },
             None => tool_error(id, NO_FACTORY),
         }
     }
 
-    /// A read-only tool of one factory, forwarded as it came, with
-    /// `factory` added.
+    /// A read-only tool of one factory. The whole contract of a forwarded
+    /// call, in one place:
+    ///
+    /// - the `factory` that goes on is the one that was looked up in the
+    ///   settings, never the string the caller sent: [`Config::factory`] has
+    ///   already matched it, and [`declared`] drops the caller's value;
+    /// - only the keys of the tool's own row in [`Tool::keys`] travel, so a
+    ///   value the caller put anywhere else in its `arguments` is never
+    ///   written into a third party's request body (rule 5);
+    /// - the factory's answer goes on whole, with `factory` added, and a
+    ///   factory's `isError` comes back through [`Client::call`] as an error
+    ///   and reaches the caller as a tool error, with the factory named
+    ///   because the caller is authorized for it.
     async fn forward(
         &self,
         factory: &Factory,
-        tool: &str,
+        tool: Tool,
         args: &Value,
         id: &Value,
     ) -> Response<Body> {
         let client = match factory.client() {
             Ok(c) => c,
-            // The factory is named in the settings and has no usable key:
-            // industry's fault, told as one factory that was not read.
-            Err(_) => return tool_error(id, NO_KEY),
+            // The factory is named in the settings and its URL or key cannot
+            // make a client: industry's fault, told to the caller as one
+            // factory that was not read, and to the operator with the reason,
+            // which names the settings' own name and URL and never a key.
+            Err(why) => {
+                eprintln!("industry-mcp: {}: {NO_KEY}: {why}", factory.name);
+                return tool_error(id, NO_KEY);
+            }
         };
-        // Only the arguments the tool declares go on, not the object the
-        // caller sent. A value the caller puts anywhere else in its own
-        // `arguments` would otherwise be written into a third party's request
-        // body, and stay in its access log: what the caller holds on to is
-        // never industry's to forward (rule 5). The declared names are exactly
-        // those of `tools()`; `factory` itself is dropped here and the
-        // settings' own name is the one that was looked up.
-        match client.call(tool, declared(tool, args)).await {
+        // The caller's own `factory` is gone; the settings' name for the
+        // factory that was matched is the one that goes on.
+        let mut arguments = declared(tool, args);
+        arguments[FACTORY] = json!(factory.name);
+        match client.call(tool.name(), arguments).await {
             Ok(content) => {
                 let mut answer = json!({});
                 match content {
@@ -393,37 +521,29 @@ impl Server {
                 answer[FACTORY] = json!(factory.name);
                 rpc_result(id.clone(), json!({"structuredContent": answer}))
             }
-            // A factory's own words go only to a caller that may read it.
-            Err(e) => tool_error(id, &e.to_string()),
+            // A factory's own words go only to a caller that may read it, so
+            // the factory is named: three of them answering the same words
+            // would tell the caller nothing about which one was asked.
+            Err(e) => tool_error(id, &format!("{}: {e}", factory.name)),
         }
     }
 }
 
 /// The `arguments` a factory is given: the declared keys of `tool`, and only
 /// those, from what the caller sent. Anything the caller added is left behind
-/// (rule 5), and so is `factory`, which the settings answer rather than the
-/// caller.
-fn declared(tool: &str, args: &Value) -> Value {
+/// (rule 5). `factory` is the one key that is declared but not taken from the
+/// caller: it is dropped here and [`Server::forward`] writes the settings' own
+/// name, which is the one [`Config::factory`] matched.
+fn declared(tool: Tool, args: &Value) -> Value {
+    let keys = tool.keys();
     Value::Object(
         args.as_object()
             .into_iter()
             .flatten()
-            .filter(|(key, _)| tool_keys(tool).iter().any(|k| k == *key))
+            .filter(|(key, _)| *key != FACTORY && keys.iter().any(|k| *k == **key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     )
-}
-
-/// The keys of `arguments` [`declared`] lets through for `tool`: exactly the
-/// keys of its schema. The three that reach a factory each take a cursor or a
-/// stage besides the factory's name; `industry_status` reaches nothing.
-fn tool_keys(tool: &str) -> Vec<String> {
-    properties(tool)
-        .as_object()
-        .expect("a map")
-        .keys()
-        .cloned()
-        .collect()
 }
 
 /// The header the revision comes in.
@@ -450,50 +570,98 @@ fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 
 /// The four tools, in the shape the client of this crate reads.
 ///
-/// The one tool that answers for industry and takes no `factory` is named by
-/// [`INDUSTRY_STATUS`]; the other three reach a factory, and the arguments they
-/// take are what [`properties`] says of them.
-const INDUSTRY_STATUS: &str = "industry_status";
+/// One tool answers for industry and takes no `factory`; the other three reach
+/// a factory. Every name, argument and description of a tool is one row of
+/// [`Tool`], so `tools/list` and what [`declared`] forwards come from the same
+/// list and a fifth tool that is not described is a compile error here rather
+/// than a tool that silently takes only `factory`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    FactoryStatus,
+    FactoryIssues,
+    FactorySessions,
+    IndustryStatus,
+}
 
-/// The arguments a tool takes, as one map shared by what `tools/list` shows
-/// and what [`declared`] forwards. One list for both, so a schema that grows
-/// a key cannot let a value through that it never declared.
-fn properties(tool: &str) -> Value {
-    let mut map = serde_json::Map::new();
-    if tool != INDUSTRY_STATUS {
-        map.insert(
-            FACTORY.to_owned(),
-            json!({"type": "string", "description": "the factory to read"}),
-        );
+impl Tool {
+    /// The four, in the order `tools/list` gives them.
+    pub const ALL: [Tool; 4] = [
+        Tool::FactoryStatus,
+        Tool::FactoryIssues,
+        Tool::FactorySessions,
+        Tool::IndustryStatus,
+    ];
+
+    /// The name the caller and `tools/list` give this tool. `const`, so
+    /// [`TOOLS`] is the same list as this one and not a second copy of the
+    /// four strings.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Tool::FactoryStatus => "factory_status",
+            Tool::FactoryIssues => "factory_issues",
+            Tool::FactorySessions => "factory_sessions",
+            Tool::IndustryStatus => INDUSTRY_STATUS,
+        }
     }
-    if tool == "factory_issues" {
-        map.insert(
-            "stage".to_owned(),
-            json!({"type": "string", "description": "the stage to list"}),
-        );
+
+    /// The tool named `name`, or nothing for a name this server does not have.
+    pub fn of(name: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|t| t.name() == name)
     }
-    if tool == "factory_sessions" {
-        map.insert(
-            "cursor".to_owned(),
-            json!({"type": "string", "description": "the next page"}),
-        );
+
+    /// The keys of `arguments` this tool declares, and the only ones
+    /// [`declared`] lets through. The two that page take one key besides the
+    /// factory's name; `industry_status` reaches nothing.
+    pub fn keys(&self) -> &'static [&'static str] {
+        match self {
+            Tool::FactoryStatus => &[FACTORY],
+            Tool::FactoryIssues => &[FACTORY, "stage"],
+            Tool::FactorySessions => &[FACTORY, "cursor"],
+            Tool::IndustryStatus => &[],
+        }
     }
-    Value::Object(map)
+
+    /// Whether the tool names the factory it reads, which is the one argument
+    /// it cannot do without.
+    fn takes_factory(&self) -> bool {
+        *self != Tool::IndustryStatus
+    }
+}
+
+/// The name `industry_status` answers for, and the string `Tool` gives it.
+pub const INDUSTRY_STATUS: &str = "industry_status";
+
+/// The description of one key of a tool's schema.
+fn property(name: &str) -> Value {
+    match name {
+        FACTORY => json!({"type": "string", "description": "the factory to read"}),
+        "stage" => json!({"type": "string", "description": "the stage to list"}),
+        "cursor" => json!({"type": "string", "description": "the next page"}),
+        other => json!({"type": "string", "description": other}),
+    }
 }
 
 fn tools() -> Vec<Value> {
-    TOOLS
+    Tool::ALL
         .iter()
-        .map(|name| {
-            let properties = properties(name);
-            let needed = *name != INDUSTRY_STATUS;
-            let required: &[&str] = if needed { &[FACTORY] } else { &[] };
+        .map(|tool| {
+            let properties = Value::Object(
+                tool.keys()
+                    .iter()
+                    .map(|key| ((*key).to_owned(), property(key)))
+                    .collect(),
+            );
+            let required: &[&str] = if tool.takes_factory() {
+                &[FACTORY]
+            } else {
+                &[]
+            };
             json!({
-                "name": name,
-                "description": if *name == INDUSTRY_STATUS {
-                    "industry's own state"
-                } else {
+                "name": tool.name(),
+                "description": if tool.takes_factory() {
                     "one factory's read-only state"
+                } else {
+                    "industry's own state"
                 },
                 "inputSchema": {
                     "type": "object",
@@ -567,7 +735,9 @@ fn text(status: StatusCode, message: &str) -> Response<Body> {
 }
 
 /// A caller's answer for `industry_status`: what industry itself says, with
-/// `factory` set to `industry`. The fan-out across factories is a later part.
+/// `factory` set to `industry`. The fan-out across factories is a later part,
+/// and it is that part which will want this name from outside the crate; it
+/// is the only reason it is `pub`.
 pub fn industry_status(settings: &Value) -> Value {
     let mut answer = match settings.clone() {
         Value::Object(map) => Value::Object(map),

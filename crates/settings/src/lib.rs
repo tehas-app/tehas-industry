@@ -591,11 +591,11 @@ pub fn developer_key_env(name: &str) -> String {
     format!("{GATEWAY_KEY_PREFIX}DEV_{}", env_suffix(name))
 }
 
-/// What every key that opens the industry MCP server or reads a factory
-/// through it is named with: a factory's key for its own server, and the
-/// caller's key for the industry server itself. [`mcp_key_env`] and
-/// [`mcp_caller_key_env`] both start with it — which is why neither of them
-/// is a `[mcp] key_env`: see [`is_mcp_key_env`].
+/// What every key that reads a factory through industry's MCP is named with.
+/// [`mcp_key_env`] starts with it; [`mcp_caller_key_env`] deliberately does
+/// not, so one variable cannot both open the server and read a factory. A
+/// `[mcp] key_env` naming one of these names is refused, because that field
+/// holds the caller's key and not a factory's: see [`is_mcp_key_env`].
 pub const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
@@ -609,6 +609,13 @@ pub fn mcp_key_env(project: &str) -> String {
 /// named like a caller of the gateway. It is deliberately not a
 /// [`MCP_KEY_PREFIX`] name — those hold a key that reads a factory, and one
 /// variable must not both open this server and read a factory with it.
+///
+/// `industry init` does not generate it, and does not generate a factory's
+/// [`mcp_key_env`] for a `[mcp]` section either: the keys that section names
+/// are the ones `[chat]` and `[concierge]` already generate for the factories
+/// they read, and no release program starts this server yet (issue #112,
+/// "Later parts"). An operator sets the caller's key by hand, as docs/mcp.md
+/// says.
 pub fn mcp_caller_key_env() -> String {
     format!("{GATEWAY_KEY_PREFIX}MCP_CALLER")
 }
