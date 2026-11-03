@@ -331,17 +331,26 @@ impl LimitSet {
     }
 }
 
+/// Whether `cursor` is the shape tehas accepts for a range: three
+/// dash-separated groups of digits, the rule tehas's own `cursor_shaped` in
+/// `console/src/export.rs` enforces (read at tehas 0.7.1). This is the one
+/// place that rule lives, so the argument builder below and the reader that
+/// holds a cursor cannot drift apart when tehas changes it.
+pub fn cursor_shaped(cursor: &str) -> bool {
+    let group = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = cursor.split('-').collect();
+    parts.len() == 3 && parts.iter().all(|p| group(p))
+}
+
 /// The arguments after `tehas` for `tehas history --json --after <cursor>`,
 /// the read of the factory's finished cycles (spec
 /// `2026-11-03-achievements.md`, "Gate: `factory history <p>`"). The cursor is
-/// tehas's own shape, three dash-separated groups of digits, and it is checked
-/// here rather than handed down: tehas reads it as the start of the range it is
-/// asked for, so a word that is not one is not a question worth running the
-/// factory's tool for. None when `cursor` is not shaped as one.
+/// checked by [`cursor_shaped`] here rather than handed down: tehas reads it as
+/// the start of the range it is asked for, so a word that is not one is not a
+/// question worth running the factory's tool for. None when `cursor` is not
+/// shaped as one.
 pub fn history_after(cursor: &str) -> Option<Vec<String>> {
-    let shaped = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
-    let parts: Vec<&str> = cursor.split('-').collect();
-    if parts.len() == 3 && parts.iter().all(|p| shaped(p)) {
+    if cursor_shaped(cursor) {
         return Some(
             ["history", "--json", "--after", cursor]
                 .map(str::to_owned)
