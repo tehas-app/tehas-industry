@@ -208,9 +208,10 @@ For each factory:
    `../millwright-brainstorm/SKILL.md`, "Abandoned work", for each line.
    Run it every pass, not only when the sweep says `stale`. A line with
    `mw=<ISO>` you acted on already: report it, do not act again.
-7. **Feed the line** (below) when queued startable work is below free slots
+7. **Epics made ready** (below), every pass.
+8. **Feed the line** (below) when queued startable work is below free slots
    plus one.
-8. **Report** (below).
+9. **Report** (below).
 
 An idle factory is a stop of its own. "Nothing can start" is a claim to check
 each pass: an open ask holds only the issue it names, never the line, and a
@@ -391,6 +392,38 @@ ready. Two lanes missing, a security lane missing, lanes that failed on
 what its factory calls lanes and caps.
 
 Do not flood the queue. A long queue of doubtful issues only produces stops.
+
+### Epics made ready
+
+A person's ready on an epic asks for the whole epic. The factory starts no
+epic: the adapter says how it shows that it declined one, and how to list
+the epics a person made ready that the millwright has not taken up. Take
+each in turn, unless `reserved is <epic>` exits 0:
+
+1. `factory chain <epic>`: its parts in order, with where each stands. A part
+   done, running, in review or already queued needs nothing.
+2. A part that is a run's issue as it is (`millwright-shape`: what to build,
+   where, how to tell it is done) is queued as "Feed the line" says, with
+   every check of a ready. Queue it behind the parts before it in the chain
+   that are not done, with a block naming them, so the chain runs in order.
+   Parts the chain does not order are queued with the overlap check alone.
+3. A part that is not planned is planned first, through the adapter's
+   planner, so that the plan becomes that part's own text. One planning
+   session runs at a time: plan the earliest unplanned part, and the next
+   one in a later pass. Once the planned text is right, queue it as in 2.
+4. `mw-mem act <epic> epic "<the ready taken up, by whom, when>"` once, and
+   `mw-mem act` for each label, block and plan as ever. The epic is taken up
+   until it closes: a part added to it later is taken the same way.
+
+The epic's ready carries the person's approval to its parts only where the
+factory says so. Where it does not (grant mode, the adapter says when), queue
+what the grant allows, plan and shape the rest as far as the grant lets you,
+and ask the owner once per epic for the readies and planning sessions left,
+one row per part with its link, in the report's table.
+
+A part that stops is unstuck as any other run. The epic is not done until
+`chain` shows every part done: then say so in the report, and leave closing
+the epic to the owner.
 
 ### Grant mode
 
