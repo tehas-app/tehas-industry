@@ -192,6 +192,40 @@ a stop takes one of three paths:
   approval, so the grant cannot start it: make the change, then hand the
   issue to the owner the same way.
 
+## Epics made ready
+
+An epic is an issue with open sub-issues. The dispatcher never starts one:
+it takes the `tehas:ready` off, comments "Tehas took `tehas:ready` off this
+issue and started nothing ... An epic is never started", and starts nothing
+(tehas `host/docs/operating.md`). List the open ones it declined:
+
+    gh api -X GET search/issues --jq '.items[].number' \
+      -f q="repo:$MW_REPO is:issue is:open in:comments \"an epic is never started\""
+
+The search also finds issues that quote the phrase. For each, read the
+`tehas:ready` events (`gh api "repos/$MW_REPO/issues/<n>/timeline"
+--paginate`): the epic was made ready when its last `labeled` event came
+from an account in `TEHAS_ALLOWED_LABELERS` and the bot took the label off
+after it. It is taken up when `mw-mem act` already holds an `epic` action on
+it at or after that label. A ready from anyone else, the millwright's own
+included, asks for nothing.
+
+The parts are the sub-issues, in `factory chain` order. A part is planned
+when its body is a cycle's issue (`writing-issues.md`: Deliverables with
+paths, Acceptance criteria). One that is not is planned as `planning.md`
+says: its body made the brief, then `tehas:plan`, and **Update this issue**
+ticked when the draft is right, so the plan becomes the part's text and no
+second issue is filed. Then the blocked marker naming the earlier open
+parts, and `tehas:ready`.
+
+Under `MW_GRANT=millwright` the epic's ready reaches no part yet (tehas#1461
+proposes it). Until then the feed may ready a part an allowed account wrote
+and nobody outside the list changed, as for any feed. A part the planner
+filed or rewrote is the bot's text, so the feed will not take it, and a
+`tehas:plan` from the millwright makes each turn ask a person. Those go to
+the owner: one ask per epic, a row per part with its link and the label to
+apply (`tehas:plan` or `tehas:ready`).
+
 ## Words
 
 | SKILL.md says | tehas says |
