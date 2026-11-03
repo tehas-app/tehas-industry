@@ -19,6 +19,10 @@ fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 7).unwrap()
 }
 
+/// The factory an answer is asked for, which the rows of these tests are the
+/// work of.
+const FACTORY: &str = "acme-web";
+
 fn counted(input: u64, output: u64, cached: Option<u64>) -> Tokens {
     Tokens::Counted(Usage {
         input,
@@ -32,6 +36,7 @@ fn record(time: &str, ended: Option<&str>, model: Option<&str>, tokens: Tokens) 
         time: at(time),
         caller: "acme-web".to_owned(),
         project: None,
+        issue: None,
         pool: "main".to_owned(),
         model: model.map(str::to_owned),
         status: 200,
@@ -50,12 +55,33 @@ fn group(stamp: &str, model: &str, requests: u64, input: u64) -> Group {
         at: stamp.to_owned(),
         factory: "acme-web".to_owned(),
         person: "-".to_owned(),
+        issue: None,
         pool: "main".to_owned(),
         model: model.to_owned(),
         requests,
         unknown: 0,
         input,
         output: 1,
+        cached: 0,
+        timed: 0,
+        rate_sum: 0,
+    }
+}
+
+/// A day row of one factory's own work on `issue`, with `input` and `output`
+/// tokens and nothing else.
+fn issue_row(factory: &str, day: &str, issue: u64, input: u64, output: u64) -> Group {
+    Group {
+        at: day.to_owned(),
+        factory: factory.to_owned(),
+        person: "-".to_owned(),
+        issue: Some(issue),
+        pool: "main".to_owned(),
+        model: "m".to_owned(),
+        requests: 1,
+        unknown: 0,
+        input,
+        output,
         cached: 0,
         timed: 0,
         rate_sum: 0,
@@ -75,7 +101,7 @@ fn a_record_adds_to_its_minute_hour_and_day() {
     let rows = usage::rows_of(&r);
     let spans: Vec<(&str, &str)> = rows
         .iter()
-        .map(|(span, key, _, _)| (usage::span_name(*span), key.at.as_str()))
+        .map(|(span, key, _, _, _)| (usage::span_name(*span), key.at.as_str()))
         .collect();
     assert_eq!(
         spans,
@@ -86,7 +112,7 @@ fn a_record_adds_to_its_minute_hour_and_day() {
         ],
         "on when the answer ended, not when it started"
     );
-    for (_, key, person, total) in rows {
+    for (_, key, person, _, total) in rows {
         assert_eq!(person, "-", "a factory's own");
         assert_eq!(
             key,
@@ -114,6 +140,26 @@ fn a_record_adds_to_its_minute_hour_and_day() {
 }
 
 #[test]
+fn the_issue_is_kept_in_the_rows_a_record_adds_to() {
+    let with = Record {
+        issue: Some(378),
+        ..record("2026-11-01T11:58:00Z", None, Some("m"), Tokens::None)
+    };
+    let rows = usage::rows_of(&with);
+    assert!(
+        rows.iter().all(|(_, _, _, issue, _)| *issue == Some(378)),
+        "every span of the record: {rows:?}"
+    );
+    let none = record("2026-11-01T11:58:00Z", None, Some("m"), Tokens::None);
+    assert!(
+        usage::rows_of(&none)
+            .iter()
+            .all(|(_, _, _, issue, _)| issue.is_none()),
+        "a record that names no issue"
+    );
+}
+
+#[test]
 fn a_line_without_ended_falls_back_to_its_time() {
     let r = record("2026-11-01T11:58:00Z", None, Some("m"), Tokens::None);
     let rows = usage::rows_of(&r);
@@ -124,12 +170,12 @@ fn a_line_without_ended_falls_back_to_its_time() {
 #[test]
 fn a_record_with_no_model_is_a_dash_and_unknown_is_not_zero() {
     let r = record("2026-11-01T11:58:00Z", None, None, Tokens::Unknown);
-    let (_, key, _, total) = &usage::rows_of(&r)[0];
+    let (_, key, _, _, total) = &usage::rows_of(&r)[0];
     assert_eq!(key.model, "-");
     assert_eq!((total.requests, total.unknown), (1, 1));
 
     let empty = record("2026-11-01T11:58:00Z", None, Some(""), Tokens::None);
-    let (_, key, _, total) = &usage::rows_of(&empty)[0];
+    let (_, key, _, _, total) = &usage::rows_of(&empty)[0];
     assert_eq!(key.model, "-");
     assert_eq!((total.requests, total.unknown), (1, 0));
 }
@@ -146,7 +192,7 @@ fn a_persons_record_goes_under_their_project() {
             counted(10, 2, None),
         )
     };
-    for (_, key, person, total) in usage::rows_of(&r) {
+    for (_, key, person, _, total) in usage::rows_of(&r) {
         assert_eq!(
             (key.caller.as_str(), person.as_str()),
             ("acme-web", "alice")
@@ -171,9 +217,9 @@ fn a_persons_record_and_the_factorys_are_kept_apart() {
     let t = usage::tally(format!("{}{}", line(&own), line(&theirs)).as_bytes(), 0);
     assert_eq!(t.rows.len(), 6, "two rows in each span");
     let people: std::collections::BTreeSet<&str> =
-        t.rows.keys().map(|(_, _, p)| p.as_str()).collect();
+        t.rows.keys().map(|(_, _, p, _)| p.as_str()).collect();
     assert_eq!(people, ["-", "alice"].into());
-    assert!(t.rows.keys().all(|(_, k, _)| k.caller == "acme-web"));
+    assert!(t.rows.keys().all(|(_, k, _, _)| k.caller == "acme-web"));
 }
 
 // --- Whole lines --------------------------------------------------------------
@@ -276,24 +322,34 @@ fn the_answer_is_the_shape_the_design_gives() {
         hours: vec![filled("2026-11-01T11")],
         days: vec![filled("2026-11-01")],
     };
-    let a = usage::answer(now(), live, 0, &stored, 0, None);
+    let a = usage::answer(now(), live, 0, &stored, 0, None, FACTORY);
     let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800,"timed":8,"rate_sum":360000"#;
     let row2 = r#""requests":18,"unknown":0,"input":2400,"output":600,"cached":1600,"timed":16,"rate_sum":720000"#;
-    let who = r#""factory":"acme-web","person":"-","pool":"main","model":"m""#;
+    // `Group` carries the issue and prints it between the person and the
+    // pool; `Flight` and `Flow` are totals of whole requests, which no panel
+    // reads by ticket, so they do not.
+    let who = r####""factory":"acme-web","person":"-""####;
+    let group = r####""issue":null,"pool":"main","model":"m""####;
+    // The same names in `Flight` and `Flow` order, which has no issue: those
+    // are totals of whole requests, which no panel reads by ticket.
+    let names = r####""pool":"main","model":"m""####;
     assert_eq!(
         serde_json::to_string(&a).unwrap(),
         format!(
             concat!(
                 r#"{{"at":"2026-11-01T12:00:07Z","live_at":"2026-11-01T12:00:05Z","#,
-                r#""behind_bytes":0,"in_flight":[{{{who},"requests":3}}],"#,
-                r#""last_5m":[{{{who},{row2}}}],"#,
-                r#""last_60m":[{{{who},{row}}}],"#,
-                r#""minutes":[{{"at":"2026-11-01T11:59",{who},{row}}},{{"at":"2026-11-01T12:00",{who},{row}}}],"#,
-                r#""hours":[{{"at":"2026-11-01T11",{who},{row}}}],"#,
-                r#""days":[{{"at":"2026-11-01",{who},{row}}}],"#,
+                r#""behind_bytes":0,"in_flight":[{{{who},{names},"requests":3}}],"#,
+                r#""last_5m":[{{{who},{names},{row2}}}],"#,
+                r#""last_60m":[{{{who},{names},{row}}}],"#,
+                r#""minutes":[{{"at":"2026-11-01T11:59",{who},{group},{row}}},{{"at":"2026-11-01T12:00",{who},{group},{row}}}],"#,
+                r#""hours":[{{"at":"2026-11-01T11",{who},{group},{row}}}],"#,
+                r#""days":[{{"at":"2026-11-01",{who},{group},{row}}}],"#,
+                r#""by_issue":{{}},"#,
                 r#""unreadable":0,"first_error":null}}"#,
             ),
             who = who,
+            names = names,
+            group = group,
             row = row,
             row2 = row2,
         )
@@ -302,7 +358,7 @@ fn the_answer_is_the_shape_the_design_gives() {
 
 #[test]
 fn the_empty_answer_has_every_field() {
-    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None);
+    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None, FACTORY);
     assert_eq!(
         serde_json::to_value(&a).unwrap(),
         json!({
@@ -315,6 +371,7 @@ fn the_empty_answer_has_every_field() {
             "minutes": [],
             "hours": [],
             "days": [],
+            "by_issue": {},
             "unreadable": 0,
             "first_error": null,
         })
@@ -334,7 +391,7 @@ fn last_5m_is_five_whole_minutes_and_the_one_in_progress_added_up() {
         ],
         ..NO_ROWS
     };
-    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
     let got: Vec<(&str, u64, u64)> = a
         .last_5m
         .iter()
@@ -360,6 +417,96 @@ fn last_5m_is_five_whole_minutes_and_the_one_in_progress_added_up() {
 }
 
 #[test]
+fn by_issue_adds_up_the_last_eight_days_of_one_factory_by_issue() {
+    let stored = Stored {
+        days: vec![
+            issue_row("acme-web", "2026-11-01", 101, 1200, 300),
+            // The same issue again: added up, not a second row.
+            issue_row("acme-web", "2026-10-31", 101, 3, 4),
+            issue_row("acme-web", "2026-10-25", 202, 7, 8),
+            // Nine days back: outside the eight the answer shows.
+            issue_row("acme-web", "2026-10-24", 303, 9, 10),
+            // A day ahead of the clock counts nowhere.
+            issue_row("acme-web", "2026-11-02", 404, 11, 12),
+        ],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
+    // The wire shape of the key, spelled here rather than derived from the
+    // type: the answer is keyed by the one factory the request named, and the
+    // rows under it are what `foreman`'s `read_tokens` reads.
+    assert_eq!(
+        serde_json::to_value(&a.by_issue).unwrap(),
+        json!({"acme-web": {"101": {"input": 1203, "output": 304},
+                            "202": {"input": 7, "output": 8}}}),
+        "{:?}",
+        a.by_issue
+    );
+}
+
+#[test]
+fn by_issue_names_the_factory_it_was_asked_for_and_no_other() {
+    // The records of a mesh hold every caller that used the gateway, so rows
+    // of another factory can reach `answer`. They are no key, and none of
+    // their tokens are added to the factory that was asked for: a card must
+    // not be drawn from another factory's work.
+    let stored = Stored {
+        days: vec![
+            issue_row("acme-web", "2026-11-01", 101, 1200, 300),
+            issue_row("acme-api", "2026-11-01", 101, 5, 6),
+            issue_row("acme-api", "2026-11-01", 202, 7, 8),
+        ],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
+    assert_eq!(
+        serde_json::to_value(&a.by_issue).unwrap(),
+        json!({"acme-web": {"101": {"input": 1200, "output": 300}}}),
+        "{:?}",
+        a.by_issue
+    );
+    // Asked for the other one, its own rows are the answer under its own name.
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, "acme-api");
+    assert_eq!(
+        serde_json::to_value(&a.by_issue).unwrap(),
+        json!({"acme-api": {"101": {"input": 5, "output": 6},
+                            "202": {"input": 7, "output": 8}}}),
+        "{:?}",
+        a.by_issue
+    );
+}
+
+#[test]
+fn by_issue_leaves_out_a_rows_person_and_names_no_issue_for_it() {
+    // A person's work counts toward their project and no ticket, so a row of
+    // one is not a row of any issue.
+    let stored = Stored {
+        days: vec![Group {
+            person: "alice".to_owned(),
+            ..issue_row("acme-web", "2026-11-01", 101, 10, 2)
+        }],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
+    assert!(a.by_issue.is_empty(), "{:?}", a.by_issue);
+}
+
+#[test]
+fn by_issue_is_no_key_when_nothing_was_recorded() {
+    let stored = Stored {
+        days: vec![group("2026-11-01", "m", 3, 30)],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
+    assert!(a.by_issue.is_empty(), "{:?}", a.by_issue);
+    assert_eq!(
+        serde_json::to_value(&a).unwrap()["by_issue"],
+        json!({}),
+        "the answer always has the key"
+    );
+}
+
+#[test]
 fn hours_are_the_last_24_and_days_the_last_30() {
     let stored = Stored {
         hours: vec![
@@ -376,7 +523,7 @@ fn hours_are_the_last_24_and_days_the_last_30() {
         ],
         ..NO_ROWS
     };
-    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
     let ats = |rows: &[Group]| rows.iter().map(|g| g.at.clone()).collect::<Vec<_>>();
     assert_eq!(ats(&a.hours), ["2026-10-31T13", "2026-11-01T12"]);
     assert_eq!(ats(&a.days), ["2026-10-03", "2026-11-01"]);
@@ -391,6 +538,7 @@ fn the_answer_carries_how_far_behind_and_what_did_not_read() {
         &NO_ROWS,
         3,
         Some("byte 9: bad".to_owned()),
+        FACTORY,
     );
     assert_eq!(a.behind_bytes, 512);
     assert_eq!(a.unreadable, 3);
@@ -409,7 +557,7 @@ fn live_at(stamp: &str) -> String {
 fn no_live_file_is_not_known_and_never_empty() {
     let live = no_live();
     assert_eq!((live.at, live.in_flight), (None, None));
-    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None);
+    let a = usage::answer(now(), no_live(), 0, &NO_ROWS, 0, None, FACTORY);
     let v = serde_json::to_value(&a).unwrap();
     assert!(v["in_flight"].is_null(), "{v}");
 }
@@ -507,7 +655,7 @@ fn without_the_setting_the_records_are_beside_the_loops_state() {
 
 #[test]
 fn only_a_streamed_answer_with_output_and_time_has_a_speed() {
-    let speed = |r: &Record| usage::rows_of(r)[0].3.timed;
+    let speed = |r: &Record| usage::rows_of(r)[0].4.timed;
     let ended = Some("2026-11-01T12:00:02Z");
     let timed = record(
         "2026-11-01T12:00:00Z",
@@ -617,7 +765,7 @@ fn the_last_hour_is_the_last_60_whole_minutes() {
         ],
         ..NO_ROWS
     };
-    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
     assert_eq!(a.last_60m.len(), 1);
     assert_eq!((a.last_60m[0].requests, a.last_60m[0].input), (2, 110));
 }
