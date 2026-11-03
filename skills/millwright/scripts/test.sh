@@ -747,11 +747,11 @@ MCP_EVENTS_RC=0 mf follow >/dev/null 2>&1
 check "mcp reach: an empty MW_FOLLOW_EVERY exits 78" 78 $?
 check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
-printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-chat"
-chmod +x "$tmp/bin/industry-chat"
-check "queue hands its arguments to industry-chat, with the factory" "chat queue m1 move 12 1" \
+printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
+chmod +x "$tmp/bin/industry-foreman"
+check "queue hands its arguments to industry-foreman, with the factory" "chat queue m1 move 12 1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
-rm "$tmp/bin/industry-chat" "$tmp/bin/industry-mcp"
+rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
 check "mcp reach without industry-mcp exits 78" 78 $?

@@ -818,10 +818,10 @@ fn an_array_element_names_its_variable_in_every_check() {
         Some("a/b")
     );
 
-    let repo = chat_repo();
+    let repo = foreman_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{CHAT_ENV_MORE}TEHAS_MCP[0]=1\n"),
+        &format!("{ENV}{FOREMAN_ENV_MORE}TEHAS_MCP[0]=1\n"),
     );
     refused(&repo, "TEHAS_MCP is set");
 }
@@ -856,10 +856,10 @@ fn every_setting_after_a_here_document_is_read() {
         assert!(env_is_readable(&env), "{env:?}");
     }
 
-    let repo = chat_repo();
+    let repo = foreman_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{CHAT_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
+        &format!("{ENV}{FOREMAN_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
     );
     refused(&repo, "TEHAS_MCP is set");
 }
@@ -1546,9 +1546,9 @@ fn a_gateway_says_which_pools_have_servers() {
 }
 
 #[test]
-fn a_pool_with_no_servers_serves_no_chat_millwright_or_concierge() {
+fn a_pool_with_no_servers_serves_no_foreman_millwright_or_concierge() {
     for (repo, who) in [
-        (chat_repo(), "chat"),
+        (foreman_repo(), "foreman"),
         (millwright_repo(), "millwright"),
         (concierge_repo(), "concierge"),
     ] {
@@ -1837,25 +1837,25 @@ fn example_with_servers(text: &str) -> String {
     format!("{before}servers = [\n{entries}]\n{after}")
 }
 
-// --- The chat ---------------------------------------------------------------
+// --- Foreman ----------------------------------------------------------------
 
-const CHAT: &str = "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
+const FOREMAN: &str = "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
 app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-const CHAT_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
-const CHAT_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+const FOREMAN_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
+const FOREMAN_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
 
-/// A repository with a gateway, `[chat]` for acme-web, and acme-web ready
+/// A repository with a gateway, `[foreman]` for acme-web, and acme-web ready
 /// for it.
-fn chat_repo() -> Repo {
+fn foreman_repo() -> Repo {
     let repo = Repo::new();
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{CHAT}"));
-    repo.write("models.json", CHAT_MODELS);
+    repo.write("industry.toml", &format!("{text}{FOREMAN}"));
+    repo.write("models.json", FOREMAN_MODELS);
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{CHAT_ENV_MORE}"),
+        &format!("{ENV}{FOREMAN_ENV_MORE}"),
     );
     repo.write(
         "factories/acme-web/millwright.env",
@@ -1872,19 +1872,19 @@ fn rewrite_industry(repo: &Repo, from: &str, to: &str) {
 }
 
 #[test]
-fn chat_is_optional() {
+fn foreman_is_optional() {
     let repo = Repo::new();
     with_gateway(&repo);
     repo.factory("acme-web");
-    assert_eq!(repo.load().unwrap().chat, None);
+    assert_eq!(repo.load().unwrap().foreman, None);
 }
 
 #[test]
-fn chat_loads() {
-    let s = chat_repo().load().unwrap();
+fn foreman_loads() {
+    let s = foreman_repo().load().unwrap();
     assert_eq!(
-        s.chat,
-        Some(settings::Chat {
+        s.foreman,
+        Some(settings::Foreman {
             listen: "0.0.0.0:8490".parse().unwrap(),
             factories: vec!["acme-web".to_owned()],
             pass_minutes: 10,
@@ -1901,19 +1901,49 @@ fn chat_loads() {
 }
 
 #[test]
-fn chat_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
-    let repo = chat_repo();
+fn foreman_loads_with_no_notes() {
+    assert!(foreman_repo().load().unwrap().notes.is_empty());
+}
+
+#[test]
+fn chat_is_read_as_foreman_with_a_note() {
+    let repo = foreman_repo();
+    rewrite_industry(&repo, "\n[foreman]\n", "\n[chat]\n");
+    let s = repo.load().unwrap();
+    assert_eq!(s.foreman, foreman_repo().load().unwrap().foreman);
+    assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
+    assert!(
+        s.notes[0].contains("[chat] is now [foreman]"),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
+fn chat_and_foreman_together_are_refused() {
+    let repo = foreman_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}{}", FOREMAN.replace("[foreman]", "[chat]")),
+    );
+    refused(&repo, "both [foreman] and [chat]");
+}
+
+#[test]
+fn foreman_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
     );
-    let chat = repo.load().unwrap().chat.unwrap();
+    let chat = repo.load().unwrap().foreman.unwrap();
     assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
 }
 
 #[test]
-fn chat_url_refuses_what_is_no_origin_or_not_the_industry_name() {
+fn foreman_url_refuses_what_is_no_origin_or_not_the_industry_name() {
     for bad in [
         "industry.tehas",
         "http://industry.tehas/",
@@ -1925,13 +1955,13 @@ fn chat_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         "http://industry-two.tehas",
         "http://www.industry.tehas",
     ] {
-        let repo = chat_repo();
+        let repo = foreman_repo();
         rewrite_industry(
             &repo,
             "pass_minutes = 10\n",
             &format!("pass_minutes = 10\nurl = \"{bad}\"\n"),
         );
-        refused(&repo, "industry.toml: chat url");
+        refused(&repo, "industry.toml: foreman url");
     }
 }
 
@@ -1983,11 +2013,11 @@ fn a_factory_has_a_panel_only_on_the_derived_host() {
 
 #[test]
 fn panels_lists_every_factory_on_its_derived_host_and_no_other() {
-    let repo = chat_repo();
+    let repo = foreman_repo();
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{CHAT_ENV_MORE}TEHAS_DOMAIN=acme-web.tehas\n"),
+        &format!("{ENV}{FOREMAN_ENV_MORE}TEHAS_DOMAIN=acme-web.tehas\n"),
     );
     repo.write(
         "factories/acme-api/instance.env",
@@ -2010,15 +2040,15 @@ fn panels_lists_every_factory_on_its_derived_host_and_no_other() {
 }
 
 #[test]
-fn chat_pass_minutes_defaults_to_ten() {
-    let repo = chat_repo();
+fn foreman_pass_minutes_defaults_to_ten() {
+    let repo = foreman_repo();
     rewrite_industry(&repo, "pass_minutes = 10\n", "");
-    assert_eq!(repo.load().unwrap().chat.unwrap().pass_minutes, 10);
+    assert_eq!(repo.load().unwrap().foreman.unwrap().pass_minutes, 10);
 }
 
 #[test]
-fn chat_shifts_default_to_eight_hours_and_56000() {
-    let chat = chat_repo().load().unwrap().chat.unwrap();
+fn foreman_shifts_default_to_eight_hours_and_56000() {
+    let chat = foreman_repo().load().unwrap().foreman.unwrap();
     assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_DEFAULT);
     assert_eq!(chat.shift_hours, 8);
     assert_eq!(
@@ -2029,14 +2059,14 @@ fn chat_shifts_default_to_eight_hours_and_56000() {
 }
 
 #[test]
-fn chat_shifts_can_be_set() {
-    let repo = chat_repo();
+fn foreman_shifts_can_be_set() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_hours = 24\nshift_context_tokens = 16000\n",
     );
-    let chat = repo.load().unwrap().chat.unwrap();
+    let chat = repo.load().unwrap().foreman.unwrap();
     assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_MAX);
     assert_eq!(
         chat.shift_context_tokens,
@@ -2045,57 +2075,57 @@ fn chat_shifts_can_be_set() {
 }
 
 #[test]
-fn chat_shift_hours_range() {
+fn foreman_shift_hours_range() {
     for hours in [0, 25] {
-        let repo = chat_repo();
+        let repo = foreman_repo();
         rewrite_industry(
             &repo,
             "pass_minutes = 10\n",
             &format!("pass_minutes = 10\nshift_hours = {hours}\n"),
         );
-        refused(&repo, "chat shift_hours");
+        refused(&repo, "foreman shift_hours");
     }
 }
 
 #[test]
-fn chat_shift_context_tokens_floor() {
-    let repo = chat_repo();
+fn foreman_shift_context_tokens_floor() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 15999\n",
     );
-    refused(&repo, "chat shift_context_tokens");
+    refused(&repo, "foreman shift_context_tokens");
 }
 
 #[test]
-fn chat_shift_limit_must_sit_below_the_window() {
-    let repo = chat_repo();
+fn foreman_shift_limit_must_sit_below_the_window() {
+    let repo = foreman_repo();
     repo.write(
         "models.json",
-        &CHAT_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
+        &FOREMAN_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
     );
-    refused(&repo, "chat shift_context_tokens 56000");
+    refused(&repo, "foreman shift_context_tokens 56000");
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 55999\n",
     );
     assert_eq!(
-        repo.load().unwrap().chat.unwrap().shift_context_tokens,
+        repo.load().unwrap().foreman.unwrap().shift_context_tokens,
         55999
     );
 }
 
 #[test]
-fn chat_model_needs_a_window_pi_can_compact_in() {
-    let repo = chat_repo();
+fn foreman_model_needs_a_window_pi_can_compact_in() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 16000\n",
     );
-    let at = |window: u64| CHAT_MODELS.replace("262144", &window.to_string());
+    let at = |window: u64| FOREMAN_MODELS.replace("262144", &window.to_string());
     // Accepted before: below pi's keepRecentTokens, and just above them.
     for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
         repo.write("models.json", &at(small));
@@ -2106,21 +2136,21 @@ fn chat_model_needs_a_window_pi_can_compact_in() {
 }
 
 #[test]
-fn chat_model_needs_a_context_window() {
-    let repo = chat_repo();
+fn foreman_model_needs_a_context_window() {
+    let repo = foreman_repo();
     repo.write(
         "models.json",
-        &CHAT_MODELS.replace(",\"contextWindow\":262144", ""),
+        &FOREMAN_MODELS.replace(",\"contextWindow\":262144", ""),
     );
     refused(
         &repo,
-        "chat model \"qwen3.8-flash-next\" has no contextWindow",
+        "foreman model \"qwen3.8-flash-next\" has no contextWindow",
     );
 }
 
 #[test]
-fn chat_model_needs_a_context_window_under_every_provider() {
-    let repo = chat_repo();
+fn foreman_model_needs_a_context_window_under_every_provider() {
+    let repo = foreman_repo();
     repo.write(
         "models.json",
         r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]},"other":{"baseUrl":"http://y/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#,
@@ -2129,8 +2159,8 @@ fn chat_model_needs_a_context_window_under_every_provider() {
 }
 
 #[test]
-fn chat_keys_are_still_exact() {
-    let repo = chat_repo();
+fn foreman_keys_are_still_exact() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -2140,8 +2170,8 @@ fn chat_keys_are_still_exact() {
 }
 
 #[test]
-fn chat_problems_are_all_listed() {
-    let repo = chat_repo();
+fn foreman_problems_are_all_listed() {
+    let repo = foreman_repo();
     rewrite_industry(
         &repo,
         "factories = [\"acme-web\"]",
@@ -2153,10 +2183,10 @@ fn chat_problems_are_all_listed() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 4, "{problems:#?}");
     for says in [
-        "chat factory \"acme-api\" is not in factories/",
-        "chat pass_minutes 0",
-        "chat model \"other\" is not a model in models.json",
-        "chat pool \"nope\" is not a pool with model servers",
+        "foreman factory \"acme-api\" is not in factories/",
+        "foreman pass_minutes 0",
+        "foreman model \"other\" is not a model in models.json",
+        "foreman pool \"nope\" is not a pool with model servers",
     ] {
         assert!(
             problems.iter().any(|p| p.contains(says)),
@@ -2166,23 +2196,23 @@ fn chat_problems_are_all_listed() {
 }
 
 #[test]
-fn chat_s_other_settings_are_checked() {
+fn foreman_s_other_settings_are_checked() {
     let cases = [
         (
             "listen = \"0.0.0.0:8490\"",
             "listen = \"nowhere\"",
-            "chat listen",
+            "foreman listen",
         ),
         (
             "pass_minutes = 10",
             "pass_minutes = 121",
-            "chat pass_minutes 121",
+            "foreman pass_minutes 121",
         ),
-        ("app_id = 123456", "app_id = 0", "chat app_id"),
+        ("app_id = 123456", "app_id = 0", "foreman app_id"),
         (
             "installation = 7890123",
             "installation = 0",
-            "chat installation",
+            "foreman installation",
         ),
         (
             "login = \"acme-millwright[bot]\"",
@@ -2192,7 +2222,7 @@ fn chat_s_other_settings_are_checked() {
         (
             "factories = [\"acme-web\"]",
             "factories = []",
-            "chat factories is empty",
+            "foreman factories is empty",
         ),
         (
             "factories = [\"acme-web\"]",
@@ -2206,28 +2236,28 @@ fn chat_s_other_settings_are_checked() {
         ),
     ];
     for (from, to, says) in cases {
-        let repo = chat_repo();
+        let repo = foreman_repo();
         rewrite_industry(&repo, from, to);
         refused(&repo, says);
     }
 }
 
 #[test]
-fn chat_needs_the_gateway() {
+fn foreman_needs_the_gateway() {
     let repo = Repo::new();
-    repo.write("industry.toml", &format!("{INDUSTRY}{CHAT}"));
+    repo.write("industry.toml", &format!("{INDUSTRY}{FOREMAN}"));
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{CHAT_ENV_MORE}"),
+        &format!("{ENV}{FOREMAN_ENV_MORE}"),
     );
     repo.write("factories/acme-web/millwright.env", "MW_ADAPTER=tehas\n");
-    refused(&repo, "[chat] needs a [gateway]");
+    refused(&repo, "[foreman] needs a [gateway]");
 }
 
 #[test]
-fn chat_factory_needs_the_login() {
-    let repo = chat_repo();
+fn foreman_factory_needs_the_login() {
+    let repo = foreman_repo();
     repo.write(
         "factories/acme-web/instance.env",
         &format!("{ENV}TEHAS_MILLWRIGHT_LOGIN=someone\n"),
@@ -2243,7 +2273,7 @@ fn chat_factory_needs_the_login() {
 }
 
 #[test]
-fn chat_factory_leaves_its_mcp_server_to_industry() {
+fn foreman_factory_leaves_its_mcp_server_to_industry() {
     // tehas reads the switch and the keys from ~/.config/tehas/env, which
     // factory create writes; in instance.env they would be in a repository.
     for (line, name) in [
@@ -2254,13 +2284,13 @@ fn chat_factory_leaves_its_mcp_server_to_industry() {
             "TEHAS_MCP_KEYS ",
         ),
     ] {
-        let repo = chat_repo();
+        let repo = foreman_repo();
         repo.write(
             "factories/acme-web/instance.env",
-            &format!("{ENV}{CHAT_ENV_MORE}{line}"),
+            &format!("{ENV}{FOREMAN_ENV_MORE}{line}"),
         );
         let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which the chat then
+        // A key list is refused for the factory itself, which foreman then
         // does not find.
         problems.retain(|p| !p.contains("is not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
@@ -2275,8 +2305,8 @@ fn chat_factory_leaves_its_mcp_server_to_industry() {
 }
 
 #[test]
-fn a_factory_outside_the_chat_may_set_its_mcp_server() {
-    let repo = chat_repo();
+fn a_factory_outside_foreman_may_set_its_mcp_server() {
+    let repo = foreman_repo();
     repo.factory("acme-api");
     repo.write(
         "factories/acme-api/instance.env",
@@ -2286,15 +2316,15 @@ fn a_factory_outside_the_chat_may_set_its_mcp_server() {
 }
 
 #[test]
-fn chat_factory_needs_millwright_env() {
-    let repo = chat_repo();
+fn foreman_factory_needs_millwright_env() {
+    let repo = foreman_repo();
     repo.remove("factories/acme-web/millwright.env");
     refused(&repo, "factories/acme-web/millwright.env");
 }
 
 #[test]
-fn a_chat_factory_with_a_bad_schedule_is_refused() {
-    let repo = chat_repo();
+fn a_foreman_factory_with_a_bad_schedule_is_refused() {
+    let repo = foreman_repo();
     repo.write(
         "factories/acme-web/millwright.env",
         "MW_ADAPTER=tehas\nMW_TRIAGE_HOURS=1d\n",
@@ -2306,7 +2336,7 @@ fn a_chat_factory_with_a_bad_schedule_is_refused() {
 }
 
 #[test]
-fn schedule_defaults_and_pass_from_chat() {
+fn schedule_defaults_and_pass_from_foreman() {
     use settings::{Schedule, schedule};
     assert_eq!(
         schedule("acme-web", "MW_REPO=acme/acme-web\n", 15).unwrap(),
@@ -2373,10 +2403,10 @@ fn millwright_files_are_files_a_factory_may_have() {
 }
 
 #[test]
-fn chat_refuses_a_factory_named_millwright() {
-    // The chat's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
+fn foreman_refuses_a_factory_named_millwright() {
+    // Foreman's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
     // name a factory called millwright would get.
-    let repo = chat_repo();
+    let repo = foreman_repo();
     repo.factory("millwright");
     let problems = repo.load().unwrap_err();
     let named: Vec<_> = problems
@@ -2387,10 +2417,10 @@ fn chat_refuses_a_factory_named_millwright() {
 }
 
 #[test]
-fn millwright_and_chat_refuse_a_factory_named_millwright_once() {
+fn millwright_and_foreman_refuse_a_factory_named_millwright_once() {
     let repo = millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{CHAT}"));
+    repo.write("industry.toml", &format!("{text}{FOREMAN}"));
     repo.factory("millwright");
     let problems = repo.load().unwrap_err();
     let named: Vec<_> = problems
@@ -2433,7 +2463,8 @@ fn mcp_key_env_forms_name() {
         settings::mcp_key_env("acme-web"),
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::CHAT_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
+    assert_eq!(settings::FOREMAN_APP_KEY, "INDUSTRY_FOREMAN_APP_KEY");
+    assert_eq!(settings::OLD_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
 }
 
 #[test]
@@ -2451,11 +2482,11 @@ fn an_mcp_key_is_long_and_of_tehas_s_alphabet() {
     }
 }
 
-/// chat_repo with `[millwright]` too, on the same pool. Millwright works
-/// acme-api: its login is a user's, the chat's an app's, and a factory names
+/// foreman_repo with `[millwright]` too, on the same pool. Millwright works
+/// acme-api: its login is a user's, foreman's an app's, and a factory names
 /// one TEHAS_MILLWRIGHT_LOGIN.
-fn chat_and_millwright_repo() -> Repo {
-    let repo = chat_repo();
+fn foreman_and_millwright_repo() -> Repo {
+    let repo = foreman_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
@@ -2477,17 +2508,17 @@ fn chat_and_millwright_repo() -> Repo {
 }
 
 #[test]
-fn chat_and_millwright_load_on_one_pool() {
-    let s = chat_and_millwright_repo().load().unwrap();
-    assert_eq!(s.chat.unwrap().pool, "main");
+fn foreman_and_millwright_load_on_one_pool() {
+    let s = foreman_and_millwright_repo().load().unwrap();
+    assert_eq!(s.foreman.unwrap().pool, "main");
     assert_eq!(s.millwright.unwrap().pool, "main");
 }
 
 #[test]
-fn chat_and_millwright_refuse_two_pools() {
+fn foreman_and_millwright_refuse_two_pools() {
     // Both call the gateway with INDUSTRY_GATEWAY_KEY_MILLWRIGHT, and one key
-    // is one caller on one pool: the chat's pool would be ignored.
-    let repo = chat_and_millwright_repo();
+    // is one caller on one pool: foreman's pool would be ignored.
+    let repo = foreman_and_millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let chat_pool = text.find("pool = \"main\"\n").unwrap();
     let mut text = text;
@@ -2496,7 +2527,7 @@ fn chat_and_millwright_refuse_two_pools() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(
-        problems[0].contains("chat pool \"slow\" is not millwright's pool \"main\""),
+        problems[0].contains("foreman pool \"slow\" is not millwright's pool \"main\""),
         "{problems:#?}"
     );
 }
@@ -2530,7 +2561,7 @@ fn concierge_repo() -> Repo {
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{CONCIERGE}"));
-    repo.write("models.json", CHAT_MODELS);
+    repo.write("models.json", FOREMAN_MODELS);
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
@@ -2871,7 +2902,7 @@ fn concierge_needs_the_gateway() {
 fn concierge_needs_a_factory() {
     let repo = Repo::new();
     with_gateway(&repo);
-    repo.write("models.json", CHAT_MODELS);
+    repo.write("models.json", FOREMAN_MODELS);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let head = CONCIERGE.split("[concierge.factory.").next().unwrap();
     repo.write("industry.toml", &format!("{text}{head}"));
@@ -3033,7 +3064,7 @@ fn concierge_login_is_an_outsider() {
 }
 
 #[test]
-fn concierge_login_is_not_the_chats_or_millwrights() {
+fn concierge_login_is_not_foremans_or_millwrights() {
     let repo = concierge_repo();
     with_concierge_app(&repo);
     rewrite_industry(&repo, "acme-concierge[bot]", "acme-millwright[bot]");
@@ -3113,12 +3144,12 @@ fn dashboard_keys_setting_refused_in_instance_env() {
 }
 
 #[test]
-fn a_chat_factory_leaves_the_dashboard_keys_to_industry_too() {
-    let repo = chat_repo();
+fn a_foreman_factory_leaves_the_dashboard_keys_to_industry_too() {
+    let repo = foreman_repo();
     repo.write(
         "factories/acme-web/instance.env",
         &format!(
-            "{ENV}{CHAT_ENV_MORE}TEHAS_MCP_DASHBOARD_KEYS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+            "{ENV}{FOREMAN_ENV_MORE}TEHAS_MCP_DASHBOARD_KEYS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
         ),
     );
     refused(&repo, "TEHAS_MCP_DASHBOARD_KEYS is set");
@@ -3434,7 +3465,7 @@ fn no_factory_may_be_called_gateway() {
 
 #[test]
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
-    let repo = chat_repo();
+    let repo = foreman_repo();
     assert!(
         settings::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
@@ -3445,7 +3476,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     );
     assert!(
         settings::endpoints(&repo.load().unwrap()).is_empty(),
-        "no [chat] url"
+        "no [foreman] url"
     );
     rewrite_industry(
         &repo,

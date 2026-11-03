@@ -299,6 +299,29 @@ fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The shared layer with foreman's App key under its new name: one kept
+/// under the old name only is moved, and one under both names is left to a
+/// person when the two differ, since either could be the real one.
+fn renamed_app_key(text: &str, say: &mut impl FnMut(&str)) -> Result<String, String> {
+    let (new, old) = (settings::FOREMAN_APP_KEY, settings::OLD_APP_KEY);
+    match (envfile::value_of(text, new), envfile::value_of(text, old)) {
+        (_, None) => Ok(text.to_owned()),
+        (Some(n), Some(o)) if n != o => Err(format!(
+            "{new} and {old} are both set and differ; {old} is its old name: \
+             sudo industry secrets set {new} with the right one, then run init again"
+        )),
+        (n, Some(o)) => {
+            let text = if n.is_none() {
+                creds::set_value(text, new, &o)?
+            } else {
+                text.to_owned()
+            };
+            say(&format!("{old} is now {new}: moved"));
+            creds::without(&text, old)
+        }
+    }
+}
+
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there.
 fn secrets<R: Runner, P: Prompt>(
@@ -333,12 +356,13 @@ fn secrets<R: Runner, P: Prompt>(
     if s.millwright.is_some() {
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
     }
-    // The chat's App key is the base64 of its .pem file, as industry's own
+    // Foreman's App key is the base64 of its .pem file, as industry's own
     // app key is kept. Each factory's MCP key is industry's: factory create
-    // gives it to the factory's server, and the chat reads with it.
-    if let Some(chat) = &s.chat {
-        asked.push(settings::CHAT_APP_KEY.to_owned());
-        generated.extend(chat.factories.iter().map(|f| settings::mcp_key_env(f)));
+    // gives it to the factory's server, and foreman reads with it.
+    if let Some(foreman) = &s.foreman {
+        text = renamed_app_key(&text, say)?;
+        asked.push(settings::FOREMAN_APP_KEY.to_owned());
+        generated.extend(foreman.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each
     // factory its dashboard key. Filing is optional, and with it a person
@@ -355,8 +379,8 @@ fn secrets<R: Runner, P: Prompt>(
             asked.push(settings::CONCIERGE_APP_KEY.to_owned());
         }
     }
-    // The chat calls the gateway with millwright's key.
-    if s.millwright.is_some() || s.chat.is_some() {
+    // Foreman calls the gateway with millwright's key.
+    if s.millwright.is_some() || s.foreman.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
     }
     let mut missing = Vec::new();

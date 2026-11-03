@@ -38,7 +38,7 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
-The chat, millwright and the concierge are refused by the settings while their
+Foreman, millwright and the concierge are refused by the settings while their
 pool has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
@@ -49,10 +49,10 @@ tailnet needs a split-DNS rule sending the suffix to the bridge's address,
 and the host must advertise the bridge's subnet route; both are the
 machine's, not `init`'s.
 
-With `[chat]`, Caddy's site for `chat.<suffix>` and `industry.<suffix>`
+With `[foreman]`, Caddy's site for `chat.<suffix>` and `industry.<suffix>`
 answers 403 to a client whose address Caddy sees on the bridge, other than
 the bridge's own address (spec `2026-11-01-chat-messages.md`, "The door"):
-no factory, cycle or the millwright container reaches the chat site or the
+no factory, cycle or foreman's container reaches the chat site or the
 landing page. The refused range is the bridge's own `/24`, from `[gateway]
 listen`. A tailnet client arrives through the subnet route as its own
 address, so it is not on that range and is answered as before. The rule
@@ -90,11 +90,11 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-chat`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
-| `/usr/local/share/industry/skills` | The skills `industry chat create` puts in the chat's container, from the release; `skills.prev` beside it after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-foreman`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/share/industry/skills` | The skills `industry foreman create` puts in foreman's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
-| `/var/lib/industry-gate` | The home of `industry-gate`, the chat gate's user, with only the gate's key in `.ssh/`; root's |
+| `/var/lib/industry-gate` | The home of `industry-gate`, foreman's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight, rewritten every 5 seconds) and `usage.db`, the long-term token totals built from the records |
 | The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` and `history/<project>/archive.lock` beside it. Nothing prunes it: it grows with the factories |
@@ -199,7 +199,7 @@ Once the state has arrived, `adopt`:
    the clones that came over;
 3. recreates the docs server, because `live/` is a bind mount;
 4. enables the units the source had enabled. `tehas-mcp.service` is left out,
-   since `[chat]` decides it and holds its key.
+   since `[foreman]` decides it and holds its key.
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
 again starts every enabled timer and path, the energy and top services, and
@@ -374,19 +374,20 @@ repository.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
-that refuses the current settings, keeps the programs and the chat's skills
+that refuses the current settings, keeps the programs and foreman's skills
 as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. A program or the
 skills the host did not have before are taken away again. It never touches a
-factory, nor the chat's container: run `sudo industry chat create` after it
-to give the chat the new programs and skills.
+factory. When foreman's container is there, under its new name or its old
+one, it then runs `foreman create`, which gives foreman the new programs and
+skills; when that fails, run `sudo industry foreman create` by hand.
 
 After a host upgrade `industry status` may refuse for about 30 seconds. It
 only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
 version needs a field the snapshot on disk does not have: `tag`, what
 `factory.toml` held when the loop last read the settings. The loop writes a
 new snapshot on its next turn and the command works again; nothing is to fix.
-`industry-chat` is unaffected: it reads the status as untyped JSON, keeps its
+`industry-foreman` is unaffected: it reads the status as untyped JSON, keeps its
 last read while a poll fails, and shows nothing for a field it cannot find.
 
 ## When something goes wrong
@@ -471,97 +472,98 @@ many issues waited, what the model was given and decided, and why the others
 were skipped. The first run reads every issue and comment of the repository
 into the tickets index; later runs read only what changed.
 
-## The chat
+## Foreman
 
-A millwright per factory, always on, as a chat beside its queue (spec
-`docs/specs/2026-10-29-millwright-chat.md`). It runs in one Incus system
-container, `millwright`, beside the factories. Off until `industry.toml`
-has `[chat]` (see `crates/settings`).
+A millwright per factory, always on, as a chat beside its queue, and the
+landing page (spec `docs/specs/2026-10-29-millwright-chat.md`; the name is
+`docs/plans/2026-11-03-foreman-rename.md`). It runs in one Incus system
+container, `foreman`, beside the factories. Off until `industry.toml` has
+`[foreman]` (see `crates/settings`). The chat itself stays at `chat.<suffix>`.
 
-1. Make the chat's GitHub App and install it on each factory's repository
+1. Make foreman's GitHub App and install it on each factory's repository
    and on the settings repository (permissions in the spec, "First
    deployment"). The container clones the settings with the App's token.
-2. In a pull request to the settings: `[chat]`, and for each of its
+2. In a pull request to the settings: `[foreman]`, and for each of its
    factories `millwright.env`, `millwright.md`, and
    `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`. Not
    `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
    refuses them there. Optional, on tehas v0.18.0 or later:
    `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
-   an issue a person wrote. The chat reads it from its clone of the settings
-   when `industry-chat` starts and tells the session as `MW_FEED`. So a
+   an issue a person wrote. Foreman reads it from its clone of the settings
+   when `industry-foreman` starts and tells the session as `MW_FEED`. So a
    change takes a restart once the container's clone has pulled it, up to
-   five minutes after the merge: `incus exec millwright -- systemctl restart
-   industry-chat`, after the `factory create` that puts it on the factory.
-   The chat process reads every factory's settings this way, only when it
+   five minutes after the merge: `incus exec foreman -- systemctl restart
+   industry-foreman`, after the `factory create` that puts it on the factory.
+   Foreman reads every factory's settings this way, only when it
    starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
-   clone has pulled it. `industry chat create` does not restart the chat for
+   clone has pulled it. `industry foreman create` does not restart foreman for
    a settings merge. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
-   millwright's gateway key, which the chat shares. Or set the App's key
+   millwright's gateway key, which foreman shares. Or set the App's key
    yourself:
 
    ```
-   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_CHAT_APP_KEY
+   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_FOREMAN_APP_KEY
    ```
-4. The chat's programs and skills come with the release: `install`,
-   `bootstrap` and `upgrade` put `industry-chat`, `industry-mcp` and
+4. Foreman's programs and skills come with the release: `install`,
+   `bootstrap` and `upgrade` put `industry-foreman`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
    `/usr/local/share/industry/skills`. On a host installed from an older
    release, `sudo industry upgrade` runs that release's program, which puts
    only the programs it knew in place: `industry` and `industry-gateway`
-   before the chat, and not `industry-millwright` before the release that
+   before foreman, and not `industry-millwright` before the release that
    ships it. Run it a
    second time, now with the new program, to bring the rest: `sudo
    industry upgrade --force --version <the same tag>`. Or run
-   `deploy/install` again. `chat create` stops with 1, before it touches
+   `deploy/install` again. `foreman create` stops with 1, before it touches
    anything, while one of them is missing.
-5. `sudo industry init` again on a host set up before the chat: it makes
+5. `sudo industry init` again on a host set up before foreman: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in
    `incus-admin`, which is root on the host, so `industry` keeps `nologin`
    and the gate gets a user of its own with `/bin/sh`: no password, no
-   group but its own, a home that is root's. `chat create` lets it run the
+   group but its own, a home that is root's. `foreman create` lets it run the
    gate as `industry` through sudo, and nothing else. Public key login to
-   it needs sshd's `UsePAM yes`, Ubuntu's default. `chat create` stops with
+   it needs sshd's `UsePAM yes`, Ubuntu's default. `foreman create` stops with
    78 while that user is missing, has no shell or is in another group.
 6. `sudo industry factory create <project>` for each factory, so it knows
    the App's login and runs its MCP server: create writes `TEHAS_MCP=1` and
    the factory's key into its `~/.config/tehas/env` and switches
-   `tehas-mcp.service` on as the factory's user. Then `sudo industry chat
+   `tehas-mcp.service` on as the factory's user. Then `sudo industry foreman
    create`.
 
-`chat create` stops with 78, before it touches anything, when `[chat]` or a
+`foreman create` stops with 78, before it touches anything, when `[foreman]` or a
 secret it needs is missing. It is safe to run again, and it is how the
 container gets a new industry release or a changed secret:
 
 - the container, isolated from the factories, 2 CPUs and 4 GiB, no nesting;
-- its user `millwright` and the state in `/var/lib/industry-chat`, kept
+- its user `millwright` and the state in `/var/lib/industry-foreman`, kept
   across runs: the chat's database, with which skills commit each shift ran and
   which skill files it read, transcripts, shift records, gh's token
   and the clone;
 - the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
   packages; node from nodejs.org and bun from its GitHub releases, each
   checked by its sha256, and pi and pi-rukas, all at the versions
-  `crates/industry/src/chat.rs` pins, without pi-rukas's sandbox image.
-  pi-rukas installs with bun, as on the factories. `chat create` stops
+  `crates/industry/src/foreman.rs` pins, without pi-rukas's sandbox image.
+  pi-rukas installs with bun, as on the factories. `foreman create` stops
   before pi-rukas's installer when the pinned pi-rukas asks for a newer
   bun;
-- `industry-chat`, `industry-mcp` and `industry-millwright` from
+- `industry-foreman`, `industry-mcp` and `industry-millwright` from
   `/usr/local/bin`, each pushed beside the one in the container and
   renamed over it, and the skills from `/usr/local/share/industry/skills`
   (or `--skills DIR`), all but release, which stays in the owner's own
-  sessions; improve's review runs on the chat's schedule;
-- the secrets as files of mode 600 in `/var/lib/industry-chat/secrets`,
+  sessions; improve's review runs on foreman's schedule;
+- the secrets as files of mode 600 in `/var/lib/industry-foreman/secrets`,
   each given on standard input, never on a command line, all but the gateway
-  key, which goes to `/var/lib/industry-chat-relay`, readable only by the
-  relay's user `chat-relay`. A key an earlier release left in the chat's
+  key, which goes to `/var/lib/industry-foreman-relay`, readable only by the
+  relay's user `foreman-relay`. A key an earlier release left in foreman's
   secrets is deleted;
 - a read-only clone of the settings, pulled every five minutes by
-  `industry-chat-pull.timer` in the container;
-- pi's `models.json`, pointed at the relay for the gateway's `[chat] pool`.
-  pi holds no key: `industry-chat-relay.service` adds it (spec
+  `industry-foreman-pull.timer` in the container;
+- pi's `models.json`, pointed at the relay for the gateway's `[foreman] pool`.
+  pi holds no key: `industry-foreman-relay.service` adds it (spec
   `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
@@ -578,21 +580,52 @@ container gets a new industry release or a changed secret:
   address on the bridge, `[gateway] listen`, with the host's key pinned.
   A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
   is taken out;
-- `industry-chat-relay.service` and `industry-chat.service` in the
+- `industry-foreman-relay.service` and `industry-foreman.service` in the
   container, restarted when any of the above changed. A run that changed
   nothing restarts nothing.
 
 On an install that ran an older release, an agent may have printed the
 gateway key, and it then stays in the old transcripts in
-`/var/lib/industry-chat/transcripts`. Rotate it after the upgrade.
+`/var/lib/industry-foreman/transcripts`. Rotate it after the upgrade.
 
-`incus exec millwright -- journalctl -u industry-chat` shows the chat, and
+`incus exec foreman -- journalctl -u industry-foreman` shows foreman, and
 `journalctl _COMM=sshd` on the host the gate's logins.
 
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is
-answered. The sites of the factories answer as they always did, since the
-chat reads each factory's MCP server over the bridge.
+answered. The sites of the factories answer as they always did, since
+foreman reads each factory's MCP server over the bridge.
+
+### From the chat to foreman
+
+Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the
+command `industry chat create`, the section `[chat]`, the container
+`millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. This release reads both
+names, so a host upgrades first and its settings change after:
+
+1. `sudo industry upgrade`, then once more with the new program:
+   `sudo industry upgrade --force --version <the same tag>`. The first run is
+   the old release's program; it puts only the names it knows in place, and
+   the release carries `industry-chat` as well for it. The second run puts
+   `industry-foreman` in place and runs `foreman create`, which renames the
+   container: it stops the chat, stops the container, renames it `foreman`,
+   then moves `/var/lib/industry-chat` and `/var/lib/industry-chat-relay`,
+   the relay's user, the gate's key and the units to the new names, writes
+   Caddy's names again, and starts foreman. The sessions stop mid-pass, as
+   on any restart, and pick up from GitHub. No factory is touched.
+2. `sudo industry init`, which moves `INDUSTRY_CHAT_APP_KEY` in the secrets
+   to `INDUSTRY_FOREMAN_APP_KEY`. Until then foreman reads the old name.
+3. A pull request on the settings that renames `[chat]` to `[foreman]`.
+   `industry settings check` says so while the old name is there. Both at
+   once is refused.
+
+`foreman create` stops when a host has both a `millwright` and a `foreman`
+container, or a new state directory beside an old one: a person says which
+is real. To go back to the release before, rename the container back by
+hand first (`incus stop foreman && incus rename foreman millwright`) and
+move its state back: the old program's `chat create` knows only the old
+names, and would make a new container. The next release reads only the new
+names.
 
 ### A factory's token use
 
@@ -604,10 +637,10 @@ page links to it. It shows what goes through the gateway, so a factory with its
 own `models.json` that points straight at a server has no rows.
 
 To also open the page from the factory's dashboard, as a **Tokens** item, set
-where a browser reaches the landing site and run `chat create`:
+where a browser reaches the landing site and run `foreman create`:
 
 ```toml
-[chat]
+[foreman]
 url = "http://industry.tehas"
 ```
 
@@ -622,7 +655,7 @@ strangers out. So a factory whose dashboard is on a public name gets no item,
 since a public page would have a menu item that opens nothing for most who see
 it. Its page still opens from the landing page.
 
-`chat create` restarts the chat when the URL changes, after pulling the settings
+`foreman create` restarts foreman when the URL changes, after pulling the settings
 into its clone, and then runs `tehas panel set tokens --label Tokens --url
 <url>/factory/<project>` on each factory that qualifies. The URL is public, as
 all of a factory's `live/` is, and holds no secret. A set that fails is said in
@@ -630,7 +663,7 @@ the output and changes nothing else, neither the exit nor the other factories.
 A tehas without panels (tehas#1145) fails this way.
 
 A factory added later, or one that first gains panels from an upgrade, has the
-item after the next `chat create`, and the chat, which reads the settings when it
+item after the next `foreman create`, and foreman, which reads the settings when it
 starts, answers 404 for a new factory until then. Removing the setting leaves the
 item on the dashboard until a person runs `tehas panel clear tokens`.
 
@@ -663,7 +696,7 @@ the tailnet is not enough.
 
 What they use shows on the landing page and on the project's page, said apart
 as local work. It counts against no budget, the factory's or the pool's. With
-`[chat] url`, the landing page lists the endpoints and their models, at the bottom.
+`[foreman] url`, the landing page lists the endpoints and their models, at the bottom.
 
 `industry doctor` says when a person has no key yet, when a
 `INDUSTRY_GATEWAY_KEY_DEV_*` key belongs to no one in the settings, and when

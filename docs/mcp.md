@@ -75,7 +75,7 @@ factories = ["acme-web", "acme-api"]           # the factories that key may read
 
 | Key | What it is |
 | --- | --- |
-| `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[chat]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route. `Config::listen` hands the address back as a `SocketAddr`, and whoever binds it does so through the same helper the chat uses at its bind (`chat::config::loopback`), which is what makes "the loopback is where it stays" a rule of the code and not of the example. There is no listener yet, so that is the step that owns it |
+| `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[foreman]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route. `Config::listen` hands the address back as a `SocketAddr`, and whoever binds it does so through the same helper foreman uses at its bind (`foreman::config::loopback`), which is what makes "the loopback is where it stays" a rule of the code and not of the example. There is no listener yet, so that is the step that owns it |
 | `key_env` | The name of the variable in industry's secrets that holds the caller's key. It must be an `INDUSTRY_` variable, so nothing named so is ever pushed to a factory. It must not be an `INDUSTRY_MCP_KEY_...` name, which is what a factory's own key starts with: one variable cannot open this server and read a factory with it. `settings::mcp_caller_key_env` is the name it wants |
 | `factories` | The factories the caller key may read. Each must be one of `factories/`. The list is never empty |
 
@@ -102,7 +102,7 @@ refuses such a name; `settings::mcp_caller_key_env` is the name it wants.
 
 **Each factory's key** is what industry already holds to read that factory:
 the variable `settings::mcp_key_env` names, `INDUSTRY_MCP_KEY_<PROJECT>`, the
-same one the chat reads with. `industry init` generates it. For a factory the
+same one foreman reads with. `industry init` generates it. For a factory the
 caller may read, the request to that factory carries this key and never the
 caller's, the way the gateway swaps a caller's key for a model server's token.
 

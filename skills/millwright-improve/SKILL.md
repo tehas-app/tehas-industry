@@ -55,7 +55,7 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
 
 ## In the chat
 
-`industry-chat` asks for the review on its own clock (`MW_IMPROVE_HOURS`).
+`industry-foreman` asks for the review on its own clock (`MW_IMPROVE_HOURS`).
 The chat never pushes, and its memory stays in its container, so there:
 
 - Run steps 1, 2 and 4 as above.

@@ -28,7 +28,7 @@
 //! max_wait = 86400       # seconds; optional, this is the default
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
-//!                        # industry's models, the chat, millwright and the
+//!                        # industry's models, foreman, millwright and the
 //!                        # concierge each need at least one
 //!
 //! [pool.main.budget]     # optional: none by default. What the pool may
@@ -71,8 +71,9 @@
 //! client_id = "Ov23liExample"    # the GitHub OAuth app's id; its secret is not here
 //! ```
 //!
-//! The chat's part is optional too: a millwright session per factory named
-//! there, read by `industry-chat`. Each factory it names needs
+//! Foreman's part is optional too: a millwright session per factory named
+//! there, read by `industry-foreman`, which also serves the chat and the
+//! landing page. Each factory it names needs
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
 //! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
 //! MCP server is industry's to switch on: `TEHAS_MCP` is refused there, and
@@ -83,7 +84,7 @@
 //! is refused.
 //!
 //! ```toml
-//! [chat]
+//! [foreman]
 //! listen = "0.0.0.0:8490"
 //! factories = ["acme-web"]       # the factories with a session
 //! pass_minutes = 10              # optional, this is the default; 1 to 120
@@ -91,7 +92,7 @@
 //! shift_context_tokens = 56000   # optional, this is the default; 16000 up,
 //!                                # below the model's contextWindow less 16384;
 //!                                # that window must be at least 49491
-//! app_id = 123456                # the chat's GitHub App; its key is a secret
+//! app_id = 123456                # foreman's GitHub App; its key is a secret
 //! installation = 7890123
 //! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
@@ -113,7 +114,7 @@
 //! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
 //! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP` is
 //! refused there too. `login`
-//! must be none of a managed factory's own accounts, and neither the chat's
+//! must be none of a managed factory's own accounts, and neither foreman's
 //! nor millwright's: a label from those starts work, and this login files
 //! what strangers wrote.
 //!
@@ -244,8 +245,8 @@ pub struct Settings {
     pub gateway: Option<Gateway>,
     /// Millwright, when industry runs it.
     pub millwright: Option<Millwright>,
-    /// The chat, when industry runs it.
-    pub chat: Option<Chat>,
+    /// Foreman, when industry runs it.
+    pub foreman: Option<Foreman>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
     /// The industry MCP server, when industry runs it (docs/mcp.md).
@@ -254,6 +255,9 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// What loaded but should change, one per line: a setting under an old
+    /// name, say. Each command that loads the settings says them.
+    pub notes: Vec<String>,
 }
 
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
@@ -289,11 +293,12 @@ pub struct Developer {
 /// the tailnet reach it. No project or person may take it.
 pub const GATEWAY_NAME: &str = "gateway";
 
-/// The chat's settings (spec `2026-10-29-millwright-chat.md`, "Settings"):
-/// `[chat]` in industry.toml. Each factory named was checked for what a
+/// Foreman's settings (spec `2026-10-29-millwright-chat.md`, "Settings";
+/// the name is `docs/plans/2026-11-03-foreman-rename.md`): `[foreman]` in
+/// industry.toml. Each factory named was checked for what a
 /// session needs of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chat {
+pub struct Foreman {
     pub listen: std::net::SocketAddr,
     pub factories: Vec<String>,
     pub pass_minutes: u32,
@@ -312,31 +317,31 @@ pub struct Chat {
     pub url: Option<String>,
 }
 
-/// The pass's interval when `[chat]` sets none.
+/// The pass's interval when `[foreman]` sets none.
 pub const PASS_MINUTES_DEFAULT: u32 = 10;
 /// The longest pass interval: past two hours a stopped run waits too long.
 pub const PASS_MINUTES_MAX: u32 = 120;
-/// The longest shift when `[chat]` sets none, in hours.
+/// The longest shift when `[foreman]` sets none, in hours.
 pub const SHIFT_HOURS_DEFAULT: u32 = 8;
 /// The most `shift_hours` may be.
 pub const SHIFT_HOURS_MAX: u32 = 24;
-/// The context that ends a shift when `[chat]` sets none.
+/// The context that ends a shift when `[foreman]` sets none.
 pub const SHIFT_CONTEXT_TOKENS_DEFAULT: u64 = 56000;
 /// The least `shift_context_tokens` may be.
 pub const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
 /// pi's default `reserveTokens`. pi compacts once the context comes this close
 /// to the window, so a shift must end before that.
 pub const PI_RESERVE_TOKENS: u64 = 16384;
-/// The least `contextWindow` of the chat's model. A compaction leaves pi's
+/// The least `contextWindow` of foreman's model. A compaction leaves pi's
 /// `keepRecentTokens`, 20000, and a summary of up to 0.8 of `reserveTokens`,
 /// 13107. Below this that does not fit under pi's threshold, so compaction
 /// frees nothing, pi sends `max_tokens` of 1, and no reply comes and no note
 /// says why.
 pub const PI_COMPACT_WINDOW_MIN: u64 = 20000 + 13107 + PI_RESERVE_TOKENS;
-/// The longest interval of a slower job in the chat, in hours.
+/// The longest interval of a slower job in foreman, in hours.
 pub const HOURS_MAX: u32 = 168;
 
-/// How often the chat asks a factory's millwright for each job. The pass
+/// How often foreman asks a factory's millwright for each job. The pass
 /// counts from its last start; the slower jobs fall on the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Schedule {
@@ -356,11 +361,11 @@ impl Default for Schedule {
 }
 
 /// One factory's `Schedule` from its `millwright.env`. `MW_PASS_MINUTES`
-/// falls back to `pass_minutes` from `[chat]`; the others to the
+/// falls back to `pass_minutes` from `[foreman]`; the others to the
 /// `Schedule` defaults. Unset or empty takes the fallback; anything else
 /// must be a whole number in range, or it is refused. Both `industry
-/// settings check` and `industry-chat` read it here, so a typo fails the
-/// check before it can stop the chat.
+/// settings check` and `industry-foreman` read it here, so a typo fails the
+/// check before it can stop foreman.
 pub fn schedule(
     name: &str,
     millwright_env: &str,
@@ -401,8 +406,11 @@ pub fn schedule(
     }
 }
 
-/// The variable in industry's secrets that holds the chat App's private key.
-pub const CHAT_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
+/// The variable in industry's secrets that holds foreman's App private key.
+pub const FOREMAN_APP_KEY: &str = "INDUSTRY_FOREMAN_APP_KEY";
+/// [`FOREMAN_APP_KEY`]'s name before the rename, read for one release when
+/// the new one is not set.
+pub const OLD_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
 
 /// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
 /// `[concierge]` in industry.toml. `concierge create` writes this struct as
@@ -612,7 +620,7 @@ pub fn mcp_key_env(project: &str) -> String {
 ///
 /// `industry init` does not generate it, and does not generate a factory's
 /// [`mcp_key_env`] for a `[mcp]` section either: the keys that section names
-/// are the ones `[chat]` and `[concierge]` already generate for the factories
+/// are the ones `[foreman]` and `[concierge]` already generate for the factories
 /// they read, and no release program starts this server yet (issue #112,
 /// "Later parts"). An operator sets the caller's key by hand, as docs/mcp.md
 /// says.
@@ -639,7 +647,7 @@ pub const GATEWAY_KEY_MIN: usize = 32;
 pub const MCP_KEY_MIN: usize = GATEWAY_KEY_MIN;
 
 /// The settings of a factory's MCP server, which industry sets for a
-/// factory in `[chat]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
+/// factory in `[foreman]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
 /// "Switching it on").
 pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
@@ -775,7 +783,9 @@ struct IndustryFile {
     front: Option<FrontFile>,
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
-    chat: Option<ChatFile>,
+    foreman: Option<ForemanFile>,
+    /// `[foreman]`'s name before the rename, read for one release.
+    chat: Option<ForemanFile>,
     concierge: Option<ConciergeFile>,
     mcp: Option<McpFile>,
     #[serde(rename = "developer", default)]
@@ -812,7 +822,7 @@ struct DeveloperFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ChatFile {
+struct ForemanFile {
     listen: String,
     factories: Vec<String>,
     pass_minutes: Option<u32>,
@@ -1905,6 +1915,25 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     };
 
+    let mut notes = Vec::new();
+    let foreman_file = match (file.foreman, file.chat) {
+        (Some(_), Some(_)) => {
+            problems.push(
+                "industry.toml: both [foreman] and [chat]; [chat] is [foreman]'s old name, keep only [foreman]"
+                    .to_owned(),
+            );
+            None
+        }
+        (None, Some(c)) => {
+            notes.push(
+                "industry.toml: [chat] is now [foreman]; rename it (docs/plans/2026-11-03-foreman-rename.md)"
+                    .to_owned(),
+            );
+            Some(c)
+        }
+        (f, None) => f,
+    };
+
     let mut factories = BTreeMap::new();
     let dir = root.join("factories");
     let entries = match std::fs::read_dir(&dir) {
@@ -1942,10 +1971,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        // Millwright and the chat both call the gateway with
+        // Millwright and foreman both call the gateway with
         // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
         // the key and look like the same caller.
-        if name == MILLWRIGHT && (file.millwright.is_some() || file.chat.is_some()) {
+        if name == MILLWRIGHT && (file.millwright.is_some() || foreman_file.is_some()) {
             problems.push(format!(
                 "{at}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
             ));
@@ -1970,21 +1999,20 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .millwright
         .iter()
         .map(|m| (MILLWRIGHT, m.login.clone()))
-        .chain(file.chat.iter().map(|c| (CHAT_NAME, c.login.clone())))
+        .chain(foreman_file.iter().map(|c| (FOREMAN, c.login.clone())))
         .collect();
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
-    let chat = file
-        .chat
-        .and_then(|c| chat(c, gateway.as_ref(), &factories, &mut problems));
-    // One gateway key is one caller on one pool, so a chat pool unlike
+    let foreman =
+        foreman_file.and_then(|c| foreman(c, gateway.as_ref(), &factories, &mut problems));
+    // One gateway key is one caller on one pool, so a foreman pool unlike
     // millwright's would load and then be ignored.
-    if let (Some(c), Some(m)) = (&chat, &millwright)
+    if let (Some(c), Some(m)) = (&foreman, &millwright)
         && c.pool != m.pool
     {
         problems.push(format!(
-            "industry.toml: chat pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            "industry.toml: foreman pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
             c.pool, m.pool
         ));
     }
@@ -2004,11 +2032,12 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             factories,
             gateway,
             millwright,
-            chat,
+            foreman,
             concierge,
             mcp,
             archive,
             developers,
+            notes,
         }),
         _ => Err(Problems(problems)),
     }
@@ -2626,30 +2655,30 @@ fn millwright_login_problem(text: &str, login: &str) -> Option<String> {
     }
 }
 
-fn chat(
-    c: ChatFile,
+fn foreman(
+    c: ForemanFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
     problems: &mut Vec<String>,
-) -> Option<Chat> {
+) -> Option<Foreman> {
     let start = problems.len();
     let listen = c.listen.parse::<std::net::SocketAddr>();
     if listen.is_err() {
         problems.push(format!(
-            "industry.toml: chat listen {:?} is not an address and port",
+            "industry.toml: foreman listen {:?} is not an address and port",
             c.listen
         ));
     }
     let pass_minutes = c.pass_minutes.unwrap_or(PASS_MINUTES_DEFAULT);
     if !(1..=PASS_MINUTES_MAX).contains(&pass_minutes) {
         problems.push(format!(
-            "industry.toml: chat pass_minutes {pass_minutes} is not 1 to {PASS_MINUTES_MAX}"
+            "industry.toml: foreman pass_minutes {pass_minutes} is not 1 to {PASS_MINUTES_MAX}"
         ));
     }
     let shift_hours = c.shift_hours.unwrap_or(SHIFT_HOURS_DEFAULT);
     if !(1..=SHIFT_HOURS_MAX).contains(&shift_hours) {
         problems.push(format!(
-            "industry.toml: chat shift_hours {shift_hours} is not 1 to {SHIFT_HOURS_MAX}"
+            "industry.toml: foreman shift_hours {shift_hours} is not 1 to {SHIFT_HOURS_MAX}"
         ));
     }
     let shift_context_tokens = c
@@ -2657,18 +2686,18 @@ fn chat(
         .unwrap_or(SHIFT_CONTEXT_TOKENS_DEFAULT);
     if shift_context_tokens < SHIFT_CONTEXT_TOKENS_MIN {
         problems.push(format!(
-            "industry.toml: chat shift_context_tokens {shift_context_tokens} is below {SHIFT_CONTEXT_TOKENS_MIN}"
+            "industry.toml: foreman shift_context_tokens {shift_context_tokens} is below {SHIFT_CONTEXT_TOKENS_MIN}"
         ));
     }
     if c.app_id == 0 {
-        problems.push("industry.toml: chat app_id 0 is not an ID".to_owned());
+        problems.push("industry.toml: foreman app_id 0 is not an ID".to_owned());
     }
     if c.installation == 0 {
-        problems.push("industry.toml: chat installation 0 is not an ID".to_owned());
+        problems.push("industry.toml: foreman installation 0 is not an ID".to_owned());
     }
     if !c.login.strip_suffix("[bot]").is_some_and(is_login) {
         problems.push(format!(
-            "industry.toml: chat login {:?} is not an app's login, <slug>[bot]",
+            "industry.toml: foreman login {:?} is not an app's login, <slug>[bot]",
             c.login
         ));
     }
@@ -2676,43 +2705,43 @@ fn chat(
         && !(is_origin(url) && dashboard_origin(url, INDUSTRY_NAME).is_some())
     {
         problems.push(format!(
-            "industry.toml: chat url {url:?} is not an origin whose first label is \
+            "industry.toml: foreman url {url:?} is not an origin whose first label is \
              {INDUSTRY_NAME}: http(s), a host, a port if any, nothing after"
         ));
     }
     match gateway {
         None => problems.push(
-            "industry.toml: [chat] needs a [gateway]: its model calls go through it".to_owned(),
+            "industry.toml: [foreman] needs a [gateway]: its model calls go through it".to_owned(),
         ),
         Some(g) => {
             if !g.has_servers(&c.pool) {
                 problems.push(format!(
-                    "industry.toml: chat pool {:?} is not a pool with model servers",
+                    "industry.toml: foreman pool {:?} is not a pool with model servers",
                     c.pool
                 ));
             }
             if !model_ids(&g.models).contains(&c.model) {
                 problems.push(format!(
-                    "industry.toml: chat model {:?} is not a model in {MODELS}",
+                    "industry.toml: foreman model {:?} is not a model in {MODELS}",
                     c.model
                 ));
             } else {
                 match context_window(&g.models, &c.model) {
                     None => problems.push(format!(
-                        "industry.toml: chat model {:?} has no contextWindow in {MODELS}",
+                        "industry.toml: foreman model {:?} has no contextWindow in {MODELS}",
                         c.model
                     )),
                     Some(window) => {
                         if window < PI_COMPACT_WINDOW_MIN {
                             problems.push(format!(
-                                "industry.toml: chat model {:?}'s contextWindow {window} is below {PI_COMPACT_WINDOW_MIN}: pi could not make room in it",
+                                "industry.toml: foreman model {:?}'s contextWindow {window} is below {PI_COMPACT_WINDOW_MIN}: pi could not make room in it",
                                 c.model
                             ));
                         }
                         let limit = window.saturating_sub(PI_RESERVE_TOKENS);
                         if shift_context_tokens >= limit {
                             problems.push(format!(
-                                "industry.toml: chat shift_context_tokens {shift_context_tokens} is not below {limit}, {:?}'s contextWindow {window} less {PI_RESERVE_TOKENS}: pi would compact first",
+                                "industry.toml: foreman shift_context_tokens {shift_context_tokens} is not below {limit}, {:?}'s contextWindow {window} less {PI_RESERVE_TOKENS}: pi would compact first",
                                 c.model
                             ));
                         }
@@ -2722,25 +2751,25 @@ fn chat(
         }
     }
     if c.factories.is_empty() {
-        problems.push("industry.toml: chat factories is empty".to_owned());
+        problems.push("industry.toml: foreman factories is empty".to_owned());
     }
     for (i, name) in c.factories.iter().enumerate() {
         if c.factories[..i].contains(name) {
             problems.push(format!(
-                "industry.toml: chat factory {name:?} is named twice"
+                "industry.toml: foreman factory {name:?} is named twice"
             ));
             continue;
         }
         let Some(f) = factories.get(name) else {
             problems.push(format!(
-                "industry.toml: chat factory {name:?} is not in factories/"
+                "industry.toml: foreman factory {name:?} is not in factories/"
             ));
             continue;
         };
         let at = format!("factories/{name}");
         match std::fs::read_to_string(f.dir.join("millwright.env")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => problems.push(format!(
-                "{at}/millwright.env: missing; the chat's session reads the factory's settings from it"
+                "{at}/millwright.env: missing; foreman's session reads the factory's settings from it"
             )),
             Err(e) => problems.push(format!("{at}/millwright.env: {e}")),
             Ok(text) => {
@@ -2755,7 +2784,7 @@ fn chat(
                 for name in MCP_SETTINGS {
                     if assignments(&text).iter().any(|(n, _)| n == name) {
                         problems.push(format!(
-                            "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the chat, take it out"
+                            "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for foreman, take it out"
                         ));
                     }
                 }
@@ -2768,7 +2797,7 @@ fn chat(
     if problems.len() != start {
         return None;
     }
-    Some(Chat {
+    Some(Foreman {
         listen: listen.ok()?,
         factories: c.factories,
         pass_minutes,
@@ -2997,7 +3026,7 @@ pub fn is_origin(s: &str) -> bool {
 }
 
 /// Where `factory`'s dashboard is if it is where `init` puts it: `url`, the
-/// `[chat]` one, with its first label `industry` replaced by the factory's
+/// `[foreman]` one, with its first label `industry` replaced by the factory's
 /// name. None when `url` has no such first label.
 pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
@@ -3025,11 +3054,14 @@ pub struct Endpoint {
 
 /// The endpoints the landing page lists (spec
 /// `2026-11-02-developer-callers.md`, "The endpoint list"): each pool with a
-/// server, at `[chat] url` with `industry` replaced by `gateway`. None
-/// without `[chat] url` or without a person to call it, since then no name
+/// server, at `[foreman] url` with `industry` replaced by `gateway`. None
+/// without `[foreman] url` or without a person to call it, since then no name
 /// answers there.
 pub fn endpoints(s: &Settings) -> Vec<Endpoint> {
-    let (Some(url), Some(g)) = (s.chat.as_ref().and_then(|c| c.url.as_deref()), &s.gateway) else {
+    let (Some(url), Some(g)) = (
+        s.foreman.as_ref().and_then(|c| c.url.as_deref()),
+        &s.gateway,
+    ) else {
         return Vec::new();
     };
     if s.developers.is_empty() {
@@ -3054,7 +3086,7 @@ pub fn endpoints(s: &Settings) -> Vec<Endpoint> {
 /// the page that may be framed and the panel that frames it cannot disagree.
 /// An `instance.env` that cannot be read gives no panel.
 pub fn panels(s: &Settings) -> BTreeMap<String, String> {
-    let Some(url) = s.chat.as_ref().and_then(|c| c.url.as_deref()) else {
+    let Some(url) = s.foreman.as_ref().and_then(|c| c.url.as_deref()) else {
         return BTreeMap::new();
     };
     s.factories
@@ -3369,6 +3401,8 @@ fn concierge(
 pub const LOGIN_NAME: &str = "login";
 /// The chat's name, `chat.<domain>`. No project may take it.
 pub const CHAT_NAME: &str = "chat";
+/// Foreman's name in what the settings say of its login.
+pub const FOREMAN: &str = "foreman";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";
 

@@ -15,8 +15,8 @@ use industry::gate::{Gated, parse};
 use industry::host::layout::Layout;
 use industry::host::units::units;
 
-fn chat() -> settings::Chat {
-    settings::Chat {
+fn chat() -> settings::Foreman {
+    settings::Foreman {
         listen: "0.0.0.0:8490".parse().unwrap(),
         factories: vec!["acme-web".to_owned()],
         pass_minutes: 10,
@@ -222,7 +222,7 @@ fn append(path: &Path, text: &str) {
     std::fs::write(path, format!("{old}{text}")).unwrap();
 }
 
-/// The example's pool, which ships with no servers, with one: `[chat]` needs it.
+/// The example's pool, which ships with no servers, with one: `[foreman]` needs it.
 fn with_a_server(toml: &Path) {
     let text = std::fs::read_to_string(toml).unwrap();
     assert!(text.contains("\nservers = []\n"));
@@ -233,7 +233,7 @@ fn with_a_server(toml: &Path) {
     std::fs::write(toml, text).unwrap();
 }
 
-/// The example settings, in `d/repo`, with `[chat]` for acme-web when
+/// The example settings, in `d/repo`, with `[foreman]` for acme-web when
 /// `with_chat`.
 fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
@@ -243,7 +243,7 @@ fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
         with_a_server(&repo.join("industry.toml"));
         append(
             &repo.join("industry.toml"),
-            "\n[chat]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+            "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
              app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
         );
@@ -309,7 +309,7 @@ fn gate_exits_78_without_chat() {
     let (code, out, err) = gate(Some("status --json"), &[Path::new("--repo"), &repo]);
     assert_eq!(code, 78, "{err}");
     assert!(out.is_empty(), "{out}");
-    assert!(err.contains("[chat]"), "{err}");
+    assert!(err.contains("[foreman]"), "{err}");
 }
 
 #[test]
@@ -564,8 +564,8 @@ fn gate_usage_without_a_gateway_exits_78() {
         h.repo.join("factories/acme-web/models.json"),
     )
     .unwrap();
-    // The settings refuse this before the gate looks: `[chat]` needs a gateway.
-    assert_stopped(h.usage(), "[chat] needs a [gateway]");
+    // The settings refuse this before the gate looks: `[foreman]` needs a gateway.
+    assert_stopped(h.usage(), "[foreman] needs a [gateway]");
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn gate_usage_exits_78_without_chat() {
     let repo = settings_repo(&d, false);
     assert_stopped(
         gate(Some("usage --json"), &[Path::new("--repo"), &repo]),
-        "[chat]",
+        "[foreman]",
     );
 }
 
