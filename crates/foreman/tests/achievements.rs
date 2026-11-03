@@ -4,10 +4,10 @@
 //! built `Cards` and check what the page gets. The moment is a parameter, so
 //! nothing here reads a clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foreman::achievements::{
-    self, Card, Cards, Factory, GROUP_MAX, Kept, MIN_ACTIVE_SECONDS, Mark, Panel, Tokens,
+    self, Card, Cards, Factory, GROUP_MAX, Kept, MIN_ACTIVE_SECONDS, Mark, Panel, Rate, Tokens,
 };
 use serde_json::{Value, json};
 
@@ -196,12 +196,11 @@ fn card(issue: u64, factory: &str) -> Card {
         parts_done: 0,
         hours: Some(1.0),
         seconds: Some(3_600),
-        throughput: None,
-        lines: None,
-        parts_per_day: None,
+        rate: None,
         success: None,
         mark: Mark::None,
         tokens: None,
+        tokens_missing: 0,
     }
 }
 
@@ -329,6 +328,33 @@ fn the_head_counts_epics_tickets_hours_tokens_and_success() {
     );
     // Three cycles: two went through (both parks on a merge, and the close).
     assert!(all.contains("<b>67%</b> of cycles went through"), "{all}");
+}
+
+#[test]
+fn a_head_never_holds_hours_and_no_history_together() {
+    // The three history fields of a `Head` move together, and only the
+    // constructors make a head. The page draws hours when `hours` is Some and
+    // the "no history" sentence when `no_history` is true, so a head holding
+    // both would draw hours and disclaim them on the same line. The fixture has
+    // a factory with history and one without, so both sides of the coupling are
+    // seen; the All tab is added, which is a third constructor.
+    let cards = fixture_cards();
+    assert!(cards.heads.len() >= 2, "a factory with and without history");
+    for head in &cards.heads {
+        if head.no_history() {
+            assert!(head.hours.is_none(), "no history says no hours: {head:?}");
+            assert!(
+                head.unreadable().is_none(),
+                "no history is not a count of unreadable lines: {head:?}"
+            );
+        } else {
+            assert!(head.hours.is_some(), "a history gives hours: {head:?}");
+            assert!(
+                head.unreadable().is_some(),
+                "a history counts its unreadable lines: {head:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -530,8 +556,12 @@ fn hours_are_one_decimal_and_the_lines_and_hours_stand_under_the_rate() {
     let mut c = card(1, WEB);
     c.seconds = Some(3 * 3_600 + 30 * 60);
     c.hours = Some(3.5);
-    c.throughput = Some(420.0);
-    c.lines = Some(1_260);
+    c.rate = Some(Rate {
+        parts_per_day: None,
+        throughput: Some(420.0),
+        lines: Some(1_260),
+        seconds: 3 * 3_600 + 30 * 60,
+    });
     let html = drawn(cards_of(vec![c]));
     assert!(
         html.contains("<dt>Active</dt><dd><b>3.5 h</b></dd>"),
@@ -544,8 +574,12 @@ fn hours_are_one_decimal_and_the_lines_and_hours_stand_under_the_rate() {
 #[test]
 fn a_rate_below_ten_reads_with_one_decimal() {
     let mut c = card(1, WEB);
-    c.throughput = Some(9.4);
-    c.lines = Some(28);
+    c.rate = Some(Rate {
+        parts_per_day: None,
+        throughput: Some(9.4),
+        lines: Some(28),
+        seconds: 3_600,
+    });
     let html = drawn(cards_of(vec![c]));
     assert!(html.contains("<b>9.4</b> lines/h"), "{html}");
 }
@@ -558,8 +592,12 @@ fn an_epic_rates_its_parts_per_active_day() {
     epic.parts_done = 2;
     epic.seconds = Some(2 * 86_400);
     epic.hours = Some(48.0);
-    epic.throughput = Some(10.0);
-    epic.parts_per_day = Some(1.0);
+    epic.rate = Some(Rate {
+        parts_per_day: Some(1.0),
+        throughput: Some(10.0),
+        lines: None,
+        seconds: 2 * 86_400,
+    });
     let html = drawn(cards_of(vec![epic]));
     assert!(html.contains("<b>1.0</b> parts/day"), "{html}");
     assert!(html.contains("2 of 2 parts in 48.0 h"), "{html}");
@@ -569,8 +607,7 @@ fn an_epic_rates_its_parts_per_active_day() {
 fn below_six_minutes_of_active_time_no_rate_is_shown() {
     let mut c = card(1, WEB);
     c.seconds = Some(MIN_ACTIVE_SECONDS - 1);
-    c.throughput = None; // the rule leaves it out; the drawing must too
-    c.lines = None;
+    c.rate = None; // the rule leaves it out; the drawing must too
     let html = drawn(cards_of(vec![c]));
     assert!(!html.contains("Throughput"), "{html}");
 }
@@ -580,7 +617,7 @@ fn a_card_with_no_history_shows_no_hours_and_no_rate() {
     let mut c = card(1, WEB);
     c.hours = None;
     c.seconds = None;
-    c.throughput = None;
+    c.rate = None;
     let html = drawn(cards_of(vec![c]));
     assert!(!html.contains("Active"), "{html}");
     assert!(!html.contains("0.0 h"), "{html}");
@@ -649,7 +686,12 @@ fn an_epic_shows_no_tokens_when_one_part_has_none() {
     assert_eq!(epic.tokens, None, "22 has no row");
     let html = landing(&cards, &fixture_kept());
     let block = epic_card(&html, 20);
-    assert!(!block.contains("<dt>Tokens</dt>"), "{block}");
+    // The sum the panel refused is named, so the card is not read as a factory
+    // that spent nothing at all.
+    assert!(
+        block.contains("<dt>Tokens</dt><dd>not shown: 1 of 2 parts has none</dd>"),
+        "{block}"
+    );
 }
 
 #[test]
@@ -803,7 +845,7 @@ fn the_head_of_the_all_tab_is_the_sum_of_the_factories() {
     assert_eq!(all.factory, None);
     assert_eq!(all.epics, 1);
     assert_eq!(all.tickets, 3);
-    assert_eq!(all.success, Some(67));
+    assert_eq!(all.success(), Some(67));
     // The head of a factory is its own.
     let web = cards
         .heads
@@ -811,15 +853,48 @@ fn the_head_of_the_all_tab_is_the_sum_of_the_factories() {
         .find(|h| h.factory.as_deref() == Some(WEB))
         .unwrap();
     assert_eq!(web.tickets, 2);
-    assert!(!web.no_history);
+    assert!(!web.no_history());
     let api = cards
         .heads
         .iter()
         .find(|h| h.factory.as_deref() == Some(API))
         .unwrap();
-    assert!(api.no_history);
+    assert!(api.no_history());
     assert_eq!(api.hours, None);
-    assert_eq!(api.success, None);
+    assert_eq!(api.success(), None);
+}
+
+#[test]
+fn the_all_tab_adds_cycles_and_not_rounded_percents() {
+    // Two factories of three cycles each, two gone through in both: 4 of 6 is
+    // 67%. Reconstructing the All tab from each factory's rounded 67 was how
+    // the tab lost a cycle to the rounding step.
+    let mut issues: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut lines: BTreeMap<String, achievements::History> = BTreeMap::new();
+    let store: Vec<Vec<Value>> = [1, 2]
+        .iter()
+        .map(|_| {
+            vec![
+                run_with(1, "closed"),
+                run_with(1, "closed"),
+                run_with(1, "failed"),
+            ]
+        })
+        .collect();
+    for (f, runs) in [WEB, API].iter().zip(store.iter()) {
+        issues.insert(f.to_string(), vec![closed(1)]);
+        lines.insert(f.to_string(), Some(&runs[..]));
+    }
+    let cards = achievements::cards(&issues, &lines, &BTreeMap::new(), now());
+    for h in &cards.heads[1..] {
+        assert_eq!(h.success(), Some(67), "each factory on its own");
+    }
+    assert_eq!(cards.heads[0].success(), Some(67), "the true 4 of 6");
+}
+
+/// A cycle that ended in the window with `outcome`, long enough to be a try.
+fn run_with(issue: u64, outcome: &str) -> Value {
+    json!({"kind": "work", "issue": issue, "seconds": 3_600, "outcome": outcome, "ended": NOW})
 }
 
 #[test]
@@ -872,7 +947,7 @@ fn a_factory_kept_as_having_no_history_gives_the_cards_no_hours() {
     // A factory that has no history cannot say it worked no hours, so a card of
     // it has none rather than 0.
     assert_eq!(c.hours, None);
-    assert_eq!(c.throughput, None);
+    assert_eq!(c.rate, None);
     assert_eq!(c.mark, Mark::None);
 }
 
@@ -988,9 +1063,40 @@ fn a_panel_draws_every_class_and_a_dead_rule_is_caught() {
     }
 }
 
+#[test]
+fn the_switch_and_its_rules_stand_together() {
+    // The script shows one tab at a time by putting `is-switched` on the panel,
+    // and the sheet has no other way to hide a tab: `.ach-tab[hidden]` is what
+    // makes `view.hidden` bite, and the two `.is-switched` rules hide the switch
+    // before the script has run and the tab heading once it has. Drop any one
+    // and a page with the script shows an empty panel with no error. The
+    // `classes_of` walk cannot see them (no `ach-` token on the state class), so
+    // this is the seam named in its doc, not a live rule that test reads.
+    let css = std::fs::read_to_string(assets().join("chat.css")).expect("chat.css");
+    for rule in [
+        ".achievements:not(.is-switched) .ach-switch",
+        ".achievements.is-switched .ach-tab h3",
+        ".ach-tab[hidden]",
+    ] {
+        assert!(css.contains(rule), "{rule} is not in the sheet: {css}");
+    }
+    // And the precondition the toggle tests for: `body` gives a checked All
+    // radio only when it draws the switch, so `again` and the class agree.
+    let html = landing(&fixture_cards(), &fixture_kept());
+    assert!(
+        html.contains("class=\"usage-switch ach-switch\"")
+            && html.contains("name=\"achievements\" value=\"\" checked>All"),
+        "a panel with a switch must check All: {html}"
+    );
+}
+
 /// Every `.ach-*` selector of a style sheet. A class is kept when its first
 /// token is `ach-*`, so the drawing's state classes (`is-epic`) and the
 /// script's attribute selector are checked by the base class they follow.
+///
+/// What it does not reach, and so what `the_switch_and_its_rules_stand_together`
+/// pins by hand: the two `.is-switched` rules and `.ach-tab[hidden]`, which the
+/// script's toggle depends on but which carry no `ach-` token for this walk.
 ///
 /// What it does not do, and what keeps the check honest: a selector spans one
 /// line (a rule that opens across lines is read as none), comments are not
@@ -1106,15 +1212,399 @@ fn a_run_that_names_no_kind_is_no_hours_but_the_head_says_so() {
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
     assert_eq!(c.seconds, Some(3_600), "the unread line adds no hours");
     let head = &cards.heads[1];
-    assert_eq!(head.unreadable, Some(1), "and the head says there was one");
+    assert_eq!(
+        head.unreadable(),
+        Some(1),
+        "and the head says there was one"
+    );
+}
+
+#[test]
+fn a_run_whose_time_will_not_read_counts_as_a_line_the_panel_could_not_read() {
+    // A gate that starts printing `ended` without `started` must not be paid
+    // for in free cycles: the line counts as one the panel could not read, and
+    // adds no hours.
+    let cards = built(
+        vec![closed(1)],
+        vec![json!({"kind": "work", "issue": 1, "ended": NOW})],
+    );
+    let head = &cards.heads[1];
+    assert_eq!(
+        head.unreadable(),
+        Some(1),
+        "a run with no seconds and no span is an unreadable line"
+    );
+    assert_eq!(head.hours, Some(0.0), "and it adds no hours");
+}
+
+#[test]
+fn a_run_that_says_nothing_about_how_it_ended_is_not_a_try_that_went_through() {
+    // The panel's rule is positive: a word it cannot name never moves the
+    // percent or the medal, and neither does the absence of the word.
+    let cards = built(
+        vec![closed(1)],
+        vec![json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW})],
+    );
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    assert_eq!(c.success, Some(0), "a silent run is not a success");
+    assert_eq!(c.mark, Mark::None, "and earns no medal");
+}
+
+#[test]
+fn a_park_that_names_no_reason_is_not_a_wait_on_a_merge() {
+    // A park whose word is absent is not silently an ordinary park either: the
+    // panel cannot tell it from a wait on a person, and does not guess.
+    for (what, line) in [
+        (
+            "a flag with no reason",
+            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+                    "parked": true}),
+        ),
+        (
+            "an outcome of parked with no reason",
+            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+                    "outcome": "parked"}),
+        ),
+        (
+            "an empty reason",
+            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+                    "parked": true, "parkReason": ""}),
+        ),
+    ] {
+        let cards = built(vec![closed(1)], vec![line]);
+        let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+        assert_eq!(c.success, Some(0), "{what} read as a try that went through");
+    }
+}
+
+#[test]
+fn a_parked_flag_reads_by_the_values_the_panel_names() {
+    // The values are named, so the reading is decided and not accidental: the
+    // words and forms tehas uses for "no park" read as not parked, and a value
+    // the panel has no reading for reads as parked. A park that is not a wait
+    // on a merge never counts as a success, so the guess is the safe one.
+    for (value, parked) in [
+        (json!(false), false),
+        (json!("none"), false),
+        (json!(null), false),
+        (json!(0), false),
+        (json!([]), false),
+        (json!("0"), true),
+        (json!("review"), true),
+    ] {
+        // `outcome` is `closed`, the word for a try that landed: if the flag is
+        // read as parked, the park wins and the run did not go through (0);
+        // if it is read as not parked, `closed` does and it did (100). That is
+        // the only difference the flag carries, so it is what this pins. The
+        // forms that mean "none" — false, 0, an empty list, null, the word
+        // "none" — read as not parked; any other value is the reason and reads
+        // as parked.
+        let mut line = json!({"kind": "work", "issue": 1, "seconds": 3_600,
+                             "ended": NOW, "outcome": "closed"});
+        line["parked"] = value.clone();
+        let cards = built(vec![closed(1)], vec![line]);
+        let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+        let expected = if parked { Some(0) } else { Some(100) };
+        assert_eq!(
+            c.success, expected,
+            "parked {value} read as parked: {parked}"
+        );
+    }
+}
+
+#[test]
+fn a_merged_pull_request_gives_the_changed_lines_and_the_rate() {
+    // The chain the ticket's throughput line is made of: a merged PR with a
+    // diff, enough active time, and the two figures the card prints.
+    let cards = built(vec![closed_with_pr(1, 120, 40)], vec![run(1, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    let rate = c.rate.expect("a rate above six minutes");
+    assert_eq!(rate.lines, Some(160));
+    assert_eq!(rate.throughput, Some(160.0), "160 lines in one hour");
+    let html = landing(&cards, &Kept::default());
+    assert!(html.contains("160 lines in 1.0 h"), "{html}");
+}
+
+#[test]
+fn a_ticket_with_no_merged_pull_request_draws_no_throughput_line() {
+    // `rate.lines` is `Some(changed)` exactly when a throughput is drawn, so
+    // `under`'s "no merged pull request" arm is not reachable through the
+    // drawing: a ticket with no merged PR has no lines, no throughput, and no
+    // throughput line at all. This pins that, so the word is not made
+    // always-true (or always-absent) by a reader of #375/#376 that misreads
+    // `merged` — the line is simply not drawn, which is what the invariant
+    // `throughput.is_some() == lines.is_some()` guarantees.
+    let cards = built(vec![closed(1)], vec![run(1, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    let rate = c.rate.expect("the run gives active time");
+    assert_eq!(rate.lines, None, "no pull request, no lines");
+    assert_eq!(rate.throughput, None, "no lines, no throughput");
+    let html = landing(&cards, &Kept::default());
+    assert!(
+        !html.contains("Throughput"),
+        "a ticket with no lines draws no throughput line: {html}"
+    );
+    assert!(!html.contains("no merged pull request"), "{html}");
+    // A merged PR of zero changed lines is the same case through the reader: no
+    // lines to divide, so no line is drawn — not "0 lines", which would imply a
+    // rate that is not there.
+    let cards = built(vec![closed_with_pr(2, 0, 0)], vec![run(2, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 2).expect("a card");
+    let rate = c.rate.expect("the run gives active time");
+    assert_eq!(rate.lines, None, "a merged PR of no diff is no lines");
+    assert_eq!(rate.throughput, None, "no diff, no rate");
+    let html = landing(&cards, &Kept::default());
+    assert!(!html.contains("0 lines"), "no phantom zero rate: {html}");
+    assert!(!html.contains("Throughput"), "{html}");
+}
+
+#[test]
+fn a_pull_request_the_read_does_not_say_was_merged_adds_no_lines() {
+    // `merged` and `mergedAt` are the gate: a closed PR, or one with no moment,
+    // is not a diff the card may count; nor is a diff that does not read.
+    for (what, pr) in [
+        (
+            "not merged",
+            json!({"merged": false, "mergedAt": NOW, "additions": 10, "deletions": 5}),
+        ),
+        (
+            "no mergedAt",
+            json!({"merged": true, "additions": 10, "deletions": 5}),
+        ),
+        (
+            "an empty mergedAt",
+            json!({"merged": true, "mergedAt": "", "additions": 10, "deletions": 5}),
+        ),
+        (
+            "sides that do not read",
+            json!({"merged": true, "mergedAt": NOW, "additions": "many", "deletions": null}),
+        ),
+    ] {
+        let mut node = closed(1);
+        node["closedByPullRequestsReferences"]["nodes"] = json!([pr]);
+        let cards = built(vec![node], vec![run(1, 3_600)]);
+        let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+        let rate = c.rate.expect("the run is long enough for a rate");
+        assert_eq!(rate.lines, None, "{what} was counted as a diff");
+        assert_eq!(rate.throughput, None, "{what} gave a rate");
+    }
+}
+
+#[test]
+fn a_diff_beyond_the_ceiling_is_clamped_and_not_wrapped() {
+    // A number that is not a diff cannot turn the card's lines into 18 billion
+    // of them: each side is clamped before it is added, and the total after.
+    let mut node = closed(1);
+    node["closedByPullRequestsReferences"]["nodes"] = json!([
+        {"merged": true, "mergedAt": NOW, "additions": u64::MAX, "deletions": u64::MAX},
+        {"merged": true, "mergedAt": NOW, "additions": 1, "deletions": 0},
+    ]);
+    let cards = built(vec![node], vec![run(1, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    let rate = c.rate.expect("a rate");
+    assert_eq!(rate.lines, Some(100_000), "the ceiling, not a wrap");
+}
+
+/// A closed node whose one pull request was merged with a diff of `additions`
+/// and `deletions`: the four keys `changed_lines` reads, and nothing else.
+fn closed_with_pr(n: u64, additions: u64, deletions: u64) -> Value {
+    let mut node = closed(n);
+    node["closedByPullRequestsReferences"]["nodes"] = json!([
+        {"number": 9, "merged": true, "mergedAt": NOW, "additions": additions, "deletions": deletions}
+    ]);
+    node
+}
+
+#[test]
+fn the_changed_lines_keys_are_the_four_the_reader_names() {
+    // `changed_lines` is the one owner of the shape of a closed pull request,
+    // so the keys it reads are named here: a rename fails a test rather than
+    // drawing blanks through the real path.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/achievements.rs"),
+    )
+    .expect("achievements.rs");
+    let body = src
+        .split("fn changed_lines(issue: &Value) -> u64 {")
+        .nth(1)
+        .expect("changed_lines")
+        .split("\n}")
+        .next()
+        .expect("its body");
+    for key in ["merged", "mergedAt", "additions", "deletions"] {
+        assert!(body.contains(&format!("\"{key}\"")), "{key} is not read");
+    }
+}
+
+#[test]
+fn the_panel_and_the_queue_call_the_same_node_an_epic() {
+    // `github`'s EPIC is private, so the panel keeps its own copy of the label.
+    // This is the pin that copy needs: the same node is an epic to the queue's
+    // view and to the panel, and no epic to both. Rename either label and an
+    // assert fails instead of the epic drawing as two loose tickets.
+    for (node, is_epic) in [
+        (
+            json!({"number": 20, "labels": {"nodes": [{"name": "epic"}]},
+                   "subIssues": {"nodes": []}}),
+            true,
+        ),
+        (
+            json!({"number": 20, "labels": {"nodes": []},
+                   "subIssues": {"nodes": [{"number": 21}]}}),
+            true,
+        ),
+        (
+            json!({"number": 20, "labels": {"nodes": [{"name": "tehas:ready"}]},
+                   "subIssues": {"nodes": []}}),
+            false,
+        ),
+    ] {
+        let issue = node["number"].as_u64().unwrap();
+        // The panel's own reading, through the only door it has: an epic is a
+        // card of the Epics group. The node's own labels and sub-issues go on
+        // the closed card, and a history line of its own makes it the factory's
+        // work, which is what a card requires.
+        let mut node_closed = closed(issue);
+        node_closed["labels"] = node["labels"].clone();
+        node_closed["subIssues"] = node["subIssues"].clone();
+        let cards = built(vec![node_closed], vec![run(issue, 3_600)]);
+        let as_epic = cards.epics.iter().any(|c| c.issue == issue);
+        assert_eq!(as_epic, is_epic, "the panel read the node as {as_epic}");
+        // And the queue agrees on the same labels and sub-issues.
+        let open = json!({"number": issue, "__typename": "Issue", "state": "OPEN",
+                         "title": "x", "labels": node["labels"].clone(),
+                         "subIssues": node["subIssues"].clone()});
+        let view = foreman::github::view(&[open], &BTreeSet::new(), &BTreeSet::new());
+        assert_eq!(
+            view.epics.contains_key(&issue),
+            is_epic,
+            "the queue did not read the same node the same way"
+        );
+    }
+}
+
+#[test]
+fn a_broken_closed_read_says_why_and_the_reason_is_escaped() {
+    // The note says why the closed-issue read broke, as the history one did:
+    // the reason is text the panel did not write, so it is escaped.
+    let mut kept = Kept::default();
+    kept.set_closed(WEB, vec![closed(1)], now() - 86_400);
+    kept.closed_failed(WEB, "the gate said \"<nope>\"".to_owned(), now() - 600);
+    let mut c = card(1, WEB);
+    c.closed_at = now() - 86_400;
+    let html = landing(&cards_of(vec![c]), &kept);
+    assert!(
+        html.contains(
+            "acme-web's closed issues did not read (10 min ago): the gate said &quot;&lt;nope&gt;&quot;"
+        ),
+        "{html}"
+    );
+    // The card itself still marks itself as one the page is keeping.
+    assert!(html.contains("read failed 10 min ago"), "{html}");
+}
+
+#[test]
+fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
+    let mut kept = Kept::default();
+    kept.set_closed(WEB, vec![closed(1)], now() - 600);
+    kept.history_failed(WEB, "/x".repeat(4_000), now() - 600);
+    let html = landing(&cards_of(vec![card(1, WEB)]), &kept);
+    assert!(html.contains("/x/x/x"), "{html}");
+    let note = html
+        .split("<p class=\"usage-note\">")
+        .nth(1)
+        .expect("the note")
+        .split("</p>")
+        .next()
+        .unwrap();
+    assert!(
+        note.chars().count() < 600,
+        "the note is {} long",
+        note.chars().count()
+    );
+}
+
+#[test]
+fn the_page_keeps_the_newest_reads_and_says_what_it_left_out() {
+    // What one verb prints cannot set the cost of every page: the kept set is
+    // bounded, and the note says how much of it the page did not read.
+    let many = (0..(Kept::KEEP_MAX as u64 + 7))
+        .map(|i| closed(i + 1))
+        .collect();
+    let mut kept = Kept::default();
+    kept.set_closed(WEB, many, now());
+    kept.set_history(WEB, Vec::new(), false, now());
+    assert_eq!(kept.factories[WEB].issues.len(), Kept::KEEP_MAX);
+    assert_eq!(kept.factories[WEB].refused_closed, 7);
+    let html = landing(&cards_of(vec![card(1, WEB)]), &kept);
+    assert!(
+        html.contains("7 issues were left out of the cards"),
+        "{html}"
+    );
+    // A read the cap does not reach says nothing about it.
+    let mut few = Kept::default();
+    few.set_closed(WEB, vec![closed(1)], now());
+    few.set_history(WEB, Vec::new(), false, now());
+    assert_eq!(few.factories[WEB].refused_closed, 0);
+    let quiet = landing(&cards_of(vec![card(1, WEB)]), &few);
+    assert!(!quiet.contains("left out of the cards"), "{quiet}");
+}
+
+#[test]
+fn a_repository_the_settings_got_wrong_draws_no_link() {
+    // The settings narrow the character class, but a value that passes
+    // `settings::is_repo` can still be host-shaped or carry a `..` segment,
+    // each of which would walk a card's link off a GitHub repository. Such a
+    // value draws the bare number, as a factory with no repository does.
+    for bad in [
+        "evil.com/x",
+        "acme/../../etc",
+        ".acme/web",
+        "acme/a..b",
+        "acme/.",
+        "acme/",
+        "/web",
+        "no-slash",
+    ] {
+        let html = landed_with_repo(bad);
+        assert!(
+            html.contains("<span class=\"ach-issue\">#1</span>"),
+            "{bad:?} drew a link: {html}"
+        );
+        assert!(!html.contains(bad), "{bad:?} reached the page: {html}");
+    }
+    // And a good one still links.
+    let html = landed_with_repo("acme/web");
+    assert!(
+        html.contains("href=\"https://github.com/acme/web/issues/1\""),
+        "{html}"
+    );
+}
+
+/// The landing panel of one card of WEB with `repo` as its repository.
+fn landed_with_repo(repo: &str) -> String {
+    let cards = cards_of(vec![card(1, WEB)]);
+    let repos = BTreeMap::from([(WEB.to_owned(), repo.to_owned())]);
+    achievements::section(&Panel::Read {
+        cards: &cards,
+        kept: &Kept::default(),
+        repos: &repos,
+        factories: &[WEB.to_owned()],
+        tabs: false,
+        now: now(),
+    })
 }
 
 #[test]
 fn a_ticket_below_six_minutes_shows_no_rate() {
-    // A few lines in a few seconds is not a rate.
-    let cards = built(vec![closed(1)], vec![run_lines(1, 60, 40)]);
+    // A few lines in a few seconds is not a rate: the pull request is there and
+    // the diff is real, and only the six active minutes are missing.
+    let cards = built(
+        vec![closed_with_pr(1, 40, 0)],
+        vec![json!({"kind": "work", "issue": 1, "seconds": 60, "outcome": "closed", "ended": NOW})],
+    );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
-    assert_eq!(c.throughput, None);
+    assert_eq!(c.rate, None, "no rate below six active minutes");
     assert_eq!(c.seconds, Some(60), "its hours are still its own");
 }
 
@@ -1134,11 +1624,4 @@ fn one_run(n: u64) -> Vec<Value> {
 /// A cycle that ended, and worked `s` seconds of the window.
 fn run(n: u64, s: i64) -> Value {
     json!({"kind": "work", "issue": n, "seconds": s, "outcome": "closed", "ended": NOW})
-}
-
-/// As `run`, with a diff of `lines` changed lines on its pull request.
-fn run_lines(n: u64, s: i64, lines: u64) -> Value {
-    let mut r = run(n, s);
-    r["lines"] = json!(lines);
-    r
 }

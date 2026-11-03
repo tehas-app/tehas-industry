@@ -357,6 +357,11 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
    light theme, under the 4.5:1 the card's text has to hold. */
 .ach-stale { display: block; color: #7a4a12; }
 :root[data-mode="dark"] .ach-stale { color: var(--stage-review); }
+/* The cards are from the last good poll: a fetch that answered the token panel
+   but not the achievements block leaves the grid on screen, and it must not
+   read as current. Set by landing.js, so no server render carries it and the
+   dead-rule test cannot see it drawn; the client's own seam. */
+.achievements.is-stale .ach-body { opacity: 0.55; }
 /* The medal: a shape of its own, with its word beside it always. */
 .ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }
 .ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }

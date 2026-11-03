@@ -103,6 +103,77 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str()
 }
 
+/// A moment as a `<time>`, with how long ago it was: the one rendering the
+/// activity rows and the achievements cards share, so a page cannot hold two
+/// ideas of what "three hours ago" looks like. `at` and `now` are seconds since
+/// the epoch. A moment that will not format is drawn as a plain age in a
+/// `<span>`: an empty `datetime` beside an age that still prints would read as
+/// a card whose moment was known.
+pub(crate) fn when(at: i64, now: i64) -> String {
+    let Some(t) = chrono::DateTime::from_timestamp(at, 0) else {
+        return format!("<span>{}</span>", crate::usage::ago(now.saturating_sub(at)));
+    };
+    let iso = t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let shown = t.format("%Y-%m-%d %H:%M UTC").to_string();
+    format!(
+        "<time datetime=\"{}\" title=\"{}\">{}</time>",
+        escape(&iso),
+        escape(&shown),
+        crate::usage::ago(now.saturating_sub(at))
+    )
+}
+
+/// An issue number, linked to its repository when one is known. `class` is the
+/// class the panel's own style sheet gives it, since the activity rows and the
+/// cards draw the same element under different names. Without a repository the
+/// number stands alone in a `<span>` of the same class.
+pub(crate) fn issue_link(class: &str, repo: Option<&str>, issue: u64) -> String {
+    match repo {
+        Some(r) => format!(
+            "<a class=\"{class}\" href=\"https://github.com/{}/issues/{}\" target=\"_blank\" \
+             rel=\"noopener\">#{}</a>",
+            escape(r),
+            issue,
+            issue
+        ),
+        None => format!("<span class=\"{class}\">#{issue}</span>"),
+    }
+}
+
+/// Text cut to `limit` characters on a word: its `words`, run together with one
+/// space between them, shortened to the last whole word that fits. The second
+/// is true when the words are longer than `limit` — whether or not the cut
+/// changed anything, which is what both panels ask when they decide to carry
+/// the whole elsewhere. When even one word is too long the cut takes the first
+/// `limit` characters of it rather than drawing nothing, and with `ellipsis` it
+/// ends on the mark the activity rows print.
+pub(crate) fn cut_to_words(words: &[&str], limit: usize, ellipsis: bool) -> (String, bool) {
+    let joined = words.join(" ");
+    let cut = joined.chars().count() > limit;
+    if !cut {
+        return (joined, false);
+    }
+    let room = limit - usize::from(ellipsis);
+    let mut out = String::new();
+    for w in words {
+        let n = out.chars().count() + usize::from(!out.is_empty()) + w.chars().count();
+        if n > room {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out = joined.chars().take(room).collect();
+    }
+    if ellipsis {
+        out.push('…');
+    }
+    (out, true)
+}
+
 fn number(v: &Value, key: &str) -> Option<u64> {
     v[key].as_u64()
 }
