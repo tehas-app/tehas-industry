@@ -499,14 +499,14 @@ fn the_database_has_the_designs_tables_wal_and_a_version() {
     let version: i64 = side
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let mode: String = side
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
     side.execute(
-        "INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
-         VALUES ('day', '2026-11-01', 'f', 'alice', 'p', 'm', 1, 0, 0, 0, 0)",
+        "INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+         VALUES ('day', '2026-11-01', 'f', 'alice', 'p', 'm', 1, 0, 0, 0, 0, 0, 0)",
         [],
     )
     .unwrap();
@@ -520,14 +520,14 @@ fn a_database_from_a_later_version_does_not_open() {
     Store::open(&d.db()).unwrap();
     Connection::open(d.db())
         .unwrap()
-        .pragma_update(None, "user_version", 3)
+        .pragma_update(None, "user_version", 4)
         .unwrap();
     let e = Store::open(&d.db()).err().expect("refused");
     assert!(e.contains("version"), "{e}");
 }
 
 #[test]
-fn a_database_of_version_1_moves_to_2_and_keeps_every_total() {
+fn a_database_of_version_1_moves_up_and_keeps_every_total() {
     let d = dir();
     {
         let old = Connection::open(d.db()).unwrap();
@@ -562,12 +562,80 @@ fn a_database_of_version_1_moves_to_2_and_keeps_every_total() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     // Reading on adds to the same row.
     append(&d.records(), &line(10));
     let mut store = Store::open(&d.db()).unwrap();
     store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
     assert_eq!(today(&d).input, 50);
+}
+
+#[test]
+fn a_database_of_version_2_keeps_every_total_and_has_no_speed_before() {
+    let d = dir();
+    {
+        let old = Connection::open(d.db()).unwrap();
+        old.execute_batch(
+            "CREATE TABLE totals (
+               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
+               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
+               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
+               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
+               PRIMARY KEY (span, at, factory, person, pool, model));
+             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2);
+             INSERT INTO kv VALUES ('offset', '0');
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let day = today(&d);
+    assert_eq!(
+        (day.requests, day.input, day.cached, day.timed, day.rate_sum),
+        (3, 40, 2, 0, 0)
+    );
+    append(&d.records(), &streamed(now(), 100, 2_000));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let day = today(&d);
+    assert_eq!((day.requests, day.timed, day.rate_sum), (4, 1, 50_000));
+}
+
+/// A streamed answer of `output` tokens whose headers came `ms` before it
+/// ended at `ended`.
+fn streamed(ended: DateTime<Utc>, output: u64, ms: i64) -> String {
+    let line = serde_json::to_string(&Record {
+        time: ended - chrono::TimeDelta::milliseconds(ms),
+        caller: "acme-web".to_owned(),
+        project: None,
+        pool: "main".to_owned(),
+        model: Some("m".to_owned()),
+        status: 200,
+        stream: true,
+        tokens: Tokens::Counted(Usage {
+            input: 10,
+            output,
+            cached: Some(4),
+        }),
+        ended: Some(ended),
+    })
+    .unwrap();
+    format!("{line}\n")
+}
+
+#[test]
+fn each_streamed_request_adds_its_own_speed() {
+    let d = dir();
+    // 100 tokens in 2 s and 300 in 1 s: a mean of 175 per second, where the
+    // tokens over the time would say 133.
+    append(&d.records(), &streamed(now(), 100, 2_000));
+    append(&d.records(), &streamed(now(), 300, 1_000));
+    // A whole answer has no speed.
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let day = today(&d);
+    assert_eq!((day.requests, day.timed, day.rate_sum), (3, 2, 350_000));
 }
 
 #[test]
