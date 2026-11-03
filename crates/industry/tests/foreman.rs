@@ -1438,7 +1438,7 @@ fn written_on_the_host(first: &Fake, w: &World) {
 }
 
 /// Nothing opens `/dev/stdin`: under `incus exec` fd 0 is the host's pipe,
-/// which an unprivileged container cannot open again, and on koala the
+/// which an unprivileged container cannot open again, and on a host the
 /// host's own `install /dev/stdin` failed under `industry upgrade` too.
 #[test]
 fn nothing_opens_dev_stdin() {
