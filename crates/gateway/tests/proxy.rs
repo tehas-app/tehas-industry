@@ -309,16 +309,22 @@ impl Gw {
 /// A gateway with pool `main` on `servers` (the first with a token) and
 /// pool `other` on a server nothing listens on.
 async fn gateway(servers: &[SocketAddr]) -> Gw {
-    let list: Vec<String> = servers
+    let urls: Vec<String> = servers.iter().map(|a| format!("http://{a}/v1")).collect();
+    gateway_at(&urls).await
+}
+
+/// [`gateway`] with each server's URL as given, scheme and all.
+async fn gateway_at(urls: &[String]) -> Gw {
+    let list: Vec<String> = urls
         .iter()
         .enumerate()
-        .map(|(i, a)| {
+        .map(|(i, u)| {
             let token = if i == 0 {
                 ", token_env = \"TOKEN\""
             } else {
                 ""
             };
-            format!("{{ url = \"http://{a}/v1\"{token} }}")
+            format!("{{ url = \"{u}\"{token} }}")
         })
         .collect();
     let text = format!(
@@ -779,6 +785,24 @@ async fn a_server_that_will_not_connect_is_passed_over_within_the_connect_bound(
          ended the wait: {waited:?}"
     );
     assert_eq!(gw.record().await.tokens, counted());
+}
+
+/// The model servers are https. A connector built by hand refuses any
+/// scheme but http unless told otherwise, and every request then failed at
+/// once as unreachable, from 0.7.7 on.
+#[tokio::test]
+async fn an_https_server_is_dialled() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gw = gateway_at(&[format!("https://{addr}/v1")]).await;
+    let dialled = tokio::spawn(async move { listener.accept().await.is_ok() });
+    // The handshake fails, as nothing here speaks TLS: only the dial counts.
+    let _ = chat(&gw, r#"{"model":"chat"}"#).await;
+    let dialled = tokio::time::timeout(Duration::from_secs(5), dialled).await;
+    assert!(
+        matches!(dialled, Ok(Ok(true))),
+        "the gateway never connected to an https server"
+    );
 }
 
 #[tokio::test]
