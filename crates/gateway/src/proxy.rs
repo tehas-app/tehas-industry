@@ -506,9 +506,10 @@ impl Drop for Metered {
         };
         let ended = chrono::Utc::now();
         record.ended = Some(ended);
+        // Output only: the input is mostly the same context sent again and
+        // read from the cache, which would bury what the model made.
         if let Some(u) = self.usage {
-            self.open
-                .spent(record.time, ended, u.input.saturating_add(u.output));
+            self.open.spent(record.time, ended, u.output);
         }
         let ok = (200..300).contains(&record.status);
         record.tokens = match self.usage {

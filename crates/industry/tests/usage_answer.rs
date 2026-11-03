@@ -272,12 +272,13 @@ fn the_answer_is_the_shape_the_design_gives() {
         g
     };
     let stored = Stored {
-        minutes: vec![filled("2026-11-01T12:00")],
+        minutes: vec![filled("2026-11-01T11:59"), filled("2026-11-01T12:00")],
         hours: vec![filled("2026-11-01T11")],
         days: vec![filled("2026-11-01")],
     };
     let a = usage::answer(now(), live, 0, &stored, 0, None);
     let row = r#""requests":9,"unknown":0,"input":1200,"output":300,"cached":800,"timed":8,"rate_sum":360000"#;
+    let row2 = r#""requests":18,"unknown":0,"input":2400,"output":600,"cached":1600,"timed":16,"rate_sum":720000"#;
     let who = r#""factory":"acme-web","person":"-","pool":"main","model":"m""#;
     assert_eq!(
         serde_json::to_string(&a).unwrap(),
@@ -285,14 +286,16 @@ fn the_answer_is_the_shape_the_design_gives() {
             concat!(
                 r#"{{"at":"2026-11-01T12:00:07Z","live_at":"2026-11-01T12:00:05Z","#,
                 r#""behind_bytes":0,"in_flight":[{{{who},"requests":3}}],"#,
-                r#""last_5m":[{{{who},{row}}}],"#,
-                r#""minutes":[{{"at":"2026-11-01T12:00",{who},{row}}}],"#,
+                r#""last_5m":[{{{who},{row2}}}],"#,
+                r#""last_60m":[{{{who},{row}}}],"#,
+                r#""minutes":[{{"at":"2026-11-01T11:59",{who},{row}}},{{"at":"2026-11-01T12:00",{who},{row}}}],"#,
                 r#""hours":[{{"at":"2026-11-01T11",{who},{row}}}],"#,
                 r#""days":[{{"at":"2026-11-01",{who},{row}}}],"#,
                 r#""unreadable":0,"first_error":null}}"#,
             ),
             who = who,
             row = row,
+            row2 = row2,
         )
     );
 }
@@ -308,6 +311,7 @@ fn the_empty_answer_has_every_field() {
             "behind_bytes": 0,
             "in_flight": null,
             "last_5m": [],
+            "last_60m": [],
             "minutes": [],
             "hours": [],
             "days": [],
@@ -598,4 +602,22 @@ fn seconds_are_not_known_when_live_json_cannot_say() {
         usage::live_line(Some(old), now()).live_at.as_deref(),
         Some("2026-11-01T12:00:05Z")
     );
+}
+
+#[test]
+fn the_last_hour_is_the_last_60_whole_minutes() {
+    // At 12:00:07: 11:00 to 11:59 count; 10:59 is too old and 12:00 is in
+    // progress, so the total moves once a minute.
+    let stored = Stored {
+        minutes: vec![
+            group("2026-11-01T10:59", "m", 1, 1000),
+            group("2026-11-01T11:00", "m", 1, 100),
+            group("2026-11-01T11:59", "m", 1, 10),
+            group("2026-11-01T12:00", "m", 1, 5000),
+        ],
+        ..NO_ROWS
+    };
+    let a = usage::answer(now(), no_live(), 0, &stored, 0, None);
+    assert_eq!(a.last_60m.len(), 1);
+    assert_eq!((a.last_60m[0].requests, a.last_60m[0].input), (2, 110));
 }
