@@ -22,11 +22,12 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
@@ -167,49 +168,24 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
     ) -> io::Result<Output> {
-        let out = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        bounded(program, command, None)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(stdin)?;
-        }
-        let out = child.wait_with_output()?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+        // A secret on its way in: written to the child, never through a shell.
+        let mut command = Command::new(program);
+        command.args(args);
+        bounded(program, command, Some(stdin.to_vec()))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
-        let out = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| io::Error::new(e.kind(), format!("{program}: {e}")))?;
-        Ok(Output {
-            status: out.status.code(),
-            stdout: out.stdout,
-            stderr: first_line(&out.stderr),
-        })
+        let mut command = Command::new(program);
+        command.args(args);
+        bounded(program, command, None)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -379,10 +355,109 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
 /// enough for a loaded host, and short enough to tell a person soon.
 const BOOT_LIMIT: Duration = Duration::from_secs(300);
 const BOOT_PAUSE: Duration = Duration::from_secs(2);
-/// `timeout` ends one question: `incus exec` has no limit of its own, and
-/// [`BOOT_LIMIT`] is only looked at between questions.
+/// The two bounds on one question about the boot, and what each covers:
+/// [`ASK_BOUND`] is industry's own, on the call to `incus` (a wedged daemon
+/// never answers it); these two are `timeout`'s, on the program `incus exec`
+/// runs inside the container, which `incus` has no limit of its own for.
+/// [`BOOT_LIMIT`] is looked at only between questions, so a question with no
+/// answer at all is ended by [`ASK_BOUND`], not by it.
 const BOOT_ASK: &str = "20s";
 const BOOT_KILL: &str = "--kill-after=2s";
+/// How long any one question waits: past what `timeout` gives the program
+/// `incus exec` runs inside the container (`BOOT_ASK`, then `BOOT_KILL` more
+/// to one that ignored the TERM), with room left for the transport.
+const ASK_BOUND: Duration = Duration::from_secs(25);
+/// How often the wait looks to see whether the child has exited.
+const ASK_POLL: Duration = Duration::from_millis(20);
+
+/// What a question that outlived [`ASK_BOUND`] says. The same shape as
+/// backend's timed-out `incus`, so a caller reads one form of failure.
+fn no_answer(program: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("{program}: no answer in {ASK_BOUND:?}"),
+    )
+}
+
+/// Run `command` with `stdin` as its input, or none, and return what it
+/// printed within [`ASK_BOUND`]. A child still running at the bound is killed
+/// and reaped, so nothing of the question is left behind.
+///
+/// The input and both outputs each have a thread: a child that prints more
+/// than a pipe holds, or takes none of its input, still leaves this thread
+/// free to watch the clock. Killing the child closes its pipes, which ends
+/// those threads.
+fn bounded(program: &str, mut command: Command, stdin: Option<Vec<u8>>) -> io::Result<Output> {
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
+    let mut child = command
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(named)?;
+    let began = Instant::now();
+    // The writer owns the only end of the input, so the child sees its end
+    // when the write is done.
+    let writer = match (child.stdin.take(), stdin) {
+        (Some(mut pipe), Some(text)) => Some(thread::spawn(move || pipe.write_all(&text))),
+        _ => None,
+    };
+    let out = reader(child.stdout.take());
+    let err = reader(child.stderr.take());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if began.elapsed() < ASK_BOUND => thread::sleep(ASK_POLL),
+            ended => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = (out.join(), err.join());
+                return Err(match ended {
+                    Err(e) => named(e),
+                    _ => no_answer(program),
+                });
+            }
+        }
+    };
+    let joined = |t: thread::JoinHandle<io::Result<Vec<u8>>>| {
+        t.join()
+            .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")))
+            .map_err(named)
+    };
+    let stdout = joined(out)?;
+    let stderr = joined(err)?;
+    // A child that exits before taking all of its input breaks the pipe, and
+    // its exit status is the answer to report. A broken write counts only when
+    // the child says it succeeded.
+    if let Some(writer) = writer {
+        let wrote = writer
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
+        if status.success() {
+            wrote.map_err(named)?;
+        }
+    }
+    Ok(Output {
+        status: status.code(),
+        stdout,
+        stderr: first_line(&stderr),
+    })
+}
+
+fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
+}
+
 /// How `timeout` exits when it ended the question, by TERM or by KILL.
 const TIMED_OUT: [i32; 2] = [124, 137];
 
@@ -456,7 +531,10 @@ fn wait_for_boot<R: Runner>(
         let began = Instant::now();
         let out = runner
             .ask(step.program, &step.args)
-            .map_err(|e| format!("{}: {e}", step.what))?;
+            // A question the runner could not answer at all ends the wait:
+            // asking again would wait as long, and the machine is not there
+            // to say anything. The line names the step and the timeout.
+            .map_err(|e| format!("{}: {container}: {e}", step.what))?;
         let state = match boot_state(&out) {
             Boot::Done => return Ok(()),
             Boot::Degraded => {
