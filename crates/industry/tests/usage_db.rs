@@ -748,6 +748,16 @@ fn a_records_path_that_is_a_directory_is_a_failure() {
     assert!(usage_db::answer_at(&d.records(), now()).is_err());
 }
 
+/// A line of its own time, as each of the gateway's is: `input` sets it
+/// apart, so no two files start alike.
+fn unique(input: u64) -> String {
+    line_at(
+        now() - chrono::TimeDelta::milliseconds(input as i64),
+        "m",
+        input,
+    )
+}
+
 fn catch_up(d: &Dir) -> usage_db::Reading {
     Store::open(&d.db())
         .unwrap()
@@ -764,18 +774,18 @@ fn rotate(d: &Dir, name: &str) {
 #[test]
 fn a_rotated_file_is_read_to_its_end_and_then_the_new_one() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
     // More is written, then the file is rotated before the gate reads it.
-    append(&d.records(), &line(10));
+    append(&d.records(), &unique(10));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &line(100));
+    append(&d.records(), &unique(100));
 
     let r = catch_up(&d);
     assert_eq!(today(&d).input, 11, "the rest of the rotated file");
     assert_eq!(
         r.behind_bytes,
-        line(100).len() as u64,
+        unique(100).len() as u64,
         "the new file is behind"
     );
     let r = catch_up(&d);
@@ -790,13 +800,13 @@ fn a_rotated_file_is_read_to_its_end_and_then_the_new_one() {
 #[test]
 fn two_rotations_between_reads_skip_no_file() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
-    append(&d.records(), &line(10));
+    append(&d.records(), &unique(10));
     rotate(&d, "records-20261101T115800.000Z.jsonl");
-    append(&d.records(), &line(100));
+    append(&d.records(), &unique(100));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &line(1000));
+    append(&d.records(), &unique(1000));
     for _ in 0..3 {
         catch_up(&d);
     }
@@ -806,12 +816,12 @@ fn two_rotations_between_reads_skip_no_file() {
 #[test]
 fn a_rotated_file_gone_before_it_was_read_is_a_replacement() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
-    append(&d.records(), &line(10));
+    append(&d.records(), &unique(10));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
     std::fs::remove_file(d.0.join("records-20261101T115900.000Z.jsonl")).unwrap();
-    append(&d.records(), &line(100));
+    append(&d.records(), &unique(100));
     let r = catch_up(&d);
     assert!(
         r.first_error.as_deref().unwrap().contains("is gone"),
@@ -823,12 +833,12 @@ fn a_rotated_file_gone_before_it_was_read_is_a_replacement() {
 #[test]
 fn a_new_file_larger_than_the_offset_is_a_replacement_too() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
     // A new file, not a rotation: nothing beside it has the old inode.
     std::fs::remove_file(d.records()).unwrap();
-    append(&d.records(), &line(10));
-    append(&d.records(), &line(100));
+    append(&d.records(), &unique(10));
+    append(&d.records(), &unique(100));
     let r = catch_up(&d);
     assert!(r.first_error.is_some(), "{r:?}");
     assert_eq!(today(&d).input, 1);
@@ -837,13 +847,13 @@ fn a_new_file_larger_than_the_offset_is_a_replacement_too() {
 #[test]
 fn a_database_from_before_rotation_takes_the_file_it_finds() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
     Connection::open(d.db())
         .unwrap()
-        .execute("DELETE FROM kv WHERE key = 'inode'", [])
+        .execute("DELETE FROM kv WHERE key = 'head'", [])
         .unwrap();
-    append(&d.records(), &line(10));
+    append(&d.records(), &unique(10));
     let r = catch_up(&d);
     assert_eq!(r.first_error, None);
     assert_eq!(today(&d).input, 11);
@@ -852,11 +862,11 @@ fn a_database_from_before_rotation_takes_the_file_it_finds() {
 #[test]
 fn a_line_cut_off_at_rotation_is_counted_as_unreadable() {
     let d = dir();
-    append(&d.records(), &line(1));
+    append(&d.records(), &unique(1));
     catch_up(&d);
     append(&d.records(), "{\"time\":");
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &line(10));
+    append(&d.records(), &unique(10));
     catch_up(&d);
     let r = catch_up(&d);
     assert_eq!(r.unreadable, 1, "{r:?}");
