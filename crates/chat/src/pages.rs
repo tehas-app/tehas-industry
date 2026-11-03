@@ -35,7 +35,7 @@ pub const VERSION: &str = env!("INDUSTRY_VERSION");
 
 /// The line at the foot of every page that names the release.
 fn foot() -> String {
-    format!("industry v{}", escape(VERSION))
+    format!("tehas industry v{}", escape(VERSION))
 }
 
 /// The chat page. Its script draws everything above the foot.
@@ -182,13 +182,13 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
         rows
     };
     format!(
-        "<section class=\"panel\">\n<div class=\"panel-head\"><h2>Pool {}</h2>\
+        "<section class=\"panel\" id=\"pool-{name}\">\n<div class=\"panel-head\"><h2>Pool {name}</h2>\
          <span>{running} of {ceiling} cycles running · max wait {} s</span></div>\n\
          <div class=\"table-wrap\"><table>\n\
          <thead><tr><th>Factory</th><th>Tag</th><th>Priority</th><th>Running</th>\
          <th>Allowance</th><th>Links</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div>\n</section>\n",
-        escape(text(p, "name").unwrap_or("")),
         number(p, "max_wait").unwrap_or(0),
+        name = escape(text(p, "name").unwrap_or("")),
     )
 }
 
@@ -239,11 +239,44 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
     out
 }
 
+/// A menu item for each section of `body` that has an id, named by its
+/// first heading, in the order they are drawn.
+pub fn tabs(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("<section") {
+        rest = &rest[at..];
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[..end];
+        rest = &rest[end..];
+        let Some(id) = tag
+            .split_once(" id=\"")
+            .and_then(|(_, v)| v.split_once('"'))
+            .map(|(v, _)| v)
+        else {
+            continue;
+        };
+        let next = rest.find("<section").unwrap_or(rest.len());
+        let Some(name) = rest[..next]
+            .split_once("<h2>")
+            .and_then(|(_, h)| h.split_once("</h2>"))
+            .map(|(h, _)| h)
+        else {
+            continue;
+        };
+        // Both are taken from markup this crate drew, so already escaped.
+        let _ = write!(out, "<a class=\"tab\" href=\"#{id}\">{name}</a>");
+    }
+    out
+}
+
 /// The landing page: the pools and their ceilings, and each factory with
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
-/// `usage` is the token panel, drawn already, above the factories.
+/// `usage` is the token panel, drawn already, above the factories, and
+/// `activity` millwright's, drawn already, below them. The endpoints come
+/// last.
 pub fn landing(
     status: Option<&Value>,
     known: &Known,
@@ -251,9 +284,9 @@ pub fn landing(
     domain: Option<&str>,
     now: i64,
     usage: &str,
+    activity: &str,
 ) -> String {
     let mut body = usage.to_owned();
-    body.push_str(&endpoints(&known.endpoints));
     match status {
         None => body.push_str(
             "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\
@@ -277,6 +310,8 @@ pub fn landing(
             }
         }
     }
+    body.push_str(activity);
+    body.push_str(&endpoints(&known.endpoints));
     // The name, without the port the links keep.
     let title = domain.map_or_else(
         || "Industry".to_owned(),
@@ -286,9 +321,11 @@ pub fn landing(
         Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
         _ => String::new(),
     };
+    let tabs = tabs(&body);
     // The body goes in last, so nothing in it is read as a placeholder.
     LANDING_HTML
         .replace("{{title}}", &title)
+        .replace("{{tabs}}", &tabs)
         .replace("{{chat}}", &chat_link)
         .replace("{{foot}}", &foot())
         .replace("{{body}}", &body)

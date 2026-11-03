@@ -175,7 +175,7 @@ pending or not recorded: the rest.
 
 For `SKILL.md`'s "Stuck pull requests". The issue is in review: never relabel
 it, and never queue it. Taking `needs-human-attention` off is the owner's, and
-that, or the merge, is what ends the `STUCK: ` title. Before you decide, read
+that, or the merge, is what ends the `HALT: ` title. Before you decide, read
 the pull request's checks and whether it conflicts (`gh pr view <n> --json
 mergeable,statusCheckRollup`).
 
