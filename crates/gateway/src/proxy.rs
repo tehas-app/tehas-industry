@@ -62,6 +62,9 @@ impl Gateway {
     ) -> Arc<Self> {
         let mut http = HttpConnector::new();
         http.set_connect_timeout(Some(CONNECT));
+        // HttpConnector refuses https by default; the TLS layer on top
+        // handles it, as `build()` would have set.
+        http.enforce_http(false);
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
