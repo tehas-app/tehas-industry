@@ -195,12 +195,12 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// One factory's page: its name and `usage`, the token panel, drawn already
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
-pub fn factory(name: &str, usage: &str) -> String {
+pub fn factory(name: &str, usage: &str, achievements: &str) -> String {
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
         .replace("{{foot}}", &foot())
-        .replace("{{body}}", usage)
+        .replace("{{body}}", &format!("{usage}{achievements}"))
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its
@@ -275,23 +275,25 @@ pub fn tabs(body: &str) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the pools
-/// with their factories, then `usage`, the token panel, and `activity`,
-/// millwright's panel, both drawn already. The endpoints come last.
-pub fn landing(
-    status: Option<&Value>,
-    known: &Known,
-    chat: &[String],
-    domain: Option<&str>,
-    now: i64,
-    usage: &str,
-    activity: &str,
-) -> String {
+/// with their factories, then the panels of `opts`, each drawn already: the
+/// tokens, millwright's activity and the achievements. The endpoints come last.
+pub struct Landing {
+    /// When the page is drawn, in seconds since the epoch.
+    pub now: i64,
+    /// The host the page was asked for, which the links are built from.
+    pub domain: Option<String>,
+    pub usage: String,
+    pub activity: String,
+    pub achievements: String,
+}
+
+pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
     let mut body = String::new();
     if let Some(at) = status.and_then(|s| s["at"].as_i64()) {
         let _ = writeln!(
             body,
             "<p class=\"lede\">Industry's last turn was {} s ago.</p>",
-            now.saturating_sub(at).max(0)
+            opts.now.saturating_sub(at).max(0)
         );
     }
     match status {
@@ -306,19 +308,20 @@ pub fn landing(
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
-                body.push_str(&pool_panel(p, known, chat, domain));
+                body.push_str(&pool_panel(p, known, chat, opts.domain.as_deref()));
             }
         }
     }
-    body.push_str(usage);
-    body.push_str(activity);
+    body.push_str(&opts.usage);
+    body.push_str(&opts.activity);
+    body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     // The name, without the port the links keep.
-    let title = domain.map_or_else(
+    let title = opts.domain.as_deref().map_or_else(
         || "Industry".to_owned(),
         |d| escape(d.split(':').next().unwrap_or(d)),
     );
-    let chat_link = match domain {
+    let chat_link = match opts.domain.as_deref() {
         Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
         _ => String::new(),
     };
