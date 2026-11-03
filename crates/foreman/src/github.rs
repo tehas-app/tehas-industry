@@ -274,6 +274,20 @@ fn title(issue: &Value) -> String {
     issue["title"].as_str().unwrap_or("").to_owned()
 }
 
+/// Whether a node has sub-issues in the read: one shape of an epic, the one
+/// the chain reads its parts from. `is_epic` asks it beside the label.
+pub fn has_sub_issues(issue: &Value) -> bool {
+    nodes(&issue["subIssues"]).next().is_some()
+}
+
+/// Whether an issue is an epic: sub-issues or the label `epic`. The one rule
+/// behind the chain: the queue's `view` and the achievements panel both ask
+/// it, so the same ticket cannot read as an epic to one and as two loose
+/// items to the other.
+pub fn is_epic(issue: &Value) -> bool {
+    has_sub_issues(issue) || labels_of(issue).contains(EPIC)
+}
+
 /// The queue's view of a factory's open issues. An epic is an open issue
 /// with sub-issues or the label `epic`; a part of an open epic is in that
 /// epic (the lowest numbered, when two name it); every other open issue is
@@ -293,7 +307,7 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
     let open: BTreeSet<u64> = by_number.keys().copied().collect();
     let epic_numbers: BTreeSet<u64> = by_number
         .iter()
-        .filter(|(_, i)| nodes(&i["subIssues"]).next().is_some() || labels_of(i).contains(EPIC))
+        .filter(|(_, i)| is_epic(i))
         .map(|(n, _)| *n)
         .collect();
 
