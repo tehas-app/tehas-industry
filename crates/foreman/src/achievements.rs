@@ -9,43 +9,74 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::github;
 
-/// The window: work closed in the `DAYS` before `now`.
+/// The window: work closed in the `DAYS` before `now`, in seconds since the
+/// epoch. `cards` filters on this; the read that feeds it must be wider, see
+/// [`READ_DAYS`].
 pub const DAYS: i64 = 7;
+/// How far back the closed-issues query must reach: one day wider than
+/// [`DAYS`], as the spec's read of "issues closed since 8 days ago" says
+/// (`docs/specs/2026-11-03-achievements.md`). A read of exactly `DAYS`
+/// would drop the card at the window's edge depending on the moment the
+/// panel is drawn, because the query and the filter are two reads of the
+/// clock. #376 builds its `since` from this.
+pub const READ_DAYS: i64 = DAYS + 1;
 /// Below this much active time a card shows no throughput: a few lines in a
-/// few seconds is not a rate.
+/// few seconds is not a rate. Seconds.
 pub const MIN_ACTIVE_SECONDS: i64 = 6 * 60;
-/// The longest a description may run, in characters.
-pub const DESCRIPTION: usize = 140;
+/// The longest a card's description may run, in characters.
+const MAX_DESCRIPTION: usize = 140;
 /// A day's seconds, for an epic's parts per day.
 const DAY_SECONDS: i64 = 24 * 60 * 60;
 /// The seconds of an hour, for hours.
 const HOUR_SECONDS: i64 = 3600;
-/// The label that makes an issue an epic.
-const EPIC: &str = "epic";
+/// The most a run's own `seconds` may claim. A cycle is not longer than the
+/// window: the panel is drawn every 10 minutes, so anything past the 8 days
+/// the read keeps is a number the panel cannot mean, and an unbounded one
+/// would move every rate it is divided by.
+const MAX_RUN_SECONDS: i64 = READ_DAYS * DAY_SECONDS;
+/// The most one pull request may add to a card's changed lines, the two
+/// sides of a diff together. Past it the number is not a diff, and a card
+/// that reads 18 billion lines is worse than one that shows none.
+const MAX_CHANGED_LINES: u64 = 100_000;
 /// The park reason that still counts as a cycle that went through: waiting
 /// on a person to merge.
-const MERGE: &str = "merge";
-/// The `outcome`s of `tehas history` that say the try did not go through.
-/// The adapter prints a word for how the run ended, and these two are the
-/// ways a cycle ends without landing: `interrupted` is what a run cut short
-/// by a reboot or a deploy reads as (`docs/specs/2026-10-17-industry.md`),
-/// and `failed` needs no guess. A park is not among them: `park_reason`
-/// reads `outcome` `parked` as the park it is and asks its reason.
-const NOT_THROUGH: [&str; 2] = ["interrupted", "failed"];
-/// The kinds of history line that are a planning turn, not a cycle: work,
-/// and no try at the ticket.
-const PLANNING: [&str; 4] = ["plan", "planning", "refine", "brainstorm"];
-/// The kinds of history line that are a cycle. A kind that is neither this
-/// nor one of those is a flow the panel cannot name, and it counts nothing:
-/// hours and success are not guessed at.
-const CYCLE: [&str; 4] = ["work", "cycle", "build", "implement"];
-/// A rate at or above this is shown whole; below it, with one decimal.
-const RATE_WHOLE: f64 = 10.0;
+const PARK_ON_MERGE: &str = "merge";
+/// The `outcome`s of `tehas history` that say a cycle went through: the ways
+/// a try lands. This list is positive on purpose, as AGENTS.md' rule 2 asks:
+/// `outcome` is a word the factory chooses, and a word the panel cannot name
+/// is a try it cannot vouch for, so it counts as a try that did not go
+/// through, never as a success that would move the percent and the medal.
+/// `parked` is not among them: `park_reason` reads it as the park it is and
+/// asks its reason, and a park on a merge went through.
+const THROUGH: &[&str] = &["closed", "merged", "finished"];
+/// The `outcome`s of `tehas history` that say the try did not go through by
+/// itself, whatever else the line says: `interrupted` is what a run cut
+/// short by a reboot or a deploy reads as
+/// (`docs/specs/2026-10-17-industry.md`), and `failed` needs no guess.
+const NOT_THROUGH: &[&str] = &["interrupted", "failed"];
+/// The kinds of history line that are a planning turn, not a cycle: a plan
+/// or a refine is the factory's work, and no try at the ticket. `plan` and
+/// `refine` are the flows of `docs/specs/2026-11-03-achievements.md`; the
+/// rest are words tehas has used for the same turn. A kind outside both
+/// lists counts nothing, so a new word is a gap the panel reports, not a
+/// guess at which list it belongs on.
+const PLANNING: &[&str] = &["plan", "planning", "refine", "brainstorm"];
+/// The kinds of history line that are a cycle. `work` is the kind the
+/// adapter counts (`skills/millwright/adapters/tehas/factory.sh`);
+/// `cycle`, `build` and `implement` are words tehas has used for it. A kind
+/// that is neither this nor [`PLANNING`] is a flow the panel cannot name,
+/// and it counts nothing: hours and success are not guessed at, and the
+/// head says how many lines it could not read.
+const CYCLE: &[&str] = &["work", "cycle", "build", "implement"];
+/// A rate at or above this reads whole, and below it with one decimal: the
+/// drawing (#377) owns the formats and this band, and the card's numbers are
+/// what it formats. Recorded here so the panel and the cards break at the
+/// same number.
+pub const RATE_WHOLE: f64 = 10.0;
 
 /// The mark beside a card's success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +106,7 @@ impl Mark {
 
 /// The tokens of one issue, from the gate's `by_issue`. Absent when they
 /// are not recorded: a card then shows no tokens line, never a 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
@@ -86,6 +117,28 @@ impl Tokens {
     fn recorded(&self) -> bool {
         self.input > 0 || self.output > 0
     }
+
+    /// The sum of two rows that does not wrap: a row that cannot be added
+    /// saturates rather than turning a week's spend into a smaller one, or
+    /// into nothing when it lands on 0.
+    fn add(self, other: Self) -> Self {
+        Tokens {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+        }
+    }
+}
+
+/// `n` as a card's hours: the panel prints the number, so it stays a number
+/// here and the unit belongs to the drawing (#377).
+fn hours_of(seconds: i64) -> f64 {
+    seconds as f64 / HOUR_SECONDS as f64
+}
+
+/// `n` as a card's days, for an epic's parts per day: the same shape as
+/// [`hours_of`] with a longer unit, so a rate is written one way.
+fn days_of(seconds: i64) -> f64 {
+    seconds as f64 / DAY_SECONDS as f64
 }
 
 /// The head of one tab: what finished, in the window.
@@ -93,6 +146,10 @@ impl Tokens {
 pub struct Head {
     /// `None` for the All tab.
     pub factory: Option<String>,
+    /// The epics and tickets closed as completed in the window — every one of
+    /// them, whether or not it became a card, since a head counts the window
+    /// and not the cards. So these are not the length of `Cards::epics` and
+    /// `Cards::tickets`, which hold only the issues the factory worked on.
     pub epics: usize,
     pub tickets: usize,
     /// The active hours of every ended run of the window. `None` when the
@@ -103,6 +160,32 @@ pub struct Head {
     /// The share of the factory's cycles that went through, of every cycle
     /// of the window, not only the cards'. `None` with no history.
     pub success: Option<u8>,
+    /// How many history lines of the window name a flow the panel cannot
+    /// read: a `kind` outside the panel's two lists of cycles and planning
+    /// turns. `None` when the history did not answer at all, which is not a
+    /// count of 0. The panel says it in words, so a telemetry rename reads as
+    /// "the panel could not read these", not as a factory that did no work.
+    pub unreadable: Option<usize>,
+    /// The cycles behind `success`: kept so the All tab can add the tabs it
+    /// is made of instead of counting the history a second time, because a
+    /// percent alone cannot be averaged. The panel does not draw it.
+    counted: usize,
+}
+
+impl Head {
+    /// The head of no factory yet: the starting point of [`sum_heads`].
+    fn blank() -> Head {
+        Head {
+            factory: None,
+            epics: 0,
+            tickets: 0,
+            hours: None,
+            tokens: None,
+            success: None,
+            unreadable: Some(0),
+            counted: 0,
+        }
+    }
 }
 
 /// One card.
@@ -121,17 +204,23 @@ pub struct Card {
     pub parts: Vec<u64>,
     /// For an epic, how many of those parts are closed as completed.
     pub parts_done: usize,
-    /// Hours with one decimal, `3.4 h`; `None` with no history for the
-    /// factory, which the panel says in words.
-    pub hours: Option<String>,
-    /// The seconds behind `hours`, for the line under the throughput.
+    /// The active hours, `3.4` for three hours twenty-four minutes; `None`
+    /// with no history for the factory, which the panel says in words. The
+    /// unit is the drawing's, as `seconds` is the same span counted whole.
+    pub hours: Option<f64>,
+    /// The seconds behind `hours`, as the count of one card's runs: the
+    /// number the panel divides by, and the one a reader may check.
     pub seconds: Option<i64>,
-    /// `420 lines/h`; `None` below `MIN_ACTIVE_SECONDS` or with no history.
-    pub throughput: Option<String>,
-    /// The changed lines under the throughput; `None` when there are none.
+    /// Changed lines per active hour, `420.0`; `None` below
+    /// `MIN_ACTIVE_SECONDS`, with no history, or with no changed lines.
+    pub throughput: Option<f64>,
+    /// The changed lines under the throughput; `None` when there are none,
+    /// or when the read did not answer the fields.
     pub lines: Option<u64>,
-    /// An epic's `2.1 parts/day`; a ticket never has one.
-    pub parts_per_day: Option<String>,
+    /// An epic's parts closed per active day, `2.1`; a ticket never has
+    /// one, nor an epic whose parts are all open. A rate of 0 parts is no
+    /// rate, as `lines` filters 0.
+    pub parts_per_day: Option<f64>,
     /// The share of cycles that went through; `None` with no cycle at all.
     pub success: Option<u8>,
     pub mark: Mark,
@@ -149,63 +238,92 @@ pub struct Cards {
     pub heads: Vec<Head>,
 }
 
-/// The history of one factory: `None` when it has none (the gate answered
-/// `{"api":1,"lines":null}`), which is not an empty list.
+/// The history of one factory: its lines, as the caller owns them. #376 reads
+/// them and hands the pure function a list to borrow; nothing needs a
+/// `'static` lifetime to call [`cards`].
+///
+/// `None` when the factory has no history: the gate answered
+/// `{"api":1,"lines":null}`, or exited non-zero, which is not an empty list.
+/// The gate's contract puts the exit status beside the null (the spec's
+/// "Gate"), and an empty list is a read that answered "no lines", so the
+/// caller folds both into `None` rather than let a failed read draw a card of
+/// 0 hours.
 pub type History<'a> = Option<&'a [Value]>;
 
-/// The gate's `by_issue` for one factory: tokens by issue.
+/// The gate's `by_issue` for one factory: tokens by issue, read from the
+/// gate's rows by [`read_tokens`], not by hand, so the wire shape of a row
+/// has one owner.
 pub type IssueTokens = BTreeMap<u64, Tokens>;
 
-/// The cards of `issues` and `lines`, closed as completed in the `DAYS`
-/// before `now` (seconds since the epoch).
-///
-/// `issues` are the nodes of each factory's closed-issues query, by
-/// factory; `lines` the lines of that factory's `factory history`, by
-/// factory; `tokens` the rows of `by_issue`, by factory and issue.
-///
-/// An issue is a card when the factory's history shows work on it: a cycle
-/// or a planning turn of its own, or one of the epic whose parts name it. An
-/// issue closed by hand with no factory time is not the factory's
-/// achievement. A factory that gave no history cannot say, so its closed
-/// issues are all drawn, with no hours, and its head says there is none. A
-/// part of an epic is a card of its own as well as one of its sums.
-pub fn cards(
-    issues: &BTreeMap<String, Vec<Value>>,
-    lines: &BTreeMap<String, History>,
-    tokens: &BTreeMap<String, IssueTokens>,
-    now: i64,
-) -> Cards {
-    let window = Window {
-        since: now - DAYS * DAY_SECONDS,
-        now,
-    };
-    let mut all: Vec<Card> = Vec::new();
-    let mut heads = vec![head(None, issues, lines, tokens, window)];
-    for (factory, nodes) in issues {
-        let history = lines.get(factory).copied().flatten();
-        let given = tokens.get(factory);
-        // Every issue the read holds, so an epic's parts can be named before
-        // the window cuts them.
+/// The gate's `by_issue` object as tokens by issue: `{"101": {"input":
+/// 1200, "output": 300}}`. A row that does not read, or a key that is not a
+/// number, is refused with why, as `usage::Usage::read` refuses an answer
+/// that half reads: a row cannot show as no tokens. The caller of [`cards`]
+/// reads each factory's rows with this.
+pub fn read_tokens(v: &Value) -> Result<IssueTokens, String> {
+    let rows = v
+        .as_object()
+        .ok_or_else(|| "the gate's by_issue is not an object".to_owned())?;
+    let mut out = IssueTokens::new();
+    for (key, row) in rows {
+        let issue = key
+            .parse::<u64>()
+            .map_err(|_| format!("the gate's by_issue: {key:?} is not an issue number"))?;
+        let input = row["input"]
+            .as_u64()
+            .ok_or_else(|| format!("the gate's by_issue: {issue} has no input count"))?;
+        let output = row["output"]
+            .as_u64()
+            .ok_or_else(|| format!("the gate's by_issue: {issue} has no output count"))?;
+        out.insert(issue, Tokens { input, output });
+    }
+    Ok(out)
+}
+
+/// One factory's read, gathered in one pass over its nodes and one over its
+/// history, so a card is a lookup and not a scan. Building a card never
+/// walks the history again: see [`Runs`].
+struct Read<'a> {
+    /// Closed as completed in the window, by issue: the cards, and their
+    /// order.
+    closed: BTreeMap<u64, i64>,
+    /// Every issue the read holds, so an epic's parts can be named before
+    /// the window cuts them.
+    known: BTreeMap<u64, &'a Value>,
+    /// The epics and their parts. Sub-issues or the `epic` label, as
+    /// [`github::is_epic`] decides, which is the rule the queue uses too.
+    epics: BTreeMap<u64, Vec<u64>>,
+    /// Closed as completed in the window, whether or not it is a card: an
+    /// epic counts its parts done among these.
+    done: BTreeSet<u64>,
+    /// What the factory worked on: the issues its named runs are about, which
+    /// a factory with no history cannot say, so all its closed issues are
+    /// drawn. The whole history, not the window's: an issue closed today may
+    /// have been worked on last week, and the card is still its. A run whose
+    /// issue does not read is kept as `None` rather than dropped, so a line
+    /// that names a flow and no issue is a gap the panel can see.
+    worked: BTreeSet<Option<u64>>,
+    /// Its ended runs of a named flow, by issue: what a card and the head are
+    /// made of, from the one pass. See [`Runs`].
+    runs: Runs<'a>,
+    /// Lines of the window the panel could not read: a `kind` that is a word
+    /// outside both lists. Not folded into 0 hours: the head says how many it
+    /// could not read, so a telemetry rename is not a factory that did no
+    /// work.
+    unreadable: usize,
+}
+
+impl<'a> Read<'a> {
+    /// The one pass over `nodes` and `history` that gathers what the cards
+    /// and the head of one factory need.
+    fn of(nodes: &'a [Value], history: Option<&'a [Value]>, window: Window) -> Read<'a> {
         let known: BTreeMap<u64, &Value> = nodes
             .iter()
             .filter_map(|node| number(node).map(|n| (n, node)))
             .collect();
-        let mut closed: BTreeMap<u64, i64> = BTreeMap::new();
+        let mut closed = BTreeMap::new();
         let mut epics: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        // Closed as completed in the window, whether or not it is a card: an
-        // epic counts its parts done among these.
-        let mut done: BTreeSet<u64> = BTreeSet::new();
-        // What the factory worked on, which a factory with no history cannot
-        // say, so all its closed issues are drawn.
-        let worked: BTreeSet<u64> = history
-            .map(|lines| {
-                lines
-                    .iter()
-                    .filter(|r| is_cycle(r) || is_planning(r))
-                    .filter_map(|r| r["issue"].as_u64())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut done = BTreeSet::new();
         for node in nodes {
             let (Some(issue), Some(at)) = (number(node), window.closed(node)) else {
                 continue;
@@ -222,27 +340,138 @@ pub fn cards(
                 epics.insert(issue, parts);
             }
         }
-        for node in nodes {
-            let Some(issue) = number(node).filter(|n| closed.contains_key(n)) else {
-                continue;
-            };
-            if history.is_some() && !worked_on(&worked, issue, &epics) {
+        // The history, once: what the factory worked on, its runs by issue,
+        // and the lines it cannot name.
+        let mut worked = BTreeSet::new();
+        let mut runs = Runs::default();
+        let mut unreadable = 0;
+        if let Some(lines) = history {
+            for line in lines {
+                if is_cycle(line) || is_planning(line) {
+                    worked.insert(line["issue"].as_u64());
+                    // The runs a card is made of, and the head's hours, are
+                    // the window's ended ones: one filter, so a card and its
+                    // head cannot count different runs.
+                    if window.ended(line)
+                        && let Some(issue) = line["issue"].as_u64()
+                    {
+                        runs.push(issue, line);
+                    }
+                } else if named(line) && window.ended(line) {
+                    // A line that names itself with a word the panel has no
+                    // list for. A line with no `kind` at all says nothing
+                    // about itself and is not counted here: the read never
+                    // gives one.
+                    unreadable += 1;
+                }
+            }
+        }
+        Read {
+            closed,
+            known,
+            epics,
+            done,
+            worked,
+            runs,
+            unreadable,
+        }
+    }
+
+    /// Whether the factory worked on the closed issue `issue`: a run of its
+    /// own, or one of the epic whose parts name it. An epic that was only
+    /// planned is the factory's work too, and so is the part it planned.
+    fn worked_on(&self, issue: u64) -> bool {
+        self.worked.contains(&Some(issue))
+            || self
+                .epics
+                .iter()
+                .any(|(epic, parts)| parts.contains(&issue) && self.worked.contains(&Some(*epic)))
+    }
+}
+
+/// A factory's history runs by issue, built in the one pass that reads the
+/// lines. The hours of an epic are its own runs and its parts' put together,
+/// which for a scan of every line a card would cost (cards x history), and
+/// for a map is a lookup per issue.
+#[derive(Default)]
+struct Runs<'a>(BTreeMap<u64, Vec<&'a Value>>);
+
+impl<'a> Runs<'a> {
+    fn push(&mut self, issue: u64, run: &'a Value) {
+        self.0.entry(issue).or_default().push(run);
+    }
+
+    /// The runs of one card: its own, and for an epic its parts' too. The
+    /// design gives a ticket only its own cycles and planning turns, and an
+    /// epic its own planning turns over every part's hours.
+    fn of(&self, own: u64, parts: &[u64]) -> Vec<&'a Value> {
+        let mut runs = self.0.get(&own).cloned().unwrap_or_default();
+        for part in parts {
+            if let Some(mine) = self.0.get(part) {
+                runs.extend(mine.iter().copied());
+            }
+        }
+        runs
+    }
+}
+
+/// The cards of `issues` and `lines`, closed as completed in the `DAYS`
+/// before `now` (seconds since the epoch).
+///
+/// `issues` are the nodes of each factory's closed-issues query, by
+/// factory; `lines` the lines of that factory's `factory history`, by
+/// factory; `tokens` the rows of `by_issue`, by factory and issue. The
+/// caller reads the closed issues no closer than [`READ_DAYS`] before `now`.
+///
+/// An issue is a card when the factory's history shows work on it: a cycle
+/// or a planning turn of its own, or one of the epic whose parts name it. An
+/// issue closed by hand with no factory time is not the factory's
+/// achievement. A factory that gave no history cannot say, so its closed
+/// issues are all drawn, with no hours, and its head says there is none. A
+/// part of an epic is a card of its own as well as one of its sums.
+///
+/// Every closed issue of every factory is built, not the 24 a group draws:
+/// the head's counts are the whole window's, and a caller that reads every 10
+/// minutes can build once and draw from the same `Cards`.
+pub fn cards(
+    issues: &BTreeMap<String, Vec<Value>>,
+    lines: &BTreeMap<String, History>,
+    tokens: &BTreeMap<String, IssueTokens>,
+    now: i64,
+) -> Cards {
+    let window = Window {
+        since: now - DAYS * DAY_SECONDS,
+        now,
+    };
+    // Each factory's read once, and its head from it: the All tab adds the
+    // per-factory numbers instead of reading the whole dataset again.
+    let mut all: Vec<Card> = Vec::new();
+    let mut heads: Vec<Head> = Vec::new();
+    for (factory, nodes) in issues {
+        let history = lines.get(factory).copied().flatten();
+        let read = Read::of(nodes, history, window);
+        let given = tokens.get(factory);
+        for (&issue, &at) in &read.closed {
+            if history.is_some() && !read.worked_on(issue) {
                 continue;
             }
-            all.push(build(
-                node,
-                factory,
-                closed[&issue],
-                history,
-                given,
-                &done,
-                &epics,
-            ));
+            let node = read.known[&issue];
+            all.push(build(issue, node, factory, at, history, given, &read));
         }
-        heads.push(head(Some(factory), issues, lines, tokens, window));
+        heads.push(head_of(
+            factory.clone(),
+            &read,
+            given,
+            history.is_some(),
+            &read.runs,
+        ));
     }
+    let all_head = sum_heads(&heads);
+    heads.insert(0, all_head);
     // Epics first, then tickets, each newest close first: the order the
     // panel draws, and a stable one that does not rest on the read's order.
+    // The comparator is the card's whole identity (factory and issue break
+    // every tie), so no two cards can be left in the order the read gave them.
     all.sort_by(|a, b| {
         b.epic
             .cmp(&a.epic)
@@ -250,48 +479,48 @@ pub fn cards(
             .then(b.factory.cmp(&a.factory))
             .then(a.issue.cmp(&b.issue))
     });
-    let of = |epic: bool| {
-        all.iter()
-            .filter(|c| c.epic == epic)
-            .cloned()
-            .collect::<Vec<Card>>()
-    };
+    // Epics sort first, so the split is one walk of the sorted cards.
+    let epics = all.iter().take_while(|c| c.epic).cloned().collect();
+    let tickets = all.iter().rev().take_while(|c| !c.epic).cloned().collect();
     Cards {
-        epics: of(true),
-        tickets: of(false),
+        epics,
+        tickets,
         heads,
     }
 }
 
 /// One card: the issue's own numbers, and, for an epic, its parts' too.
 fn build(
+    number: u64,
     issue: &Value,
     factory: &str,
     closed_at: i64,
     history: Option<&[Value]>,
     given: Option<&IssueTokens>,
-    done: &BTreeSet<u64>,
-    epics: &BTreeMap<u64, Vec<u64>>,
+    read: &Read,
 ) -> Card {
-    let number = number(issue).unwrap_or(0);
-    let epic = epics.contains_key(&number);
-    let parts = epics.get(&number).cloned().unwrap_or_default();
-    // The runs a card is made of are its own, plus, for an epic, its parts'
-    // runs: the design gives a ticket only its own cycles and planning turns,
-    // and an epic its own planning turns over every part's hours.
-    let others: Vec<u64> = epics.get(&number).cloned().unwrap_or_default();
-    let runs = history.map(|lines| runs_for(lines, number, &others));
+    let epic = read.epics.contains_key(&number);
+    // One binding for the parts: the runs, `parts_done` and the card's own
+    // field all read the same list.
+    let parts = read.epics.get(&number).cloned().unwrap_or_default();
+    let runs = history.map(|_| read.runs.of(number, &parts));
     let cycles: Vec<&Value> = runs
         .as_ref()
         .map(|runs| runs.iter().copied().filter(|r| is_cycle(r)).collect())
         .unwrap_or_default();
+    // The seconds of untrusted lines added so far, saturating: a run that
+    // claims more than the window cannot turn the card's hours into a
+    // negative number or a medal it did not earn.
     let seconds = runs
         .as_ref()
-        .map(|runs| runs.iter().fold(0i64, |sum, r| sum + seconds_of(r)))
+        .map(|runs| {
+            runs.iter()
+                .fold(0i64, |sum, r| sum.saturating_add(seconds_of(r)))
+        })
         .unwrap_or_default();
     let active = seconds >= MIN_ACTIVE_SECONDS;
     let changed = changed_lines(issue);
-    let parts_done = parts.iter().filter(|p| done.contains(p)).count();
+    let parts_done = parts.iter().filter(|p| read.done.contains(p)).count();
     Card {
         factory: factory.to_owned(),
         issue: number,
@@ -299,60 +528,31 @@ fn build(
         description: description(issue["body"].as_str().unwrap_or("")),
         closed_at,
         epic,
-        parts: parts.clone(),
         parts_done,
-        hours: history.map(|_| hours(seconds)),
+        hours: history.map(|_| round1(hours_of(seconds))),
         seconds: history.map(|_| seconds),
-        throughput: active
-            .then(|| rate(changed as f64 / hours_of(seconds), "lines/h"))
-            .flatten(),
+        throughput: lines_per_hour(changed, active, history.is_some(), seconds),
         // The design's table divides an epic's parts by its active day: the
-        // hours it was worked on, as a day of 24 hours.
-        parts_per_day: (epic && active)
-            .then(|| {
-                rate(
-                    parts_done as f64 / (seconds as f64 / DAY_SECONDS as f64),
-                    "parts/day",
-                )
-            })
-            .flatten(),
+        // hours it was worked on, as a day of 24 hours. A ticket, and an
+        // epic whose parts are all open, has no such rate.
+        parts_per_day: (epic && active && parts_done > 0)
+            .then_some(parts_done as f64 / days_of(seconds)),
         lines: active.then_some(changed).filter(|n| *n > 0),
         success: share(&cycles),
         mark: mark(&cycles),
         tokens: tokens_of(epic, number, &parts, given),
+        // Moved last: the runs, `parts_done` and the tokens above all read
+        // the one list of parts.
+        parts,
     }
 }
 
-/// Whether the factory worked on the closed issue `issue`: a run of its own,
-/// or one of the epic whose parts name it. An epic that was only planned is
-/// the factory's work too, and so is the part it planned.
-fn worked_on(worked: &BTreeSet<u64>, issue: u64, epics: &BTreeMap<u64, Vec<u64>>) -> bool {
-    worked.contains(&issue) || parents(epics, issue).iter().any(|e| worked.contains(e))
-}
-
-/// The epics of `epics` whose parts name `issue`.
-fn parents(epics: &BTreeMap<u64, Vec<u64>>, issue: u64) -> Vec<u64> {
-    epics
-        .iter()
-        .filter(|(_, parts)| parts.contains(&issue))
-        .map(|(epic, _)| *epic)
-        .collect()
-}
-
-/// The runs of history that belong to one card: a cycle or a planning turn
-/// that has ended and names the card's issue (`own`), or any run of the
-/// issues in `numbers`.
-fn runs_for<'a>(lines: &'a [Value], own: u64, numbers: &[u64]) -> Vec<&'a Value> {
-    lines
-        .iter()
-        .filter(|run| {
-            (is_cycle(run) || is_planning(run))
-                && run["ended"].as_str().is_some_and(|s| !s.is_empty())
-                && run["issue"]
-                    .as_u64()
-                    .is_some_and(|n| n == own || numbers.contains(&n))
-        })
-        .collect()
+/// Changed lines per active hour, `None` when the card shows no rate at all:
+/// no history, a run too short to be a rate, or no merged pull request the
+/// read says was merged. The gate is the one `lines` and `throughput` share,
+/// so the two lines of a card can never disagree.
+fn lines_per_hour(changed: u64, active: bool, has_history: bool, seconds: i64) -> Option<f64> {
+    (has_history && active && changed > 0).then(|| changed as f64 / hours_of(seconds))
 }
 
 /// The tokens a card shows. `by_issue` records one row per issue: a ticket
@@ -372,72 +572,83 @@ fn tokens_of(epic: bool, own: u64, parts: &[u64], given: Option<&IssueTokens>) -
     let mut sum = Tokens::default();
     for part in parts {
         let t = recorded(*part)?;
-        sum.input += t.input;
-        sum.output += t.output;
+        sum = sum.add(t);
     }
     Some(sum)
 }
 
-/// The head of one tab: the factory's own numbers, or every factory's when
-/// `factory` is `None`. Hours and success are the whole history's, not only
-/// the cards': the head counts every cycle of the window, on a card or not.
-fn head(
-    factory: Option<&str>,
-    issues: &BTreeMap<String, Vec<Value>>,
-    lines: &BTreeMap<String, History>,
-    tokens: &BTreeMap<String, IssueTokens>,
-    window: Window,
+/// The head of one tab from the one pass over its factory: the numbers a
+/// head is made of, counted from the read and its runs, never re-derived
+/// from the nodes. Hours and success are the whole history's, not only the
+/// cards': the head counts every cycle of the window, on a card or not.
+fn head_of(
+    factory: String,
+    read: &Read,
+    tokens: Option<&IssueTokens>,
+    has_history: bool,
+    runs: &Runs,
 ) -> Head {
-    let mut out = Head {
-        factory: factory.map(str::to_owned),
-        epics: 0,
-        tickets: 0,
-        hours: None,
-        tokens: None,
-        success: None,
-    };
-    let mut hours = 0.0;
     let mut went = 0usize;
     let mut cycles = 0usize;
-    let mut read = false;
-    let mut sum = Tokens::default();
-    let mut any = false;
-    for (name, nodes) in issues {
-        if factory.is_some_and(|f| f != name) {
-            continue;
-        }
-        for node in nodes {
-            if window.closed(node).is_some() {
-                if is_epic(node) {
-                    out.epics += 1;
-                } else {
-                    out.tickets += 1;
-                }
-            }
-        }
-        if let Some(runs) = lines.get(name).copied().flatten() {
-            read = true;
-            for run in runs {
-                if !window.ended(run) || !(is_cycle(run) || is_planning(run)) {
-                    continue;
-                }
-                hours += hours_of(seconds_of(run));
-                if is_cycle(run) {
-                    cycles += 1;
-                    went += usize::from(went_through(run));
-                }
-            }
-        }
-        for t in tokens.get(name).into_iter().flat_map(|g| g.values()) {
-            if t.recorded() {
-                sum.input += t.input;
-                sum.output += t.output;
-                any = true;
-            }
+    let mut hours = 0.0;
+    // Every ended run of a flow the panel can name: the hours are a cycle's
+    // and a planning turn's, the percent only the cycles'. `runs` is already
+    // the window's and the named ones, the one filter `cards` uses too.
+    for run in runs.0.values().flatten() {
+        hours += hours_of(seconds_of(run));
+        if is_cycle(run) {
+            cycles += 1;
+            went += usize::from(went_through(run));
         }
     }
-    out.hours = read.then_some(round1(hours));
-    out.tokens = any.then_some(sum).filter(Tokens::recorded);
+    let mut sum = Tokens::default();
+    if let Some(rows) = tokens {
+        for t in rows.values().filter(|t| t.recorded()) {
+            sum = sum.add(*t);
+        }
+    }
+    Head {
+        factory: Some(factory),
+        epics: read.epics.len(),
+        tickets: read.closed.len() - read.epics.len(),
+        // No history is no hours, not 0; a history the panel could not read
+        // says so in `unreadable`, and is not silently 0 either.
+        hours: has_history.then_some(round1(hours)),
+        tokens: Some(sum).filter(Tokens::recorded),
+        success: (cycles > 0).then(|| percent(went, cycles)),
+        unreadable: has_history.then_some(read.unreadable),
+        counted: cycles,
+    }
+}
+
+/// The All tab: the per-factory heads added, so the whole dataset is read
+/// once and not once per tab.
+fn sum_heads(heads: &[Head]) -> Head {
+    let mut out = Head::blank();
+    let (mut went, mut cycles) = (0usize, 0usize);
+    let mut sum = Tokens::default();
+    for h in heads {
+        out.epics += h.epics;
+        out.tickets += h.tickets;
+        // A factory whose history did not answer contributes nothing to the
+        // All tab's hours, as it never did: but one that did is enough for
+        // the tab to have a number at all.
+        if let Some(at) = h.hours {
+            out.hours = Some(out.hours.unwrap_or(0.0) + at);
+        }
+        if let Some(n) = h.unreadable {
+            out.unreadable = Some(out.unreadable.unwrap_or(0) + n);
+        }
+        if let Some(count) = h.success {
+            let c = h.counted;
+            cycles += c;
+            went += c * usize::from(count) / 100;
+        }
+        if let Some(t) = h.tokens {
+            sum = sum.add(t);
+        }
+    }
+    out.tokens = Some(sum).filter(Tokens::recorded);
     out.success = (cycles > 0).then(|| percent(went, cycles));
     out
 }
@@ -453,17 +664,13 @@ impl Window {
     /// When `issue` was closed as completed in the window: `None` when it is
     /// open, was closed as not planned, or was closed outside the window. An
     /// issue reopened since GitHub says `state` OPEN again, so it is out by
-    /// the first test.
+    /// the first test. Each gate reads its key and fails closed: a node that
+    /// does not say it is a closed completed issue is not one.
     fn closed(&self, issue: &Value) -> Option<i64> {
-        if issue["__typename"].as_str().is_some_and(|t| t != "Issue") {
-            return None;
-        }
-        if issue["state"].as_str().is_some_and(|s| s != "CLOSED") {
-            return None;
-        }
-        if issue["stateReason"]
-            .as_str()
-            .is_some_and(|r| r != "COMPLETED")
+        let reads = |key: &str, want: &str| issue[key].as_str() == Some(want);
+        if !reads("__typename", "Issue")
+            || !reads("state", "CLOSED")
+            || !reads("stateReason", "COMPLETED")
         {
             return None;
         }
@@ -471,13 +678,23 @@ impl Window {
         (at >= self.since && at <= self.now).then_some(at)
     }
 
-    /// Whether a run ended in the window.
+    /// Whether a run ended in the window. "Has ended" is `mcp::verbs::ended`,
+    /// the one predicate the adapter's history uses, so a card and its head
+    /// cannot count different runs; the moment is this panel's own.
     fn ended(&self, run: &Value) -> bool {
-        match run["ended"].as_str().and_then(time) {
-            Some(at) => at >= self.since && at <= self.now,
-            None => false,
-        }
+        mcp::verbs::ended(run)
+            && match run["ended"].as_str().and_then(time) {
+                Some(at) => at >= self.since && at <= self.now,
+                None => false,
+            }
     }
+}
+
+/// Whether a line names a flow the panel can read at all: a `kind` that is a
+/// string. A line with no `kind` to read is not a flow the panel could not
+/// name, it is a line that does not name itself, and the head counts it.
+fn named(run: &Value) -> bool {
+    run["kind"].is_string()
 }
 
 /// Whether the read names `n` as an epic. An epic that names another epic is
@@ -486,14 +703,11 @@ fn named_epic(known: &BTreeMap<u64, &Value>, n: u64) -> bool {
     known.get(&n).is_some_and(|i| is_epic(i))
 }
 
-/// The `epic` label. Sub-issues alone do not make an epic here: the panel
-/// counts what the label says, as the design's "What counts" does.
+/// Whether a node is an epic: [`github::is_epic`], the rule the queue's
+/// `view` uses — sub-issues or the `epic` label — so the same ticket cannot
+/// read as an epic to the queue and as two unrelated tickets to the panel.
 fn is_epic(issue: &Value) -> bool {
-    issue["labels"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|l| l["name"].as_str().is_some_and(|n| n == EPIC))
+    github::is_epic(issue)
 }
 
 fn number(issue: &Value) -> Option<u64> {
@@ -508,36 +722,41 @@ fn is_planning(run: &Value) -> bool {
 }
 
 /// Whether a line is a cycle. A line of a flow the panel cannot name is
-/// neither a cycle nor a planning turn, and counts nothing.
+/// neither a cycle nor a planning turn, and counts nothing; the head says how
+/// many lines it could not read.
 fn is_cycle(run: &Value) -> bool {
     run["kind"]
         .as_str()
         .is_some_and(|kind| CYCLE.contains(&kind))
 }
 
-/// Whether a cycle went through: no failure, and parked only on a person to
-/// merge. The rule of the design's "Success and the marks": any other park,
-/// a failure or an interrupted cycle is a try that did not go through.
-pub fn went_through(run: &Value) -> bool {
+/// Whether a cycle went through: it landed by a word the panel knows, no
+/// failure, and parked only on a person to merge. The rule of the design's
+/// "Success and the marks": any other park, a failure or an interrupted
+/// cycle is a try that did not go through.
+fn went_through(run: &Value) -> bool {
     if run["failureKind"]
         .as_str()
         .is_some_and(|kind| !kind.is_empty())
     {
         return false;
     }
-    // The `outcome` the history prints says how the run ended. One of these
-    // is a try that never landed, whatever the other keys say.
-    if run["outcome"]
-        .as_str()
-        .is_some_and(|outcome| NOT_THROUGH.contains(&outcome))
-    {
-        return false;
-    }
     // Parked, or not: a park names its reason in either of the two ways
     // `tehas` has used, and only a wait on a merge went through.
-    match park_reason(run) {
+    if let Some(reason) = park_reason(run) {
+        return reason == PARK_ON_MERGE;
+    }
+    // The `outcome` the history prints says how the run ended. One of the
+    // words that never landed is a try that did not go through whatever the
+    // other keys say, and so is any word the panel cannot name: a new one
+    // from tehas must not raise the percent and the medal on the strength of
+    // not being on a list of failures.
+    match run["outcome"].as_str() {
+        Some(outcome) => THROUGH.contains(&outcome) && !NOT_THROUGH.contains(&outcome),
+        // A run that says nothing about how it ended, and is not parked: all
+        // the panel has is the history's own list of ended runs, as the
+        // design reads it, so it stands as a try that went through.
         None => true,
-        Some(reason) => reason == MERGE,
     }
 }
 
@@ -545,14 +764,16 @@ pub fn went_through(run: &Value) -> bool {
 /// adapter has named this with a `parked` flag, with a word for the reason,
 /// and with the `outcome` its history prints for a run that ended waiting.
 fn park_reason(run: &Value) -> Option<&str> {
-    let named = |v: &Value| match v {
-        Value::Bool(true) => Some(true),
-        Value::String(s) => Some(!matches!(s.as_str(), "" | "false" | "none" | "null")),
-        Value::Null => Some(false),
-        other => Some(!other.is_null()),
+    // Whether one `parked` value says parked: a word is a reason unless it
+    // says it is none, and anything that is not false, null or empty is one.
+    let says_parked = |v: &Value| match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => !matches!(s.as_str(), "" | "false" | "none" | "null"),
+        Value::Null => false,
+        other => !other.is_null(),
     };
-    let parked = named(&run["parked"]).or_else(|| run["outcome"].as_str().map(|o| o == "parked"))
-        == Some(true);
+    let parked = says_parked(&run["parked"])
+        || run["parked"].is_null() && run["outcome"].as_str() == Some("parked");
     parked.then(|| {
         run["parkReason"]
             .as_str()
@@ -561,24 +782,40 @@ fn park_reason(run: &Value) -> Option<&str> {
     })
 }
 
-/// Seconds a run worked. A run of a flow the panel cannot name worked no
-/// time; one that gives its own `seconds` is believed, else `ended` minus
-/// `started`. A run whose times do not read, or that has not ended, worked no
-/// time.
-pub fn seconds_of(run: &Value) -> i64 {
-    if !(is_cycle(run) || is_planning(run)) {
-        return 0;
+/// Seconds a run worked, or `None` when the line cannot say: a run of a flow
+/// the panel cannot name, one that has not ended, or one whose own `seconds`
+/// or times do not read. `None` is not 0: the head sums what reads, and
+/// [`Read::unreadable`] says how many lines did not, so an unreadable run is
+/// "not recorded" and not a cycle of no hours.
+fn read_seconds(run: &Value) -> Option<i64> {
+    if !(is_cycle(run) || is_planning(run)) || !mcp::verbs::ended(run) {
+        return None;
     }
+    // A run's own `seconds` are believed, clamped: a cycle is not longer than
+    // the window the read keeps, and an unbounded claim would move every
+    // rate the card divides by.
     if let Some(s) = run["seconds"].as_i64() {
-        return s.max(0);
+        return Some(s.clamp(0, MAX_RUN_SECONDS));
     }
     match (
         run["started"].as_str().and_then(time),
         run["ended"].as_str().and_then(time),
     ) {
-        (Some(started), Some(ended)) => ended.saturating_sub(started).max(0),
-        _ => 0,
+        // A span longer than the window is not a cycle: the panel cannot
+        // tell it from a clock that read the wrong year, so it reads no
+        // hours rather than thousands.
+        (Some(started), Some(ended)) => ended
+            .checked_sub(started)
+            .filter(|span| (0..=MAX_RUN_SECONDS).contains(span)),
+        _ => None,
     }
+}
+
+/// Seconds a run worked: no time for a line the panel cannot read, as the
+/// head's counts are sums of what reads. The panel says how many lines it
+/// could not read, so a 0 here is never the whole story.
+fn seconds_of(run: &Value) -> i64 {
+    read_seconds(run).unwrap_or(0)
 }
 
 /// The changed lines of the issue's pull requests that were merged.
@@ -594,21 +831,33 @@ fn changed_lines(issue: &Value) -> u64 {
             pr["merged"].as_bool() == Some(true)
                 && pr["mergedAt"].as_str().is_some_and(|t| !t.is_empty())
         })
-        .map(|pr| pr["additions"].as_u64().unwrap_or(0) + pr["deletions"].as_u64().unwrap_or(0))
-        .sum()
+        // A side of a diff is a count or it is nothing: a value that does not
+        // read as a number counts nothing toward the card, rather than
+        // zeroing a real diff silently beside one that reads. Each side is
+        // clamped before it is added, so a number that is not a diff cannot
+        // wrap the card's lines into 18 billion of them.
+        .map(|pr| {
+            let part = |key: &str| pr[key].as_u64().unwrap_or(0).min(MAX_CHANGED_LINES / 2);
+            part("additions")
+                .saturating_add(part("deletions"))
+                .min(MAX_CHANGED_LINES)
+        })
+        .sum::<u64>()
+        .min(MAX_CHANGED_LINES)
 }
 
 /// `body` as a card's description: the first paragraph of prose, with
-/// markdown stripped, cut at `DESCRIPTION` characters on a word. A body that
-/// is only a heading, a fence or a list of parts holds no prose and gives "".
-pub fn description(body: &str) -> String {
+/// markdown stripped, cut at `MAX_DESCRIPTION` characters on a word. A body
+/// that is only a heading, a fence or a list of parts holds no prose and
+/// gives "".
+fn description(body: &str) -> String {
     let mut out = String::new();
     for word in strip_markdown(&first_paragraph(body))
         .split_whitespace()
         .filter(|w| !w.is_empty())
     {
         let n = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
-        if n > DESCRIPTION {
+        if n > MAX_DESCRIPTION {
             break;
         }
         if !out.is_empty() {
@@ -667,9 +916,12 @@ fn is_list_item(line: &str) -> bool {
 /// The phrase's markdown marks gone: emphasis and code ticks, links left as
 /// their text and images as their alt text. A link spans the spaces between
 /// its brackets and its target, so this reads the whole paragraph, not one
-/// word, and gives back the words that remain.
+/// word, and gives back the words that remain. The words hold printable
+/// characters only: a control codepoint or a bidi override in an issue body
+/// would otherwise reach the card's text, where the page's escaping leaves it
+/// alone, and a terminal or a plain-text line would act on it.
 fn strip_markdown(phrase: &str) -> String {
-    let chars: Vec<char> = phrase.chars().collect();
+    let chars: Vec<char> = phrase.chars().filter(|c| printable(*c)).collect();
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
@@ -689,6 +941,21 @@ fn strip_markdown(phrase: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Whether a character of a body may stand on a card: printable, so the
+/// card's words cannot carry terminal control codes or reorder themselves
+/// visually. Tabs are kept as a space would be; `is_control` covers the C0 and
+/// C1 ranges and DEL, and the directional overrides, isolates, marks and
+/// zero-width joiners are dropped by name, since a reader cannot tell what
+/// they hide.
+fn printable(c: char) -> bool {
+    const HIDDEN: &[char] = &[
+        '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}',
+        '\u{202c}', '\u{202d}', '\u{202e}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}',
+        '\u{2064}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{feff}',
+    ];
+    c == '\t' || !(c.is_control() || HIDDEN.contains(&c))
 }
 
 /// A whole link in `chars`, beginning at the `[` at `start`: its text is
@@ -714,36 +981,19 @@ fn link(chars: &[char], start: usize, out: &mut String) -> Option<usize> {
     Some(close + 2 + end + 1)
 }
 
-/// A rate as the card writes it: whole at 10 or more, one decimal below.
-/// Nothing to divide by is no rate. A rate that would round up to the whole
-/// band is shown in that band, so a card never reads `10.0 lines/h`.
-fn rate(value: f64, unit: &str) -> Option<String> {
-    if !value.is_finite() {
-        return None;
-    }
-    let shown = if round1(value) >= RATE_WHOLE {
-        format!("{:.0}", round1(value))
-    } else {
-        format!("{:.1}", round1(value))
-    };
-    Some(format!("{shown} {unit}"))
-}
-
-/// Hours with one decimal, as the card's line: `3.4 h`, and never `3 h`.
-fn hours(seconds: i64) -> String {
-    format!("{:.1} h", round1(seconds as f64 / HOUR_SECONDS as f64))
-}
-
-fn hours_of(seconds: i64) -> f64 {
-    seconds as f64 / HOUR_SECONDS as f64
-}
-
+/// One decimal, the rounding both the head's hours and a rate share, so the
+/// panel and the cards cannot round the same number two ways. How a number is
+/// written, with its unit, is the drawing's: #377 prints `h`, `lines/h` and
+/// `parts/day` beside these values, as `usage` does with its own `compact`.
 fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
-/// A share as whole percent, rounded.
+/// The share of cycles that went through, whole percent, rounded. A share is
+/// 0..=100, so the total stays in a `u8` however many cycles are added.
 fn percent(part: usize, whole: usize) -> u8 {
+    let part = u64::try_from(part).unwrap_or(u64::MAX);
+    let whole = u64::try_from(whole).unwrap_or(u64::MAX).max(1);
     u8::try_from((part * 100 + whole / 2) / whole).unwrap_or(100)
 }
 
@@ -758,7 +1008,7 @@ fn went(cycles: &[&Value]) -> usize {
 
 /// The mark of `cycles`: gold when every one went through, silver at 2 in 3,
 /// bronze at 1 in 3, none below that or with no cycle at all.
-pub fn mark(cycles: &[&Value]) -> Mark {
+fn mark(cycles: &[&Value]) -> Mark {
     if cycles.is_empty() {
         return Mark::None;
     }
