@@ -15,7 +15,7 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
-use crate::usage::{self, Answer, Group, Stored, Tally};
+use crate::usage::{self, Answer, Group, Spending, Stored, Tally};
 
 /// The most one call reads. The first read of a large file, or a rebuild,
 /// could outlast foreman's 20 seconds, and a read killed before it saved
@@ -238,6 +238,41 @@ impl Store {
             hours: self.rows("hour", &shown.hour)?,
             days: self.rows("day", &shown.day)?,
         })
+    }
+
+    /// What each factory and pool spent on each day from `from` on, as the
+    /// day rows say. A person's local work counts against no budget (spec
+    /// `2026-11-02-developer-callers.md`, "Budgets"). Tokens are input plus
+    /// output: cached tokens are input the server did not do again, and a
+    /// request whose usage did not read adds nothing.
+    pub fn spent_since(&self, from: &str) -> Result<Spending, String> {
+        let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
+        let mut query = self
+            .db
+            .prepare_cached(
+                "SELECT factory, pool, at, input, output FROM totals
+                 WHERE span = 'day' AND person = '-' AND at >= ?1",
+            )
+            .map_err(failed)?;
+        let rows = query
+            .query_map([from], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, u64>(3)?,
+                    r.get::<_, u64>(4)?,
+                ))
+            })
+            .map_err(failed)?;
+        let mut spending = Spending::default();
+        for row in rows {
+            let (factory, pool, day, input, output) = row.map_err(failed)?;
+            let tokens = input.saturating_add(output);
+            spending.add(false, &factory, day.clone(), tokens);
+            spending.add(true, &pool, day, tokens);
+        }
+        Ok(spending)
     }
 
     fn rows(&self, span: &str, from: &str) -> Result<Vec<Group>, String> {
@@ -561,6 +596,53 @@ pub fn check_records(records: &Path, state: Option<&Path>) -> Result<(), String>
         records.display(),
         unit.display()
     ))
+}
+
+/// The most reads one turn of the loop makes to catch up: 2 GiB at
+/// `MAX_READ_BYTES` each. Past that the budgets hold for a turn and the next
+/// goes on from there.
+const CATCH_UP_CALLS: usize = 64;
+
+/// What the factories and pools spent this month, by day, from `usage.db`
+/// beside `records`, brought up to date first. The loop runs as the
+/// gateway's user, so it can. Any doubt is an error, and the loop holds what
+/// has a budget: no records file, a line that did not read, a replaced file,
+/// or totals still catching up. A line that did not read stays a doubt until
+/// `usage.db` is deleted, as it was while the whole file was read each turn.
+pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> {
+    if identity(records)?.is_none() {
+        return Err(format!("{}: no such file", records.display()));
+    }
+    let dir = records
+        .parent()
+        .filter(|d| d.is_dir())
+        .ok_or_else(|| format!("{}: no state directory there", records.display()))?;
+    let mut store = Store::open(&dir.join("usage.db"))?;
+    let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
+    for _ in 1..CATCH_UP_CALLS {
+        if reading.behind_bytes == 0 || reading.first_error.is_some() {
+            break;
+        }
+        reading = store.catch_up(records, MAX_READ_BYTES, now)?;
+    }
+    if let Some(e) = reading.first_error {
+        return Err(e);
+    }
+    if reading.unreadable > 0 {
+        return Err(format!(
+            "{}: {} lines did not read",
+            records.display(),
+            reading.unreadable
+        ));
+    }
+    if reading.behind_bytes > 0 {
+        return Err(format!(
+            "{}: still catching up, {} bytes left to read",
+            records.display(),
+            reading.behind_bytes
+        ));
+    }
+    store.spent_since(&format!("{}-01", usage::month(&now)))
 }
 
 /// The whole of `usage --json` at `now`, for the records file at `records`.

@@ -426,11 +426,20 @@ restarted since they were filled in. See the steps at the top.
 **Token use reports that the records file was replaced.** The records file
 was shorter than what `usage.db` had read from it, so adding to the totals could
 count requests twice or lose them. The gate keeps the totals and adds nothing,
-and goes on saying so after the new file has grown back. You decide: `usage.db`
+and goes on saying so after the new file has grown back. Every factory and pool
+with a token budget is held until then. You decide: `usage.db`
 can hold days the records file no longer does. To rebuild from the file there
 is, delete `usage.db`, `usage.db-wal` and `usage.db-shm` in
 `/var/lib/industry/state/gateway`. The same goes for a `usage.db` that does not
 open. The gate never deletes it.
+
+**The gateway's records files.** Past 64 MiB the gateway renames
+`records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.
+Nothing deletes the rotated files. While Token use does not say it is catching
+up, the gate has read them all, and you can compress or delete old ones.
+Keep what you may want back: deleting `usage.db` rebuilds it, and the budgets,
+only from the files still there. Do not rename or truncate `records.jsonl`
+yourself: the gate takes that as a replaced file, and the budgets hold.
 
 **Token use is not available, and the gate's log says `[gateway] records`
 names another file.** The gateway's unit passes `--records`, which beats the
