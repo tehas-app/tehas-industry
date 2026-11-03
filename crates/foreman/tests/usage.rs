@@ -225,15 +225,16 @@ fn every_slot_of_a_short_history_stays_and_empty_ones_stay_empty() {
     let html = draw(&fixture(), 3, false);
     let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
     let hours = &hours[..hours.find("data-span=\"days\"").unwrap()];
-    // 11:00, 12:00 and 18:00 yesterday have rows; 18:00's has no tokens to draw.
-    assert_eq!(hours.matches("<g class=\"bar\"").count(), 3, "{hours}");
+    // 11:00, 12:00 and 18:00 yesterday have rows; 18:00's has no tokens, so
+    // it is not a bar.
+    assert_eq!(hours.matches("<g class=\"bar\"").count(), 2, "{hours}");
+    assert!(!hours.contains("data-bar=\"2026-10-31T18\""), "{hours}");
     // The last slot is the hour in progress, the first 23 hours before it.
     assert!(hours.contains("data-bar=\"2026-11-01T12\""), "{hours}");
     let days = &html[html.find("data-span=\"days\"").unwrap()..];
     assert_eq!(days.matches("<g class=\"bar\"").count(), 2, "{days}");
     assert!(days.contains("data-bar=\"2026-10-31\""), "{days}");
     // Each bar keeps its place in time, so the slots between them stay empty.
-    assert_eq!(slot_x(&html, "hours", "2026-10-31T18"), 20.833);
     assert_eq!(slot_x(&html, "hours", "2026-11-01T11"), 91.667);
     assert_eq!(slot_x(&html, "hours", "2026-11-01T12"), 95.833);
     assert_eq!(slot_x(&html, "days", "2026-10-31"), 93.333);
@@ -537,8 +538,36 @@ fn a_model_with_no_slot_left_folds_into_other_and_is_never_a_wrong_colour() {
 
 #[test]
 fn the_unnamed_model_is_worded() {
-    let html = draw(&fixture(), 3, false);
-    assert!(html.contains("no model: 0 tokens"), "{html}");
+    let mut v = fixture();
+    v["hours"][3]["input"] = json!(5);
+    let html = draw(&v, 3, false);
+    assert!(html.contains("no model: 5 tokens"), "{html}");
+}
+
+/// Nothing in the panel lists an entry with no tokens: not a bar, a legend
+/// entry, a tooltip line, a table row or a split. Its requests stay in the
+/// span's total, and its unknown ones in the note.
+#[test]
+fn an_entry_with_no_tokens_is_shown_nowhere() {
+    let mut v = fixture();
+    // A model that only failed in the last five minutes, and a rate that
+    // rounds to nothing.
+    v["last_5m"] = json!([
+        {"factory": "f", "pool": "main", "model": "m", "requests": 9, "unknown": 0,
+         "input": 1200, "output": 300, "cached": 800},
+        {"factory": "f", "pool": "main", "model": "-", "requests": 3, "unknown": 3,
+         "input": 0, "output": 0, "cached": 0},
+        {"factory": "f", "pool": "main", "model": "tiny", "requests": 1, "unknown": 0,
+         "input": 1, "output": 0, "cached": 0}
+    ]);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("no model"), "{html}");
+    assert!(!html.contains("<span>tiny</span>"), "{html}");
+    assert!(!html.contains("<span class=\"n\">0</span>"), "{html}");
+    let hours = &html[html.find("data-span=\"hours\"").unwrap()..];
+    // Its requests and unknown ones are still counted.
+    assert!(hours.contains("16 requests"), "{hours}");
+    assert!(hours.contains("4 requests with unknown usage"), "{hours}");
 }
 
 #[test]
@@ -735,8 +764,6 @@ fn the_cache_share_is_of_input_and_said_per_span_and_model() {
     assert!(models.contains("data-label=\"Hits\">0%<"), "{models}");
     assert!(models.contains("data-label=\"Input\">130<"), "{models}");
     assert!(models.contains("data-label=\"Input\">250<"), "{models}");
-    // No model, no usage known: nothing to average.
-    assert!(models.contains("data-label=\"Input\">-<"), "{models}");
     // The last five minutes: 800 of 1,290.
     assert!(html.contains("62% of input from the cache"), "{html}");
 }
@@ -765,4 +792,80 @@ fn speed_is_a_mean_of_requests_and_absent_when_none_was_timed() {
         html.contains("62% of input from the cache, 1,235 tokens/s a request</p>"),
         "{html}"
     );
+}
+
+fn minute(at: &str, model: &str, input: u64, output: u64) -> Value {
+    json!({"at": at, "factory": "f", "pool": "main", "model": model, "requests": 1,
+           "unknown": 0, "input": input, "output": output, "cached": 0})
+}
+
+#[test]
+fn the_last_minutes_are_tokens_per_second() {
+    let mut v = fixture();
+    // At 12:00:07: a whole minute of 6,000 tokens, and 700 in the 7 seconds
+    // of the minute in progress. Both are 100 a second.
+    v["minutes"] = json!([
+        minute("2026-11-01T11:58", "m", 5000, 1000),
+        minute("2026-11-01T12:00", "m", 700, 0),
+        minute("2026-11-01T11:59", "-", 0, 0),
+    ]);
+    let html = draw(&v, 3, false);
+    let pace = &html[html.find("data-span=\"minutes\"").unwrap()..];
+    let pace = &pace[..pace.find("usage-graph").unwrap()];
+    assert!(pace.contains("Tokens per second, last 5 minutes"), "{pace}");
+    assert!(pace.contains("11:58 UTC\nm: 100 tokens/s"), "{pace}");
+    assert!(pace.contains("12:00 UTC\nm: 100 tokens/s"), "{pace}");
+    // Six slots, two with tokens; a minute with none draws nothing.
+    assert_eq!(pace.matches("<g class=\"bar\"").count(), 2, "{pace}");
+    assert!(!pace.contains("no model"), "{pace}");
+}
+
+#[test]
+fn no_minutes_from_an_older_gate_draw_no_chart() {
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("data-span=\"minutes\""), "{html}");
+    let mut v = fixture();
+    v["minutes"] = json!([minute("2026-11-01T11:58", "-", 0, 0)]);
+    let html = draw(&v, 3, false);
+    assert!(!html.contains("data-span=\"minutes\""), "{html}");
+}
+
+#[test]
+fn a_minute_that_is_not_one_is_refused() {
+    let mut v = fixture();
+    v["minutes"] = json!([minute("2026-11-01T11", "m", 1, 1)]);
+    assert!(Usage::read(&v).is_err());
+}
+
+#[test]
+fn the_requests_in_flight_have_a_meter_when_a_speed_is_known() {
+    // m has 4 in flight; its requests in the last 5 minutes ran at 50 a
+    // second on average. large has 2 and no speed known: it adds nothing.
+    let mut v = fixture();
+    v["last_5m"][0]["timed"] = json!(2);
+    v["last_5m"][0]["rate_sum"] = json!(100_000);
+    let html = draw(&v, 3, false);
+    assert!(
+        html.contains("<b>≈ 200</b><span>tokens/s now</span>"),
+        "{html}"
+    );
+
+    // With no speed for any model in flight there is no meter, not a 0.
+    let html = draw(&fixture(), 3, false);
+    assert!(!html.contains("usage-meter"), "{html}");
+}
+
+#[test]
+fn a_factory_sees_only_its_own_minutes() {
+    let mut v = fixture();
+    v["minutes"] = json!([
+        {"at": "2026-11-01T11:58", "factory": "mine", "pool": "main", "model": "m",
+         "requests": 1, "unknown": 0, "input": 1, "output": 1, "cached": 0},
+        {"at": "2026-11-01T11:58", "factory": "theirs", "pool": "main", "model": "m",
+         "requests": 1, "unknown": 0, "input": 1, "output": 1, "cached": 0}
+    ]);
+    let narrowed = usage::narrow(&v, "mine");
+    let rows = narrowed["minutes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["factory"], "mine");
 }

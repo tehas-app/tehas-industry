@@ -202,6 +202,7 @@ The answer, printed as JSON:
   "behind_bytes": 0,
   "in_flight": [{"factory": "acme-web", "pool": "main", "model": "m", "requests": 3}],
   "last_5m": [{"factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800, "timed": 8, "rate_sum": 360000}],
+  "minutes": [{"at": "2026-11-01T11:58", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
   "hours": [{"at": "2026-11-01T11", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
   "days": [{"at": "2026-11-01", "factory": "acme-web", "pool": "main", "model": "m", "requests": 9, "unknown": 0, "input": 1200, "output": 300, "cached": 800}],
   "unreadable": 0,
@@ -216,6 +217,7 @@ it does not read, or `at` minus `live_at` is more than 30 seconds. The gate
 decides this, in its own frame, so the page cannot flicker with the poll. An
 in-flight number can be about a minute old, which the page's age shows.
 `last_5m` is the last five whole minutes plus the one in progress, added up.
+`minutes` is the same rows one by one, for the page's tokens per second.
 
 ### Chat
 
@@ -236,6 +238,14 @@ The drawing is inline SVG, with no library.
 Above the factories, on the landing page:
 
 - **Now:** requests in flight and tokens per minute, each with its model split.
+  Under the requests in flight, about how many tokens a second they make: each
+  model's requests times its mean speed a request, from the last five minutes
+  or else the last 24 hours, and nothing when no model in flight has a speed.
+- **Last minutes:** tokens per second in each of the last five whole minutes
+  and the one in progress, stacked by model, from the answer's `minutes`. A
+  minute's tokens are over its 60 seconds, or the seconds the one in progress
+  has run. Tokens count when an answer ended, so this is a meter, not a
+  measure. An older gate sends no `minutes`, and then there is no chart.
 - **Graph:** a 24 hours / 30 days switch over stacked bars. The height is
   tokens, input plus output, with `cached` shown as part of input and not added
   again. Times are UTC and the page says so. A bar's detail shows its input,
@@ -246,6 +256,9 @@ Above the factories, on the landing page:
   output a request, cache hits and tokens per second a request. An average a
   request leaves out the requests whose usage is unknown. With no timed
   request, as from an older gate, no speed is shown.
+- **No zeros:** an entry with no tokens is shown nowhere: not as a bar, a
+  legend entry, a line of a bar's detail, a table row or a model in a split.
+  Its requests are still in the span's total and its unknown ones in the note.
 - **Unknown:** the number of requests whose usage could not be read in the span
   shown, beside the total, when it is not zero.
 
