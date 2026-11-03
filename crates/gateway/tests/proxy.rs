@@ -562,7 +562,7 @@ async fn a_counted_answer_goes_into_the_last_seconds() {
     text(resp).await;
     // The record is sent after the seconds are given their tokens.
     gw.record().await;
-    assert_eq!(spent(&gw), 14, "input and output");
+    assert_eq!(spent(&gw), 3, "output only");
 }
 
 #[tokio::test]
