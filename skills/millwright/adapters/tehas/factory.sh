@@ -160,7 +160,9 @@ case "$1" in
     # it holds (an open planning session, a blocker still open). Ready issues
     # that are not running or stopped, less those its last poll named with
     # skip or wait. A blocked issue it did not name has its blockers closed.
-    held=$(on_host "grep -E ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200" |
+    # -a: one non-text byte in the log would make grep report "binary file
+    # matches" and print no lines, so the count would read as none held.
+    held=$(on_host "grep -aE ' (wait|skip) #' ~/tehas/logs/dispatch.log | tail -n 200" |
       awk '{ t[NR] = $1; l[NR] = $0 } END {
         if (NR == 0) exit
         # The last poll: its lines are within three minutes of its newest one.
@@ -193,7 +195,8 @@ case "$1" in
     # GAP: the dispatcher's reasons are only in its log.
     n=${2:-15}
     num "$n"
-    on_host "grep -E ' (start|done|wait|skip|drop|tidy) #|ERROR|WARN' ~/tehas/logs/dispatch.log | tail -n $n" || exit 1
+    # -a, for the same reason as the sweep's held read above.
+    on_host "grep -aE ' (start|done|wait|skip|drop|tidy) #|ERROR|WARN' ~/tehas/logs/dispatch.log | tail -n $n" || exit 1
     ;;
   history)
     if [ -n "${2:-}" ]; then

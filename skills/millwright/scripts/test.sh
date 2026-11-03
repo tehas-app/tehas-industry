@@ -523,21 +523,37 @@ done
 
 # The tehas adapter's sweep form, against stub ssh and gh.
 printf 'MW_INDUSTRY=i1\nMW_FACTORY=t1\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_SSH_HOST=h\nMW_SSH_USER=u\n' >"$tmp/other/t1.env"
+# The host's stub, the one text every case below reads. It must not be written
+# in place by a helper: the file is a hard link of the test's own ssh, and a
+# case that replaced it would leave later cases reading what it wrote.
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
+# The host's own grep, byte and all: a log whose bytes are not text names no
+# line and says "binary file matches", unless the read asked for them as text,
+# which is grep's -a. The adapter's command reaches ssh as its last argument,
+# with the factory's settings in front of it, so the stub takes it from there,
+# puts the log under the home it hands back, and lets grep decide.
 case "$*" in
-  *dispatch.log*) cat "$SSH_LOG" 2>/dev/null ;;
+  *dispatch.log*)
+    cmd=
+    for a in "$@"; do case "$a" in *dispatch.log*) cmd=$a ;; esac; done
+    cmd=${cmd#*; }
+    eval "${cmd//\/$SSH_HOME}" ;;
   *) cat "$SSH_OUT" ;;
 esac
 SH
 chmod +x "$tmp/bin/ssh"
-export SSH_OUT=$tmp/ssh.out SSH_LOG=$tmp/dispatch.log GH_GRAPHQL=$tmp/graphql.json GH_OPEN=$tmp/open.txt
+# The reads open ~/tehas/logs/dispatch.log, so that is the file the cases fill.
+mkdir -p "$tmp/tehas/logs"
+export SSH_HOME=$tmp SSH_LOG=$tmp/tehas/logs/dispatch.log
+export SSH_OUT=$tmp/ssh.out GH_GRAPHQL=$tmp/graphql.json GH_OPEN=$tmp/open.txt
 # Ready issues 7, 8 and 9: the last poll held 7 and 8; 9 was held by an
 # older poll only.
 printf '7\n8\n9\n' >"$GH_OPEN"
 printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \
   '2026-01-01T10:00:00Z skip #7: a planning session is open on it' \
   '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open' >"$SSH_LOG"
+# No non-text byte in the log until the two cases below put one in it.
 echo '{"api":1,"stale":false,"state":"warn","reasons":["a","b"],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}' >"$SSH_OUT"
 echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","timelineItems":{"nodes":[
   {"createdAt":"T1","label":{"name":"needs-human-attention"}},{"createdAt":"T2","label":{"name":"other"}}]}},
@@ -558,6 +574,53 @@ echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","closedByPullReque
 out=$(sw)
 check "the slot the refresh lane keeps is not free" "free 0" "$(grep '^free' <<<"$out")"
 check "an issue in review is not stopped" "stopped 6 U6" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+# The log of the cases above again, so that the byte below is the only one in
+# the log the two cases now read.
+printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \
+  '2026-01-01T10:00:00Z skip #7: a planning session is open on it' \
+  '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open' >"$SSH_LOG"
+
+# The same read, on a log that holds a non-text byte, which is what the factory
+# host's dispatcher left behind on 2026-11-01: bytes in the line it wrote, and
+# a line below it that starts with no timestamp. A byte makes grep read the
+# whole file as binary, so the read must ask for the bytes as text, with -a.
+# Without it grep names no line at all: the poll is missed, and the issues it
+# holds count as queued. The three ready issues are 7 and 8, which the newest
+# poll holds, and 11, which no poll does: the count is 1 with -a and 3 without.
+{
+  printf '%s\n' '2026-01-01T09:58:00Z skip #9: a planning session is open on it'
+  printf 'a non-text line\0the dispatcher wrote\n'
+  printf '%s\n' '2026-01-01T10:00:00Z skip #7: a planning session is open on it'
+  printf '%s\n' '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open'
+} >"$SSH_LOG"
+# A healthy factory, and no issue in review.
+echo '{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}' >"$SSH_OUT"
+echo '{"data":{"search":{"nodes":[]}}}' >"$GH_GRAPHQL"
+printf '7\n8\n11\n' >"$GH_OPEN"
+out=$(sw)
+check "the sweep counts held from a log with a byte in it" "queued 1" "$(grep '^queued' <<<"$out")"
+
+# Decisions, on a log whose byte sits before the lines a pass must see: the
+# newest decision is the line the host's grep must still give.
+{
+  printf 'a non-text line\0the dispatcher wrote\n'
+  printf '%s\n' '2026-01-01T10:00:00Z skip #7: held by a planning session'
+  printf '%s\n' '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open'
+  printf '%s\n' '2026-01-01T10:00:04Z done #9: the newest decision'
+} >"$SSH_LOG"
+# The host answers a decisions read with grep on that log, so the byte is felt
+# the way the factory feels it.
+bdec() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" decisions "$@"; }
+out=$(bdec)
+check "decisions prints the lines after the byte" 3 "$(grep -c 'T10:00:0' <<<"$out")"
+check "and the newest line is there" "2026-01-01T10:00:04Z done #9: the newest decision" "$(tail -1 <<<"$out")"
+out=$(bdec 2)
+check "decisions takes its number past the byte" \
+  "2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open|2026-01-01T10:00:04Z done #9: the newest decision" \
+  "$(printf '%s' "$out" | tr '\n' '|')"
+printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \
+  '2026-01-01T10:00:00Z skip #7: a planning session is open on it' \
+  '2026-01-01T10:00:02Z wait #8: tehas:blocked holds it: #3 is open' >"$SSH_LOG"
 
 # The reach and the grant: two settings of the local file, each one of two
 # words. The tehas adapter's MCP way in, against a stub industry-mcp that
