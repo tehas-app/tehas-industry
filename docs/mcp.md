@@ -1,0 +1,129 @@
+# The industry MCP server
+
+The industry MCP server is one read-only MCP endpoint that answers for the
+factories of an industry. A caller presents one key of its own and reads the
+factories that key names. It is the same protocol a factory's own server
+speaks (tehas `host/docs/mcp-server.md`, "How an agent connects"): Streamable
+HTTP, POST only, a bearer key, no `Origin` header, and the `initialize`
+handshake of revision 2025-11-25.
+
+The server is `crates/mcp/src/server.rs`. The `industry-mcp` command of the
+same crate is its opposite: a client of one factory's server. Nothing here is
+shipped yet: no release program starts the server, and no route of the host's
+Caddy file reaches it (issue #112, "Later parts").
+
+## What the server answers
+
+Four tools, and nothing else. The list is the server's own, held in one
+constant in `crates/mcp/src/server.rs`, and a call naming any other tool is
+refused.
+
+| Tool | What comes back |
+| --- | --- |
+| `factory_status` | One factory's `factory_status`, as the factory gave it, with `factory` added |
+| `factory_issues` | One factory's `factory_issues`, as the factory gave it, with `factory` added |
+| `factory_sessions` | One factory's `factory_sessions`, as the factory gave it, with `factory` added |
+| `industry_status` | Industry's own state, with `factory` set to `industry` |
+
+The three factory tools forward the whole structured content of the factory's
+answer and add one key of their own, `factory`, naming the factory that gave
+it. A factory's arguments go on as the caller gave them. A factory's own error
+text is forwarded only for a factory the caller may read.
+
+`industry_status` is answered by industry itself, for its own settings. It
+does not fan out across the factories: that is the next part.
+
+## Refusals
+
+A factory the caller's key does not name, a factory name that is nowhere in
+the settings, and a `factory` argument that `settings::is_name` rejects are
+answered the same way, by industry, before any request leaves: one tool error
+that says only that there is no such factory for this key. An answer that
+differed would say whether a factory exists.
+
+The request itself is refused at the transport, as tehas refuses it:
+
+- anything but POST is 405;
+- no bearer, or one the server does not hold, is 401;
+- an `Origin` header is 403;
+- a request after `initialize` without `mcp-protocol-version: 2025-11-25` is a
+  JSON-RPC error of code -32022, the number tehas uses.
+
+The server holds two size limits of its own, each a named constant: an answer
+of at most 32 MiB (`ANSWER_MAX`, the client's bound on a factory's answer) and
+a request body of at most 64 MiB (`BODY_MAX`, the gateway's bound on a body it
+forwards).
+
+## The `[mcp]` section
+
+The server reads its settings from `[mcp]` in `industry.toml`, through
+`settings`. Like every other section it fails closed: an unknown key is
+refused, and a malformed section gives nothing back.
+
+```toml
+[mcp]
+listen = "127.0.0.1:8492"                     # the address and port it serves
+key_env = "INDUSTRY_GATEWAY_KEY_MCP_CALLER"   # the variable that holds the caller's key
+factories = ["acme-web", "acme-api"]           # the factories that key may read
+```
+
+| Key | What it is |
+| --- | --- |
+| `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[chat]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route |
+| `key_env` | The name of the variable in industry's secrets that holds the caller's key. It must be an `INDUSTRY_` variable, so nothing named so is ever pushed to a factory. It must not be an `INDUSTRY_MCP_KEY_...` name, which is what a factory's own key starts with: one variable cannot open this server and read a factory with it. `settings::mcp_caller_key_env` is the name it wants |
+| `factories` | The factories the caller key may read. Each must be one of `factories/`. The list is never empty |
+
+Without the section there is no server, and nothing else changes.
+
+## The keys
+
+Two kinds of key are involved, and one never becomes the other.
+
+**The caller's key** is the secret `key_env` names. The server holds it and
+compares a presented bearer by its SHA-256 digest, the way the gateway looks
+a caller up, so the cost of a wrong key does not depend on which part of it
+matched. It is at least 32 characters of `A-Za-z0-9_-`, the shape tehas takes
+for an MCP key, so a key industry gives a caller is one tehas would take.
+
+```
+printf '%s' "$KEY" | sudo industry secrets set INDUSTRY_GATEWAY_KEY_MCP_CALLER
+```
+
+The variable is not one of the `INDUSTRY_MCP_KEY_...` names below: those hold
+the key industry uses to *read* a factory, and one value that both opened this
+server and read a factory would give a caller handed it both. The section
+refuses such a name; `settings::mcp_caller_key_env` is the name it wants.
+
+**Each factory's key** is what industry already holds to read that factory:
+the variable `settings::mcp_key_env` names, `INDUSTRY_MCP_KEY_<PROJECT>`, the
+same one the chat reads with. `industry init` generates it. For a factory the
+caller may read, the request to that factory carries this key and never the
+caller's, the way the gateway swaps a caller's key for a model server's token.
+
+Neither key is ever printed: a `Config` formats its keys as `Secret(..)`, no
+problem names a value, and nothing reads a key from a command line. A
+factory's URL is behind an accessor rather than a public field for the same
+reason: a log line of a server's settings names factories, not hosts.
+
+What the server forwards is also bounded. Only the arguments a tool declares
+(`factory`, and a `stage` or a `cursor` for the two that page) go on to a
+factory; anything else the caller put in its `arguments` is left behind, so a
+value the caller holds on to is never written into a factory's request body.
+
+## What is not here
+
+- No release program, no systemd unit, no Caddy route, and no `[mcp]` entry in
+  the factory settings of tehas-settings. Those are the owner's steps in issue
+  #112, "Later parts".
+- No `factory_events`, `factory_decisions` or `factory_park`: tehas does not
+  serve them yet.
+- No scheduler, gateway or millwright tools, and no fan-out of
+  `industry_status` across factories.
+
+## The tests
+
+`crates/mcp/tests/server.rs` starts the server against stub factories: what a
+caller gets back, what a stub records as its bearer, that no request carries a
+key of industry's, and that every refusal of a factory is one indistinguishable
+answer. `crates/mcp/tests/settings_mcp.rs` holds the `[mcp]` section's own
+fail-closed cases.
