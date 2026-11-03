@@ -341,7 +341,7 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
 /// `incus exec` fd 0 is the host's pipe, which a process in an
 /// unprivileged container may read but not open again as `/dev/stdin`.
 /// The host's own files go the same way: `install /dev/stdin` failed there
-/// too, under `industry upgrade` on koala, with "No such file or directory".
+/// too, under `industry upgrade` on a host, with "No such file or directory".
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
 
