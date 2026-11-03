@@ -272,6 +272,8 @@ create` does for a factory). It holds:
 
 It survives an industry upgrade as a factory does: the binary and skills are
 replaced, the state directory is kept, and the sessions resume from it.
+`industry upgrade` runs `chat create` once its check passes, so the
+container gets the new release without a second command.
 
 ### One pi session per factory
 
