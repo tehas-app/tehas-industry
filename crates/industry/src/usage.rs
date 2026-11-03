@@ -625,6 +625,88 @@ const LIVE_MAX_AGE_SECONDS: i64 = 30;
 struct LiveFile {
     at: DateTime<Utc>,
     in_flight: Vec<LiveRow>,
+    /// An older gateway writes none.
+    #[serde(default)]
+    seconds: Option<FileSeconds>,
+}
+
+#[derive(Deserialize)]
+struct FileSeconds {
+    end: DateTime<Utc>,
+    rows: Vec<FileSecondsRow>,
+}
+
+#[derive(Deserialize)]
+struct FileSecondsRow {
+    caller: String,
+    #[serde(default)]
+    project: Option<String>,
+    pool: String,
+    #[serde(default)]
+    model: Option<String>,
+    tokens: Vec<u64>,
+}
+
+/// How many seconds a line of `live --json` holds, the last for `end`.
+pub const LIVE_SECONDS: usize = 300;
+
+/// One factory, person, pool and model's tokens a second.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SecondsRow {
+    pub factory: String,
+    pub person: String,
+    pub pool: String,
+    pub model: String,
+    pub tokens: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Seconds {
+    pub end: String,
+    pub rows: Vec<SecondsRow>,
+}
+
+/// One line of `live --json`: see `docs/specs/2026-11-03-live-token-line.md`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveLine {
+    pub at: String,
+    pub live_at: Option<String>,
+    /// `None` when it is not known, as for `in_flight`.
+    pub seconds: Option<Seconds>,
+}
+
+/// The line of `live --json` for `text`, what `live.json` holds, at `now`.
+/// A row of the wrong length is a gateway that does not agree, so the whole
+/// is not known rather than drawn wrong.
+pub fn live_line(text: Option<&str>, now: DateTime<Utc>) -> LiveLine {
+    let file = text.and_then(|t| serde_json::from_str::<LiveFile>(t).ok());
+    let live_at = file.as_ref().map(|f| stamp(f.at));
+    let seconds = file
+        .filter(|f| (now - f.at).abs() <= TimeDelta::seconds(LIVE_MAX_AGE_SECONDS))
+        .and_then(|f| f.seconds)
+        .filter(|s| s.rows.iter().all(|r| r.tokens.len() == LIVE_SECONDS))
+        .map(|s| Seconds {
+            end: stamp(s.end),
+            rows: s
+                .rows
+                .into_iter()
+                .map(|r| {
+                    let (factory, person) = factory_and_person(&r.caller, r.project.as_deref());
+                    SecondsRow {
+                        factory,
+                        person,
+                        pool: r.pool,
+                        model: model_name(r.model.as_deref()),
+                        tokens: r.tokens,
+                    }
+                })
+                .collect(),
+        });
+    LiveLine {
+        at: stamp(now),
+        live_at,
+        seconds,
+    }
 }
 
 #[derive(Deserialize)]

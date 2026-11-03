@@ -219,7 +219,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .usage .panel-head > span { color: var(--text-quiet); }
 .usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
 
-.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
+.usage-nows { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
 .usage-pace { padding: 14px 20px 16px; border-bottom: var(--edge) solid var(--rule); }
 .usage-pace { display: grid; gap: 8px; }
 .usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
@@ -239,6 +239,13 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .usage-split .n, .usage-table .n, .usage-models .n { font-variant-numeric: tabular-nums; }
 .usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
 p.usage-unknown { margin-top: 6px; }
+/* The line of the last seconds: a box that stretches to the column, with a
+   stroke that keeps its width. */
+.usage-line { margin: 8px 0 0; }
+.usage-line svg { display: block; width: 100%; height: 64px; overflow: visible; }
+.usage-line-area { fill: color-mix(in srgb, var(--text-cool) 14%, transparent); }
+.usage-line-stroke { fill: none; stroke: var(--text-cool); stroke-width: 1.5; stroke-linejoin: round; }
+.usage-line figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: var(--type-small); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 
 .usage-graph { padding: 14px 20px 16px; display: grid; gap: 10px; min-width: 0; }
 .usage-switch { display: inline-flex; justify-self: start; gap: 0; margin: 0; padding: 2px; min-width: 0; border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); background: var(--surface-quiet); }

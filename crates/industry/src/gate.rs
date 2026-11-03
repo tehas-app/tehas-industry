@@ -12,6 +12,9 @@ pub enum Gated {
     /// The gateway's token totals, apart from `Status` so that a problem
     /// with the records cannot touch the factories panel.
     Usage,
+    /// The gateway's tokens of the last seconds, a line a second for as long
+    /// as foreman reads, at most `LIVE_FOR`.
+    Live,
     Drain(String),
     Undrain(String),
     /// What `tehas api --json` prints, for its features.
@@ -35,7 +38,12 @@ pub enum Gated {
 /// failed.
 pub const REFUSED: u8 = 77;
 
+/// The longest `live --json` runs, so a reader that went away without closing
+/// cannot keep it going.
+pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// The request in `command`: exactly `status --json`, `usage --json`,
+/// `live --json`,
 /// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
 /// `factory disk <p> [--full]` or `factory clean <p> [--dry-run]`, words split
 /// on single spaces, with `<p>` one of foreman's factories. Anything else is
@@ -55,6 +63,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
     match words.as_slice() {
         ["status", "--json"] => Ok(Gated::Status),
         ["usage", "--json"] => Ok(Gated::Usage),
+        ["live", "--json"] => Ok(Gated::Live),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
         ["factory", "api", p] => factory(p).map(Gated::Api),
@@ -69,7 +78,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
             dry_run: true,
         }),
         _ => Err(format!(
-            "refused {}: only status --json, usage --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
+            "refused {}: only status --json, usage --json, live --json, and factory drain, undrain, api, disk [--full] or clean [--dry-run] of a project",
             shown(command)
         )),
     }
