@@ -4,12 +4,12 @@
 //! order it should be read, and the `gh` calls of the verb against a `gh` of
 //! the test's own.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use millwright::merge::{self, Change, ChangeTime, State, changes, line, query};
 use serde_json::{Value, json};
+use testing::write_exe;
 
 /// The clock the rule is asked about. `NOW` is a fixed date so the window and
 /// the ages read as the numbers the pass names; the fixtures that compare a
@@ -556,8 +556,7 @@ fn stub(name: &str, graphql: Option<&Value>) -> PathBuf {
         d = dir.display()
     );
     let gh = dir.join("gh");
-    std::fs::write(&gh, script).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_exe(&gh, &script);
     dir
 }
 

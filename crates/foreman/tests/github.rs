@@ -1063,6 +1063,8 @@ fn dir() -> PathBuf {
 #[test]
 fn gh_config_is_mode_600() {
     let d = dir();
+    // Not `write_exe`: production writes both files here and nothing runs
+    // them, so no fork can hold one, and the modes are what is asserted.
     github::write_gh_config(&d, "ghs_one").unwrap();
     github::write_gh_config(&d, "ghs_two").unwrap();
     let hosts = d.join("hosts.yml");

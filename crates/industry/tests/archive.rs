@@ -474,6 +474,9 @@ fn the_cursor_is_staged_under_a_name_of_its_own() {
 #[test]
 fn the_archive_directories_are_not_readable_by_others() {
     let d = dir();
+    // A directory opened as an example and then narrowed. Nothing is exec'd
+    // from it, so there is no `ETXTBSY` here: the mode itself is what the
+    // test reads back, and `write_exe` could not answer that question.
     std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");

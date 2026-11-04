@@ -1,0 +1,11 @@
+[package]
+name = "testing"
+version = "0.1.0"
+description = "Helpers the crates' tests share: the one that writes a script it then runs"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
