@@ -7,7 +7,7 @@ ship each step as a pair of releases.
 
 ## What the review found
 
-Measured on the three koala factories, cycle history and GitHub.
+Measured on one installation's three factories, from cycle history and GitHub.
 
 | | 10-24..30 | 10-31..11-04 |
 |---|---|---|
@@ -116,7 +116,7 @@ see. The millwright is industry's agent for this. Its policy lives in Rust
 
 ## Releases
 
-Each pair goes into tehas-e2e's manifest together, and both are adopted
+Each pair goes into the end-to-end manifest together, and both are adopted
 with one settings change.
 
 | Pair | tehas | industry | Contents |
