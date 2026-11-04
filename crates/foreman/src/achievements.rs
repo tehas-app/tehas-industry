@@ -13,6 +13,10 @@ use serde_json::Value;
 
 use crate::github;
 
+#[path = "achievements_kept.rs"]
+mod kept;
+pub use kept::*;
+
 /// The window: work closed in the `DAYS` before `now`, in seconds since the
 /// epoch. `cards` filters on this; the read that feeds it must be wider, see
 /// [`READ_DAYS`].

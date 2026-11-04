@@ -74,6 +74,43 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
           labels(first: 50) { nodes { name } } } }
       } } } }";
 
+/// The achievements read: the issues closed since `$since`, with what a card
+/// needs and the merged pull requests that closed each. One query a factory,
+/// paged, as `issues` is. 25 issues a page is the node budget of this read:
+/// 25 issues with 50 labels, 50 sub-issues and 2 pull requests apiece is
+/// around 2600 nodes, where the queue's read asks 50 of a selection that
+/// carries none of those three. A page is also capped by `ANSWER_MAX`, and a
+/// repository whose bodies fill it is a failed read, not a partial one.
+const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: GitTimestamp!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: CLOSED_AT, direction: DESC}, filter: {closedSince: $since}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { __typename number title state body closedAt stateReason
+        labels(first: 50) { nodes { name } }
+        subIssues(first: 50) { nodes { number } }
+        closedByPullRequestsReferences(first: 2, includeClosedPrs: true) { nodes { number mergedAt additions deletions } }
+      } } } }";
+
+/// How many pages the closed issues query may be answered before the read
+/// gives up. `hasNextPage` and `endCursor` come from the answer, so without a
+/// ceiling an answer that repeats - a proxy replaying one page, a GitHub edge
+/// holding a stale payload, a caller's own bug - keeps this loop asking, and
+/// the task that runs it asks forever. 40 pages of 25 is 1000 closes, past
+/// any eight-day window a factory has.
+const CLOSED_PAGES_MAX: usize = 40;
+/// The same ceiling on the queue's read, whose pages are smaller (50 issues,
+/// none of them closed and none with a body this writes back): the window of
+/// an open queue has no natural end, so only this side's count bounds it.
+const ISSUES_PAGES_MAX: usize = 40;
+
+/// One page of a connection, as the answer gave it: its nodes, whether it
+/// says there is another, and the cursor of that page.
+struct Page {
+    nodes: Vec<Value>,
+    more: bool,
+    cursor: Option<String>,
+}
+
 /// The nodes of a GraphQL connection, none when it is missing.
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
@@ -356,6 +393,15 @@ fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     }
 }
 
+/// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
+/// form `closedSince` takes, and the form [`epoch_of`] reads back. The two are
+/// each other's inverse, so a change to the shape is made in both. None for a
+/// second no UTC date names - a negative window, or a clock past the last
+/// year chrono can stamp.
+fn github_stamp(seconds: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
 /// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
 fn epoch_of(t: &str) -> Option<u64> {
     let b = t.as_bytes();
@@ -520,42 +566,154 @@ impl Gh {
             .map_err(|_| format!("{what}: GitHub did not answer in time"))?
     }
 
+    /// One page of a GraphQL connection: the ask, its status, its JSON, the
+    /// `nodes` of `repository`'s connection and its `pageInfo`. Every
+    /// connection read of this module asks through here, so a page that is
+    /// refused says so the same way whatever asked for it, and the ceiling on
+    /// pages is a property of the reader rather than of the one call site that
+    /// remembered to ask. `name` names the query in a reason; a reason never
+    /// holds the request, so none of them can carry a token.
+    async fn graphql_page(&self, token: &str, query: Value, name: &str) -> Result<Page, String> {
+        let url = format!("{}/graphql", self.api);
+        let (status, body) = self
+            .ask(Method::POST, &url, token, Some(query))
+            .await
+            .map_err(|e| format!("the {name}: {e}"))?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the {name}"));
+        }
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
+        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+            let why = e["message"].as_str().unwrap_or("no message");
+            return Err(format!("the {name} failed: {why}"));
+        }
+        let issues = &v["data"]["repository"]["issues"];
+        Ok(Page {
+            // Moved out of the answer, not cloned out of a page kept alive
+            // beside it: a page's bodies are the biggest thing the achievements
+            // read holds, and a pass keeps them once.
+            nodes: issues["nodes"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("the {name} gave no issues"))?,
+            more: issues["pageInfo"]["hasNextPage"].as_bool() == Some(true),
+            // `endCursor` must be a string to be asked with again: a page that
+            // says there is another and hands back `null`, or a number, names
+            // no page this read can go to.
+            cursor: match &issues["pageInfo"]["endCursor"] {
+                Value::String(c) => Some(c.clone()),
+                Value::Null => None,
+                _ => return Err(format!("the {name} gave a cursor that is not text")),
+            },
+        })
+    }
+
+    /// The nodes of one connection, every page of it, bounded by `pages_max`;
+    /// `unique` says whether an issue already read is asked for again. Both
+    /// reads page from `hasNextPage`/`endCursor`, which the answer supplies,
+    /// so without this an answer that repeats - a proxy replaying one page, a
+    /// GitHub edge holding a stale payload, a caller's own bug - keeps the
+    /// task that runs it asking forever. `pages_max` is this side's own count
+    /// of pages, so the ceiling is a property of paging a connection here and
+    /// not of whichever reader remembered to ask for it.
+    async fn connection(
+        &self,
+        token: &str,
+        query: impl Fn(Value) -> Value,
+        name: &str,
+        pages_max: usize,
+        unique: bool,
+    ) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        // The cursors already asked for, and the numbers already kept: an edge
+        // can serve the same node twice, which a cursor guard does not catch.
+        // Only the achievements read dedupes: it reads a bounded window and a
+        // repeat there is a fault, while the queue's read is told to take what
+        // it is given.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut kept: BTreeSet<u64> = BTreeSet::new();
+        let mut after = Value::Null;
+        for pages in 1..=pages_max {
+            let page = self.graphql_page(token, query(after), name).await?;
+            out.extend(page.nodes.into_iter().filter(|n| {
+                if !unique {
+                    return true;
+                }
+                match n["number"].as_u64() {
+                    // A node with no number is not one this read can name, so
+                    // it is kept as it came rather than dropped for a field a
+                    // card does not read.
+                    None => true,
+                    Some(number) => kept.insert(number),
+                }
+            }));
+            if !page.more {
+                return Ok(out);
+            }
+            // The cursor is asked for before the page bound is reported, so a
+            // reason never says "too many pages" of a read stuck on one page.
+            let next = match page.cursor {
+                Some(c) if seen.insert(c.clone()) => c,
+                Some(_) => return Err(format!("the {name} repeated its page")),
+                None => return Err(format!("the {name} gave no next page")),
+            };
+            if pages == pages_max {
+                return Err(format!("the {name} gave more than {pages_max} pages"));
+            }
+            after = Value::from(next);
+        }
+        unreachable!("the page bound returns")
+    }
+
     /// The repository's open issues, every page: number, title, state,
     /// body, labels, sub-issues, the last 100 comments with their authors,
     /// and the open pull requests that close each.
     pub async fn issues(&self, repo: &str) -> Result<Vec<Value>, String> {
         let (owner, name) = split_repo(repo)?;
         let token = self.token().await?;
-        let url = format!("{}/graphql", self.api);
-        let mut out = Vec::new();
-        let mut after = Value::Null;
-        loop {
-            let query = json!({
-                "query": ISSUES_QUERY,
-                "variables": {"owner": owner, "name": name, "after": after},
-            });
-            let (status, body) = self.ask(Method::POST, &url, &token, Some(query)).await?;
-            if status != 200 {
-                return Err(format!("GitHub answered {status} to the issues query"));
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| "GitHub's answer to the issues query could not be read".to_owned())?;
-            if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-                let why = e["message"].as_str().unwrap_or("no message");
-                return Err(format!("the issues query failed: {why}"));
-            }
-            let issues = &v["data"]["repository"]["issues"];
-            let page = issues["nodes"]
-                .as_array()
-                .ok_or("the issues query gave no issues")?;
-            out.extend(page.iter().cloned());
-            let more = issues["pageInfo"]["hasNextPage"].as_bool() == Some(true);
-            match issues["pageInfo"]["endCursor"].as_str() {
-                Some(c) if more => after = Value::from(c),
-                _ if more => return Err("the issues query gave no next page".into()),
-                _ => return Ok(out),
-            }
-        }
+        self.connection(
+            &token,
+            |after| {
+                json!({
+                    "query": ISSUES_QUERY,
+                    "variables": {"owner": owner, "name": name, "after": after},
+                })
+            },
+            "issues query",
+            ISSUES_PAGES_MAX,
+            false,
+        )
+        .await
+    }
+
+    /// The repository's issues closed since `since` (seconds since the
+    /// epoch), every page: number, title, state, body, `closedAt`,
+    /// `stateReason`, labels, sub-issues, and the merged pull requests that
+    /// closed each with their additions and deletions. The achievements
+    /// read, once a factory every `ACHIEVEMENTS_EVERY`. `since` is a signed
+    /// second because that is the domain the window is worked out in; a second
+    /// no UTC date names - a clock far past the epoch - is a failed read, not
+    /// the widest query GitHub offers.
+    pub async fn closed_issues(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
+        let (owner, name) = split_repo(repo)?;
+        // Checked before the token is minted: a window no date names asks
+        // nothing of GitHub at all.
+        let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
+        let token = self.token().await?;
+        self.connection(
+            &token,
+            |after| {
+                json!({
+                    "query": CLOSED_QUERY,
+                    "variables": {"owner": owner, "name": name, "since": since, "after": after},
+                })
+            },
+            "closed issues query",
+            CLOSED_PAGES_MAX,
+            true,
+        )
+        .await
     }
 
     /// The open issues that carry `tehas:next`.
@@ -796,5 +954,27 @@ mod tests {
         );
         assert_eq!(marker("tehas:blocked by=,"), None);
         assert_eq!(marker("no marker"), None);
+    }
+
+    /// The window's start as `closedSince` takes it, and the reading back of
+    /// GitHub's own times: the two must be the same shape, and each is the
+    /// inverse of the other. The strings themselves are fixed once by
+    /// `epoch_of` above, so this test only asks that writing reads back and
+    /// that a second no date names is refused.
+    #[test]
+    fn github_times_are_written_as_they_are_read() {
+        for t in [0i64, 1_793_277_005, 1_793_683_200] {
+            assert_eq!(
+                epoch_of(&github_stamp(t).unwrap()),
+                Some(u64::try_from(t).unwrap()),
+                "{t}"
+            );
+        }
+        // A clock past the last year chrono can name a date of this shape. A
+        // window before the epoch is not refused here - it stamps a date, as
+        // any second does - and is not what the reader is ever given: the pass
+        // takes the clock as a `u64` of seconds since the epoch, so its window
+        // is a signed second no earlier than the epoch minus the window.
+        assert_eq!(github_stamp(i64::MAX), None);
     }
 }
