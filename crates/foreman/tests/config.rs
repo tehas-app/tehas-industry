@@ -96,6 +96,8 @@ fn secrets_are_private_and_not_empty() {
     let d = std::env::temp_dir().join(format!("chat-config-{}", process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let f = d.join("KEY");
+    // Not `write_exe`: this file is read by `secret`, never exec'd, so no
+    // fork can hold it, and the mode is the answer the test reads back.
     std::fs::write(&f, "value\n").unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
     let e = secret(&f).unwrap_err();

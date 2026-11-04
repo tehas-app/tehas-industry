@@ -29,6 +29,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 base64 = "0.22"
+testing = { path = "../testing" }
 
 [lints]
 workspace = true

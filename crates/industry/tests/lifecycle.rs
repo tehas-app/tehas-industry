@@ -462,6 +462,8 @@ impl Dirs {
         .unwrap();
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         let env = secrets.join("a.env");
+        // A secret the command reads and never exec's, so the 0600 is set
+        // here: nothing of ours has it open for writing at an exec.
         std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
