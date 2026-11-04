@@ -711,7 +711,13 @@ async fn upgrade_at_the_tag_already_does_nothing() {
     let f = upgradable("v0.8.0", "v0.8.0");
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert_eq!(f.calls(), ["tehas@a api --json"]);
+    assert_eq!(
+        f.calls(),
+        [
+            "tehas@a api --json",
+            "incus config get a user.industry.drain"
+        ]
+    );
     assert_eq!(said, ["already at v0.8.0"]);
 }
 
@@ -724,6 +730,79 @@ async fn a_factory_drained_before_stays_drained() {
     r.unwrap();
     assert!(!f.ran("tehas@a limit clear"));
     assert!(said.iter().any(|l| l.contains("stays drained")), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_drain_an_earlier_upgrade_left_is_cleared_when_this_one_succeeds() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer(
+        "incus config get a user.industry.drain",
+        &[out(0, "upgrade\n", "")],
+    );
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "incus config set a user.industry.drain upgrade",
+            "tehas@a limit clear",
+            "incus config unset a user.industry.drain",
+        ],
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("stays drained")),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "incus config set a user.industry.drain upgrade",
+            "tehas@a limit clear",
+            "incus config unset a user.industry.drain",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_factory_at_its_tag_loses_the_drain_an_upgrade_left() {
+    let d = Dirs::new("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.8.0");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer(
+        "incus config get a user.industry.drain",
+        &[out(0, "upgrade\n", "")],
+    );
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert!(f.ran("incus config unset a user.industry.drain"));
+    assert!(said.contains(&"already at v0.8.0".to_owned()), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_says_how_its_drain_ends() {
+    let d = Dirs::new("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.8.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (_, e) = outcome(r);
+    assert!(
+        e.contains("until an upgrade succeeds or `industry factory undrain a`"),
+        "{e}"
+    );
+    assert!(f.ran("incus config set a user.industry.drain upgrade"));
+    assert!(!f.ran("incus config unset a user.industry.drain"));
 }
 
 #[tokio::test]
