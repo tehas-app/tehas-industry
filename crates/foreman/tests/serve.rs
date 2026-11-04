@@ -12,6 +12,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use testing::write_exe;
 use tokio::net::TcpStream;
 
 mod fake_github;
@@ -60,6 +61,9 @@ fn append(path: &Path, text: &str) {
     std::fs::write(path, format!("{old}{text}")).unwrap();
 }
 
+/// A secrets file of `mode`. Not `write_exe`: `industry-foreman` reads these
+/// and never exec's them, so no fork can hold one open, and the mode is the
+/// rule the command itself enforces.
 fn write_mode(path: &Path, text: &str, mode: u32) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -171,20 +175,18 @@ impl Setup {
 
     fn fakes_with(&self, fake_pi: &Path) {
         let bin = self.d.0.join("bin");
-        write_mode(
+        // Both are run, so both come from `write_exe`: this process never has
+        // either open for writing, so a thread forking elsewhere in the test
+        // binary cannot hold one and fail its exec.
+        write_exe(
             &bin.join("pi"),
             &format!(
                 "#!/bin/sh\necho \"$INDUSTRY_FOREMAN_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.0.join("log").display(),
             ),
-            0o755,
         );
-        write_mode(
-            &bin.join("ssh"),
-            "#!/bin/sh\necho '{\"pools\":[]}'\n",
-            0o755,
-        );
+        write_exe(&bin.join("ssh"), "#!/bin/sh\necho '{\"pools\":[]}'\n");
     }
 
     fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {

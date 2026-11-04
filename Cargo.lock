@@ -352,6 +352,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 
@@ -641,6 +642,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "toml",
  "toml_edit",
@@ -725,6 +727,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 
@@ -1072,6 +1075,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "testing"
+version = "0.1.0"
 
 [[package]]
 name = "tinyvec"
