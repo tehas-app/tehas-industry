@@ -642,6 +642,8 @@ fn the_secrets_file_must_be_private_and_outside_the_repository() {
     let text = "INDUSTRY_OAUTH_CLIENT_SECRET=c\nGH_TOKEN=t\n";
     let outside = dir.join("front.env");
     let inside = repo.join("front.env");
+    // Not `write_exe`: the reader checks these files' modes and never exec's
+    // them, so there is no race to avoid, and the modes are the answer.
     for p in [&outside, &inside] {
         std::fs::write(p, text).unwrap();
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();

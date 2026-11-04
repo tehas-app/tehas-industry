@@ -1,13 +1,13 @@
 //! Overlap: the paths an issue names, where they meet a change's, and the
 //! command against a `gh` of the test's own.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use millwright::github::{LINE_MAX, line_query};
 use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
 use serde_json::{Value, json};
+use testing::write_exe;
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -191,8 +191,7 @@ fn stub(name: &str, answer: Option<&Value>) -> PathBuf {
         None => "#!/bin/sh\necho 'GraphQL: Could not resolve to an Issue' >&2\nexit 1\n".into(),
     };
     let gh = dir.join("gh");
-    std::fs::write(&gh, script).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_exe(&gh, &script);
     dir
 }
 
