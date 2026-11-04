@@ -739,9 +739,8 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
 /// the gate's key pair.
 pub fn rukas_steps() -> Vec<Step> {
-    let rukas_installed = format!(
-        "test \"$(cat {PI_RUKAS_INSTALLED})\" = \"$(git -C {PI_RUKAS} rev-parse HEAD)\""
-    );
+    let rukas_installed =
+        format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = \"$(git -C {PI_RUKAS} rev-parse HEAD)\"");
     let gate_key = format!("{SECRETS}/{GATE_KEY}");
     vec![
         // Its installer skips the sandbox image where there is no Docker,
