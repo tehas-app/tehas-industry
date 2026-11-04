@@ -1,10 +1,11 @@
 //! A fake GitHub API on 127.0.0.1: the installation token, the GraphQL
-//! issues query, the REST list of `tehas:next` and the label writes, which it
-//! records in the order they came.
+//! issues query and the GraphQL closed issues query, the REST list of
+//! `tehas:next` and the label writes, which it records in the order they came.
 
 #![allow(dead_code)]
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -22,10 +23,26 @@ pub const TOKEN: &str = "ghs_faketoken";
 pub struct Script {
     /// The `expires_at` of each token it mints.
     pub expires_at: String,
-    /// The GraphQL answers, one per page, in order.
+    /// The GraphQL answers to the queue's issues query, one per page, in
+    /// order.
     pub pages: Vec<Value>,
+    /// The GraphQL answers to the achievements' closed issues query, one per
+    /// page, in order. Kept apart from `pages`: the two queries are read on
+    /// their own and a test asks for one of them.
+    pub closed: Vec<Value>,
+    /// Answer a closed issues query with this status instead of 200. An
+    /// answer that is not 200 is a failed read whatever its body holds.
+    pub closed_status: Option<u16>,
     /// The issues the REST list of `tehas:next` gives.
     pub next: Vec<u64>,
+    /// Answer every closed issues request with the script's first page and a
+    /// cursor of the fake's own making (`mark` under the count of pages handed
+    /// out), so a read is walked page by page over cursors it has never seen.
+    /// For driving a read past its ceiling on pages: a proxy replaying one
+    /// answer, a GitHub edge with a stale payload.
+    pub closed_fresh_cursor: Option<String>,
+    /// How many fresh cursors this script has handed out, so no two are alike.
+    pub fresh_issued: Arc<AtomicUsize>,
 }
 
 impl Default for Script {
@@ -33,7 +50,11 @@ impl Default for Script {
         Script {
             expires_at: "2099-01-01T00:00:00Z".into(),
             pages: Vec::new(),
+            closed: Vec::new(),
+            closed_status: None,
             next: Vec::new(),
+            closed_fresh_cursor: None,
+            fresh_issued: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -45,16 +66,33 @@ pub struct Record {
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
     pub requests: Vec<String>,
-    /// Every GraphQL request body.
+    /// Every GraphQL request body of the queue's issues query.
     pub graphql: Vec<Value>,
+    /// Every GraphQL request body of the closed issues query.
+    pub closed: Vec<Value>,
 }
 
 pub struct Fake {
     pub url: String,
     pub record: Arc<Mutex<Record>>,
+    script: Arc<Mutex<Script>>,
 }
 
 impl Fake {
+    /// Answer from now on with `script`. The setters below all rebuild the
+    /// script from the current one, so a test that needs more than one knob
+    /// changed says so with `with` and no field can be left behind.
+    pub fn set(&self, script: Script) {
+        *self.script.lock().unwrap() = script;
+    }
+
+    /// Answer from now on with `script` changed by `change`, so a test names
+    /// the fields it wants and the rest of the script stays as it was.
+    pub fn with(&self, change: impl FnOnce(Script) -> Script) {
+        let current = self.script.lock().unwrap().clone();
+        *self.script.lock().unwrap() = change(current);
+    }
+
     pub fn mints(&self) -> u32 {
         self.record.lock().unwrap().mints
     }
@@ -70,6 +108,29 @@ impl Fake {
     pub fn graphql(&self) -> Vec<Value> {
         self.record.lock().unwrap().graphql.clone()
     }
+
+    pub fn closed_queries(&self) -> Vec<Value> {
+        self.record.lock().unwrap().closed.clone()
+    }
+
+    /// The HTTP status to answer a closed issues query with, instead of 200.
+    /// For a read's answer that is not an answer: a proxy's page, a rate
+    /// limit, a repository that is not there.
+    pub fn closed_status(&self, status: u16) {
+        self.with(|s| Script {
+            closed_status: Some(status),
+            ..s
+        });
+    }
+
+    /// Hand every closed issues request the script's first page and a cursor of
+    /// the fake's own: a read that must keep paging over cursors it has not seen.
+    pub fn closed_fresh_cursor(&self, prefix: &str) {
+        self.with(|s| Script {
+            closed_fresh_cursor: Some(prefix.to_owned()),
+            ..s
+        });
+    }
 }
 
 pub fn start(script: Script) -> Fake {
@@ -78,7 +139,8 @@ pub fn start(script: Script) -> Fake {
     let port = listener.local_addr().unwrap().port();
     let record = Arc::new(Mutex::new(Record::default()));
     let shared = record.clone();
-    let script = Arc::new(script);
+    let script = Arc::new(Mutex::new(script));
+    let answers = Arc::clone(&script);
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -88,11 +150,11 @@ pub fn start(script: Script) -> Fake {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let script = script.clone();
+                let script = answers.clone();
                 let record = shared.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
-                        let script = script.clone();
+                        let script = script.lock().unwrap().clone();
                         let record = record.clone();
                         async move { Ok::<_, Infallible>(answer(&script, &record, req).await) }
                     });
@@ -106,6 +168,7 @@ pub fn start(script: Script) -> Fake {
     Fake {
         url: format!("http://127.0.0.1:{port}"),
         record,
+        script,
     }
 }
 
@@ -160,6 +223,22 @@ async fn answer(
         return reply(401, json!({"message": "Bad credentials"}));
     }
     if method == Method::POST && path == "/graphql" {
+        // The two queries are answered apart, each from its own pages. The
+        // closed read is the one that sends a `since`, which is what the
+        // production query's variables name; routing on a word of the query
+        // text would let a renamed variable send the read to the queue's pages
+        // and have the ceiling asserted against the wrong handler.
+        let closed = body["variables"]["since"].is_string();
+        if closed {
+            record.lock().unwrap().closed.push(body.clone());
+            if let Some(status) = script.closed_status {
+                return reply(
+                    status,
+                    json!({"documentation_url": "https://docs.github.com"}),
+                );
+            }
+            return closed_page(script, &body);
+        }
         record.lock().unwrap().graphql.push(body.clone());
         let page = match body["variables"]["after"].as_str() {
             None => 0,
@@ -216,6 +295,68 @@ async fn answer(
         return reply(200, json!([]));
     }
     reply(404, json!({"message": "Not Found"}))
+}
+
+/// The page of the closed issues answer a request asks for. Two modes, and the
+/// script says which: [`Script::closed_fresh_cursor`] is set for the replayed
+/// one, and its absence for the pages the test scripted.
+fn closed_page(script: &Script, body: &Value) -> Response<Full<Bytes>> {
+    match &script.closed_fresh_cursor {
+        Some(mark) => closed_page_replayed(script, mark),
+        None => closed_page_by_cursor(script, body),
+    }
+}
+
+/// The page whose cursor ends in the number the read asked with, so a script of
+/// two pages answers `c1` with the first and `c2` with the second. A cursor the
+/// script has no page for is the pages running out, answered the way GitHub
+/// answers a query it cannot serve: a GraphQL error, which the read keeps as the
+/// reason the read failed.
+fn closed_page_by_cursor(script: &Script, body: &Value) -> Response<Full<Bytes>> {
+    // The number is taken off the end of the cursor, so the digits are never
+    // confused with letters before them.
+    fn page_of(cursor: &str) -> usize {
+        let b = cursor.as_bytes();
+        let mut end = b.len();
+        while end > 0 && b[end - 1].is_ascii_digit() {
+            end -= 1;
+        }
+        cursor.get(end..).and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+    let asked = body["variables"]["after"].as_str();
+    match script.closed.get(asked.map(page_of).unwrap_or(0)) {
+        Some(p) => reply(200, p.clone()),
+        None => reply(200, json!({"errors": [{"message": "no such page"}]})),
+    }
+}
+
+/// One scripted page for every request, and a cursor of the fake's own for
+/// every one after it: GitHub's cursors are opaque, so the fake makes them up
+/// from a count of the pages it has answered, under the mark the test named.
+/// Distinct every page, so a read can be walked past its ceiling on pages - a
+/// proxy replaying one answer, a GitHub edge with a stale payload - without the
+/// test naming 40 cursors GitHub would never have given, and no cursor it hands
+/// out is one the read has already asked with.
+fn closed_page_replayed(script: &Script, mark: &str) -> Response<Full<Bytes>> {
+    let Some(page) = script.closed.first() else {
+        return reply(200, json!({"errors": [{"message": "no such page"}]}));
+    };
+    let n = script.fresh_issued.fetch_add(1, Ordering::SeqCst);
+    let mut page = page.clone();
+    // Named path, set through `get_mut` and not the indexing operator: a
+    // fixture with nothing like a `pageInfo` object under
+    // `data.repository.issues` is the test's own fault, and says so with the
+    // fixture in the message rather than panicking inside the handler, where
+    // the read under test would report it as "GitHub could not be reached".
+    let end_cursor = page
+        .get_mut("data")
+        .and_then(|d| d.get_mut("repository"))
+        .and_then(|r| r.get_mut("issues"))
+        .and_then(|i| i.get_mut("pageInfo"))
+        .and_then(|p| p.get_mut("endCursor"))
+        .expect("the closed page has data.repository.issues.pageInfo.endCursor");
+    *end_cursor = Value::String(format!("{mark}{}", n + 1));
+    reply(200, page)
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {

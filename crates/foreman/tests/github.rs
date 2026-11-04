@@ -3,7 +3,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
+use foreman::achievements;
 use foreman::github::{self, Gh};
 use foreman::line::Kind;
 use queue::{Order, Pin, State};
@@ -18,6 +20,12 @@ const REPO: &str = "acme/acme-web";
 
 fn pages() -> Vec<Value> {
     serde_json::from_str(include_str!("fixtures/issues-pages.json")).unwrap()
+}
+
+/// The fake's answers to the closed issues query: an epic with two parts and
+/// the pulls that closed them, on two pages, one issue closed as not planned.
+fn closed_pages() -> Vec<Value> {
+    serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()
 }
 
 fn issues() -> Vec<Value> {
@@ -530,11 +538,206 @@ async fn graphql_errors_are_an_error() {
 }
 
 #[tokio::test]
+async fn closed_issues_are_read_page_by_page() {
+    let fake = fake_github::start(fake_github::Script {
+        closed: closed_pages(),
+        ..Default::default()
+    });
+    // The same instant eight days back, as `closedSince` takes it.
+    let now = 1_793_683_200;
+    let got = gh(&fake)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![20, 21, 22, 23]);
+    let asked = fake.closed_queries();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["variables"]["owner"], "acme");
+    assert_eq!(asked[0]["variables"]["name"], "acme-web");
+    assert_eq!(
+        asked[0]["variables"]["since"],
+        // 1793683200 is 2026-11-03T05:20:00Z, the read's own clock.
+        "2026-10-26T05:20:00Z"
+    );
+    assert_eq!(asked[0]["variables"]["after"], Value::Null);
+    assert_eq!(asked[1]["variables"]["after"], "c1");
+    // What a card reads is there: the state reason, the close, and the lines
+    // of the pulls that closed the issue.
+    assert_eq!(got[1]["stateReason"], "COMPLETED");
+    assert_eq!(got[1]["closedAt"], "2026-11-01T10:30:00Z");
+    assert_eq!(
+        got[1]["closedByPullRequestsReferences"]["nodes"][0]["additions"],
+        120
+    );
+    assert_eq!(
+        got[1]["closedByPullRequestsReferences"]["nodes"][0]["deletions"],
+        40
+    );
+    assert_eq!(got[3]["stateReason"], "NOT_PLANNED");
+    // The queue's query was not asked, and neither was the other's: the read
+    // went to the closed handler and nowhere else.
+    assert!(fake.graphql().is_empty());
+    assert_eq!(
+        fake.closed_queries().len(),
+        2,
+        "both pages were the closed read"
+    );
+}
+
+#[tokio::test]
+async fn closed_issues_of_a_second_that_names_no_date_are_refused() {
+    let fake = fake_github::start(fake_github::Script::default());
+    // A clock past the last year chrono can name a date of GitHub's shape: the
+    // read is refused rather than asking GitHub for a window it cannot name.
+    let err = gh(&fake).closed_issues(REPO, i64::MAX).await.unwrap_err();
+    assert!(err.contains("not a GitHub time"), "{err}");
+    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+}
+
+#[tokio::test]
+async fn closed_issues_errors_are_an_error() {
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![json!({"errors": [{"message": "Something went wrong"}]})],
+        ..Default::default()
+    });
+    let err = gh(&fake)
+        .closed_issues(REPO, 1_793_277_005)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Something went wrong"), "{err}");
+}
+
+#[tokio::test]
+async fn closed_issues_without_a_next_cursor_are_an_error() {
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![json!({"data": {"repository": {"issues": {
+            "pageInfo": {"hasNextPage": true, "endCursor": Value::Null},
+            "nodes": []
+        }}}})],
+        ..Default::default()
+    });
+    let err = gh(&fake)
+        .closed_issues(REPO, 1_793_277_005)
+        .await
+        .unwrap_err();
+    assert!(err.contains("no next page"), "{err}");
+}
+
+#[tokio::test]
+async fn closed_issues_that_repeat_their_page_are_an_error() {
+    // A layer that replays one answer - a proxy's cache, a GitHub edge with a
+    // stale payload - says `hasNextPage` with the same cursor every time. The
+    // read asks for that cursor once and no more: a read whose end depends
+    // wholly on a field the other side supplies must not hang the task that
+    // runs it every ten minutes.
+    let one = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": true, "endCursor": "c0"},
+        "nodes": [{"__typename": "Issue", "number": 20, "state": "CLOSED"}]
+    }}}});
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![one.clone()],
+        ..Default::default()
+    });
+    let got = tokio::time::timeout(
+        Duration::from_secs(10),
+        gh(&fake).closed_issues(REPO, 1_793_277_005),
+    )
+    .await
+    .expect("the read ends rather than paging forever");
+    let err = got.unwrap_err();
+    assert!(err.contains("repeated its page"), "{err}");
+    // Once for the page, once for the cursor it repeated: no storm of POSTs.
+    assert_eq!(fake.closed_queries().len(), 2, "{:?}", fake.requests());
+}
+
+#[tokio::test]
+async fn closed_issues_of_more_pages_than_this_reads_are_an_error() {
+    // Every page is a new cursor, so nothing repeats and the read is bounded
+    // only by the ceiling on pages. The script holds page 0 and the fake is
+    // told to hand back a cursor of its own for any cursor beyond it, so the
+    // read lands on that one page over and over while the cursor it asks with
+    // is always new - nothing here can be mistaken for the read stuck on a
+    // cursor it has seen. A factory's eight-day window holds nowhere near this
+    // many closes; a repository, or a proxy, that says otherwise gets an error,
+    // not a task that asks GitHub a thousand times.
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": true, "endCursor": "c0"},
+        "nodes": [{"__typename": "Issue", "number": 1, "state": "CLOSED"}]
+    }}}});
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![page],
+        ..Default::default()
+    });
+    fake.closed_fresh_cursor("next-");
+    let got = tokio::time::timeout(
+        Duration::from_secs(30),
+        gh(&fake).closed_issues(REPO, 1_793_277_005),
+    )
+    .await
+    .expect("the read ends at the page bound");
+    let err = got.unwrap_err();
+    assert!(err.contains("more than 40 pages"), "{err}");
+    // 40 pages asked - `after` null for the first, then 39 cursors - and the
+    // read stops there rather than paging on.
+    assert_eq!(fake.closed_queries().len(), 40, "{:?}", fake.requests());
+    assert_eq!(
+        fake.closed_queries()[1]["variables"]["after"],
+        "next-1",
+        "a cursor the fake made, which the read has not asked with before"
+    );
+    assert_eq!(
+        fake.closed_queries()[2]["variables"]["after"],
+        "next-2",
+        "and a new one every page"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_issues_answer_that_is_not_json_is_an_error() {
+    // The fake answers a page of its own; a body that is not JSON at all is
+    // what an intermediate proxy's page looks like to the read.
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![json!({"not": "the shape GitHub gives"})],
+        ..Default::default()
+    });
+    let err = gh(&fake)
+        .closed_issues(REPO, 1_793_277_005)
+        .await
+        .unwrap_err();
+    assert!(err.contains("gave no issues"), "{err}");
+}
+
+#[tokio::test]
+async fn a_closed_issues_answer_that_is_not_200_is_an_error() {
+    // A proxy's page, a rate limit, a repository that is not there: the read
+    // is refused, and the reason names the query and no request, so no token
+    // can be in it.
+    for status in [401u16, 403, 404, 500] {
+        let fake = fake_github::start(fake_github::Script::default());
+        fake.closed_status(status);
+        let err = gh(&fake)
+            .closed_issues(REPO, 1_793_277_005)
+            .await
+            .unwrap_err();
+        // The read reached the closed handler: were it answered by the queue's
+        // pages instead, this would assert the ceiling against the wrong one.
+        assert_eq!(fake.closed_queries().len(), 1, "{status}");
+        assert!(
+            err.contains(&format!("{status} to the closed issues query")),
+            "{err}"
+        );
+        assert!(!err.contains(fake_github::TOKEN), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn a_repo_that_is_not_owner_name_is_refused() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
     for bad in ["acme", "acme/web/x", "acme/../x", "acme/we b", "/x"] {
         assert!(g.issues(bad).await.is_err(), "{bad}");
+        assert!(g.closed_issues(bad, 1_793_277_005).await.is_err(), "{bad}");
         assert!(g.add_next(bad, 1).await.is_err(), "{bad}");
     }
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
