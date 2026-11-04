@@ -614,12 +614,18 @@ async fn factory(
             };
             lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
-        Op::Drain => lifecycle::drain(&backend, name, &mut say)
-            .await
-            .map_err(lifecycle::Stop::Failed),
-        Op::Undrain => lifecycle::undrain(&backend, name, &mut say)
-            .await
-            .map_err(lifecycle::Stop::Failed),
+        Op::Drain => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::drain(&backend, name, &mut say)
+                .await
+                .map_err(lifecycle::Stop::Failed)
+        }
+        Op::Undrain => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::undrain(&backend, name, &mut say)
+                .await
+                .map_err(lifecycle::Stop::Failed)
+        }
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
         Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say)
             .await
@@ -800,6 +806,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let asked = shown(&command);
     let Backend::Incus { user, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
+    let runner = industry::create::System;
     let mut said = String::new();
     let mut say = |line: &str| {
         println!("{line}");
@@ -853,8 +860,14 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             record(&format!("{asked}: ended: {why}"));
             return ExitCode::SUCCESS;
         }
-        Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
-        Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
+        Gated::Drain(name) => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::drain(&backend, name, &mut say).await
+        }
+        Gated::Undrain(name) => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::undrain(&backend, name, &mut say).await
+        }
         Gated::Api(name) => {
             let args = ["api", "--json"].map(str::to_owned);
             return pass_through(backend.run(name, &args).await, &asked, record);
