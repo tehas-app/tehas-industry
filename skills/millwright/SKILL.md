@@ -249,7 +249,11 @@ change while waiting on an answer they did not need.
    finds what else in the body will stop the next run, and settles the
    questions it raises on the safe side instead of waiting for the owner.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
-   the issue in the report for a person. Otherwise decide one of:
+   the issue in the report for a person. The handoff comment's "re-run
+   `/work <n> --restart`" line is the driver's suggestion to a person, not a
+   remedy for the pass: a restart is the owner's tick, and where the adapter's
+   `parks.md` names no body fix for the cap, read, record and ask. Otherwise
+   decide one of:
    - **The change is done and the failure is outside it: take it over.**
      Outside means one of:
      - the failing files are not in the branch's diffstat, and the same
@@ -329,7 +333,10 @@ A cycle that stopped with its pull request open is not in the sweep's
 still runs, so the pass lists these itself. Merging stays the owner's, whatever
 is left to do.
 
-1. `factory titles`. It brings the titles to the rule in the adapter's README,
+1. Read `state`, `isDraft` and `mergeable` for the pull request in one call,
+   and read `state` first: `MERGED` or `CLOSED` takes the row off the board,
+   and `mergeable` `UNKNOWN` on a finished pull request means nothing.
+   `factory titles`. It brings the titles to the rule in the adapter's README,
    or leaves them to a factory that keeps them itself. This is the only way
    the millwright changes a title. A `failed` line goes in the report and holds
    nothing up. Exit 3: the factory's features were not read, so nothing was
@@ -365,7 +372,9 @@ stopped issue too. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the backticked paths
 in its body, so a body that names the files it changes is checked. On
 exit 3 it names none and nothing was compared: compare by hand, or add
-the paths to the body and run it again. On exit 1, queue it behind every
+the paths to the body and run it again. That line is a no-op, not a pass: a
+body that names files in prose prints it too. Count the compared paths before
+you trust a clean answer. On exit 1, queue it behind every
 change ahead: `tehas:blocked` with `<!-- tehas:blocked by=<n>,<m> -->` in
 a comment, listing each number the output names (`running #n`, `ready #n`
 and `pull #n` alike; a pull request number works), and then the ready.
@@ -390,6 +399,10 @@ report with those steps. When the owner asks you to resolve one sooner, merge th
 may still push to it; and merge again right before you push, because CI
 tests the pull request against the newest default branch, not the one you
 merged (#759).
+
+A stacked pull request turns conflicting when the one it sits on lands. Read
+the body's stacking line and the base's merge time: when the base has landed,
+the ask is a retarget, not a re-run.
 
 A draft pull request whose review did not finish may be marked ready by the
 millwright only where the factory's notes allow it, and then by cap. One
@@ -537,6 +550,13 @@ every time, with its link, its cap, how long it has been stopped and what it
 needs from the owner. The cap and the time are `factory stuck`'s `cap=` and
 `for=`. `for=` counts from when the stop label last went on the issue. When it
 is `-` say the time is not known, not a guess.
+
+Before you report a stop as a repeat, compare the published head before and
+after and read the last comment: when a refresh or a restart ran between them,
+report one event and drop the ask that restart overtook. And when a title
+prefix or a tidy line follows something the owner just did, report the owner's
+action, not the factory's reaction: check the labels and the closing keyword
+first.
 
 When the line waits on merges ("Stop feeding when the line waits on merges"),
 the report's merge list is the pass's answer in place of new readies: one row
