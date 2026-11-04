@@ -98,8 +98,10 @@ const OLD_GATE_COMMENT: &str = "industry-chat-gate";
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 pub const PI_VERSION: &str = "1.3.0";
 pub const PI_RUKAS_REPO: &str = "https://github.com/trail-openers/pi-rukas.git";
-/// pi-rukas v0.14.41, by its commit: upstream re-points a tag now and then.
-pub const PI_RUKAS_COMMIT: &str = "67d2e8cca5ef5c276e2c5d792de4917d075105a5";
+/// pi-rukas, by its release tag. Upstream re-points a tag now and then, so the
+/// checks compare the clone with the commit the tag names now: a moved tag is
+/// checked out and installed again.
+pub const PI_RUKAS_VERSION: &str = "v0.14.49";
 const PI_RUKAS: &str = "/home/millwright/pi-rukas";
 /// Written in the pi-rukas clone once its installer has run at a commit.
 const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
@@ -184,7 +186,7 @@ pub fn bun_engine_met(package_json: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "pi-rukas at {PI_RUKAS_COMMIT} asks for bun {range}, and industry pins bun \
+            "pi-rukas {PI_RUKAS_VERSION} asks for bun {range}, and industry pins bun \
              {BUN_VERSION}"
         ))
     }
@@ -551,7 +553,9 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
          && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
          && {bun_at}"
     );
-    let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {PI_RUKAS_COMMIT}");
+    let rukas_at = format!(
+        "test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = \"$(git -C {PI_RUKAS} rev-parse refs/tags/{PI_RUKAS_VERSION}^{{commit}})\""
+    );
     let mut apt_install = strings(&[
         "exec",
         CONTAINER,
@@ -711,7 +715,7 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
         ),
         unless(
             incus(
-                "move pi-rukas to the pinned commit",
+                "move pi-rukas to the pinned release",
                 as_user(
                     HOME,
                     &[],
@@ -722,7 +726,7 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
                         "checkout",
                         "-q",
                         "--detach",
-                        PI_RUKAS_COMMIT,
+                        &format!("refs/tags/{PI_RUKAS_VERSION}"),
                     ],
                 ),
             ),
@@ -735,7 +739,9 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
 /// the gate's key pair.
 pub fn rukas_steps() -> Vec<Step> {
-    let rukas_installed = format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = {PI_RUKAS_COMMIT}");
+    let rukas_installed = format!(
+        "test \"$(cat {PI_RUKAS_INSTALLED})\" = \"$(git -C {PI_RUKAS} rev-parse HEAD)\""
+    );
     let gate_key = format!("{SECRETS}/{GATE_KEY}");
     vec![
         // Its installer skips the sandbox image where there is no Docker,
