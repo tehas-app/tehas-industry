@@ -98,6 +98,7 @@ struct Tab {
 enum Change {
     Queue(String),
     Presence(String),
+    Waits(String),
 }
 
 /// The token use the landing page shows.
@@ -629,6 +630,64 @@ impl App {
         }
     }
 
+    /// What waits on `factory`'s administrator, as its reports said it. The
+    /// rows live in the store, which the session that reads the reports and
+    /// this server both reach, so there is one deck and not two. A row whose
+    /// report has gone quiet is not sent, so the deck cannot grow for ever.
+    fn waits_json(&self, f: &str) -> Option<Value> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let at = now();
+        let held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                crate::ask::Waits::default()
+            }
+        };
+        Some(Value::Array(
+            held.kept(at)
+                .iter()
+                .map(|r| {
+                    json!({
+                        "issue": r.issue,
+                        "question": r.question,
+                        "options": r.options,
+                        "link": r.link,
+                        "waiting": at - r.at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// The administrator pressed a row's choice: it is no longer held. The
+    /// choice itself goes as their message by `say`, which is what settles
+    /// the ask; nothing here claims to have settled it, and the row returns
+    /// with the next report that names the wait again.
+    fn pressed(&self, f: &str, issue: u64) -> Option<bool> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let mut held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                return Some(false);
+            }
+        };
+        if !held.pressed(issue) {
+            return Some(false);
+        }
+        if let Err(e) = self.store.set_waits(f, &held) {
+            eprintln!("industry-foreman: {f}: {e}");
+            return Some(false);
+        }
+        let _ = self.changes.send(Change::Waits(f.to_owned()));
+        Some(true)
+    }
+
     async fn handle(
         self: Arc<Self>,
         req: Request<Incoming>,
@@ -690,7 +749,12 @@ impl App {
                         Ok(v) => json_answer(StatusCode::OK, &v),
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
                     },
+                    (&Method::GET, "waits") => match self.waits_json(&f) {
+                        Some(v) => json_answer(StatusCode::OK, &v),
+                        None => not_found(),
+                    },
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
+                    (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
                     (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
                     (&Method::POST, "control") => self.control(&f, tab, &req),
                     _ => not_found(),
@@ -933,6 +997,38 @@ impl App {
         json_answer(StatusCode::OK, &json!({"ok": true}))
     }
 
+    /// The administrator pressed a row's choice. The row is taken away, and
+    /// that is all this says: the choice itself goes by `say`, and the
+    /// millwright's own `ask answer` is what settles the ask. The row returns
+    /// with the next report that names the wait, so a press that was never
+    /// acted on is not lost, only shown again.
+    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let issue = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
+            Err(_) => None,
+        };
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "the wait has no issue");
+        };
+        // Pressing a row is an act on the factory, so it follows the same
+        // rule as sending a message: one person at the controls.
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        match self.pressed(f, issue) {
+            Some(_) => json_answer(StatusCode::OK, &json!({"ok": true})),
+            None => not_found(),
+        }
+    }
+
     async fn move_queue(
         &self,
         f: &str,
@@ -1137,6 +1233,7 @@ impl Stream {
     ) -> Result<(), ()> {
         self.presence().await?;
         self.queue().await?;
+        self.waits().await?;
         self.lines().await?;
         let mut tick =
             tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
@@ -1152,10 +1249,12 @@ impl Stream {
                 r = changes.recv() => match r {
                     Ok(Change::Queue(f)) if f == self.factory => self.queue().await?,
                     Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
+                    Ok(Change::Waits(f)) if f == self.factory => self.waits().await?,
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.queue().await?;
                         self.presence().await?;
+                        self.waits().await?;
                     }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
@@ -1190,6 +1289,14 @@ impl Stream {
                 eprintln!("industry-foreman: {}: {e}", self.factory);
                 Ok(())
             }
+        }
+    }
+
+    async fn waits(&self) -> Result<(), ()> {
+        match self.app.waits_json(&self.factory) {
+            Some(w) => self.send(event("waits", None, &w)).await,
+            // A tab closed between the change and this read is no one's error.
+            None => Ok(()),
         }
     }
 
