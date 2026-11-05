@@ -404,8 +404,8 @@ fn steps_in_order() {
     );
 }
 
-/// Sets `[foreman] url`, and three factories more than `[foreman]` names: one on
-/// the derived host before and one after a factory on a public name.
+/// Moves `[foreman] url`, and adds three factories more than `[foreman]` names:
+/// two on the url's name and one on a public name.
 fn with_panels(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
@@ -433,71 +433,12 @@ fn with_panels(w: &World) {
     }
 }
 
-fn panel_set_line(factory: &str) -> String {
-    format!(
-        "incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- \
-         /home/tehas/tehas/bin/tehas panel set tokens --label Tokens \
-         --url http://industry.tehas/factory/{factory}"
-    )
-}
-
 #[test]
-fn a_factory_on_the_derived_host_gets_a_panel_and_a_public_one_does_not() {
+fn no_factory_is_asked_for_a_panel() {
+    // The Tokens item in a factory's dashboard was dropped: tehas has no
+    // `panel` command, and over http a session cannot be held in its frame.
     let w = full_world();
     with_panels(&w);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let said = run(&f, &w).unwrap();
-    let asked = f.asked.borrow().clone();
-    for name in ["acme-api", "acme-web"] {
-        assert!(asked.contains(&panel_set_line(name)), "{name}: {asked:#?}");
-        assert!(
-            said.iter().any(|l| l.contains(name) && l.contains("set")),
-            "{said:#?}"
-        );
-    }
-    assert!(
-        !asked
-            .iter()
-            .any(|l| l.contains("panel set") && l.contains("acme-site")),
-        "{asked:#?}"
-    );
-    // At the end: nothing a panel does can keep the chat from starting.
-    let restart = position(&said, "start foreman with what was written");
-    assert!(position(&said, "Tokens") > restart, "{said:#?}");
-}
-
-#[test]
-fn a_failed_panel_is_said_and_stops_nothing() {
-    let w = full_world();
-    with_panels(&w);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    // Today's tehas: no such command. acme-api comes first.
-    f.answer("incus exec acme-api", 64, "");
-    let said = run(&f, &w).expect("a panel that fails changes no exit");
-    assert!(
-        said.iter()
-            .any(|l| l.contains("acme-api") && l.contains("not set") && l.contains("exit 64")),
-        "{said:#?}"
-    );
-    assert!(
-        f.asked.borrow().contains(&panel_set_line("acme-web")),
-        "the next factory is still set"
-    );
-    assert!(
-        !said
-            .iter()
-            .any(|l| l.contains("acme-web") && l.contains("not set")),
-        "{said:#?}"
-    );
-}
-
-#[test]
-fn no_url_asks_no_factory_for_a_panel() {
-    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     fix_repo_answers(&f, &w);
@@ -507,7 +448,7 @@ fn no_url_asks_no_factory_for_a_panel() {
 }
 
 #[test]
-fn a_changed_url_restarts_the_chat_and_sets_the_panels_again() {
+fn a_changed_url_restarts_the_chat() {
     let w = full_world();
     let first = Fake::default();
     fresh(&first);
@@ -539,7 +480,7 @@ fn a_changed_url_restarts_the_chat_and_sets_the_panels_again() {
         .expect("the run records what it applied");
     assert_ne!(applied, now);
 
-    // Applied, a third run restarts nothing and still sets the panels.
+    // Applied, a third run restarts nothing.
     let third = Fake::default();
     host_answers(&third);
     fix_repo_answers(&third, &w);
@@ -550,7 +491,6 @@ fn a_changed_url_restarts_the_chat_and_sets_the_panels_again() {
     );
     run(&third, &w).unwrap();
     assert!(third.ran().is_empty(), "{:#?}", third.ran());
-    assert!(third.asked.borrow().contains(&panel_set_line("acme-web")));
 }
 
 #[test]
