@@ -176,8 +176,12 @@ pending or not recorded: the rest.
 For `SKILL.md`'s "Stuck pull requests". The issue is in review: never relabel
 it, and never queue it. Taking `needs-human-attention` off is the owner's, and
 that, or the merge, is what ends the `HALT: ` title. Before you decide, read
-the pull request's checks and whether it conflicts (`gh pr view <n> --json
-mergeable,statusCheckRollup`).
+the pull request's checks, whether it conflicts and whether anyone reviewed it
+(`gh pr view <n> --json state,isDraft,mergeable,statusCheckRollup,reviews`).
+A change whose `reviews` list is empty carries no lens round and no adversarial
+verdict, and is unreviewed whatever its check says: name it to the owner as
+unreviewed, never as ready. Where that read failed, say the review was not read
+and do not name it either way: an absent field is not an absence of review.
 
 | cap | what the pass does | what the report asks of the owner |
 | --- | --- | --- |
@@ -185,7 +189,8 @@ mergeable,statusCheckRollup`).
 | `review-incomplete`, any other way: two lanes, a security lane, `ENOSPC`, an adversarial review cut short | Nothing | Mark it ready or start the cycle again, and which lanes are missing |
 | `lens-review-timeout`, `lens-fix-*`, `step-failed:lens-fix` | Nothing: section 1 has no fix in the body for these. Read the findings the review left, and whether the fix commits reached the branch | Read the review's findings, then mark it ready and merge, or tick `Retry from a clean start` on the park |
 | any cap, and it conflicts | Nothing: a refresh takes neither a draft nor a handed-off pull request (README, "Facts that drive everything") | Resolve it, or say so and the millwright merges the default branch on a new branch over SSH (README, "Refusals seen"); the chat never pushes |
-| any other cap, or none | Find the cause as in `SKILL.md`, "Unstick a stopped run", steps 1 to 3, and `millwright-diagnose` | What the cause leaves to them |
+| a cap none of the rows above covers and no `reviews` entry on the pull request (`cap=-` alone is not the test: it also means a cap marker that did not parse) | Nothing: do not mark it ready, and this row does not displace the conflict row above. Read the diff's changed files and the one area the change touches; say what you read, and summarise it, never quote a finding or comment verbatim. Anything wider goes to `millwright-diagnose` or the owner | The owner: name it as unreviewed, never as ready, and only on the `reviews` read that shows it; where that read failed, say the review was not read. An ordinary change is a merge to do. Where what it changed bears on a secret, a token, the sandbox or container boundary, the host's settings or the MCP keys, name it as a security review the owner must read before any merge (`SKILL.md`, "Leave it to a person") |
+| any other cap, or none, that the row above does not cover | Find the cause as in `SKILL.md`, "Unstick a stopped run", steps 1 to 3, and `millwright-diagnose` | What the cause leaves to them |
 
 ## 7. Open questions
 

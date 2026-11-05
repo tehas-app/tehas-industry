@@ -201,8 +201,9 @@ For each factory:
    since (in chat, a comment, a merge) is recorded and acted on now. Issues
    an open ask holds are not requeued.
 3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
-   became of the issue: a merged or open pull request is `shipped`, a new stop
-   is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
+   became of the issue: only a pull request `factory merges` counts in `merged`
+   is `shipped`; an open one is still in review, so its case stays open. A new
+   stop is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
    Look at a run whose host has gone quiet: load falling while runs are
@@ -249,7 +250,12 @@ change while waiting on an answer they did not need.
    finds what else in the body will stop the next run, and settles the
    questions it raises on the safe side instead of waiting for the owner.
 4. If `reserved is <issue>` exits 0, stop here: record the case and name
-   the issue in the report for a person. Otherwise decide one of:
+   the issue in the report for a person. Where `parks.md` section 1 names no
+   fix in the body for the cap and none of the branches below covers it, read,
+   record and ask. A re-run the park offers is the owner's tick (the adapter
+   names it; tehas: the park's `Retry from a clean start`), never a step the
+   pass takes. The stuck-pull-request rows of `parks.md` are not body fixes:
+   they are read by "Stuck pull requests", not here. Otherwise decide one of:
    - **The change is done and the failure is outside it: take it over.**
      Outside means one of:
      - the failing files are not in the branch's diffstat, and the same
@@ -329,7 +335,18 @@ A cycle that stopped with its pull request open is not in the sweep's
 still runs, so the pass lists these itself. Merging stays the owner's, whatever
 is left to do.
 
-1. `factory titles`. It brings the titles to the rule in the adapter's README,
+1. Read each row's state, whether it is a draft and whether it conflicts, in
+   one call per pull request: the adapter names the read and its fields
+   (tehas, `parks.md`: `gh pr view <n> --json state,isDraft,mergeable,…`).
+   What its verbs already print (`draft=`, `conflict=`, `mergeable=`) needs no
+   second read.
+   Read the state first: one GitHub says finished takes the row off the board,
+   and a `mergeable` it has not computed on a finished pull request means
+   nothing. A state that was not read is not a state: say so in the report and
+   leave the row on the board, and read no `mergeable` for it. A `left` line
+   from `factory stuck` or `factory merges` is such a row: its state stays
+   unknown, so it is never taken off the board.
+   `factory titles`. It brings the titles to the rule in the adapter's README,
    or leaves them to a factory that keeps them itself. This is the only way
    the millwright changes a title. A `failed` line goes in the report and holds
    nothing up. Exit 3: the factory's features were not read, so nothing was
@@ -338,8 +355,8 @@ is left to do.
    - If `reserved is <issue>` exits 0, leave it and name it in the report.
    - Find its cap in the adapter's `parks.md` ("Stuck pull requests") and do
      what that says is the millwright's, within what "Feed the line" says of
-     drafts. With no cap (`cap=-`), or a cause none of it covers, use
-     `millwright-diagnose`.
+     drafts. Where `parks.md` has a row for it, that row comes first; with no
+     cap (`cap=-`) or a cause none of it covers, use `millwright-diagnose`.
    - What only the owner can do stays stuck and goes in the report. Record the
      question with `mw-mem ask add` the first time. Record the case as in
      "Unstick a stopped run".
@@ -365,7 +382,13 @@ stopped issue too. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the backticked paths
 in its body, so a body that names the files it changes is checked. On
 exit 3 it names none and nothing was compared: compare by hand, or add
-the paths to the body and run it again. On exit 1, queue it behind every
+the paths to the body and run it again. That line is a no-op, not a pass: it
+prints whenever no backticked span reads as a path, which covers a body that
+names its files only in prose, one that names them in fenced blocks, and one
+whose spans hold a space, a glob or a leading `/`. Before you trust a clean
+exit 0, read the body (`gh issue view <n> --json body`) and check the files it
+names in prose or in a fence: those were not compared. On exit 1, queue it
+behind every
 change ahead: `tehas:blocked` with `<!-- tehas:blocked by=<n>,<m> -->` in
 a comment, listing each number the output names (`running #n`, `ready #n`
 and `pull #n` alike; a pull request number works), and then the ready.
@@ -390,6 +413,13 @@ report with those steps. When the owner asks you to resolve one sooner, merge th
 may still push to it; and merge again right before you push, because CI
 tests the pull request against the newest default branch, not the one you
 merged (#759).
+
+A stacked pull request turns conflicting when the one it sits on lands. Read
+the body's stacking line for the base's number, then whether that pull request
+appears in the `merged` list of `factory merges`: when the base has landed,
+the ask is a retarget, not a re-run. Where the stacking line is missing or the
+merged list was not read, say what was not read and leave the ask as it is:
+the pass does not guess which of the two the owner is being asked for.
 
 A draft pull request whose review did not finish may be marked ready by the
 millwright only where the factory's notes allow it, and then by cap. One
@@ -537,6 +567,18 @@ every time, with its link, its cap, how long it has been stopped and what it
 needs from the owner. The cap and the time are `factory stuck`'s `cap=` and
 `for=`. `for=` counts from when the stop label last went on the issue. When it
 is `-` say the time is not known, not a guess.
+
+Before you report a stop as a repeat, record the published head: `mw-mem act
+<pull> head <sha>` when the pass first sees the pull request, then compare it
+with the head read now (`gh pr view <n> --json headRefOid`). Read the last
+comment too: when a refresh ran between the two heads, or the owner ticked the
+park's `Retry from a clean start`, report one event and drop the ask the re-run
+overtook. Where neither read shows which happened, report the repeat and name
+the ambiguity: a false repeat costs one report line, a false collapse costs
+slots. When a
+title prefix or a tidy line follows something the owner just did, report the
+owner's action, not the factory's reaction: check the labels, the closing
+keyword and `mw-mem act` for the pass's own `factory titles` write first.
 
 When the line waits on merges ("Stop feeding when the line waits on merges"),
 the report's merge list is the pass's answer in place of new readies: one row
