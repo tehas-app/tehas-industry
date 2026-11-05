@@ -518,6 +518,8 @@ async fn the_history_directory_is_not_readable_by_others() {
     // factory's cycle history group- or other-readable, nor a directory
     // another account can write a staged name into.
     let d = dir();
+    // A directory opened as an example and then narrowed, never exec'd from:
+    // the mode is the thing read back, so `write_exe` does not belong here.
     std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("2-1-1"));
     read(&f, &d.0, at(1_762_000_000)).await.unwrap();
@@ -526,6 +528,7 @@ async fn the_history_directory_is_not_readable_by_others() {
     assert_eq!(mode, 0o750, "the lines are not world-readable");
     // And a read that only moves its cursor, which makes the directory too.
     let e = dir();
+    // The same: a directory whose mode is the answer, not a script run.
     std::fs::set_permissions(&e.0, std::fs::Permissions::from_mode(0o755)).unwrap();
     industry::history::lock(&e.0, "acme-web").unwrap();
     let mode = std::fs::metadata(e.0.join("history/acme-web"))

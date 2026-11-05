@@ -36,6 +36,12 @@ const ANSWER_MAX: usize = 8 << 20;
 /// The status of a record whose caller hung up before any server answered,
 /// the number nginx uses for it. It goes in the record only.
 const CALLER_GONE: u16 = 499;
+/// The request header naming the issue a factory's cycle or planning turn
+/// works on. Read for the record, never forwarded to a model server.
+const ISSUE_HEADER: &str = "x-tehas-issue";
+/// The longest an issue number in that header may be. A `u64` is at most 20
+/// digits, so anything longer is not a number tehas sent.
+const ISSUE_DIGITS_MAX: usize = 20;
 
 /// How long to wait for the TCP connection to a model server. Past it the server counts as
 /// unreachable, so the pool loop moves on instead of waiting for the OS's own
@@ -118,6 +124,15 @@ impl Gateway {
             }
         };
 
+        // The issue of a factory's request, never of a person's: their tokens
+        // are counted toward their project, so a header on their key names no
+        // ticket of theirs.
+        let issue = caller
+            .project
+            .is_none()
+            .then(|| issue_of(req.headers()))
+            .flatten();
+
         // The energy panel's read of the mesh: passed through, not counted.
         let cluster = rest == "cluster";
         if cluster && req.method() != Method::GET {
@@ -148,7 +163,7 @@ impl Gateway {
             usage::prepare(&body)
         };
         if pool.servers.is_empty() {
-            self.record(&caller, &prepared, 503, Tokens::None, cluster);
+            self.record(&caller, &prepared, issue, 503, Tokens::None, cluster);
             return Ok(refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the pool has no model server configured",
@@ -181,6 +196,8 @@ impl Gateway {
             // The usage is read from the answer, so it must not be packed.
             headers.remove(header::ACCEPT_ENCODING);
             headers.remove(header::AUTHORIZATION);
+            // The record's, not the model's.
+            headers.remove(ISSUE_HEADER);
             // The body may have been rewritten; hyper sets the length.
             headers.remove(header::CONTENT_LENGTH);
             if let Some(token) = &server.token
@@ -201,6 +218,7 @@ impl Gateway {
                 gateway: &self,
                 caller: &caller,
                 prepared: &prepared,
+                issue,
                 cluster,
             };
             let result = match tokio::time::timeout(HEAD, self.client.request(out)).await {
@@ -215,7 +233,7 @@ impl Gateway {
                 // as long as it likes.
                 Err(_) => {
                     waiting.answered();
-                    self.record(&caller, &prepared, 502, Tokens::None, cluster);
+                    self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
                     return Ok(refuse(
                         StatusCode::BAD_GATEWAY,
                         "the model server did not answer in time",
@@ -237,7 +255,7 @@ impl Gateway {
                 Err(e) if e.is_connect() => continue,
                 // It may have been served. Trying again would run it twice.
                 Err(_) => {
-                    self.record(&caller, &prepared, 502, Tokens::None, cluster);
+                    self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
                     return Ok(refuse(
                         StatusCode::BAD_GATEWAY,
                         "the model server's answer broke off",
@@ -246,7 +264,7 @@ impl Gateway {
             }
         }
         let Some(resp) = answer else {
-            self.record(&caller, &prepared, 502, Tokens::None, cluster);
+            self.record(&caller, &prepared, issue, 502, Tokens::None, cluster);
             return Ok(refuse(
                 StatusCode::BAD_GATEWAY,
                 "no model server of the pool could be reached",
@@ -277,6 +295,7 @@ impl Gateway {
                     time: chrono::Utc::now(),
                     caller: caller.name.clone(),
                     project: caller.project.clone(),
+                    issue,
                     pool: caller.pool.clone(),
                     model: prepared.model.clone(),
                     status: rparts.status.as_u16(),
@@ -296,6 +315,7 @@ impl Gateway {
         &self,
         caller: &Caller,
         p: &usage::Prepared,
+        issue: Option<u64>,
         status: u16,
         tokens: Tokens,
         cluster: bool,
@@ -307,6 +327,7 @@ impl Gateway {
             time: chrono::Utc::now(),
             caller: caller.name.clone(),
             project: caller.project.clone(),
+            issue,
             pool: caller.pool.clone(),
             model: p.model.clone(),
             status,
@@ -324,6 +345,7 @@ struct Waiting<'a> {
     gateway: &'a Gateway,
     caller: &'a Caller,
     prepared: &'a usage::Prepared,
+    issue: Option<u64>,
     cluster: bool,
 }
 
@@ -340,6 +362,7 @@ impl Drop for Waiting<'_> {
         self.gateway.record(
             self.caller,
             self.prepared,
+            self.issue,
             CALLER_GONE,
             Tokens::Unknown,
             self.cluster,
@@ -361,6 +384,28 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .to_str()
         .ok()?
         .strip_prefix("Bearer ")
+}
+
+/// The issue number in `x-tehas-issue`, when it is one: 1 to 20 ASCII digits,
+/// with a leading zero only for `0` itself, which is what `u64` prints. tehas
+/// prints a number, so anything else records nothing and a stray header
+/// cannot become a row for a ticket that is not one.
+///
+/// The bytes are checked rather than the text alone: hyper lets a folded
+/// header through, so the value can hold a line break and a space, which a
+/// number never does. The check is made on the bytes and not on the text,
+/// since a value that is not UTF-8 would not read as a number anyway.
+fn issue_of(headers: &HeaderMap) -> Option<u64> {
+    let bytes = headers.get(ISSUE_HEADER)?.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > ISSUE_DIGITS_MAX
+        || (bytes.len() > 1 && bytes[0] == b'0')
+        || !bytes.iter().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    // Whole digits, so it reads as a number.
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 /// Headers that belong to one connection, not to the message.

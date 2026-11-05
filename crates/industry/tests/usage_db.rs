@@ -12,6 +12,7 @@ use gateway::usage::Usage;
 use industry::usage::Group;
 use industry::usage_db::{self, MAX_READ_BYTES, Store};
 use rusqlite::Connection;
+use serde_json::json;
 
 /// A directory of its own, removed when the test is done.
 struct Dir(PathBuf);
@@ -53,6 +54,7 @@ fn line_at(time: DateTime<Utc>, model: &str, input: u64) -> String {
         time,
         caller: "acme-web".to_owned(),
         project: None,
+        issue: None,
         pool: "main".to_owned(),
         model: Some(model.to_owned()),
         status: 200,
@@ -83,9 +85,16 @@ fn append(path: &Path, text: &str) {
 }
 
 fn today(d: &Dir) -> Group {
-    let stored = Store::open(&d.db()).unwrap().stored(now()).unwrap();
-    assert!(stored.days.len() <= 1, "{:?}", stored.days);
-    stored.days.into_iter().next().expect("a row for the day")
+    let mut days = Store::open(&d.db())
+        .unwrap()
+        .stored(now(), "acme-web")
+        .unwrap()
+        .days;
+    // The row of the factory's own work, which is what nearly every test here
+    // counts: a person's rows and the rows that name an issue sit beside it.
+    days.retain(|g| g.person == "-" && g.issue.is_none());
+    assert!(days.len() <= 1, "{days:?}");
+    days.into_iter().next().expect("a row for the day")
 }
 
 #[test]
@@ -149,7 +158,7 @@ fn a_line_without_ended_falls_in_the_span_of_its_time() {
     );
     let mut store = Store::open(&d.db()).unwrap();
     store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    let stored = store.stored(now()).unwrap();
+    let stored = store.stored(now(), "acme-web").unwrap();
     let hours: Vec<(&str, u64)> = stored
         .hours
         .iter()
@@ -198,7 +207,7 @@ fn a_call_that_dies_before_it_commits_counts_nothing() {
         .unwrap_err();
     assert!(e.contains("died"), "{e}");
     assert!(
-        store.stored(now()).unwrap().days.is_empty(),
+        store.stored(now(), "acme-web").unwrap().days.is_empty(),
         "rows rolled back"
     );
 
@@ -499,14 +508,14 @@ fn the_database_has_the_designs_tables_wal_and_a_version() {
     let version: i64 = side
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let mode: String = side
         .pragma_query_value(None, "journal_mode", |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
     side.execute(
-        "INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-         VALUES ('day', '2026-11-01', 'f', 'alice', 'p', 'm', 1, 0, 0, 0, 0, 0, 0)",
+        "INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+         VALUES ('day', '2026-11-01', 'f', 'alice', '-', 'p', 'm', 1, 0, 0, 0, 0, 0, 0)",
         [],
     )
     .unwrap();
@@ -520,7 +529,7 @@ fn a_database_from_a_later_version_does_not_open() {
     Store::open(&d.db()).unwrap();
     Connection::open(d.db())
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
     let e = Store::open(&d.db()).err().expect("refused");
     assert!(e.contains("version"), "{e}");
@@ -562,7 +571,7 @@ fn a_database_of_version_1_moves_up_and_keeps_every_total() {
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     // Reading on adds to the same row.
     append(&d.records(), &line(10));
     let mut store = Store::open(&d.db()).unwrap();
@@ -608,6 +617,7 @@ fn streamed(ended: DateTime<Utc>, output: u64, ms: i64) -> String {
         time: ended - chrono::TimeDelta::milliseconds(ms),
         caller: "acme-web".to_owned(),
         project: None,
+        issue: None,
         pool: "main".to_owned(),
         model: Some("m".to_owned()),
         status: 200,
@@ -648,7 +658,7 @@ fn a_persons_record_is_kept_under_the_project_and_apart() {
     append(&d.records(), &format!("{}{theirs}", line(10)));
     let mut store = Store::open(&d.db()).unwrap();
     store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    let days = store.stored(now()).unwrap().days;
+    let days = store.stored(now(), "acme-web").unwrap().days;
     let rows: Vec<(&str, &str, u64)> = days
         .iter()
         .map(|g| (g.factory.as_str(), g.person.as_str(), g.input))
@@ -680,12 +690,216 @@ fn a_broken_offset_fails_rather_than_counting_again() {
     assert_eq!(today(&d).requests, 1);
 }
 
+#[test]
+fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
+    let d = dir();
+    {
+        let old = Connection::open(d.db()).unwrap();
+        old.execute_batch(
+            "CREATE TABLE totals (
+               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
+               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
+               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
+               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
+               timed INTEGER NOT NULL DEFAULT 0, rate_sum INTEGER NOT NULL DEFAULT 0,
+               PRIMARY KEY (span, at, factory, person, pool, model));
+             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2, 1, 50000);
+             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', 'alice', 'main', 'm', 2, 0, 7, 1, 0, 0, 0);
+             INSERT INTO kv VALUES ('offset', '0');
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        // A database of version 3: the column is there, the primary key does
+        // not take it, and the version says so.
+        old.execute_batch("ALTER TABLE totals ADD COLUMN issue INTEGER; PRAGMA user_version = 3;")
+            .unwrap();
+        let schema: String = old
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'totals'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(schema.contains("issue INTEGER"), "{schema}");
+        assert!(
+            !schema.contains("issue, pool"),
+            "the key of version 3, which the migration is there to change: {schema}"
+        );
+    }
+    let day = today(&d);
+    assert_eq!(
+        (
+            day.factory.as_str(),
+            day.person.as_str(),
+            day.issue,
+            day.requests,
+            day.unknown,
+            day.input,
+            day.output,
+            day.cached,
+            day.timed,
+            day.rate_sum,
+        ),
+        ("acme-web", "-", None, 3, 1, 40, 5, 2, 1, 50_000),
+        "every total of the row kept, and no issue known for it"
+    );
+    let version: i64 = Connection::open(d.db())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+    // Reading on adds to the row that is there, and makes a row of its own
+    // for the issue the new record names.
+    append(&d.records(), &line(10));
+    append(&d.records(), &issue_line(now(), 378, 100, 20));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).input, 50, "the row of no issue");
+    let rows = store.issue_days("2026-11-01", "acme-web").unwrap();
+    assert_eq!(rows.len(), 1, "the new record's row");
+    assert_eq!(
+        (rows[0].issue, rows[0].input, rows[0].output),
+        (Some(378), 100, 20)
+    );
+}
+
+// --- The rows of an issue -----------------------------------------------------
+
+/// A factory's own counted record of `input` and `output` tokens on issue
+/// `issue`, at `time`.
+fn issue_line_at(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> String {
+    let line = serde_json::to_string(&Record {
+        time,
+        caller: "acme-web".to_owned(),
+        project: None,
+        issue: Some(issue),
+        pool: "main".to_owned(),
+        model: Some("m".to_owned()),
+        status: 200,
+        stream: false,
+        tokens: Tokens::Counted(Usage {
+            input,
+            output,
+            cached: None,
+        }),
+        ended: None,
+    })
+    .unwrap();
+    format!("{line}\n")
+}
+
+fn issue_line(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> String {
+    issue_line_at(time, issue, input, output)
+}
+
+#[test]
+fn a_records_issue_makes_its_own_row_and_two_of_them_add_up() {
+    let d = dir();
+    append(&d.records(), &line(10));
+    append(&d.records(), &issue_line(now(), 378, 100, 20));
+    append(&d.records(), &issue_line(now(), 378, 1, 2));
+    append(&d.records(), &issue_line(now(), 101, 5, 6));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    // The row of no issue keeps the factory's rows that name none, and is not
+    // the sum of the issues: a record that names none belongs to no ticket.
+    assert_eq!((today(&d).input, today(&d).issue), (10, None));
+    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    let got: Vec<(u64, u64, u64)> = rows
+        .iter()
+        .map(|g| (g.issue.unwrap(), g.input, g.output))
+        .collect();
+    assert_eq!(got, [(101, 5, 6), (378, 101, 22)]);
+}
+
+#[test]
+fn a_persons_record_never_becomes_a_row_of_an_issue() {
+    let d = dir();
+    // A person's key with a header: the gateway keeps no issue for one, and
+    // `rows_of` drops one that arrives in the file anyway, so the row is
+    // the person's and of no issue.
+    let theirs = issue_line(now(), 378, 7, 1).replace(
+        "\"caller\":\"acme-web\"",
+        "\"caller\":\"alice\",\"project\":\"acme-web\"",
+    );
+    append(&d.records(), &theirs);
+    append(&d.records(), &issue_line(now(), 378, 10, 2));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|g| (g.person.as_str(), g.issue.unwrap(), g.input))
+            .collect::<Vec<_>>(),
+        [("-", 378, 10)],
+        "the person's tokens count toward their project and no ticket"
+    );
+    let days = store.stored(now(), "acme-web").unwrap().days;
+    assert_eq!(
+        days.iter()
+            .map(|g| (g.person.as_str(), g.issue, g.input))
+            .collect::<Vec<_>>(),
+        [("-", Some(378), 10), ("alice", None, 7)],
+    );
+}
+
+#[test]
+fn issue_days_reads_only_the_day_rows_at_or_after_the_day_it_is_given() {
+    let d = dir();
+    append(
+        &d.records(),
+        &issue_line_at(now() - chrono::TimeDelta::days(9), 7, 1, 1),
+    );
+    append(&d.records(), &issue_line(now(), 8, 2, 2));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let rows = store.issue_days("2026-10-25", "acme-web").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|g| (g.at.as_str(), g.issue.unwrap()))
+            .collect::<Vec<_>>(),
+        [("2026-11-01", 8)],
+        "the day nine days back is below the day asked for"
+    );
+}
+
+#[test]
+fn issue_days_reads_one_factorys_rows_and_no_other_names() {
+    let d = dir();
+    // The records of a mesh hold every caller that used the gateway, so the
+    // other factory's issue rows are there to be read. A query that takes no
+    // factory would answer with both, which is what `by_issue` must never do.
+    let other =
+        issue_line(now(), 7, 40, 5).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
+    append(&d.records(), &other);
+    append(&d.records(), &issue_line(now(), 9, 3, 4));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|g| (g.factory.as_str(), g.issue.unwrap(), g.input))
+            .collect::<Vec<_>>(),
+        [("acme-web", 9, 3)],
+        "no row of the factory that was not asked for"
+    );
+    let rows = store.issue_days("2026-10-01", "acme-api").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|g| (g.factory.as_str(), g.issue.unwrap(), g.input))
+            .collect::<Vec<_>>(),
+        [("acme-api", 7, 40)],
+        "and the other name gets its own rows"
+    );
+}
+
 // --- The whole call -----------------------------------------------------------
 
 #[test]
 fn an_answer_of_a_state_directory_with_no_records_file_is_empty() {
     let d = dir();
-    let a = usage_db::answer_at(&d.records(), now()).unwrap();
+    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
     assert_eq!(
         (a.behind_bytes, a.hours.len(), a.days.len(), a.unreadable),
         (0, 0, 0, 0)
@@ -703,12 +917,59 @@ fn an_answer_reads_the_live_file_beside_the_records() {
         r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#,
     )
     .unwrap();
-    let a = usage_db::answer_at(&d.records(), now()).unwrap();
+    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
     assert_eq!(a.live_at.as_deref(), Some("2026-11-01T12:00:05Z"));
     assert_eq!(a.in_flight.unwrap()[0].requests, 3);
     assert_eq!(a.last_5m[0].input, 10);
     assert_eq!(a.hours[0].at, "2026-11-01T12");
     assert_eq!(a.days[0].at, "2026-11-01");
+}
+
+#[test]
+fn an_answer_names_no_factory_the_caller_did_not_ask_about() {
+    let d = dir();
+    // The records of a mesh hold every caller that used the gateway, so the
+    // other factory's rows are there to be printed. None of them is.
+    let other = line(10).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
+    let of_other =
+        issue_line(now(), 7, 40, 5).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
+    append(&d.records(), &format!("{}{}", other, of_other));
+    append(&d.records(), &line(10));
+    append(&d.records(), &issue_line(now(), 9, 3, 4));
+    std::fs::write(
+        d.0.join("live.json"),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-api","pool":"main","model":"m","requests":3},{"caller":"acme-web","pool":"main","model":"m","requests":1}]}"#,
+    )
+    .unwrap();
+    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
+    // The rows the answer is made of are the factory's, which is the setting
+    // the request is about. What is in flight comes from the gateway's own
+    // live file, which names the whole mesh, so it is not narrowed here: the
+    // caller reads it of its own factories.
+    let without_flight = {
+        let mut v = serde_json::to_value(&a).unwrap();
+        v.as_object_mut().unwrap().remove("in_flight");
+        serde_json::to_string(&v).unwrap()
+    };
+    assert!(
+        !without_flight.contains("acme-api"),
+        "the other factory is nowhere in the totals: {without_flight}"
+    );
+    assert_eq!(a.last_5m.len(), 1, "one factory's flow");
+    assert_eq!(
+        a.days.len(),
+        2,
+        "its rows, the issue's and the factory's own"
+    );
+    assert!(
+        a.days.iter().all(|g| g.factory == "acme-web"),
+        "its day rows"
+    );
+    assert_eq!(
+        serde_json::to_value(&a.by_issue).unwrap(),
+        json!({"acme-web": {"9": {"input": 3, "output": 4}}}),
+        "and its tokens by issue are its own, not the other factory's 7"
+    );
 }
 
 #[test]
@@ -722,7 +983,7 @@ fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
     append(&d.records(), &format!("{unknown}\n{}", line(10)));
     // The second call adds to rows that are already there.
     for (requests, unknowns) in [(2, 1), (3, 2)] {
-        let a = usage_db::answer_at(&d.records(), now()).unwrap();
+        let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
         let flow = &a.last_5m[0];
         let want = (requests, unknowns, 10);
         assert_eq!((flow.requests, flow.unknown, flow.input), want);
@@ -736,7 +997,7 @@ fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
 #[test]
 fn a_missing_state_directory_is_a_failure() {
     let d = dir();
-    let e = usage_db::answer_at(&d.0.join("gone/records.jsonl"), now()).unwrap_err();
+    let e = usage_db::answer_at(&d.0.join("gone/records.jsonl"), now(), "acme-web").unwrap_err();
     assert!(e.contains("gone"), "{e}");
     assert!(!d.0.join("gone").exists(), "nothing is made in its place");
 }
@@ -745,7 +1006,7 @@ fn a_missing_state_directory_is_a_failure() {
 fn a_records_path_that_is_a_directory_is_a_failure() {
     let d = dir();
     std::fs::create_dir(d.records()).unwrap();
-    assert!(usage_db::answer_at(&d.records(), now()).is_err());
+    assert!(usage_db::answer_at(&d.records(), now(), "acme-web").is_err());
 }
 
 /// A line of its own time, as each of the gateway's is: `input` sets it

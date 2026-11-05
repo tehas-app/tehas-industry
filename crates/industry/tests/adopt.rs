@@ -9,6 +9,7 @@ use std::process;
 use common::Host;
 use industry::adopt::{adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source};
 use industry::create::{Ids, Machine, Step};
+use testing::write_exe;
 
 fn machine() -> Machine<'static> {
     Machine {
@@ -180,16 +181,16 @@ fn steps_stop_the_units_then_pipe() {
 
 #[test]
 fn the_pipe_fails_when_pack_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("industry-adopt-pipe-{}", process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = &adopt_steps(&machine(), IDS, "boss@192.0.2.7", false)[1].args[1];
     let run = |ssh: i32, incus: i32| {
         for (name, code) in [("ssh", ssh), ("incus", incus)] {
+            // Replacing the name each round: `install` puts a new inode there,
+            // so the shell that runs next cannot see the round before.
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\nexit {code}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_exe(&path, &format!("#!/bin/sh\ncat >/dev/null\nexit {code}\n"));
         }
         process::Command::new("/bin/bash")
             .args(["-c", script])

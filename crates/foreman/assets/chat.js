@@ -20,6 +20,17 @@ const Chat = (() => {
   // A note that says millwright will not answer what it was given
   // (session.rs). A restart is not one: the message goes to the next pi.
   const NO_ANSWER = /^Millwright (could not|stopped(?! unexpectedly and was restarted))/;
+  // What a report says waits, and the marker between a row's question and its
+  // choices. The skill's report rule (system.md) teaches this shape, and the
+  // chat reads it back out of the lines it already holds: WAITS_HEAD and
+  // CHOICES in the Rust ask.rs, which is the same reading, not a second one.
+  const WAITS_HEAD = "What waits:";
+  const CHOICES = "choices:";
+  // A question or a choice the page will draw, which is what reads() says in
+  // ask.rs: no markup a reader could mistake for the page, and short enough
+  // to read off a button.
+  const MARKUP = /[<>"'`\\]/;
+  const TEXT_MAX = 160;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -293,6 +304,99 @@ const Chat = (() => {
       : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   }
 
+  // --- what a report says waits -------------------------------------------
+  //
+  // The millwright records what waits in its own memory, and its report says
+  // the same thing in the lines the chat already holds. The page reads those
+  // lines and draws a row per wait with a button per choice, so answering is
+  // a press and not a message typed out. This reads strictly, as ask.rs does:
+  // a row is a claim that something waits, so text that only looks the part
+  // is no row, and what is left is drawn as text and never as markup.
+
+  // What reads, which is what ask.rs says reads: not empty once trimmed, no
+  // longer than a button holds, and no markup a reader could mistake for the
+  // page. The same rule for a question and for a choice, so a row is a row on
+  // both sides and not one here and another there.
+  function readsText(text) {
+    const t = String(text || "").trim();
+    return t.length > 0 && t.length <= TEXT_MAX && !MARKUP.test(t);
+  }
+
+  // The choices of an ask, separated by " | ", as ask.rs's options() reads
+  // them. A spaced pipe is the separator, so "a | b" splits and `a|b` is one
+  // character of a choice. A list past what a button answers, a part that
+  // reads as nothing or one carrying markup is the ask recorded wrongly, so
+  // it gets no choices at all rather than a list with a hole in it.
+  function choiceList(text) {
+    const raw = String(text || "");
+    if (!raw.trim()) return [];
+    const parts = raw.split(" | ").map((s) => s.trim());
+    return parts.length <= 4 && parts.every(readsText) ? parts : [];
+  }
+
+  // One waits-line: "- #1260 <url> <question> choices: <choices>". The issue
+  // and its page come first, so a row always names what it waits on. `null`
+  // when the line is not one the skill teaches.
+  function parseWaits(line) {
+    const trimmed = String(line || "").trim();
+    if (trimmed[0] !== "-" && trimmed[0] !== "*") return null;
+    const body = trimmed.slice(1).trimStart();
+    const sp = body.indexOf(" ");
+    if (sp < 0) return null;
+    const number = body.slice(0, sp);
+    if (!/^#[0-9]+$/.test(number) || Number(number.slice(1)) < 1) return null;
+    const issue = Number(number.slice(1));
+    const rest = body.slice(sp + 1).trim();
+    const space = rest.indexOf(" ");
+    const url = space < 0 ? rest : rest.slice(0, space);
+    const tail = space < 0 ? "" : rest.slice(space + 1).trim();
+    // The row's own page, checked before it is kept: GITHUB is the plain
+    // page of an issue or a pull request and nothing else.
+    if (!GITHUB.test(url)) return null;
+    if (!url.endsWith("/" + issue)) return null;
+    const marker = tail.indexOf(CHOICES);
+    if (marker < 0) return null;
+    const question = tail.slice(0, marker).trim();
+    const options = choiceList(tail.slice(marker + CHOICES.length));
+    // The question must read; the choices may not, which costs the buttons
+    // and not the row. That something waits is what must never be hidden.
+    if (!readsText(question)) return null;
+    const href = url.match(/^https:\/\/github\.com\/(.*)$/)[1];
+    return { issue, question, options, link: href };
+  }
+
+  // The waits of a report, in the order they are written. A wait named twice
+  // is one wait, so the first line of an issue is the one kept.
+  function waitsOf(text) {
+    const seen = new Set();
+    const rows = [];
+    for (const line of String(text || "").split("\n")) {
+      const at = line.indexOf(WAITS_HEAD);
+      if (at >= 0) {
+        const row = parseWaits(line.slice(at + WAITS_HEAD.length));
+        if (row && !seen.has(row.issue) && rows.length < 50) {
+          seen.add(row.issue);
+          rows.push(row);
+        }
+        continue;
+      }
+      const row = parseWaits(line);
+      if (row && !seen.has(row.issue) && rows.length < 50) {
+        seen.add(row.issue);
+        rows.push(row);
+      }
+    }
+    return rows;
+  }
+
+  // What a button sends: the question it settles and the choice, as one
+  // message from the administrator. The millwright answers its own ask when
+  // it reads this back, which is what keeps a row honest: a wait that comes
+  // back every hour was never settled.
+  function answerText(issue, choice) {
+    return "For #" + issue + ": " + choice.trim();
+  }
+
   function start(env) {
     const root = env.root;
     const host = env.location.host;
@@ -345,12 +449,28 @@ const Chat = (() => {
     const box = el("textarea", { rows: "1", "aria-label": "Message", autocomplete: "off", maxlength: "4000" });
     const send = el("button", { type: "submit", text: "Send" });
     const compose = el("form", { class: "compose" }, box, send);
+    // What waits on the administrator, read from the reports in this chat and
+    // drawn with a button per choice. It sits with the conversation because
+    // it is the conversation's own outstanding question, and it is the part
+    // of a report a person can act on without typing anything.
+    const waitsBody = el("div", { class: "waits", "aria-live": "polite" });
+    const waitsPanel = el(
+      "section",
+      { class: "waits-panel", "aria-label": "What waits on you" },
+      el("p", {
+        class: "label",
+        text: "What waits on you: press a choice, and millwright acts on the next pass",
+      }),
+      waitsBody,
+    );
+    waitsPanel.hidden = true;
     const chatPanel = el(
       "section",
       { class: "panel chat", "aria-label": "Conversation" },
       el("div", { class: "panel-head" }, el("h2", { text: "Millwright" }), el("div", { class: "who-here" }, presenceText, take)),
       lines,
       thinking,
+      waitsPanel,
       compose,
     );
 
@@ -608,9 +728,97 @@ const Chat = (() => {
       if (!node) return;
       node.id = "l" + seq;
       add(node);
+      // A report is where what waits is said, so the deck shows at once from
+      // the reply that says it. The server holds the same rows and sends them
+      // to every window, so this is a repaint, not a second source of truth.
+      if (line.kind === "millwright" || line.kind === "question") {
+        const rows = waitsOf(text);
+        if (rows.length) drawWaits(rows);
+      }
       if (seq === wanted) {
         wanted = null;
         reveal(seq);
+      }
+    }
+
+    // --- what waits on you --------------------------------------------------
+    //
+    // The rows of the latest report that says what waits, each with a button
+    // per choice. The server holds them and the stream sends them, so every
+    // open window sees the same deck and a row a person pressed is gone for
+    // all of them, not only the one that pressed it. The page reads a reply
+    // too, so the rows show at once rather than on the next tick.
+    function drawWaits(rows) {
+      if (!rows.length) {
+        waitsPanel.hidden = true;
+        waitsBody.replaceChildren();
+        return;
+      }
+      waitsBody.replaceChildren(
+        ...rows.map((r) =>
+          el(
+            "div",
+            { class: "wait" },
+            el(
+              "div",
+              { class: "wait-q" },
+              el("a", {
+                class: "wait-n",
+                href: "https://github.com/" + r.link,
+                target: "_blank",
+                rel: "noopener",
+                text: "#" + r.issue,
+              }),
+              el("span", { text: r.question }),
+            ),
+            r.options.length
+              ? el(
+                  "div",
+                  { class: "btns" },
+                  ...r.options.map((o) =>
+                    el("button", {
+                      class: "btn",
+                      type: "button",
+                      text: o,
+                      onclick: () => press(r, o),
+                    }),
+                  ),
+                )
+              : el("p", { class: "wait-typed", text: "Answer it in the box below." }),
+          ),
+        ),
+      );
+      waitsPanel.hidden = false;
+    }
+
+    async function press(row, choice) {
+      if (isReader()) return;
+      // Pressing a row is an act on the factory, so it follows the presence
+      // rule: refused while someone else has control, and the row stays.
+      const { status, answer } = await post("waits", { issue: row.issue });
+      if (status === 423) {
+        locked(answer);
+        return;
+      }
+      if (status !== 200) {
+        note(reasonOf(answer, "The choice was not sent."));
+        return;
+      }
+      // The server stopped holding the row and its stream takes it from every
+      // window, this one included; nothing is removed here. Then the choice
+      // goes as the person's message, which is what settles the ask. A send
+      // that fails asks the server what it holds again, so the row a press
+      // took comes back rather than vanishing on a message that was never sent.
+      if (!(await say(answerText(row.issue, choice)))) refreshWaits();
+    }
+
+    async function refreshWaits() {
+      try {
+        const r = await env.fetch(api("waits"), { headers: { "X-Viewer": me } });
+        if (!r.ok) return;
+        drawWaits(await r.json());
+      } catch (_) {
+        // The stream sends the deck again; a failed read costs a repaint.
       }
     }
 
@@ -976,6 +1184,10 @@ const Chat = (() => {
       q = null;
       presence = { here: 0, holder: null, you: null };
       lines.replaceChildren();
+      // Another factory's waits are not this one's, and a row from the tab
+      // just left would be answered against the wrong millwright.
+      waitsBody.replaceChildren();
+      waitsPanel.hidden = true;
       drawTabs();
       drawQueue();
       drawPresence();
@@ -1015,6 +1227,10 @@ const Chat = (() => {
           presence = { here: d.here, holder: d.holder, you: d.you };
           drawPresence();
         }),
+      );
+      s.addEventListener(
+        "waits",
+        mine((d) => drawWaits(Array.isArray(d) ? d : [])),
       );
     }
 
@@ -1069,7 +1285,7 @@ const Chat = (() => {
     return { ready };
   }
 
-  return { start, WARNING, SHOWN_MAX };
+  return { start, WARNING, SHOWN_MAX, WAITS_HEAD, CHOICES, parseWaits, waitsOf, answerText };
 })();
 
 // Storage can be blocked, and then even reading the property throws.
@@ -1122,3 +1338,7 @@ if (typeof document !== "undefined") {
     });
   }
 }
+
+// The reading of a report's waits is checked against the Rust that reads the
+// same shape (tests/ask_report.rs), which needs it outside a browser.
+if (typeof module !== "undefined" && module.exports) module.exports = { Chat };

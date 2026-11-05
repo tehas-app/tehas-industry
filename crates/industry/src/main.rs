@@ -45,11 +45,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. Safe
                   to run again
-  factory upgrade move the factory to the tag in its factory.toml: drain,
-                  tehas update --to that tag (or a checkout at it put in
-                  place), install again, check the tag, undrain. A factory
-                  drained before stays drained, and one that fails stays
-                  drained. --tag vX.Y.Z writes that tag into
+  factory upgrade move the factory to the newest release, or to the tag in
+                  its factory.toml when that is newer or the factory is from
+                  a checkout: drain, tehas update --to that tag (or a
+                  checkout at it put in place), install again, check the
+                  tag, undrain. A factory drained before stays drained, and
+                  one that fails stays drained. A newer release, and --tag
+                  vX.Y.Z, write that tag into
                   factories/<project>/factory.toml first, and the machine
                   then follows the file: a --tag that is not a release tag,
                   and a factory.toml with changes that are not committed,
@@ -98,7 +100,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   through the gateway and act on GitHub as its account
   millwright-gate the forced command of foreman's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  usage --json, or factory drain, undrain, api, disk [--full],
+                  usage --json <project>, or factory drain, undrain, api, disk [--full],
                   clean [--dry-run] or history <project> for a factory of
                   [foreman], with
                   --state for status, and for usage unless [gateway] records
@@ -114,7 +116,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   answer, as a host fault is not a factory with no work.
                   One read per project: a second one exits 75.
                   Anything else exits 77, and settings without [foreman] exit 78,
-                  as does usage --json when it cannot read the totals
+                  as does usage --json <project> when it cannot read the totals
   foreman create  make foreman's container, foreman, or bring it up to
                   date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -612,12 +614,18 @@ async fn factory(
             };
             lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
-        Op::Drain => lifecycle::drain(&backend, name, &mut say)
-            .await
-            .map_err(lifecycle::Stop::Failed),
-        Op::Undrain => lifecycle::undrain(&backend, name, &mut say)
-            .await
-            .map_err(lifecycle::Stop::Failed),
+        Op::Drain => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::drain(&backend, name, &mut say)
+                .await
+                .map_err(lifecycle::Stop::Failed)
+        }
+        Op::Undrain => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::undrain(&backend, name, &mut say)
+                .await
+                .map_err(lifecycle::Stop::Failed)
+        }
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
         Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say)
             .await
@@ -798,6 +806,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let asked = shown(&command);
     let Backend::Incus { user, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
+    let runner = industry::create::System;
     let mut said = String::new();
     let mut say = |line: &str| {
         println!("{line}");
@@ -821,12 +830,12 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
             };
         }
-        Gated::Usage => {
+        Gated::Usage(name) => {
             let stamp = match utc_of(now()) {
                 Ok(stamp) => stamp,
                 Err(code) => return code,
             };
-            return match usage_json(s.gateway.as_ref(), state, stamp) {
+            return match usage_json(s.gateway.as_ref(), state, stamp, name) {
                 Ok(text) => {
                     println!("{text}");
                     record(&format!("{asked}: printed the usage"));
@@ -851,8 +860,14 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             record(&format!("{asked}: ended: {why}"));
             return ExitCode::SUCCESS;
         }
-        Gated::Drain(name) => lifecycle::drain(&backend, name, &mut say).await,
-        Gated::Undrain(name) => lifecycle::undrain(&backend, name, &mut say).await,
+        Gated::Drain(name) => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::drain(&backend, name, &mut say).await
+        }
+        Gated::Undrain(name) => {
+            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
+            lifecycle::undrain(&backend, name, &mut say).await
+        }
         Gated::Api(name) => {
             let args = ["api", "--json"].map(str::to_owned);
             return pass_through(backend.run(name, &args).await, &asked, record);
@@ -979,17 +994,19 @@ fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|snapshot| json_value(&snapshot, None))
 }
 
-/// What the gate's `usage --json` prints. A failure here is a setup that does
-/// not work, never an idle mesh, so nothing is printed.
+/// What the gate's `usage --json <project>` prints, of `name` alone. A
+/// failure here is a setup that does not work, never an idle mesh, so nothing
+/// is printed.
 fn usage_json(
     gateway: Option<&settings::Gateway>,
     state: Option<&Path>,
     now: DateTime<Utc>,
+    name: &str,
 ) -> Result<String, String> {
     let gateway = gateway.ok_or("no [gateway] in the settings")?;
     let records = usage::records_path(gateway.records.as_deref(), state)?;
     industry::usage_db::check_records(&records, state)?;
-    let answer = industry::usage_db::answer_at(&records, now)?;
+    let answer = industry::usage_db::answer_at(&records, now, name)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }
 

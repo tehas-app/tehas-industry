@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "0.8.7"
+version = "0.8.9"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -29,6 +29,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 base64 = "0.22"
+testing = { path = "../testing" }
 
 [lints]
 workspace = true

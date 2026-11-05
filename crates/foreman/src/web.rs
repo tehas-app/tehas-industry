@@ -98,6 +98,7 @@ struct Tab {
 enum Change {
     Queue(String),
     Presence(String),
+    Waits(String),
 }
 
 /// The token use the landing page shows.
@@ -136,8 +137,8 @@ pub struct App {
     /// Each new line of seconds, for the pages' live streams.
     live: broadcast::Sender<()>,
     activity: Mutex<activity::Kept>,
-    /// What the achievements reads gave of each factory: the closed issues and
-    /// the history lines, each with the failure of its own.
+    /// The achievements reads: the closed issues and the history lines of each
+    /// factory, each with the failure of its own.
     achievements: Mutex<Achievements>,
 }
 
@@ -469,44 +470,43 @@ impl App {
         lock(&self.activity).failed = Some(why);
     }
 
-    /// `factory`'s closed issues, as GitHub gave them at `at`: the last good
-    /// read, which replaces the failure of an earlier one.
-    ///
-    /// The reader that calls this, with the closed-issues query it fills
-    /// (`github::ISSUES_QUERY` reads `states: OPEN` today), is the loop of
-    /// issue #376/#385; until it lands, only the tests feed the panel and the
-    /// shipped page draws `Panel::Unread`. `READ_DAYS` bounds how far back that
-    /// query must reach so `cards`' own filter cannot drop the window's edge.
-    pub fn set_closed(&self, factory: &str, issues: Vec<Value>, at: i64) {
-        lock(&self.achievements).set_closed(factory, issues, at);
+    /// The closed issues `factory` has now, read at `at`: the last good read
+    /// of the achievements panel, replacing the failure of an earlier one.
+    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
+        lock(&self.achievements).set_closed(factory, closed, at);
     }
 
-    /// The closed-issue read of `factory` failed at `at`: the issues it last
-    /// gave stay on the page, with why and when. The reader of #376/#385 is the
-    /// only production caller; the tests reach the panel by this and its
-    /// setters directly, which is what exercises the fail-closed retention.
+    /// The closed-issue read of `factory` failed: the cards it last gave stay,
+    /// with the failure and its time.
     pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
         lock(&self.achievements).closed_failed(factory, why, at);
     }
 
-    /// The history lines `factory` gave at `at`. `no_history` is the gate's
-    /// answer that the factory has none at all, which is not an empty list.
-    /// The reader of #376/#385 is the only production caller.
-    pub fn set_history(&self, factory: &str, lines: Vec<Value>, no_history: bool, at: i64) {
-        lock(&self.achievements).set_history(factory, lines, no_history, at);
+    /// The history lines `factory` gave at `at`.
+    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
+        lock(&self.achievements).set_history(factory, lines, at);
     }
 
-    /// The history read of `factory` failed at `at`: the lines it last gave
-    /// stay, and whether it has no history is what the last good read said. The
-    /// reader of #376/#385 is the only production caller.
+    /// The history read of `factory` failed: the lines it last gave stay, with
+    /// the failure and its time.
     pub fn history_failed(&self, factory: &str, why: String, at: i64) {
         lock(&self.achievements).history_failed(factory, why, at);
     }
 
-    /// The gate's `by_issue` rows for `factory` would not read at `at`: the
-    /// page says so rather than let the tokens line vanish in silence.
-    pub fn tokens_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).tokens_failed(factory, why, at);
+    /// What the page keeps of `factory`'s achievements: its closed issues and
+    /// history lines, each with its own failure, and when they were read.
+    /// None before the factory's first pass. This is the surface the page
+    /// draws from: one factory per tab, with no clone of the other factories.
+    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
+        lock(&self.achievements).factories.get(factory).cloned()
+    }
+
+    /// The achievements reads of every factory, for a view that walks them
+    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
+    /// is the surface a factory's own tab draws from, so a page that names
+    /// one factory does not copy the store of every other.
+    pub fn achievements_kept(&self) -> Achievements {
+        lock(&self.achievements).clone()
     }
 
     /// What `industry status --json` printed last, if it has been read.
@@ -597,7 +597,7 @@ impl App {
     /// The achievements panel, drawn from what the readers kept. The cards are
     /// made here, from the closed issues, the history lines and the gate's
     /// tokens, so the panel always says what the reads said just now.
-    fn achievements_view<T>(
+    fn achievements_panel<T>(
         &self,
         known: &Known,
         factories: Vec<String>,
@@ -606,65 +606,52 @@ impl App {
         then: impl FnOnce(&achievements::Panel<'_>) -> T,
     ) -> T {
         // The gate's tokens come from the usage read, not the achievements
-        // reads, so they are gathered here: `by_issue` per factory, and a
-        // factory whose gate did not answer simply has no rows. The rows are
-        // keyed by factory at the gate, so a factory's page gets its own rows
-        // and no other's: handing one factory the whole `by_issue` would add
-        // every other factory's tokens to its head line. A row that does not
-        // read is refused whole, and the reason is recorded on the factory so
-        // the note says the tokens did not read rather than leaving the line
-        // out and looking like a factory that spent none. The rows are read
-        // before `kept` is locked, since recording a failure needs the lock too.
+        // reads. `by_issue` is keyed by factory, so each factory gets its own
+        // rows and no other's. A factory the gate gave no rows for has none;
+        // rows that are there and do not read are refused whole, and the note
+        // says so rather than drawing a factory that spent nothing.
         let mut tokens = BTreeMap::new();
-        let mut read: Vec<String> = Vec::new();
-        let mut failed: Vec<(String, String)> = Vec::new();
+        let mut tokens_failed = BTreeMap::new();
         if let Some((answer, _, _)) = &lock(&self.usage).last {
             for factory in &factories {
-                // A factory the gate gave no `by_issue` for simply has no rows:
-                // that reads as an empty set, not a failure. Only rows that are
-                // there and do not read are a failure to say.
-                let rows = answer
-                    .get("by_issue")
-                    .and_then(|b| b.get(factory))
-                    .cloned()
-                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                match achievements::read_tokens(&rows) {
+                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
+                    continue;
+                };
+                match achievements::read_tokens(rows) {
                     Ok(one) => {
                         tokens.insert(factory.clone(), one);
-                        read.push(factory.clone());
                     }
-                    Err(why) => failed.push((factory.clone(), why)),
+                    Err(why) => {
+                        tokens_failed.insert(factory.clone(), why);
+                    }
                 }
             }
         }
-        // Record the outcome on the kept reads before locking `kept` to draw:
-        // a factory whose rows did not read carries the reason, and one whose
-        // rows read clears an earlier note.
-        {
-            let mut keeper = lock(&self.achievements);
-            for (factory, why) in &failed {
-                keeper.tokens_failed(factory, why.clone(), at);
-            }
-            for factory in &read {
-                keeper.tokens_read(factory);
-            }
-        }
         let kept = lock(&self.achievements);
+        if !factories.iter().any(|f| kept.known(f)) {
+            return then(&achievements::Panel::Unread);
+        }
         let lines: BTreeMap<String, achievements::History> = factories
             .iter()
-            .filter_map(|f| kept.factories.get(f).map(|k| (f.clone(), k.history())))
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.history_lines()))
+            })
             .collect();
         let issues: BTreeMap<String, Vec<Value>> = factories
             .iter()
-            .filter_map(|f| kept.factories.get(f).map(|k| (f.clone(), k.issues.clone())))
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.closed_issues().to_vec()))
+            })
             .collect();
         let cards = achievements::cards(&issues, &lines, &tokens, at);
-        if kept.factories.is_empty() {
-            return then(&achievements::Panel::Unread);
-        }
         then(&achievements::Panel::Read {
             cards: &cards,
             kept: &kept,
+            tokens_failed: &tokens_failed,
             repos: &known.repos,
             factories: &factories,
             tabs,
@@ -706,6 +693,64 @@ impl App {
             }
             Err(e) => eprintln!("industry-foreman: {factory}: {e}"),
         }
+    }
+
+    /// What waits on `factory`'s administrator, as its reports said it. The
+    /// rows live in the store, which the session that reads the reports and
+    /// this server both reach, so there is one deck and not two. A row whose
+    /// report has gone quiet is not sent, so the deck cannot grow for ever.
+    fn waits_json(&self, f: &str) -> Option<Value> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let at = now();
+        let held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                crate::ask::Waits::default()
+            }
+        };
+        Some(Value::Array(
+            held.kept(at)
+                .iter()
+                .map(|r| {
+                    json!({
+                        "issue": r.issue,
+                        "question": r.question,
+                        "options": r.options,
+                        "link": r.link,
+                        "waiting": at - r.at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// The administrator pressed a row's choice: it is no longer held. The
+    /// choice itself goes as their message by `say`, which is what settles
+    /// the ask; nothing here claims to have settled it, and the row returns
+    /// with the next report that names the wait again.
+    fn pressed(&self, f: &str, issue: u64) -> Option<bool> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let mut held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                return Some(false);
+            }
+        };
+        if !held.pressed(issue) {
+            return Some(false);
+        }
+        if let Err(e) = self.store.set_waits(f, &held) {
+            eprintln!("industry-foreman: {f}: {e}");
+            return Some(false);
+        }
+        let _ = self.changes.send(Change::Waits(f.to_owned()));
+        Some(true)
     }
 
     async fn handle(
@@ -769,7 +814,12 @@ impl App {
                         Ok(v) => json_answer(StatusCode::OK, &v),
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
                     },
+                    (&Method::GET, "waits") => match self.waits_json(&f) {
+                        Some(v) => json_answer(StatusCode::OK, &v),
+                        None => not_found(),
+                    },
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
+                    (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
                     (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
                     (&Method::POST, "control") => self.control(&f, tab, &req),
                     _ => not_found(),
@@ -790,7 +840,7 @@ impl App {
             domain: domain.map(str::to_owned),
             usage: self.usage_view(|view, _| usage::section(view)),
             activity,
-            achievements: self.achievements_view(
+            achievements: self.achievements_panel(
                 &known,
                 known.factories.iter().cloned().collect(),
                 true,
@@ -816,7 +866,7 @@ impl App {
         // The whole section, not its body: a factory's page holds the panel in
         // its own template, which writes it out as it stands, and the poll's
         // swap looks the block up by its id.
-        let panel = self.achievements_view(
+        let panel = self.achievements_panel(
             &known,
             vec![name.to_owned()],
             false,
@@ -840,7 +890,7 @@ impl App {
         // The body alone: the page already holds the section, and the script
         // swaps the block inside it rather than the section around it.
         let achievements =
-            self.achievements_view(&known, vec![name.to_owned()], false, at, achievements::body);
+            self.achievements_panel(&known, vec![name.to_owned()], false, at, achievements::body);
         json_answer(
             StatusCode::OK,
             &json!({ "panel": panel, "achievements": achievements }),
@@ -1036,6 +1086,38 @@ impl App {
         );
         tab.sink.input(Input::Admin(text));
         json_answer(StatusCode::OK, &json!({"ok": true}))
+    }
+
+    /// The administrator pressed a row's choice. The row is taken away, and
+    /// that is all this says: the choice itself goes by `say`, and the
+    /// millwright's own `ask answer` is what settles the ask. The row returns
+    /// with the next report that names the wait, so a press that was never
+    /// acted on is not lost, only shown again.
+    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let issue = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
+            Err(_) => None,
+        };
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "the wait has no issue");
+        };
+        // Pressing a row is an act on the factory, so it follows the same
+        // rule as sending a message: one person at the controls.
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        match self.pressed(f, issue) {
+            Some(_) => json_answer(StatusCode::OK, &json!({"ok": true})),
+            None => not_found(),
+        }
     }
 
     async fn move_queue(
@@ -1242,6 +1324,7 @@ impl Stream {
     ) -> Result<(), ()> {
         self.presence().await?;
         self.queue().await?;
+        self.waits().await?;
         self.lines().await?;
         let mut tick =
             tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
@@ -1257,10 +1340,12 @@ impl Stream {
                 r = changes.recv() => match r {
                     Ok(Change::Queue(f)) if f == self.factory => self.queue().await?,
                     Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
+                    Ok(Change::Waits(f)) if f == self.factory => self.waits().await?,
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.queue().await?;
                         self.presence().await?;
+                        self.waits().await?;
                     }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
@@ -1295,6 +1380,14 @@ impl Stream {
                 eprintln!("industry-foreman: {}: {e}", self.factory);
                 Ok(())
             }
+        }
+    }
+
+    async fn waits(&self) -> Result<(), ()> {
+        match self.app.waits_json(&self.factory) {
+            Some(w) => self.send(event("waits", None, &w)).await,
+            // A tab closed between the change and this read is no one's error.
+            None => Ok(()),
         }
     }
 

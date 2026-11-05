@@ -21,7 +21,7 @@ const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
 const APP_TOKEN: &str = "ghs_minted_for_the_clone";
 const GATE_PUBLIC: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate";
-/// pi-rukas's extension/package.json at the pinned commit, as far as the
+/// pi-rukas's extension/package.json at the pinned release, as far as the
 /// engines go.
 const RUKAS_PACKAGE: &str =
     r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;

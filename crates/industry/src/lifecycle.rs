@@ -22,6 +22,57 @@ pub const DRAIN_WAIT: u32 = 5;
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
 
+/// The key on the factory's Incus instance that says the drain it holds is
+/// an upgrade's, and its value. tehas's limit says only "draining", so
+/// without it a drain that a failed upgrade left looks like a person's, and
+/// the upgrade that then succeeds keeps it: tehas-tehas stood drained for
+/// a night that way. The key is industry's own record of the machine, not a
+/// factory file (AGENTS.md rule 1).
+const DRAIN_KEY: &str = "user.industry.drain";
+const BY_UPGRADE: &str = "upgrade";
+
+/// Whether the drain `name` holds was set by an upgrade. A read that fails
+/// is no: the drain is then kept, as a person's would be.
+fn upgrade_drained<R: Runner>(runner: &R, name: &str) -> bool {
+    runner
+        .ask(
+            "incus",
+            &["config", "get", name, DRAIN_KEY].map(str::to_owned),
+        )
+        .is_ok_and(|out| out.ok() && String::from_utf8_lossy(&out.stdout).trim() == BY_UPGRADE)
+}
+
+/// Mark the drain `name` holds as an upgrade's, or forget that it was. A
+/// failure is said and changes nothing else: without the mark a later
+/// upgrade keeps the drain, which is the safe side.
+fn mark_upgrade_drain<R: Runner>(runner: &R, name: &str, on: bool, say: &mut impl FnMut(&str)) {
+    let args: Vec<String> = if on {
+        ["config", "set", name, DRAIN_KEY, BY_UPGRADE]
+            .map(str::to_owned)
+            .to_vec()
+    } else {
+        ["config", "unset", name, DRAIN_KEY]
+            .map(str::to_owned)
+            .to_vec()
+    };
+    match runner.ask("incus", &args) {
+        Ok(out) if out.ok() => {}
+        Ok(out) => say(&format!(
+            "the drain's mark on {name} was not changed: {}",
+            out.failure()
+        )),
+        Err(e) => say(&format!("the drain's mark on {name} was not changed: {e}")),
+    }
+}
+
+/// A drain or undrain asked for by a person is theirs from then on, so it
+/// loses the mark an upgrade may have left: the next upgrade keeps it.
+pub fn forget_upgrade_drain<R: Runner>(runner: &R, name: &str, say: &mut impl FnMut(&str)) {
+    if upgrade_drained(runner, name) {
+        mark_upgrade_drain(runner, name, false, say);
+    }
+}
+
 /// The state of a factory's machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Machine {
@@ -268,14 +319,74 @@ fn bump_tag<R: Runner>(
     Ok(())
 }
 
+/// The tag of the newest release of `repo`, as GitHub's latest release names
+/// it: no draft and no prerelease. Asked without a token, so the repository
+/// must be public; a failure says to pass `--tag`.
+fn newest_release<R: Runner>(runner: &R, repo: &str) -> Result<String, Stop> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let args = [
+        "-fsS",
+        "--max-time",
+        "30",
+        "-H",
+        "Accept: application/vnd.github+json",
+        &url,
+    ]
+    .map(str::to_owned);
+    let fail = |why: String| {
+        Stop::Failed(format!(
+            "could not find the newest release of {repo}: {why}. Pass --tag vX.Y.Z"
+        ))
+    };
+    let o = runner
+        .ask("curl", &args)
+        .map_err(|e| fail(format!("curl: {e}")))?;
+    if !o.ok() {
+        return Err(fail(o.stderr.trim().to_owned()));
+    }
+    let tag = serde_json::from_slice::<serde_json::Value>(&o.stdout)
+        .ok()
+        .and_then(|v| v.get("tag_name")?.as_str().map(str::to_owned))
+        .filter(|t| settings::is_tag(t))
+        .ok_or_else(|| fail("GitHub's answer names no release tag".to_owned()))?;
+    Ok(tag)
+}
+
+/// Whether release tag `a` comes after `b`. A tag that does not parse is
+/// never newer, so a lookup cannot move a factory to a value it cannot read.
+/// A prerelease comes before its release.
+pub fn newer(a: &str, b: &str) -> bool {
+    fn key(t: &str) -> Option<(u64, u64, u64, bool)> {
+        let rest = t.strip_prefix('v')?;
+        let (v, pre) = match rest.split_once('-') {
+            Some((v, _)) => (v, true),
+            None => (rest, false),
+        };
+        let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
+        let k = (n.next()??, n.next()??, n.next()??, !pre);
+        n.next().is_none().then_some(k)
+    }
+    match (key(a), key(b)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, move tehas to
 /// that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
 /// `tehas update --to`, run on the machine as the factory's user, which
 /// downloads and checks the release itself; from a checkout, a checkout at
-/// that tag is put in place of the one on the machine. A factory drained
-/// before the upgrade stays drained. Any failure leaves it drained, and
-/// says where it stopped.
+/// that tag is put in place of the one on the machine. A factory a person
+/// drained before the upgrade stays drained. Any failure leaves it drained,
+/// marked as the upgrade's, and says where it stopped; the next upgrade that
+/// succeeds, or finds the factory at its tag already, clears that drain.
+///
+/// Without `tag`, a factory from a release looks up the newest release of
+/// its release repository and, when that is newer than its `factory.toml`,
+/// takes it as if it were given as `--tag`. A tag in the file at or past the
+/// newest release is kept: a rollback or a release candidate is not undone.
 ///
 /// With `tag` (`--tag`) the factory's `factory.toml` is bumped to it first,
 /// and the machine then follows the file: factory.toml is the key. A
@@ -300,9 +411,28 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let Upgrade {
         repo, name, tag, ..
     } = target;
-    settings.factories.get(name).ok_or_else(|| {
+    let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
     })?;
+    let newest;
+    let tag = match (tag, &settings.backend) {
+        (
+            None,
+            settings::Backend::Incus {
+                source: settings::Source::Release { repo: from },
+                ..
+            },
+        ) => {
+            newest = newest_release(runner, from)?;
+            if newer(&newest, &f.tag) {
+                say(&format!("{newest} is the newest release of {from}"));
+                Some(newest.as_str())
+            } else {
+                None
+            }
+        }
+        _ => tag,
+    };
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
@@ -370,6 +500,14 @@ async fn move_at<R: Runner, B: Backend>(
     let from = installed_tag(backend, name).await?;
     if from.as_deref() == Some(to) {
         say(&format!("already at {to}"));
+        // An earlier upgrade to this tag may have got here and failed after:
+        // its drain is cleared now that the factory reports the tag.
+        if !no_drain && upgrade_drained(runner, name) {
+            if held(backend, name).await? == Held::Drain {
+                undrain(backend, name, say).await?;
+            }
+            mark_upgrade_drain(runner, name, false, say);
+        }
         return Ok(());
     }
     if no_drain && !matches!(source, settings::Source::Release { .. }) {
@@ -380,11 +518,6 @@ async fn move_at<R: Runner, B: Backend>(
     if !no_drain {
         create::pool_has_servers(settings, f)?;
     }
-    let stays = if no_drain {
-        ""
-    } else {
-        "; the factory stays drained"
-    };
     let before = if no_drain {
         Held::No
     } else {
@@ -393,12 +526,28 @@ async fn move_at<R: Runner, B: Backend>(
     if let Held::Person(reason) = &before {
         return Err(person(reason));
     }
+    // A drain an earlier upgrade left is this upgrade's to clear; any other
+    // drain held before is a person's, and stays.
+    let persons = before == Held::Drain && !upgrade_drained(runner, name);
+    let stays = if no_drain {
+        String::new()
+    } else if persons {
+        "; the factory stays drained".to_owned()
+    } else {
+        format!(
+            "; the factory stays drained until an upgrade succeeds or `industry factory undrain {name}`"
+        )
+    };
+    let stays = stays.as_str();
     say(&format!(
         "upgrade from {} to {to}",
         from.as_deref().unwrap_or("an untagged checkout"),
     ));
     if !no_drain {
         drain(backend, name, say).await?;
+        if !persons {
+            mark_upgrade_drain(runner, name, true, say);
+        }
     }
     if let settings::Source::Release { .. } = source {
         // The size is only for the Machine; nothing here changes it.
@@ -478,14 +627,16 @@ async fn move_at<R: Runner, B: Backend>(
         say(&format!("at {to}"));
         return Ok(());
     }
-    if before == Held::Drain {
+    if persons {
         say(&format!(
             "at {to}; it was drained before, so it stays drained"
         ));
         return Ok(());
     }
     say(&format!("at {to}"));
-    undrain(backend, name, say).await
+    undrain(backend, name, say).await?;
+    mark_upgrade_drain(runner, name, false, say);
+    Ok(())
 }
 
 /// Fail unless the factory holds a drain and no cycle runs.

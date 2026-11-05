@@ -78,7 +78,9 @@ for f in "$dir"/*.env; do
   queued=$(sed -n 's/^queued \([0-9]*\)$/\1/p' <<<"$out" | head -1)
   # ISO times in UTC compare as strings.
   parks=""
-  asked=$(as_factory "$f" "$here/mw-mem" ask open 2>/dev/null | sed -n 's/^#[0-9]* | [^|]* | issue \([0-9]*\) |.*/\1/p')
+  # `mw-mem ask open` prints one ask a line: id, time, issue, question and
+  # options, separated by a tab (the chat reads the same rows as buttons).
+  asked=$(as_factory "$f" "$here/mw-mem" ask open 2>/dev/null | awk -F'\t' 'NF >= 3 { print $3 }')
   while read -r n; do
     # A reserved issue is a person's, and one an open ask holds waits for the
     # owner: neither stop is a pass's work.
@@ -104,7 +106,7 @@ for f in "$dir"/*.env; do
       grep -qxF "$held" <<<"$asked" && continue
       as_factory "$f" "$here/reserved" is "$held" 2>/dev/null || old+=" #$n"
     done < <(sed -n 's/^stale \(issue\|pull\) /\1 /p' <<<"$st")
-    old+=$(as_factory "$f" "$here/mw-mem" ask stale 2>/dev/null | sed -n 's/^#\([0-9]*\) |.*/ ask#\1/p' | tr -d '\n')
+    old+=$(as_factory "$f" "$here/mw-mem" ask stale 2>/dev/null | awk -F'\t' 'NF >= 1 { printf " ask#%s", $1 }')
     [ -z "$old" ] || reasons+=" stale" detail+="; stale$old"
   else
     detail+="; stale unknown (exit $?)"

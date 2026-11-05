@@ -10,6 +10,7 @@ use foreman::scrub::{REMOVED, Scrub};
 use foreman::session::{Reach, Session, Spec, pi_args, pi_env};
 use foreman::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use foreman::store::Store;
+use testing::write_exe;
 use tokio::sync::broadcast;
 
 const FACTORY: &str = "acme-web";
@@ -412,14 +413,14 @@ async fn secrets_not_in_argv() {
 
 /// A pi that reads one prompt and prints `records`, which name the key $KEY.
 fn pi_printing(d: &Dir, records: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let program = d.0.join("printing-pi");
     let text = format!(
         "#!/usr/bin/env bash\nread -r _\ncat <<'RECORDS'\n{}\nRECORDS\nsleep 30\n",
         records.replace("$KEY", KEY)
     );
-    std::fs::write(&program, text).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Run at once by the session, so it is staged by `write_exe`: no fork of
+    // this test binary can hold it open for writing and fail its exec.
+    write_exe(&program, &text);
     program
 }
 

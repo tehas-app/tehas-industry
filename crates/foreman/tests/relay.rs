@@ -133,6 +133,8 @@ fn the_key_comes_from_a_private_file_and_a_bad_one_is_refused() {
     let d = scratch();
     let file = d.join("key");
     assert!(relay::key(&file).is_err());
+    // Not `write_exe`: the relay reads this file, never exec's it, so there is
+    // no race here, and each mode below is the thing being asserted.
     for bad in ["", "short", "has a space in it 0123456789abcdef0123"] {
         std::fs::write(&file, bad).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();

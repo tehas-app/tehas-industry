@@ -188,6 +188,9 @@ fn every_problem_is_listed() {
     assert!(err.contains("label") && err.contains("pool"), "{err}");
 }
 
+/// A secret file of `mode`. Not `write_exe`: `config::secret` reads it and
+/// never exec's it, so no fork can hold it, and the mode is what each test
+/// asserts.
 fn secret_file(mode: u32, text: &str) -> PathBuf {
     let path = dir().join("secret");
     fs::write(&path, text).unwrap();
