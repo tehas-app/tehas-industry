@@ -98,9 +98,10 @@ fn issue_of(text: Option<String>) -> Option<u64> {
 /// for any of them. From 1 nobody was known, so every row is the factory's
 /// own; from 2 no speed is known, so those rows have none and the speeds start
 /// with the next read; from 3 no issue is known, so those rows name none. A
-/// database of version 3 holds its issues as numbers, which version 4 cannot
-/// keep in a key, so a row of none or of what does not read as a number moves
-/// to `-`, which is what the column means from 4 on.
+/// version 3 table that has an `issue` column holds numbers, which version 4
+/// cannot keep in a key, so a row of none or of what does not read as a number
+/// moves to `-`, which is what the column means from 4 on. One as 0.8.x made
+/// it has no such column, and `COPY_3_NO_ISSUE` moves it.
 const MOVES: &[(&str, &str); 3] = &[
     ("totals_1", COPY_1),
     ("totals_2", COPY_2),
@@ -133,6 +134,21 @@ const COPY_3: &str = "
            pool, model, requests, unknown, input, output, cached, timed, rate_sum
     FROM totals_3;
 ";
+
+/// A database of version 3 as every release of it made it: no `issue` at
+/// all, so its rows name none. `COPY_3` is for one that has the column, as a
+/// database moved up from 1 or 2 does, since each move makes the newest table.
+const COPY_3_NO_ISSUE: &str = "
+    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    SELECT span, at, factory, person, '-', pool, model, requests, unknown, input, output, cached, timed, rate_sum
+    FROM totals_3;
+";
+
+/// Whether `table` has a column named `column`.
+fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
+    tx.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+        .exists([table, column])
+}
 
 /// The rows of one span the answer is built from, oldest first, in the order
 /// a reader wants them: by the day, the factory, whose work it was, the
@@ -460,6 +476,11 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
     for (table, copy) in MOVES.iter().skip((version - MOVED_FROM) as usize) {
         tx.execute_batch(&format!("ALTER TABLE totals RENAME TO {table};"))?;
         tx.execute_batch(TOTALS)?;
+        let copy = if *table == "totals_3" && !has_column(&tx, table, "issue")? {
+            COPY_3_NO_ISSUE
+        } else {
+            copy
+        };
         tx.execute_batch(copy)?;
     }
     tx.pragma_update(None, "user_version", VERSION)?;
