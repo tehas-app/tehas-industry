@@ -304,7 +304,7 @@ tehas repository and is not part of this spec.
 A managed factory's releases are GitHub milestones, kept by industry.
 
 - **A milestone is a named major or minor release:** a version made by
-  industry and a name of an adjective and an animal, as "0.9 Brisk Badger".
+  industry and a name of an adjective and an animal, as "0.9 Brisk Lynx".
   The version follows from the project's latest release tag (semver), and
   industry only ever makes minors.
 - **A major is a manual action,** since majors are rare and high impact. A
@@ -312,7 +312,10 @@ A managed factory's releases are GitHub milestones, kept by industry.
   a confirmation that names the version it will become; industry never
   proposes or makes one on its own. Names
   come from word lists in the code, never repeat within a project, and are
-  set when the milestone is made.
+  set when the milestone is made. The animals are Finnish fauna only, wild
+  species native to Finland, by their English names: brown bear, lynx,
+  wolverine, elk, reindeer, Saimaa ringed seal, capercaillie, whooper swan,
+  common crane, raven, pike, otter, mountain hare and the like.
 - **There is always a current milestone and a next one.** When the current
   one is released, the next becomes current and a new next is made with a
   fresh name.
@@ -324,7 +327,7 @@ A managed factory's releases are GitHub milestones, kept by industry.
   the concierge is.
 - **Bugs and chores add up on their own.** A Bug or Task closed as completed
   that no milestone holds is put in the current milestone, as the next patch
-  of it. A patch has no name of its own: 0.9.1 is still Brisk Badger.
+  of it. A patch has no name of its own: 0.9.1 is still Brisk Lynx.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
   "Release a patch" in the Milestones view tags the next patch version on the
   default branch, as the person who pressed it, after showing what it holds;
