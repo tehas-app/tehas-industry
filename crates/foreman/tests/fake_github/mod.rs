@@ -17,6 +17,10 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 
 pub const TOKEN: &str = "ghs_faketoken";
+/// The user token the fake gives for any sign-in code but `bad`.
+pub const USER_TOKEN: &str = "gho_fakeuser";
+/// The login of the person who signs in.
+pub const LOGIN: &str = "signed-in-person";
 
 /// What the fake answers.
 #[derive(Clone)]
@@ -218,6 +222,25 @@ async fn answer(
             201,
             json!({"token": TOKEN, "expires_at": script.expires_at}),
         );
+    }
+    // The sign-in's web flow, which github.com answers, and who signed in.
+    if method == Method::POST && path == "/login/oauth/access_token" {
+        if body["client_secret"] != json!("client-secret") {
+            return reply(200, json!({"error": "incorrect_client_credentials"}));
+        }
+        if body["code"] == json!("bad") {
+            return reply(200, json!({"error": "bad_verification_code"}));
+        }
+        return reply(
+            200,
+            json!({"access_token": USER_TOKEN, "token_type": "bearer"}),
+        );
+    }
+    if method == Method::GET && path == "/user" {
+        if auth != format!("Bearer {USER_TOKEN}") {
+            return reply(401, json!({"message": "Bad credentials"}));
+        }
+        return reply(200, json!({"login": LOGIN}));
     }
     if auth != format!("Bearer {TOKEN}") {
         return reply(401, json!({"message": "Bad credentials"}));

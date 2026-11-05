@@ -179,7 +179,8 @@ impl Drop for World {
 
 const CHAT: &str = "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
                     app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
-                    model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+                    model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+                    url = \"http://industry.lan\"\n";
 
 fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -244,6 +245,8 @@ fn all_secrets() -> Vec<(&'static str, String)> {
         ("INDUSTRY_FOREMAN_APP_KEY", app_key_b64()),
         ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_MCP_KEY_ACME_WEB", MCP_KEY.to_owned()),
+        ("INDUSTRY_FOREMAN_CLIENT_ID", "Iv1.client".to_owned()),
+        ("INDUSTRY_FOREMAN_CLIENT_SECRET", "client-secret".to_owned()),
     ]
 }
 
@@ -406,9 +409,11 @@ fn steps_in_order() {
 fn with_panels(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
+    // CHAT sets a url already, which the sign-in needs: this moves it to
+    // the name the panels' factories are under.
     let text = text.replace(
-        "\n[foreman]\n",
-        "\n[foreman]\nurl = \"http://industry.tehas\"\n",
+        "url = \"http://industry.lan\"\n",
+        "url = \"http://industry.tehas\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     for (name, domain) in [
@@ -1067,6 +1072,8 @@ fn a_missing_secret_is_78_before_any_step() {
         "INDUSTRY_FOREMAN_APP_KEY",
         "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
         "INDUSTRY_MCP_KEY_ACME_WEB",
+        "INDUSTRY_FOREMAN_CLIENT_ID",
+        "INDUSTRY_FOREMAN_CLIENT_SECRET",
     ] {
         let s = all_secrets();
         let pairs: Vec<(&str, &str)> = s
