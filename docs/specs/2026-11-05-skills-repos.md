@@ -16,6 +16,7 @@ its ways of working, has no place to put them short of a fork.
 ## What the owner asked for
 
 "Make sure an industry can install custom skills repositories, one or more."
+"Skill repos can be open or closed, e.g. https://github.com/trail-openers/mad-skillz"
 
 ## Settings
 
@@ -23,8 +24,8 @@ One `[[skills]]` table per repository in `industry.toml`:
 
 ```toml
 [[skills]]
-repo = "acme/agent-skills"   # owner/name on GitHub
-ref = "v1.4.0"               # a tag, or a full 40-character commit
+repo = "trail-openers/mad-skillz"   # owner/name on GitHub, any owner
+ref = "3f2a…"                # a tag, or a full 40-character commit
 path = "skills"              # optional: the directory in the repository
                              # that holds the skills; the root when unset
 ```
@@ -32,14 +33,20 @@ path = "skills"              # optional: the directory in the repository
 - `ref` must pin what is installed: a tag or a full commit. A branch name is
   refused, so the same settings install the same skills (AGENTS.md rule 2).
 - The same `repo` twice is refused.
+- A repository may be open (public) or closed (private), under any owner, not
+  only tehas-app. A repository with no tags, as `trail-openers/mad-skillz` is
+  today, is pinned by commit.
 - Unset, the industry has the release's skills only, as today.
 
 ## Installing
 
 - `industry host bootstrap` and `industry host upgrade` fetch each repository
   at its `ref` on the operator's machine, with `gh`, as they fetch the
-  release. A private repository works with the operator's own `gh` sign-in,
-  and no token goes to the host (rule 5).
+  release. An open repository needs no access. A closed one works when the
+  operator's own `gh` sign-in can read it; when it cannot, the install stops
+  before the host changes and names the repository, never a token. No token
+  goes to the host (rule 5), so a closed repository's skills reach the host
+  only as the files copied in.
 - Each skill (a directory with a `SKILL.md`) is copied in beside the release's
   skills. A skill whose name is a release skill's, or another repository's, is
   refused, and the install stops before anything on the host changes: no
