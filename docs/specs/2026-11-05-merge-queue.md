@@ -367,13 +367,18 @@ In short:
   that product waits until the epic's last part is merged, so a release never
   ships half an epic.
 
+- **The industry builds its own batches; GitHub's native merge queue is not
+  used.** The industry may move off GitHub, so the merge queue must not live
+  in GitHub. Everything the queue does with the forge (open and retitle a
+  batch pull request, mark it draft or ready, read a check's result, merge,
+  read whether a PR is mergeable, and a PR's issue links) goes through the
+  forge interface (tehas-app/tehas#800 is the factory side of the same idea),
+  so a second forge needs only an adapter. GitHub-only words in this spec
+  (draft, `gh pr merge`, verify) name what the GitHub adapter does.
+
 ## Open questions
 
-1. GitHub's native merge queue does the build, test and merge steps itself
-   (`merge_group:` in `verify.yml`, and the queue on in main's ruleset). It
-   does not order dependent parts. Use it where a product repo has it, with
-   the millwright adding parts in order, or always build batches ourselves?
-2. A release may need main still for a while (in the run, no merges while
+1. A release may need main still for a while (in the run, no merges while
    v0.24.7 was tagged). Building and CI go on; only merging waits, with a time
    limit. Where does that hold come from: a button, a chat request, or the
    release itself?
