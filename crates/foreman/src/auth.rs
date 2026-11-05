@@ -5,12 +5,16 @@
 //! user token in memory only, under a random session id that their browser
 //! holds as a cookie (AGENTS.md rule 5). A restart signs everyone out.
 //!
-//! Each site, the landing site and the chat's, runs its own sign-in with its
-//! own callback and holds its own host-only cookie. A cookie with a `Domain`
-//! is refused by browsers on a one-label name such as `tehas`, and where it
-//! is taken it would reach every factory's dashboard under the same name.
-//! Once a person has allowed the App, the second site's sign-in passes
-//! through GitHub without a question.
+//! Each site, the landing site and the chat's, holds its own host-only
+//! cookie. A cookie with a `Domain` is refused by browsers on a one-label
+//! name such as `tehas`, and where it is taken it would reach every factory's
+//! dashboard under the same name. So a person signs in once, on the landing
+//! site, and the chat takes its session from there: the chat sends the
+//! browser to the landing site's `/auth/pass` with a state, and the landing
+//! site, if the person is signed in, sends it back with a one-use code that
+//! the chat trades for a cookie of its own. Both sites are this one process,
+//! so the code never leaves it, and the chat's nonce cookie ties the code to
+//! the browser that asked, as it does a GitHub sign-in.
 //!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser.
@@ -29,6 +33,8 @@ pub const COOKIE: &str = "industry_session";
 pub const NONCE: &str = "industry_signin";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
+/// How long the chat has to take a code the landing site handed it, in seconds.
+pub const HANDOFF_TTL: i64 = 60;
 /// How long a session lives without a request, in seconds.
 pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
@@ -108,6 +114,18 @@ struct Pending {
 struct Kept {
     person: Person,
     last: i64,
+    /// The session this one was handed from, or its own id: sign-out ends
+    /// every session of a family, so signing out on one site signs out on both.
+    family: String,
+}
+
+/// A landing session handed to the chat, until the chat takes it.
+struct Handoff {
+    at: i64,
+    nonce: String,
+    path: String,
+    person: Person,
+    family: String,
 }
 
 /// The sign-ins under way and the sessions, in memory.
@@ -116,6 +134,7 @@ pub struct Auth {
     gh: Arc<Gh>,
     states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
+    handoffs: Mutex<HashMap<String, Handoff>>,
 }
 
 impl fmt::Debug for Auth {
@@ -145,6 +164,7 @@ impl Auth {
             gh,
             states: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            handoffs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -166,6 +186,15 @@ impl Auth {
     /// there. The state and the nonce are random; the state goes to GitHub,
     /// the nonce only to this browser.
     pub fn start(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
+        let (state, nonce) = self.pend(site, path, now)?;
+        Ok(Started {
+            url: authorize_url(&self.oauth, site, &state),
+            nonce,
+        })
+    }
+
+    /// A sign-in under way on `site`, back to `path`: its state and nonce.
+    fn pend(&self, site: &str, path: &str, now: i64) -> Result<(String, String), String> {
         let state = random_id()?;
         let nonce = random_id()?;
         let mut states = lock(&self.states);
@@ -189,10 +218,114 @@ impl Auth {
                 path: path.to_owned(),
             },
         );
+        Ok((state, nonce))
+    }
+
+    /// The chat's side of a hand-off, for someone on the chat without a
+    /// session who will come back to `path` there: the landing site's
+    /// `/auth/pass` for a new state, and the nonce cookie to set on the chat.
+    pub fn ask(&self, path: &str, now: i64) -> Result<Started, String> {
+        let chat = self.oauth.site(true);
+        let (state, nonce) = self.pend(&chat, path, now)?;
         Ok(Started {
-            url: authorize_url(&self.oauth, site, &state),
+            url: format!("{}/auth/pass?state={state}", self.oauth.site(false)),
             nonce,
         })
+    }
+
+    /// The landing site's side: `state` is one the chat gave out, and the
+    /// request's cookie is the landing session to hand over. Without a live
+    /// session it is `Ok(None)`, and the state is kept for after the person
+    /// signs in. With one, the state is used up and the answer is where to
+    /// send the browser: the chat's `/auth/take` with a one-use code.
+    pub fn pass(
+        &self,
+        state: &str,
+        cookie_header: Option<&str>,
+        now: i64,
+    ) -> Result<Option<String>, String> {
+        let refused = || "the hand-off is not one the chat started, or it took too long".to_owned();
+        let chat = self.oauth.site(true);
+        {
+            let states = lock(&self.states);
+            let pending = states.get(state).ok_or_else(refused)?;
+            if now - pending.at > STATE_TTL || pending.site != chat {
+                return Err(refused());
+            }
+        }
+        let Some(id) = cookie_header.and_then(session_of) else {
+            return Ok(None);
+        };
+        let Some(person) = self.person(cookie_header, now) else {
+            return Ok(None);
+        };
+        let family = lock(&self.sessions)
+            .get(id)
+            .map(|k| k.family.clone())
+            .ok_or_else(refused)?;
+        let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
+        let code = random_id()?;
+        let mut handoffs = lock(&self.handoffs);
+        handoffs.retain(|_, h| now - h.at <= HANDOFF_TTL);
+        while handoffs.len() >= STATES_MAX {
+            let Some(oldest) = handoffs
+                .iter()
+                .min_by_key(|(_, h)| h.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            handoffs.remove(&oldest);
+        }
+        handoffs.insert(
+            code.clone(),
+            Handoff {
+                at: now,
+                nonce: pending.nonce,
+                path: pending.path,
+                person,
+                family,
+            },
+        );
+        Ok(Some(format!("{chat}/auth/take?code={code}")))
+    }
+
+    /// The chat takes a code the landing site handed it: once, within
+    /// [`HANDOFF_TTL`] seconds, and only in the browser holding the nonce of
+    /// the hand-off it asked for. Opens the chat's session, of the same
+    /// family as the landing one. Returns the session id and the path to go
+    /// back to.
+    pub fn take(
+        &self,
+        code: &str,
+        cookie_header: Option<&str>,
+        now: i64,
+    ) -> Result<(String, String), String> {
+        let refused =
+            || "the hand-off is not one this browser asked for, or it took too long".to_owned();
+        let handoff = lock(&self.handoffs).remove(code).ok_or_else(refused)?;
+        let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
+        if now - handoff.at > HANDOFF_TTL || nonce != Some(handoff.nonce.as_str()) {
+            return Err(refused());
+        }
+        let id = self.open(handoff.person, Some(handoff.family), now)?;
+        Ok((id, handoff.path))
+    }
+
+    /// A new session for `person`, of `family` or a family of its own.
+    fn open(&self, person: Person, family: Option<String>, now: i64) -> Result<String, String> {
+        let id = random_id()?;
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|_, k| now - k.last <= IDLE);
+        sessions.insert(
+            id.clone(),
+            Kept {
+                person,
+                last: now,
+                family: family.unwrap_or_else(|| id.clone()),
+            },
+        );
+        Ok(id)
     }
 
     /// GitHub's answer on `site`. The state must be one this server gave
@@ -235,23 +368,19 @@ impl Auth {
             )
             .await?;
         let login = self.gh.user_login(&token).await?;
-        let id = random_id()?;
-        let mut sessions = lock(&self.sessions);
-        sessions.retain(|_, k| now - k.last <= IDLE);
-        sessions.insert(
-            id.clone(),
-            Kept {
-                person: Person::new(login, token),
-                last: now,
-            },
-        );
+        let id = self.open(Person::new(login, token), None, now)?;
         Ok((id, pending.path))
     }
 
-    /// Forgets the session the cookie names.
+    /// Forgets the session the cookie names, and every session of its
+    /// family: the landing one and those handed from it to the chat.
     pub fn sign_out(&self, cookie_header: Option<&str>) {
-        if let Some(id) = cookie_header.and_then(session_of) {
-            lock(&self.sessions).remove(id);
+        let Some(id) = cookie_header.and_then(session_of) else {
+            return;
+        };
+        let mut sessions = lock(&self.sessions);
+        if let Some(family) = sessions.get(id).map(|k| k.family.clone()) {
+            sessions.retain(|_, k| k.family != family);
         }
     }
 

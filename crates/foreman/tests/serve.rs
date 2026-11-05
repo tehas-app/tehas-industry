@@ -277,11 +277,16 @@ impl Setup {
     /// and the session cookie foreman sets. Returns the status and the
     /// cookie as a browser would send it back.
     async fn sign_in(&self, code: &str) -> (u16, Option<String>) {
-        let (start, nonce) = self.start_sign_in("chat.example.org").await;
+        self.sign_in_on("chat.example.org", code).await
+    }
+
+    /// The same on `host`.
+    async fn sign_in_on(&self, host: &str, code: &str) -> (u16, Option<String>) {
+        let (start, nonce) = self.start_sign_in(host).await;
         let (status, headers, _) = self
             .request(
                 "GET",
-                "chat.example.org",
+                host,
                 &format!("/auth/callback?code={code}&state={start}"),
                 Some(&nonce),
                 None,
@@ -591,13 +596,20 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     for (host, path) in [
         ("industry.example.org", "/"),
         ("industry.example.org", "/factory/acme-web"),
-        ("chat.example.org", "/"),
     ] {
         let (status, _, body) = s.request("GET", host, path, None, None).await;
         assert_eq!(status, 200, "{host}{path}");
         assert!(body.contains("Sign in with GitHub"), "{host}{path}");
         assert!(body.contains("href=\"/auth/signin?back="), "{host}{path}");
     }
+    // The chat's pages ask the landing site, where a person signs in.
+    let (status, headers, _) = s.request("GET", "chat.example.org", "/", None, None).await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap();
+    assert!(
+        to.starts_with("http://industry.example.org/auth/pass?state="),
+        "{to}"
+    );
     for (host, path) in [
         ("industry.example.org", "/usage.json"),
         ("industry.example.org", "/live"),
@@ -752,4 +764,205 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     assert!(err.contains("INDUSTRY_FOREMAN_CLIENT_SECRET"), "{err}");
     assert!(err.contains("[foreman] url is needed"), "{err}");
     assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+/// The redirect's target and the cookies it sets, as `name=value`.
+fn sent(headers: &hyper::HeaderMap) -> (String, Vec<String>) {
+    let to = headers
+        .get("location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let cookies = headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .collect();
+    (to, cookies)
+}
+
+fn cookie_named(cookies: &[String], name: &str) -> String {
+    cookies
+        .iter()
+        .find(|c| c.starts_with(&format!("{name}=")) && c.len() > name.len() + 1)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {name} in {cookies:?}"))
+}
+
+/// The path and query of an absolute URL.
+fn path_of(url: &str) -> String {
+    let rest = url.split_once("://").unwrap().1;
+    rest[rest.find('/').unwrap()..].to_owned()
+}
+
+#[tokio::test]
+async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (_, landing) = s.sign_in_on("industry.example.org", "good").await;
+    let landing = landing.unwrap();
+
+    // The chat, without a session: to the landing site, with a nonce here.
+    let (status, headers, _) = s
+        .request("GET", "chat.example.org", "/acme-web", None, None)
+        .await;
+    assert_eq!(status, 303);
+    let (to, cookies) = sent(&headers);
+    let nonce = cookie_named(&cookies, "industry_signin");
+    let pass = path_of(&to);
+
+    // The landing site knows the person, and hands back a code.
+    let (status, headers, _) = s
+        .request("GET", "industry.example.org", &pass, Some(&landing), None)
+        .await;
+    assert_eq!(status, 303);
+    let (to, _) = sent(&headers);
+    assert!(
+        to.starts_with("http://chat.example.org/auth/take?code="),
+        "{to}"
+    );
+    let take = path_of(&to);
+    // The state is used up.
+    let (status, _, _) = s
+        .request("GET", "industry.example.org", &pass, Some(&landing), None)
+        .await;
+    assert_eq!(status, 400);
+
+    // Another browser cannot take the code; and a failed try spends it.
+    let (status, headers, _) = s
+        .request("GET", "chat.example.org", &take, None, None)
+        .await;
+    assert_eq!(status, 400);
+    assert!(headers.get("set-cookie").is_none());
+    let (status, _, _) = s
+        .request("GET", "chat.example.org", &take, Some(&nonce), None)
+        .await;
+    assert_eq!(status, 400, "a code is good for one try");
+
+    // Again, and this time the browser that asked takes it.
+    let (_, headers, _) = s
+        .request("GET", "chat.example.org", "/acme-web", None, None)
+        .await;
+    let (to, cookies) = sent(&headers);
+    let nonce = cookie_named(&cookies, "industry_signin");
+    let (_, headers, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            &path_of(&to),
+            Some(&landing),
+            None,
+        )
+        .await;
+    let (to, _) = sent(&headers);
+    let (status, headers, _) = s
+        .request("GET", "chat.example.org", &path_of(&to), Some(&nonce), None)
+        .await;
+    assert_eq!(status, 303);
+    let (to, cookies) = sent(&headers);
+    assert_eq!(to, "http://chat.example.org/acme-web");
+    let chat = cookie_named(&cookies, "industry_session");
+    assert_ne!(chat, landing, "each site holds a cookie of its own");
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "chat.example.org",
+            "/api/factories",
+            Some(&chat),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    // Signing out on the chat signs out on the landing site too.
+    let (status, _) = s
+        .signout("chat.example.org", &chat, Some("http://chat.example.org"))
+        .await;
+    assert_eq!(status, 303);
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            "/usage.json",
+            Some(&landing),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (_, headers, _) = s.request("GET", "chat.example.org", "/", None, None).await;
+    let (to, _) = sent(&headers);
+    let pass = path_of(&to);
+    let state = pass.split("state=").nth(1).unwrap().to_owned();
+    // Not signed in on the landing site: its sign-in page, which comes back
+    // to the hand-off.
+    let (status, _, body) = s
+        .request("GET", "industry.example.org", &pass, None, None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        body.contains(&format!(
+            "href=\"/auth/signin?back=%2Fauth%2Fpass%3Fstate%3D{state}\""
+        )),
+        "{body}"
+    );
+    // The state waited for the sign-in.
+    let (_, landing) = s.sign_in_on("industry.example.org", "good").await;
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            &pass,
+            landing.as_deref(),
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    // A state of the landing site's own sign-in, or none, hands nothing over.
+    let (own, _) = s.start_sign_in("industry.example.org").await;
+    for path in [format!("/auth/pass?state={own}"), "/auth/pass".to_owned()] {
+        let (status, _, _) = s
+            .request(
+                "GET",
+                "industry.example.org",
+                &path,
+                landing.as_deref(),
+                None,
+            )
+            .await;
+        assert_eq!(status, 400, "{path}");
+    }
+    // The hand-off's two ends live on their own sites only.
+    let (status, _, _) = s
+        .request("GET", "chat.example.org", &pass, None, None)
+        .await;
+    assert_eq!(
+        status, 303,
+        "the chat has no /auth/pass; it asks the landing site"
+    );
+    let (status, _, body) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            "/auth/take?code=x",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Sign in with GitHub"));
 }
