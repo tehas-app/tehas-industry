@@ -235,6 +235,14 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   usual for this factory, the tokens it has used, when it last did something,
   and whether anything looks stuck. It says plainly when it cannot tell. It
   never stops, retries or changes the run from the chat (AGENTS.md rule 3).
+- **A ticket with open dependencies cannot be assigned.** When the ticket
+  waits on others that are still open, as the queue already reads it
+  (`State::Waits`: the blocked marker tehas counts, or an earlier part of its
+  epic), "Start" is greyed out and a line at the top of the chat says so, as
+  the working lock does: "Waits on #A and #B. It can be assigned to be worked
+  on once they close." The tickets named are links. Talking, holding and
+  adding to the logbook stay open. When the last one closes, the line goes
+  and "Start" opens. The server checks this again when a press arrives.
 - **No label names on the page.** The chat and the logbook say what a label
   change means, in plain words, never the label: "janit assigned this to be
   worked on" for `tehas:ready`, "janit asked for a plan" for `tehas:plan`,
