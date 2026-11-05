@@ -233,17 +233,17 @@ once the parts it waits on have merged: never stacked.
 - Test: `crates/queue/tests/fields.rs`, `crates/foreman/tests/github.rs`
 
 **Interfaces:**
-- Produces: `pub fn fields(ticket: &Ticket, title: &str, place: Place, now: &Fields, options: &Options) -> FieldChanges`
-  with assignee (the factory's App login while Running or Planning), type
-  (Feature, Bug, Task, Epic when defined), priority (Urgent, High, Medium,
-  Low by the field's own options), blocked-by links.
+- Produces: `pub fn fields(title: &str, place: &Place, now: &Fields, options: &Options) -> Changes`
+  with type (Feature, Bug, Task, Epic when defined), priority (Urgent, High,
+  Medium, Low by the field's own options), blocked-by links. Pure half in its
+  own pull request; the assignee waits on the owner (GitHub takes no App bot
+  as an assignee, see #430).
 
-- [ ] Tests: `the_bot_is_assigned_while_it_works_and_not_after`;
-  `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
+- [ ] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
   `a_missing_priority_field_changes_nothing`; `an_epic_s_order_becomes_blocked_by`.
-- [ ] First step, before code: check on a test repository that GitHub takes
-  the App's bot account as an assignee. If it does not, stop the part and
-  comment on its issue for the owner.
+- [x] First step, before code: check that GitHub takes the App's bot account
+  as an assignee. It does not (404 for `tehas-app-bot[bot]`, 2026-11-05);
+  commented on #430 for the owner.
 - [ ] Implement, `scripts/verify.sh`, commit.
 
 ### Part 8: milestones
