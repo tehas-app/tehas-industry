@@ -22,6 +22,12 @@ pub struct Record {
     /// caller, and in lines an older gateway wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The issue the factory's cycle or planning turn works on, from the
+    /// `X-Tehas-Issue` header of the request. Kept only for a caller that is
+    /// not a person, and absent with no header, with one that does not read
+    /// as a number, and in lines an older gateway wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
     pub pool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
