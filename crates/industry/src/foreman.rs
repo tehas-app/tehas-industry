@@ -21,10 +21,6 @@
 //!    has applied exactly them (a digest), they are left alone and foreman
 //!    is not restarted.
 //!
-//! Last, with `[foreman] url`, each factory on its derived host gets the Tokens
-//! panel through the factory API ([`set_panels`]). That part is a view, not a
-//! duty: it runs every time, and what fails there is said and stops nothing.
-//!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
 //! checked before the first step (rule 2).
@@ -38,7 +34,6 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::backend::Incus;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
@@ -86,9 +81,6 @@ const OLD_UNITS: [&str; 4] = [
 ];
 /// Where the relay listens in the container.
 pub const RELAY_LISTEN: &str = "127.0.0.1:47810";
-/// The panel each factory's dashboard gets for its page of token use.
-const PANEL_ID: &str = "tokens";
-const PANEL_LABEL: &str = "Tokens";
 /// The comment that marks the gate's line in `authorized_keys`.
 const GATE_COMMENT: &str = "industry-foreman-gate";
 /// [`GATE_COMMENT`] before the rename, still read as the gate's line.
@@ -1602,7 +1594,6 @@ pub fn create<R: Runner>(
         say("foreman's files, programs and skills: already applied");
     }
     run_steps(r, &foreman_steps(&c, &found), say).map_err(Stop::Failed)?;
-    set_panels(r, s, say);
     Ok(())
 }
 
@@ -1631,31 +1622,4 @@ fn names_again<R: Runner>(
     crate::host::names::apply(r, l, &domain, bridge, names.as_ref(), gateway, say)
         .map(|_| ())
         .map_err(Stop::Failed)
-}
-
-/// Puts the Tokens item on the dashboard of each factory that gets a panel.
-/// Safe to repeat, so it runs every time: a factory added or upgraded since
-/// has it after this. A failure, and a tehas with no `panel` is one, is said
-/// and leaves the exit and the next factory alone.
-fn set_panels<R: Runner>(r: &R, s: &settings::Settings, say: &mut impl FnMut(&str)) {
-    let Some(url) = s.foreman.as_ref().and_then(|c| c.url.as_deref()) else {
-        return;
-    };
-    let settings::Backend::Incus { user, .. } = &s.backend;
-    let backend = Incus { user: user.clone() };
-    for name in settings::panels(s).keys() {
-        let panel = format!("{url}/factory/{name}");
-        let set = factory_api::panel_set(PANEL_ID, PANEL_LABEL, &panel)
-            .ok_or_else(|| format!("tehas would refuse {panel}"))
-            .and_then(|args| {
-                let out = r
-                    .ask("incus", &backend.args(name, &args))
-                    .map_err(|e| e.to_string())?;
-                if out.ok() { Ok(()) } else { Err(out.failure()) }
-            });
-        match set {
-            Ok(()) => say(&format!("the {PANEL_LABEL} panel on {name}: set")),
-            Err(e) => say(&format!("the {PANEL_LABEL} panel on {name}: not set: {e}")),
-        }
-    }
 }
