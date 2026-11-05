@@ -311,8 +311,14 @@ A managed factory's releases are GitHub milestones, kept by industry.
   person turns the next milestone into a major in the Milestones view, after
   a confirmation that names the version it will become; industry never
   proposes or makes one on its own. Names
-  come from word lists in the code, never repeat within a project, and are
-  set when the milestone is made. The name is in Finnish, adjective and animal
+  come from two fixed lists, not from a model: 200 adjectives
+  (`docs/specs/2026-11-05-ticket-state/adjectives.txt`) and 200 animals
+  (`animals.txt` beside it), which the builder moves into the code. Neither
+  word repeats within a project's last 50 milestones; patches do not count,
+  as they have no name of their own. The pick is a pure function of the
+  project's milestone history and the new version (AGENTS.md rule 4), so the
+  same history gives the same name. The name is set when the milestone is
+  made. The name is in Finnish, adjective and animal
   both, and the animals are Finnish fauna only, wild species native to
   Finland: karhu, ilves, ahma, hirvi, poro, norppa, metso, joutsen, kurki,
   korppi, hauki, saukko, jänis and the like. Both words are in the basic form
