@@ -268,14 +268,12 @@ Labels stay tehas's input. Beside them, a managed factory's tickets use
 GitHub's own structures where GitHub has one, so the ticket reads right on
 GitHub too:
 
-- **Assignee: the factory's bot while it works.** When the factory takes the
-  ticket (`tehas:running` or `tehas:planning` appears), industry assigns the
-  factory's App login; when the run ends, it takes it off. A person is never
-  the assignee because they started work: that is in the logbook. The builder
-  first checks that GitHub accepts an App's bot account as an assignee (the
-  assignees API takes only accounts that may be assigned); if it does not,
-  this item stops and comes back to the owner.
-
+- **Assignee: waits on the owner.** The owner asked for the factory's bot as
+  the assignee while it works. GitHub takes no App's bot account as an
+  assignee: its assignable check answers 404 for `tehas-app-bot[bot]` and 204
+  for a person (checked 2026-11-05). So it is either a machine user per
+  factory or no assignee; #430 asks which. A person is never the assignee
+  because they started work: that is in the logbook.
 - **Type: Feature, Bug or Task**, GitHub's standard issue types, from the
   title's conventional-commit prefix: `feat` is Feature, `fix` is Bug, the
   rest (`chore`, `docs`, `test`, `refactor`) Task. An epic is Epic when the
