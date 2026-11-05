@@ -151,6 +151,7 @@ around it.
 | `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, when it stopped and for how long (see "Stuck pull requests") |
 | `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
 | `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
+| `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the foreman shows as a row with a button per option |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
@@ -314,9 +315,17 @@ change while waiting on an answer they did not need.
      the asks" keeps for the owner (a hard rule, a protected path, a schema
      or public interface, behaviour users rely on, security), or the same
      stop twice after a decision of yours. Record the question with
-     `mw-mem ask add <issue> "<question>"`, the choices in it, and say so in
-     the report. When the owner answers, `mw-mem ask answer <id> "<answer>"`
-     and act on it.
+     `mw-mem ask add <issue> "<question>" "<choice> | <choice>"`: the
+     question one way a person can answer it, and the choices as few as the
+     work allows, four at the most, each a thing the pass can then do. The
+     chat turns those choices into buttons, so a question and each choice are
+     read off a button: a short line, plain words, no `<`, `>`, backtick or
+     backslash, and the pass's own pick named in a choice's text when it has
+     one ("Pause (my pick) | Keep polling"). A question or a choice may not
+     hold a tab, which separates the fields of `ask open`. Report the open
+     asks in the shape the page reads (the chat's own rules say it), or the
+     wait is seen only as prose nobody presses. When the owner answers,
+     `mw-mem ask answer <id> "<answer>"` and act on it.
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
    and `mw-mem act` for each change you made, one short line each (see
    "Actions as data" in `references/learning.md`). A lesson that held again gets
