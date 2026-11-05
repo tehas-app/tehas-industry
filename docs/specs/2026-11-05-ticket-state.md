@@ -73,12 +73,17 @@ and no state on the ticket page beyond what the labels say.
 
 A person signs in to foreman with their GitHub account. It uses foreman's
 existing GitHub App, which can act for a signed-in person as well as for
-itself. The landing site and the chat's site each sign in for themselves,
-with a host-only cookie and a callback of their own: a cookie with a
-`Domain` is refused by browsers on a one-label name such as `tehas`, and
-where it is taken it would reach every factory's dashboard under the same
-name. Once a person has allowed the App, the second site passes through
-GitHub without a question.
+itself. The landing site and the chat's site each hold a host-only cookie of
+their own: a cookie with a `Domain` is refused by browsers on a one-label
+name such as `tehas`, and where it is taken it would reach every factory's
+dashboard under the same name. A person signs in once, on the landing site
+(owner, 2026-11-05). The chat, without a session, sends the browser to the
+landing site's `/auth/pass` with a state and sets a nonce cookie; the landing
+site, if the person is signed in there, sends it back to the chat's
+`/auth/take` with a one-use code good for a minute, and the chat trades it,
+in the browser holding the nonce, for a cookie of its own. Not signed in, the
+landing site shows its sign-in page, which comes back to the hand-off. A
+sign-out on either site ends both sessions.
 
 - Everything a person does from a page (start, move a `tehas:ready`, hold,
   release, answer) is written to GitHub with their own token, so GitHub shows
