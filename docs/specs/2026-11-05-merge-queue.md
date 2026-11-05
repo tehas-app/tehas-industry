@@ -355,18 +355,25 @@ In short:
 - Close epics on every merge, not inside the batch that happened to carry the
   last part.
 
+## Decided by the owner (2026-11-05)
+
+- **A CHANGELOG.md-only conflict skips the fresh CI run.** When the only
+  conflict after a merge into main is CHANGELOG.md, the queue resolves it in
+  the batch branch (every entry under Unreleased kept once), checks that the
+  merge with main is otherwise clean, and merges without running CI again.
+  Moot once a repo has changelog fragments (tehas-app/tehas#1606).
+- **A release waits for an epic still in later batches.** While some parts of
+  an epic are merged and others are queued or in a batch, a release tag of
+  that product waits until the epic's last part is merged, so a release never
+  ships half an epic.
+
 ## Open questions
 
 1. GitHub's native merge queue does the build, test and merge steps itself
    (`merge_group:` in `verify.yml`, and the queue on in main's ruleset). It
    does not order dependent parts. Use it where a product repo has it, with
    the millwright adding parts in order, or always build batches ourselves?
-2. When the only conflict after a merge is CHANGELOG.md and the merge with
-   main is otherwise clean, may the batch merge without a fresh CI run? Moot
-   once a repo has changelog fragments.
-3. An epic that must ship whole: should a release tag wait while some of its
-   parts are still in later batches?
-4. A release may need main still for a while (in the run, no merges while
+2. A release may need main still for a while (in the run, no merges while
    v0.24.7 was tagged). Building and CI go on; only merging waits, with a time
    limit. Where does that hold come from: a button, a chat request, or the
    release itself?
