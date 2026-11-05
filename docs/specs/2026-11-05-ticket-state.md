@@ -273,6 +273,120 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   quick action is that press. Each press posts one comment to the ticket on
   GitHub as the person who pressed it, and the bubble then says so.
 
+### The progress line
+
+At the top of the ticket page, above the chat and the logbook, a horizontal
+line shows where the ticket is in the factory, and while the factory works on
+it, how far that work has got (owner, 2026-11-05). Mocked up in
+`docs/specs/2026-11-05-ticket-state/ticket-progress.html`, every state
+behind a switch.
+
+**The stages**, left to right: Prototype, In line, Planning, Production,
+Review, Shipped. They are the factory dashboard's stages, with its Building
+named Production.
+
+- Each stage is a dot on the line with its name and one short fact under it:
+  done (✓), current, or not reached.
+- Prototype is drawn dashed with "none" when the ticket has no prototype.
+  Planning is drawn done with "skipped" when the ticket went to the line
+  without one.
+- **Stopped is not a stage.** When a run stops, the stage it stopped in turns
+  red and is named "Production · stopped" (or "Planning · stopped"), with
+  where and when under it. That stage never gets a ✓. The stages after it
+  stay greyed, so the ticket plainly still has a way to go.
+- Review is the stage while the pull request waits for a person to merge.
+  Merging is not a step of Production: when the factory hands over,
+  Production is done and Review is current, drawn paused in the review
+  colour.
+
+**The detail box** sits under the current stage, in that stage's colour,
+with a pointer to its dot, so it reads as part of that stage. Shipped, the
+last stage, has one too.
+
+- It has one height in every state, so the page does not move when the state
+  changes, and its content is centred in it vertically.
+- It is at least two stages wide and widens when its content needs it, so
+  each row stays on one line. It moves sideways to stay inside the card, and
+  its pointer stays on the dot. On a phone it is the card's width and its
+  rows may wrap.
+
+**What the box says**, by state:
+
+| State | The box |
+| --- | --- |
+| Prototype | "A prototype is up", a link to it, and when it was built |
+| In line | Its place in foreman's order ("3rd in line") and the tickets ahead, as links |
+| Planning, a turn runs | The turn ("turn 2") and how long this turn has run |
+| Planning, a question waits | "Waiting on an answer. The plan has one open question, in the chat below." |
+| Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
+| Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
+| Stopped | Why, in plain words ("Stopped while fixing review findings"), the round it stopped in, and "Waits on a person: retry or change it from the chat". No tick row |
+| Shipped | "Shipped", the pull request and who merged it, the milestone; then planning time, production time and tokens |
+
+- **Time is shown only for work the factory does**: a planning turn and a
+  production step. Nothing says how long a ticket has waited for a person or
+  in the queue, not in the box, not under a done stage and not as a total
+  (owner, 2026-11-05): a done In line has no fact under it, a done Review
+  says "merged". No time is compared with a usual one: run times vary too
+  much to say how far a run has got. Steps and rounds say that.
+- A planning turn has no round limit in tehas, so a turn is "turn 2", never
+  "2 of N".
+- Step names and stop reasons are plain words from one table in the code,
+  like the label words above, never tehas's step names (`lens-review`,
+  `commit-pr`).
+- What the box cannot know is left out, not guessed: a factory that does not
+  report rounds gets no round segments, one that does not report a step
+  count gets no tick row (AGENTS.md rule 2).
+
+**States outside the table** (builder's call, 2026-11-05, for the owner to
+check):
+
+- Held: In line is current, and the box says "Held by janit" and the reason.
+- Waiting on other tickets or earlier parts of an epic (`State::Waits`): In
+  line is current, and the box names what it waits on, as links, as the
+  chat's waits line does.
+- A question during a production cycle: Production is current, drawn paused
+  in the review colour, and the box says "Waiting on an answer", as in
+  planning.
+- The factory updating its pull request (`tehas:refreshing`): Review is
+  current, and the box says "The factory is updating the pull request", with
+  its time, since that is factory work.
+- Retried after a stop: the stage it stopped in loses its red, and the line
+  shows the new run. The stop stays in the history and the logbook.
+- Closed without merging: the line ends at the stage it reached, greyed, and
+  the box says "Closed without shipping" and who closed it.
+- A factory under `tickets = "labels"` shows the line too, its stage read
+  from the labels as `github::state` reads them today, without held.
+
+**Where it comes from.** The stage comes from the ticket's state (above). In
+line comes from foreman's queue order, tokens from the gateway as today, the
+pull request, who merged it and the milestone from GitHub. Planning and
+production times are the sums of the ticket's planning turns and cycles in
+`tehas history --issue N` (`started` to `ended`), so a ticket older than
+industry's store has them too. The prototype's address is the one the front
+already serves (`lab-<issue>`, `crates/front/src/route.rs`). The run's
+progress comes from the factory, through its API only (AGENTS.md rule 1):
+
+- Today `tehas status --json` gives each running cycle its `issue`, `since`
+  and `step` name, and each planning turn its `issue`, `turn` and `since`.
+  That is not enough for the box: no step number, step count, round or round
+  limit, and no time the step started.
+- pi-rukas already reports all of these in its `step-started` events
+  (`stepNumber`, `stepTotal`, `round`). A proposal in the tehas repository
+  asks for them in `running[]` of `tehas status --json`, with the round limit
+  of the step and when the step started, and for the round and step number
+  in a parked line of `tehas history`, so a stopped ticket can say where it
+  stopped. Whether a ticket has a prototype, and when it was built, is asked
+  for in the same proposal. Industry files it in the tehas repository and
+  proposes the shapes, after pi-rukas's names: `stepNumber`, `stepTotal`,
+  `round`, `roundLimit` and `stepSince` on a running cycle. `factory-api`
+  reads `planning[]` too, which it does not today.
+- The progress line waits for that release (owner, 2026-11-05): it is built
+  against the new fields, and a factory on an older tehas shows the stages
+  with the step name only. The `factory-api` crate gains the fields, which
+  changes its public items: the pull request says so, and tehas-e2e is
+  updated in a pull request of its own.
+
 ## GitHub's own fields
 
 Labels stay tehas's input. Beside them, a managed factory's tickets use
