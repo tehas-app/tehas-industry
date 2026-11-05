@@ -28,6 +28,7 @@ fn chat() -> settings::Foreman {
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        tickets: settings::Tickets::Labels,
     }
 }
 
