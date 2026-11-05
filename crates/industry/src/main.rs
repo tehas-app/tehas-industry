@@ -29,6 +29,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                 [--size NAME] [--priority high|normal|low]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
+       industry disk --repo DIR --state DIR [--once]
        industry millwright-gate --repo DIR [--state DIR]
        industry foreman create --repo DIR --secrets DIR [--skills DIR]
 
@@ -98,6 +99,21 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
+  disk            one turn of the host disk guard, which the timer of the same
+                  name starts every minute: read the host's own file system and
+                  each factory's running cycles, then step by how full it is.
+                  Above [disk] prune_above it prunes each factory's Docker
+                  build cache, keeps its keep_images newest sandbox images and
+                  asks tehas for the work dirs of closed issues. Above
+                  hold_above it leaves a finding that holds every factory at 0,
+                  which the loop turns into a limit of 0 and `industry status`
+                  and foreman show. Above pause_above it freezes the container
+                  of the cycle whose disk use grew most, and thaws it, and
+                  lifts the hold, on its own once the disk is back under the
+                  line. Nothing here stops a cycle: the freeze is reversible
+                  and nothing removes a container or its work. --once prints
+                  what the guard sees. 78 for settings it cannot use, before it
+                  touches a factory; 75 when another turn holds the lock
   millwright-gate the forced command of foreman's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   usage --json <project>, or factory drain, undrain, api, disk [--full],
@@ -149,7 +165,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   alone, as it does when no budget is set
   --repo          the settings directory: industry.toml and factories/
   --state         a directory of the loop's own: its lock and its held clocks.
-                  For millwright, a directory for its own lock
+                  For millwright, a directory for its own lock. For disk, a
+                  directory for its lock, what it did, and its finding, which
+                  the loop reads from beside its own state with --disk
   --records       the gateway's records file, `[gateway] records` in
                   industry.toml: with it, status adds the token totals for
                   today and this hour. As given: status does not read the
@@ -161,6 +179,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   one, whose names win. Together they become the factory's
                   ~/.config/tehas/env
   --once          one turn, then exit
+  --disk          the disk guard's state directory, whose finding the loop
+                  carries into its snapshot so `industry status` and foreman
+                  say what the timer said. Without it the loop says nothing
+                  about the host's disk
   --json          the snapshot as the loop wrote it, with the same totals
                   under \"usage\"";
 
@@ -189,6 +211,10 @@ enum Args {
     Loop {
         repo: PathBuf,
         state: PathBuf,
+        /// Where the disk guard keeps what it read, beside the loop's own
+        /// state. None when the guard has no directory of its own: the loop
+        /// then has no finding to carry, and says nothing about the disk.
+        disk: Option<PathBuf>,
         once: bool,
     },
     Status {
@@ -200,6 +226,11 @@ enum Args {
         repo: PathBuf,
         state: PathBuf,
         secrets: PathBuf,
+    },
+    Disk {
+        repo: PathBuf,
+        state: PathBuf,
+        once: bool,
     },
     Gate {
         repo: PathBuf,
@@ -260,6 +291,22 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
             });
         }
+        "disk" => {
+            let (mut repo, mut state, mut once) = (None, None, false);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--once" => once = true,
+                    _ => return None,
+                }
+            }
+            return Some(Args::Disk {
+                repo: repo?,
+                state: state?,
+                once,
+            });
+        }
         "millwright-gate" => {
             let (mut repo, mut state) = (None, None);
             while let Some(a) = it.next() {
@@ -300,8 +347,8 @@ fn args() -> Option<Args> {
         _ => return None,
     };
     let op = factory.as_ref().map(|(op, _)| *op);
-    let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
-        (None, None, None, false, false);
+    let (mut repo, mut state, mut secrets, mut once, mut delete_disk, mut disk) =
+        (None, None, None, false, false, None);
     let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -316,6 +363,7 @@ fn args() -> Option<Args> {
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
+            "--disk" if op.is_none() => disk = Some(PathBuf::from(it.next()?)),
             _ => return None,
         }
     }
@@ -323,6 +371,7 @@ fn args() -> Option<Args> {
         None => Args::Loop {
             repo: repo?,
             state: state?,
+            disk,
             once,
         },
         Some((op, name)) => {
@@ -451,7 +500,12 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     match args {
-        Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
+        Args::Loop {
+            repo,
+            state,
+            disk,
+            once,
+        } => run_loop(&repo, &state, disk.as_deref(), once).await,
         Args::Status {
             state,
             records,
@@ -462,6 +516,7 @@ async fn main() -> ExitCode {
             state,
             secrets,
         } => millwright(&repo, &state, &secrets).await,
+        Args::Disk { repo, state, once } => disk(&repo, &state, once),
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
         Args::Foreman {
             repo,
@@ -734,6 +789,89 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `industry disk`: one turn of the host disk guard, which the timer of the
+/// same name starts every minute. 78 for settings it cannot use, before it
+/// touches a factory; 75 when another turn holds the lock, as for a transient
+/// failure; 1 when the guard's own files cannot be read or written. A factory
+/// that did not answer is one line and changes no exit: the disk is still
+/// watched and the other factories are still pruned.
+fn disk(repo: &Path, state: &Path, once: bool) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    if let Err(e) = std::fs::create_dir_all(state) {
+        log(&format!("{}: {e}", state.display()));
+        return ExitCode::from(78);
+    }
+    let _lock = match industry::lock_as(state, industry::disk::LOCK) {
+        Ok(l) => l,
+        Err(industry::Locked::Held(path)) => {
+            log(&format!(
+                "disk: another turn holds {path}; leaving it to that one"
+            ));
+            return ExitCode::from(75);
+        }
+        Err(industry::Locked::Failed(e)) => {
+            log(&e);
+            return ExitCode::from(1);
+        }
+    };
+    let host = host_name();
+    let say = |line: &str| log(&format!("disk: {line}"));
+    let held = match industry::disk::load_held(state) {
+        Ok(held) => held,
+        Err(e) => {
+            say(&e);
+            return ExitCode::from(78);
+        }
+    };
+    let turn = match industry::disk::turn(&industry::create::System, &s, &host, &held, now()) {
+        Ok(turn) => turn,
+        Err(industry::disk::Stop::Settings(e)) => {
+            say(&e);
+            return ExitCode::from(78);
+        }
+        Err(industry::disk::Stop::Failed(e)) => {
+            say(&format!("failed: {e}"));
+            return ExitCode::from(1);
+        }
+    };
+    for line in turn.plan.lines.iter().chain(turn.said.iter()) {
+        say(line);
+    }
+    if let Err(e) = industry::disk::save_held(state, &turn.next) {
+        say(&format!("{}: {e}", state.display()));
+        return ExitCode::from(1);
+    }
+    let finding = industry::disk::Finding::after(&turn);
+    if let Err(e) = industry::disk::save_finding(state, finding.as_ref()) {
+        say(&format!("{}: {e}", state.display()));
+        return ExitCode::from(1);
+    }
+    // With --once the turn's reading is printed for a person, who is asking
+    // what the guard sees rather than what it did.
+    if once && let Some(reading) = &turn.reading {
+        println!(
+            "{}: {} at {}%, {} of {} bytes free",
+            reading.host,
+            reading.mount,
+            reading.percent(),
+            reading.free,
+            reading.total
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// The host's own name, for the lines the guard says: a journal entry from one
+/// host should say which. `hostname` is what a person types for the same thing.
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| "this host".to_owned())
 }
 
 /// `foreman create`: 78 for a setting or secret, before anything is touched.
@@ -1141,7 +1279,22 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
-async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
+/// The host disk guard's finding, as the guard left it in its own state
+/// directory. The loop only carries it into the snapshot, so `industry status`
+/// and foreman say what the timer said; a finding the loop cannot read is no
+/// finding, and the loop says nothing about a disk it has not been told of.
+fn disk_finding(dir: Option<&Path>) -> Option<industry::disk::Finding> {
+    let dir = dir?;
+    match industry::disk::load_finding(dir) {
+        Ok(finding) => finding,
+        Err(e) => {
+            log(&format!("{e}; the disk is not reported"));
+            None
+        }
+    }
+}
+
+async fn run_loop(repo: &Path, state: &Path, disk: Option<&Path>, once: bool) -> ExitCode {
     if let Err(code) = first_settings(repo) {
         return code;
     }
@@ -1204,7 +1357,7 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         if let Err(e) = industry::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }
-        let snapshot = industry::status::snapshot(&current, &memory, t);
+        let snapshot = industry::status::snapshot(&current, &memory, t, disk_finding(disk));
         if let Err(e) = industry::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }

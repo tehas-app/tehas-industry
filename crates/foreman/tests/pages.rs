@@ -391,6 +391,100 @@ fn escape_escapes() {
     assert_eq!(pages::escape("plain"), "plain");
 }
 
+/// The guard's finding, when the loop has one to pass on: the file system it
+/// read, how full it is, and what the guard is doing about it. A full disk
+/// explains every factory below it, so the panel comes before the pools.
+#[test]
+fn the_landing_shows_what_the_disk_guard_found() {
+    let mut s = status();
+    s["disk"] = json!({
+        "host": "tehas-tehas",
+        "mount": "/var/lib/docker",
+        "percent": 97,
+        "free": 5033164800u64,
+        "at": 1793280030i64,
+        "holding": true,
+        "paused": "nessie#2",
+        "lines": ["nessie: pruned, 1 images removed, 2 kept"],
+    });
+    let html = pages::landing(
+        Some(&s),
+        &known(),
+        &[FACTORY.to_owned()],
+        &pages::Landing {
+            now: 1793280060,
+            domain: Some("example.org".to_owned()),
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    );
+    assert!(html.contains("Host disk"), "{html}");
+    assert!(html.contains("/var/lib/docker"), "{html}");
+    assert!(html.contains("97%"), "{html}");
+    assert!(html.contains("tehas-tehas"), "{html}");
+    assert!(html.contains("5033164800"), "{html}");
+    assert!(html.contains("no factory starts a new cycle"), "{html}");
+    assert!(html.contains("nessie#2"), "{html}");
+    assert!(html.contains("1 images removed"), "{html}");
+}
+
+/// A disk the guard found quiet has no finding at all, and the page says
+/// nothing about the disk: a hold still shown after the guard lifted it would
+/// be a lie about the host.
+#[test]
+fn a_quiet_disk_shows_no_panel() {
+    for disk in [Value::Null, json!({}), json!({"host": "tehas-tehas"})] {
+        let mut s = status();
+        s["disk"] = disk.clone();
+        let html = pages::landing(
+            Some(&s),
+            &known(),
+            &[FACTORY.to_owned()],
+            &pages::Landing {
+                now: 1793280060,
+                domain: Some("example.org".to_owned()),
+                usage: String::new(),
+                activity: String::new(),
+                achievements: String::new(),
+            },
+        );
+        assert!(!html.contains("Host disk"), "{disk} drew a panel: {html}");
+    }
+}
+
+/// The mount is a path `df` printed and the host a name the kernel gave: the
+/// panel escapes both, so a path that held markup is text on the page.
+#[test]
+fn the_panel_escapes_what_the_guard_read() {
+    let mut s = status();
+    s["disk"] = json!({
+        "host": "<img src=x>",
+        "mount": "/a<script>alert(1)</script>",
+        "percent": 92,
+        "free": 1u64,
+        "at": 1793280030i64,
+        "holding": false,
+        "paused": "pi-1<b>",
+        "lines": ["<b>bold</b>"],
+    });
+    let html = pages::landing(
+        Some(&s),
+        &known(),
+        &[FACTORY.to_owned()],
+        &pages::Landing {
+            now: 1793280060,
+            domain: Some("example.org".to_owned()),
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    );
+    assert!(!html.contains("<script>"), "{html}");
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+    assert!(html.contains("&lt;img src=x&gt;"), "{html}");
+}
+
 #[test]
 fn landing_without_a_domain_has_no_links() {
     let html = pages::landing(

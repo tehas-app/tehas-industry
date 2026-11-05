@@ -1,0 +1,17 @@
+# One turn of the host disk guard: the host's own file system, every factory's
+# running cycles, and the step the reading calls for (issue #449). It prunes
+# what the host can make again, leaves a finding that holds every factory at 0,
+# and freezes one container, all of which it undoes itself when the disk is
+# back under the line. It reaches Docker and a factory's containers through
+# Incus, so it runs with the incus-admin group; nothing here stops a running
+# cycle. Its secrets are industry.env: the guard asks no model anything.
+[Unit]
+Description=industry: one turn of the host disk guard
+
+[Service]
+Type=oneshot
+User=industry
+SupplementaryGroups=incus-admin
+LoadCredentialEncrypted=industry.env
+StateDirectory=industry/state/disk
+ExecStart=@BIN@/industry disk --repo @SETTINGS@ --state @STATE@/disk

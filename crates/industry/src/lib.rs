@@ -5,10 +5,12 @@ pub mod adopt;
 pub mod archive;
 pub mod backend;
 pub mod create;
+pub mod disk;
 pub mod edit;
 pub mod foreman;
 pub mod gate;
 pub mod github_app;
+pub mod guard;
 pub mod history;
 pub mod host;
 pub mod lifecycle;
@@ -32,6 +34,9 @@ use tick::Saved;
 pub const LOCK: &str = "loop.lock";
 /// What the loop keeps between restarts.
 pub const SAVED: &str = "loop.json";
+/// The state directory's name for the disk guard, which `init` starts a timer
+/// for and `industry disk` writes its own findings into.
+pub const DISK: &str = "disk";
 
 /// Take the loop's lock in `dir`, or say who holds it. The lock lasts as
 /// long as the returned file is open.

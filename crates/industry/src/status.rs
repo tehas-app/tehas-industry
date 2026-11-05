@@ -7,6 +7,7 @@ use decision::{Priority, Seconds};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
+use crate::disk::Finding;
 use crate::tick::{Memory, why_text};
 use crate::usage;
 
@@ -22,6 +23,13 @@ pub struct Snapshot {
     /// The turn's clock.
     pub at: Seconds,
     pub pools: Vec<Pool>,
+    /// What the host disk guard last had to say, read from its own state
+    /// directory each turn. None when the guard has nothing outstanding: a
+    /// disk with room in it is quiet, and a stale finding would be shown as a
+    /// fact. `#[serde(default)]` so a snapshot written before the guard
+    /// existed still loads.
+    #[serde(default)]
+    pub disk: Option<Finding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +72,16 @@ fn priority_word(p: Priority) -> &'static str {
     }
 }
 
-/// What the loop knows after a turn at `now`.
-pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot {
+/// What the loop knows after a turn at `now`. `disk` is what the host disk
+/// guard left, read from its state directory by the caller: the loop does not
+/// watch the disk itself, it carries the guard's words so that one sentence is
+/// said by the journal, `industry status` and foreman both.
+pub fn snapshot(
+    settings: &Settings,
+    memory: &Memory,
+    now: Seconds,
+    disk: Option<Finding>,
+) -> Snapshot {
     let pools = settings
         .pools
         .iter()
@@ -102,7 +118,11 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
             }
         })
         .collect();
-    Snapshot { at: now, pools }
+    Snapshot {
+        at: now,
+        pools,
+        disk,
+    }
 }
 
 /// The snapshot for a person, read at `now`. With `usage`, the token totals
@@ -117,6 +137,11 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
             "the loop may have stopped: limits it set have expired, and factories start nothing"
                 .to_owned(),
         );
+    }
+    // The host's disk before the pools: a full disk explains everything below
+    // it, and is the one thing the loop cannot fix by giving room.
+    if let Some(disk) = &s.disk {
+        out.push(disk.line());
     }
     let width = s
         .pools

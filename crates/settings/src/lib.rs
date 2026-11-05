@@ -161,6 +161,21 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
+//! The disk guard's part is optional too: the timer that watches the host's
+//! one disk (`industry disk`). Every threshold it does not set is the default
+//! the issue names, so the section is only there to move a line. A value is
+//! refused when it could not order the steps: prune at or above the last
+//! limit, for instance, would prune nothing and say it had.
+//!
+//! ```toml
+//! [disk]
+//! prune_above = 75            # percent used, and the steps above it
+//! hold_above = 85             # every factory's limit becomes 0
+//! pause_above = 92            # the cycle whose disk grew most is paused
+//! keep_images = 2             # sandbox images kept per factory
+//! min_free_bytes = 5368709120 # what a factory must leave free
+//! ```
+//!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
@@ -256,6 +271,9 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// The host disk guard's thresholds. Always there: unset ones are the
+    /// defaults the issue names.
+    pub disk: Disk,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -270,6 +288,50 @@ impl Settings {
             .and_then(|f| f.tickets)
             .or_else(|| self.foreman.as_ref().map(|f| f.tickets))
             .unwrap_or_default()
+    }
+}
+
+/// The host disk guard (issue #449): what `industry disk` steps on as the
+/// host's one disk fills. Each threshold is a percent of the file system in
+/// use, so the three of them say where each step begins, and are checked to
+/// be in order: a guard whose prune line sits above its hold line would hold
+/// cycles before it had tried to make room.
+///
+/// `min_free_bytes` is not the guard's: it is what each factory is asked to
+/// leave free, and the factory enforces it. The guard only carries the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disk {
+    /// Above this percent in use, prune what the host can make again.
+    pub prune_above: u8,
+    /// Above this, every factory is given a limit of 0 so no new cycle starts.
+    pub hold_above: u8,
+    /// Above this, the cycle whose disk use grew most is paused.
+    pub pause_above: u8,
+    /// Sandbox images a factory keeps: the current one and the one before it.
+    pub keep_images: u32,
+    /// Bytes a factory must leave free, sent to it as `TEHAS_DISK_MIN_FREE`.
+    pub min_free_bytes: u64,
+}
+
+/// Each default of [`Disk`], as the issue names it.
+impl Default for Disk {
+    fn default() -> Disk {
+        Disk {
+            prune_above: 75,
+            hold_above: 85,
+            pause_above: 92,
+            keep_images: 2,
+            min_free_bytes: 5 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// The account every factory's machine has its user under, which is the one
+/// name the backend knows. A command that runs something as that user needs
+/// it, and no command should match on the backend's shape to get it.
+pub fn user(s: &Settings) -> String {
+    match &s.backend {
+        Backend::Incus { user, .. } => user.clone(),
     }
 }
 
@@ -835,6 +897,7 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    disk: Option<DiskFile>,
 }
 
 /// `[mcp]` as written. Each key is optional so the section can say what it
@@ -854,6 +917,18 @@ struct McpFile {
 #[serde(deny_unknown_fields)]
 struct ArchiveFile {
     dir: PathBuf,
+}
+
+/// `[disk]` as written. Every key is optional so the section can say what it
+/// is malformed about; [`disk`] fills the rest with the defaults.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskFile {
+    prune_above: Option<u8>,
+    hold_above: Option<u8>,
+    pause_above: Option<u8>,
+    keep_images: Option<u32>,
+    min_free_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2074,6 +2149,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
+    let disk = disk(file.disk.unwrap_or_default(), &mut problems);
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
 
@@ -2089,6 +2165,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             concierge,
             mcp,
             archive,
+            disk,
             developers,
             notes,
         }),
@@ -3037,6 +3114,72 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// The disk guard's settings: `[disk]` in industry.toml, read by
+/// `industry disk` and by nothing else. A key that is not there is
+/// [`Disk::default`]'s; a key that is there is checked, so a setting that
+/// cannot order the steps stops the command before it touches a factory
+/// (AGENTS.md rule 2). A step's line below the one before it would do its
+/// work too late to be of any use, so `prune` < `hold` < `pause` is required.
+fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
+    let def = Disk::default();
+    let at = |k: &str| format!("industry.toml: disk {k}");
+    let prune_above = d.prune_above.unwrap_or(def.prune_above);
+    let hold_above = d.hold_above.unwrap_or(def.hold_above);
+    let pause_above = d.pause_above.unwrap_or(def.pause_above);
+    let keep_images = d.keep_images.unwrap_or(def.keep_images);
+    let min_free_bytes = d.min_free_bytes.unwrap_or(def.min_free_bytes);
+    for (name, v) in [
+        ("prune_above", prune_above),
+        ("hold_above", hold_above),
+        ("pause_above", pause_above),
+    ] {
+        // 100 is a line no file system in use is above, so the step would
+        // never run and the guard would say all is well while the disk is full.
+        if !(1..=99).contains(&v) {
+            problems.push(format!(
+                "{} {v} is not a percent between 1 and 99",
+                at(name)
+            ));
+        }
+    }
+    if prune_above >= hold_above {
+        problems.push(format!(
+            "{} {prune_above} is not below hold_above {hold_above}: room is made before cycles are held",
+            at("prune_above")
+        ));
+    }
+    if hold_above >= pause_above {
+        problems.push(format!(
+            "{} {hold_above} is not below pause_above {pause_above}: cycles are held before one is paused",
+            at("hold_above")
+        ));
+    }
+    // One image is the current one and no rollback, so a move that went badly
+    // could not be taken back. Zero would remove the image a cycle runs on.
+    if !(2..=8).contains(&keep_images) {
+        problems.push(format!(
+            "{} {keep_images} is not between 2 and 8: the current image and the one before it are the rule",
+            at("keep_images")
+        ));
+    }
+    // A floor of 0 asks a factory to fill the disk; one past a quarter of a
+    // terabyte asks a 158G host to stop forever. Neither is what anyone meant
+    // to type, and a guard that never frees anything is worse than none.
+    if !(1024 * 1024..=256 * 1024 * 1024 * 1024).contains(&min_free_bytes) {
+        problems.push(format!(
+            "{} {min_free_bytes} is not between 1 MiB and 256 GiB",
+            at("min_free_bytes")
+        ));
+    }
+    Disk {
+        prune_above,
+        hold_above,
+        pause_above,
+        keep_images,
+        min_free_bytes,
+    }
 }
 
 /// Whether `var` holds the key of one tehas factory's MCP server: the name

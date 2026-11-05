@@ -365,6 +365,56 @@ pub struct Landing {
     pub achievements: String,
 }
 
+/// The host disk guard's finding, as the panel says it. Nothing at all when
+/// the guard has nothing to report: a disk with room in it is quiet, and a
+/// hold shown after the guard lifted it would be a lie about the host.
+///
+/// Every value the guard read goes through `escape`: the mount is a path from
+/// `df` and the host a name from the kernel, and neither is trusted markup.
+fn disk_panel(disk: &Value) -> String {
+    // A finding without a percent is not a reading, and a panel that invented
+    // one would say the host was fine when the guard had said nothing.
+    let Some(percent) = disk["percent"].as_u64() else {
+        return String::new();
+    };
+    let mount = text(disk, "mount").unwrap_or("/");
+    let free = number(disk, "free").unwrap_or(0);
+    let host = text(disk, "host").unwrap_or("the host");
+    let holding = disk["holding"].as_bool().unwrap_or(false);
+    let state = if holding {
+        "<b>no factory starts a new cycle</b>"
+    } else {
+        "watching"
+    };
+    let paused = match text(disk, "paused") {
+        Some(c) => format!(" &middot; <b>{}</b> is frozen", escape(c)),
+        None => String::new(),
+    };
+    let said = match disk["lines"].as_array().map(Vec::as_slice) {
+        Some(lines) if !lines.is_empty() => {
+            let items: String = lines
+                .iter()
+                .filter_map(|l| l.as_str())
+                .map(|l| format!("<li>{}</li>", escape(l)))
+                .collect();
+            format!("<ul class=\"disk-lines\">{items}</ul>")
+        }
+        _ => String::new(),
+    };
+    format!(
+        "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Host disk</h2>\
+         <span>{}</span></div>\n\
+         <p class=\"lede pad\">{host}: <code>{}</code> at <b>{}%</b>, {} bytes free &middot; {}{}.</p>\n{}</section>\n",
+        escape(host),
+        escape(mount),
+        percent,
+        free,
+        state,
+        paused,
+        said,
+    )
+}
+
 pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
     let mut body = String::new();
     if let Some(at) = status.and_then(|s| s["at"].as_i64()) {
@@ -381,6 +431,12 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
              It is read every 30 seconds.</p></section>\n",
         ),
         Some(s) => {
+            // The host's disk before the pools: a full disk explains every
+            // factory below it, and is the one thing the loop cannot fix by
+            // giving room. Nothing is shown when the guard has nothing to say.
+            if let Some(disk) = s.get("disk").filter(|d| !d.is_null()) {
+                body.push_str(&disk_panel(disk));
+            }
             let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
             if pools.is_empty() {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");

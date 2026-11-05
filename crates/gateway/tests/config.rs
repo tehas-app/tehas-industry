@@ -199,6 +199,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         notes: Vec::new(),
         concierge: None,
         mcp: None,
+        disk: settings::Disk::default(),
         archive: None,
         developers: Default::default(),
     }

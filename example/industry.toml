@@ -46,6 +46,23 @@ url = "http://192.0.2.1:8480"
 # [archive]
 # dir = "/var/lib/industry/archive"
 
+# The host disk guard (industry disk, the timer of the same name): how full
+# the host's one file system has to get before the guard prunes Docker, holds
+# every factory's limit at 0, and pauses the cycle whose disk grew most. Each
+# line is the percent of the file system in use, and the three must rise:
+# room is made before cycles are held, and cycles are held before one is
+# paused. keep_images is how many sandbox images a factory keeps, so the
+# current one and the one before it stay for a rollback. min_free_bytes is
+# what each factory is told to leave free. Optional: without the section the
+# numbers below are used.
+#
+# [disk]
+# prune_above = 75
+# hold_above = 85
+# pause_above = 92
+# keep_images = 2
+# min_free_bytes = 5368709120
+
 # People who call the gateway from their own machines over the tailnet, at
 # gateway.<suffix>. Optional. What each uses counts toward one project, and
 # against no budget. A person's key is made by `sudo industry developer key

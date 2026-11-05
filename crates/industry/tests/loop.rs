@@ -172,6 +172,7 @@ fn settings_with(
         notes: Vec::new(),
         concierge: None,
         mcp: None,
+        disk: settings::Disk::default(),
         archive: None,
         developers: Default::default(),
     }
@@ -1117,7 +1118,7 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     let s = settings(1, &[("high", Priority::High), ("lowly", Priority::Low)]);
     let mut m = Memory::default();
     tick(&fake, &s, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
 
     let high = &snap.pools[0].factories[0];
     assert_eq!(
@@ -1156,7 +1157,7 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     let mut m = Memory::default();
     tick(&fake, &s, &mut m, T).await;
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
     assert_eq!(
         snap.pools[0].factories[0].why.as_deref(),
         Some("token budget spent")
@@ -1168,11 +1169,63 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     );
 }
 
+/// The disk guard's finding, from the file the timer's process left to the page
+/// that shows it. The loop only carries it: the guard's own words are what a
+/// person reads, in `industry status` and in foreman, and the loop invents none
+/// of them.
+#[tokio::test]
+async fn the_snapshot_carries_the_guard_s_finding_and_the_json_shows_it() {
+    let finding = industry::disk::Finding {
+        host: "tehas-tehas".to_owned(),
+        mount: "/var/lib/docker".to_owned(),
+        percent: 94,
+        free: 9_300_000_000,
+        at: T,
+        holding: true,
+        paused: Some("nessie#2".to_owned()),
+        lines: vec!["nessie: pruned, 1 images removed, 2 kept".to_owned()],
+    };
+    let fake = Fake::default().with("a", machine());
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T, Some(finding.clone()));
+
+    // The text the command prints leads with the guard's own sentence, before
+    // any pool: a full disk explains the factories under it.
+    let text = industry::status::render(&snap, T, None);
+    let disk_at = text.find("host disk /var/lib/docker at 94%").expect(&text);
+    let pool_at = text.find("pool ").expect(&text);
+    assert!(disk_at < pool_at, "{text}");
+    assert!(text.contains("no factory starts a new cycle"), "{text}");
+    assert!(text.contains("nessie#2 is frozen"), "{text}");
+
+    // And foreman reads the same finding out of the JSON, by the same names.
+    let json = serde_json::to_value(&snap).unwrap();
+    let disk = &json["disk"];
+    assert_eq!(disk["percent"], 94);
+    assert_eq!(disk["mount"], "/var/lib/docker");
+    assert_eq!(disk["holding"], true);
+    assert_eq!(disk["paused"], "nessie#2");
+    assert_eq!(disk["lines"][0], "nessie: pruned, 1 images removed, 2 kept");
+
+    // A quiet host is no finding at all: a page must not show a hold the guard
+    // has lifted, so the field is absent rather than empty.
+    let quiet = industry::status::snapshot(&s, &m, T, None);
+    let json = serde_json::to_value(&quiet).unwrap();
+    assert!(json["disk"].is_null(), "{json}");
+    assert!(
+        !industry::status::render(&quiet, T, None).contains("host disk"),
+        "a disk with room is not mentioned"
+    );
+}
+
 #[test]
 fn an_old_snapshot_says_the_loop_may_have_stopped() {
     let snap = industry::status::Snapshot {
         at: T,
         pools: Vec::new(),
+        disk: None,
     };
     let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");
@@ -1195,7 +1248,7 @@ async fn the_snapshot_is_saved_and_read_back() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
     tick(&fake, &s, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap(), snap);
     std::fs::remove_dir_all(&d).unwrap();
@@ -1318,7 +1371,7 @@ async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
     );
     assert!(m.saved.installed.is_empty(), "kept out of what is saved");
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
     assert_eq!(snap.pools[0].factories[0].installed, None);
     let text = industry::status::render(&snap, T, None);
     assert!(!text.contains("factory.toml says"), "{text}");
@@ -1341,7 +1394,7 @@ async fn a_reported_tag_of_200_characters_is_refused() {
     );
     assert!(m.saved.installed.is_empty(), "kept out of what is saved");
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
     assert_eq!(snap.pools[0].factories[0].installed, None);
     let text = industry::status::render(&snap, T, None);
     assert!(
@@ -1412,7 +1465,7 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     );
     let mut m = Memory::default();
     tick(&fake, &s, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry::status::snapshot(&s, &m, T, None);
     let both = &snap.pools[0].factories;
     assert_eq!(
         (both[0].tag.as_str(), both[1].tag.as_str()),
@@ -1477,7 +1530,7 @@ async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
     assert!(m.drift.is_empty(), "{:?}", m.drift);
     assert_eq!(m.saved.installed["a"], "v0.8.0");
 
-    let snap = industry::status::snapshot(&s, &m, T + 30);
+    let snap = industry::status::snapshot(&s, &m, T + 30, None);
     assert_eq!(
         snap.pools[0].factories[0].installed.as_deref(),
         Some("v0.8.0")
@@ -1531,7 +1584,7 @@ async fn a_factory_that_stops_reporting_a_tag_stops_being_drift() {
     );
     assert!(m.saved.installed.is_empty(), "the old report is gone");
     assert!(m.drift.is_empty(), "{:?}", m.drift);
-    let snap = industry::status::snapshot(&s, &m, T + 30);
+    let snap = industry::status::snapshot(&s, &m, T + 30, None);
     assert_eq!(snap.pools[0].factories[0].installed, None);
     fake.take();
 

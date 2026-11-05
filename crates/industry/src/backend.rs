@@ -76,9 +76,68 @@ pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
 /// while on a full host.
 pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
 
+/// A step of the disk guard on one factory: prunes and pauses, so it can run
+/// for as long as the cleaner does, and for the same reason.
+pub const GUARD_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// The probe `factory disk` runs, the same text the skill's adapter sends
 /// over SSH.
 const DISK_PROBE: &str = include_str!("../../../skills/millwright/adapters/tehas/disk-probe.sh");
+
+/// What the guard asks the factory's user to run, on its own machine, with
+/// `HOME` where tehas expects it. `runuser` is no login, so `HOME` is named
+/// for the command that needs it. `factory` names the machine, which the
+/// caller knows and this function does not: the same argument list for every
+/// factory of one host, so the tests can say what is run.
+pub fn as_factory_user(factory: &str, user: &str, home: &str, cmd: &[&str]) -> Vec<String> {
+    [
+        "exec",
+        factory,
+        "--cwd",
+        home,
+        "--",
+        "runuser",
+        "-u",
+        user,
+        "--",
+        "env",
+        &format!("HOME={home}"),
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(cmd.iter().map(|s| (*s).to_owned()))
+    .collect()
+}
+
+/// `incus exec <factory> --user root -- nice -n 19 timeout 1500 <cmd>`: the
+/// guard reaches Docker and a container's processes as root, which the
+/// factory's user cannot. Nothing a person typed reaches the shell here; each
+/// argument goes to `incus` as it is. `timeout` is inside the container, so a
+/// wedged Docker daemon cannot hold the guard: `incus` itself is bounded by
+/// [`GUARD_TIMEOUT`] more than `timeout` is.
+pub fn as_root(factory: &str, cmd: &[&str]) -> Vec<String> {
+    let mut out = [
+        "exec", factory, "--user", "root", "--", "nice", "-n", "19", "timeout", "1500",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<String>>();
+    out.extend(cmd.iter().map(|s| (*s).to_owned()));
+    out
+}
+
+/// One run of a program as root inside a factory's machine, with `timeout`
+/// around it: the guard's Docker steps, which a wedged daemon can hold.
+pub async fn root_cmd(factory: &str, cmd: &[&str]) -> io::Result<Output> {
+    incus(&as_root(factory, cmd), GUARD_TIMEOUT).await
+}
+
+/// One run of a program as the factory's user on its own machine: tehas, run
+/// the way [`Backend::run`] runs it, for the two verbs the guard needs.
+pub async fn user_cmd(user: &str, factory: &str, cmd: &[&str]) -> io::Result<Output> {
+    let home = format!("/home/{user}");
+    incus(&as_factory_user(factory, user, &home, cmd), GUARD_TIMEOUT).await
+}
 
 /// The most of standard error kept for the log.
 const STDERR_MAX: usize = 200;
@@ -186,6 +245,19 @@ async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
         stdout: out.stdout,
         stderr: first_line(&out.stderr),
     })
+}
+
+/// The longest line the guard keeps of what a step printed, so one Docker
+/// error cannot fill the journal.
+const SHOWN_MAX: usize = 200;
+
+/// The first line of `bytes` that is not blank, cut to [`SHOWN_MAX`] characters,
+/// for the journal. A step of the guard answers nothing structured, so this is
+/// the whole of what is kept of its output.
+pub fn first_meaningful(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(SHOWN_MAX).collect()
 }
 
 /// The first line of `bytes`, cut to `STDERR_MAX` characters.

@@ -10,7 +10,7 @@ Wants=network-online.target
 User=industry
 SupplementaryGroups=incus-admin
 StateDirectory=industry/state/loop
-ExecStart=@BIN@/industry loop --repo @SETTINGS@ --state @STATE@/loop
+ExecStart=@BIN@/industry loop --repo @SETTINGS@ --state @STATE@/loop --disk @STATE@/disk
 Restart=on-failure
 RestartSec=10
 

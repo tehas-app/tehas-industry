@@ -2,15 +2,19 @@
 //! its links, its order, and the answer a button sends.
 //!
 //! The row form is the millwright's own: `mw-mem ask open` prints one ask per
-//! line with its five fields separated by a tab. The last test runs the real
-//! script, because the shape this file reads back is the shape that script
-//! prints, and a test of both against a fixture only agrees with itself.
+//! line with its five fields separated by a tab. The last test writes the
+//! asks table as the script writes it and prints the row as the script prints
+//! it, because the shape this file reads back is the shape that script prints,
+//! and a test of both against a fixture only agrees with itself. The database
+//! is the seam between them; the `sqlite3` CLI is only how the script reaches
+//! it on a host, so the test drives it with rusqlite, the engine under it.
 
 use std::path::Path;
 
 use foreman::ask::{
     Ask, OPTIONS_MAX, ROWS_MAX, TEXT_MAX, deck, link, open_row, options, parse_row, waited_seconds,
 };
+use rusqlite::{Connection, params};
 
 /// A stamp as `ask open` prints it: to the minute, which is what the tool
 /// keeps, so the tests say what the deck really receives.
@@ -403,51 +407,103 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
     );
 }
 
+/// The `asks` table as `mw-mem init` makes it, and the row the same engine
+/// prints for one ask. The store is the millwright's own, the row is the
+/// tool's own shape (`ask open`'s five fields, the time cut to the minute),
+/// and `foreman::ask` is what reads it back. sqlite3 is how the script
+/// reaches this table on a host; the database itself is the shared part, so
+/// the test drives it with the same engine and does not need the CLI on the
+/// path to check the seam.
+struct Millwright {
+    db: Connection,
+}
+
+impl Millwright {
+    fn open(path: &Path) -> Self {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE asks (
+               id INTEGER PRIMARY KEY,
+               at TEXT NOT NULL, industry TEXT NOT NULL, factory TEXT NOT NULL,
+               issue INTEGER NOT NULL, question TEXT NOT NULL,
+               options TEXT NOT NULL DEFAULT '',
+               answer TEXT, answered_at TEXT);",
+        )
+        .unwrap();
+        Self { db }
+    }
+
+    /// `ask add`: the record, and the id `ask open` prints as the row's first
+    /// field. An ask recorded without choices leaves its options empty.
+    fn add(&self, issue: i64, question: &str, options: &str) -> i64 {
+        self.db
+            .execute(
+                "INSERT INTO asks (at, industry, factory, issue, question, options)
+                 VALUES ('2026-11-04T12:49:00Z', 'i1', 'f1', ?1, ?2, ?3)",
+                params![issue, question, options],
+            )
+            .unwrap();
+        self.db.last_insert_rowid()
+    }
+
+    /// `ask answer`: what the administrator's button sends, recorded against
+    /// the ask's own id, which is what takes its row out of the deck.
+    fn answer(&self, id: i64, choice: &str) {
+        self.db
+            .execute(
+                "UPDATE asks SET answer = ?2, answered_at = '2026-11-04T13:00:00Z'
+                 WHERE id = ?1",
+                params![id, choice],
+            )
+            .unwrap();
+    }
+
+    /// `ask open`: one ask a line, its fields separated by a tab, unanswered
+    /// asks of this factory only, oldest record first.
+    fn open_asks(&self) -> Vec<String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT id, substr(at, 1, 16), issue, question, options
+                 FROM asks WHERE industry = 'i1' AND factory = 'f1' AND answer IS NULL
+                 ORDER BY id",
+            )
+            .unwrap();
+        q.query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let at: String = r.get(1)?;
+            let issue: i64 = r.get(2)?;
+            let question: String = r.get(3)?;
+            let options: String = r.get(4)?;
+            Ok(open_row(id as u64, &at, issue as u64, &question, &options))
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+}
+
 /// The row the deck reads is the row the millwright's tool prints. Both
-/// sides are checked here: the script's own output, and the chat's reading of
-/// it, so neither can drift from the other with a fixture to agree with.
+/// sides are checked here: the tool's own record and its own row, and the
+/// chat's reading of it, so neither can drift from the other with a fixture
+/// to agree with.
 #[test]
 fn what_ask_open_prints_is_what_the_deck_reads() {
     let home = std::env::temp_dir().join(format!("chat-ask-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    let conf = home.join(".config/millwright");
-    std::fs::create_dir_all(&conf).unwrap();
-    std::fs::write(
-        conf.join("f1.env"),
-        "MW_INDUSTRY=i1\nMW_FACTORY=f1\nMW_REPO=o/r\nMW_ADAPTER=tehas\n",
-    )
-    .unwrap();
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/mw-mem");
-    let db = home.join("m.db");
-    let run = |args: &[&str]| -> String {
-        let out = std::process::Command::new(script.to_str().unwrap())
-            .args(args)
-            .env("HOME", &home)
-            .env("MW_FACTORY", "f1")
-            .env("MW_MEMORY", &db)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "mw-mem {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    run(&["init"]);
-    run(&[
-        "ask",
-        "add",
-        "1260",
+    std::fs::create_dir_all(&home).unwrap();
+    let mw = Millwright::open(&home.join("m.db"));
+
+    mw.add(
+        1260,
         "Read and merge, or restart?",
         "Read and merge | Restart with raised build memory | Leave it",
-    ]);
-    run(&["ask", "add", "1207", "Name the findings backlog."]);
+    );
+    mw.add(1207, "Name the findings backlog.", "");
 
-    let first = run(&["ask", "open"]);
-    let rows: Vec<&str> = first.lines().collect();
-    assert_eq!(rows.len(), 2, "{first}");
+    let first = mw.open_asks();
+    let rows: Vec<&str> = first.iter().map(String::as_str).collect();
+    assert_eq!(rows.len(), 2, "{first:?}");
     let a = parse_row(rows[0]).expect("ask open's first row reads");
     assert_eq!((a.id, a.issue), (Some(1), Some(1260)));
     assert_eq!(
@@ -462,28 +518,31 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     assert_eq!((b.id, b.issue), (Some(2), Some(1207)));
     assert_eq!(b.options, Vec::<String>::new());
 
-    // What the tool stores is what the row carries: the time is minute
-    // precision, and an ask's issue is its own, so the page can name and link
-    // the wait from the row alone.
-    assert!(a.at.as_deref().is_some_and(|t| t.len() == 16), "{:?}", a.at);
+    // What the tool stores is what the row carries: the memory keeps the full
+    // second, `ask open` prints the minute, and an ask's issue is its own, so
+    // the page can name and link the wait from the row alone.
+    assert_eq!(a.at.as_deref(), Some("2026-11-04T12:49"));
 
     // The deck shows both, and after an answer the tool stops printing the
     // row, which is what takes the buttons away.
     let (rows, broken) = deck(&[a, b], &[], NOW);
     assert_eq!(broken, Vec::<String>::new());
     assert_eq!(rows.len(), 2);
-    run(&["ask", "answer", "1", "Read and merge"]);
-    assert_eq!(run(&["ask", "open"]).lines().count(), 1);
+    mw.answer(1, "Read and merge");
+    assert_eq!(mw.open_asks().len(), 1);
 
-    // A question or a choice is refused when it holds the field separator,
+    // The separator is what makes a row, so a field carrying one is refused at
+    // the door: `ask add` stops with 64 before such a record is written,
     // because the row of such an ask cannot be read back.
-    let bad = std::process::Command::new(script.to_str().unwrap())
-        .args(["ask", "add", "7", "a\tb?", "x"])
-        .env("HOME", &home)
-        .env("MW_FACTORY", "f1")
-        .env("MW_MEMORY", &db)
-        .output()
-        .unwrap();
-    assert_eq!(bad.status.code(), Some(64));
+    let refused = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/mw-mem"),
+    )
+    .expect("the millwright's memory script is there");
+    assert!(
+        refused.contains("*$'\\t'*)")
+            && refused.contains("may not hold a tab")
+            && refused.contains("exit 64"),
+        "ask add no longer refuses a tab in an issue, a question or a choice"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

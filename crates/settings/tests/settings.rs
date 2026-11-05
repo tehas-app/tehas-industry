@@ -3301,6 +3301,210 @@ fn the_examples_commented_archive_loads() {
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
 
+// --- The host disk guard ----------------------------------------------------
+
+const DISK: &str = "\n[disk]\nprune_above = 70\nhold_above = 80\npause_above = 90\nkeep_images = 3\nmin_free_bytes = 1073741824\n";
+
+/// A file without `[disk]` loads and gives the defaults the issue names: a
+/// host whose settings say nothing still has a guard with lines in it.
+#[test]
+fn disk_defaults_when_the_section_is_absent() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().disk, settings::Disk::default());
+    assert_eq!(
+        settings::Disk::default(),
+        settings::Disk {
+            prune_above: 75,
+            hold_above: 85,
+            pause_above: 92,
+            keep_images: 2,
+            min_free_bytes: 5 * 1024 * 1024 * 1024,
+        }
+    );
+}
+
+/// Every key the section has is read.
+#[test]
+fn disk_loads_every_key() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{DISK}"));
+    assert_eq!(
+        repo.load().unwrap().disk,
+        settings::Disk {
+            prune_above: 70,
+            hold_above: 80,
+            pause_above: 90,
+            keep_images: 3,
+            min_free_bytes: 1_073_741_824,
+        }
+    );
+}
+
+/// A key set on its own is the default beside it, not 0: an operator who
+/// raises one line does not move the others to where no setting was typed.
+#[test]
+fn one_key_leaves_the_others_at_their_defaults() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[disk]\npause_above = 95\n"),
+    );
+    let d = repo.load().unwrap().disk;
+    assert_eq!(d.pause_above, 95);
+    assert_eq!(d.prune_above, 75);
+    assert_eq!(d.hold_above, 85);
+    assert_eq!(d.keep_images, 2);
+}
+
+/// The three lines must rise, because a guard that prunes at 90 and holds at
+/// 85 holds every cycle before it has tried to make room, and a guard whose
+/// pause line is below its hold line pauses a cycle no factory was ever told
+/// to stop starting. Each ordering is refused with both numbers named.
+#[test]
+fn disk_refuses_lines_that_do_not_rise() {
+    for (keys, says) in [
+        (
+            "prune_above = 90\nhold_above = 85\npause_above = 95\n",
+            "disk prune_above 90 is not below hold_above 85",
+        ),
+        (
+            "prune_above = 90\nhold_above = 95\npause_above = 92\n",
+            "disk hold_above 95 is not below pause_above 92",
+        ),
+        (
+            "prune_above = 85\nhold_above = 85\n",
+            "disk prune_above 85 is not below hold_above 85",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\n{keys}"));
+        refused(&repo, says);
+    }
+}
+
+/// A percent of 0 or 100 is a step that never runs: 0 holds every cycle on a
+/// host that is not full, 100 waits for a full file system the guard exists
+/// to stop, and either way the journal says the step was taken.
+#[test]
+fn disk_refuses_a_percent_that_is_no_line() {
+    for (key, value) in [
+        ("prune_above", "0"),
+        ("prune_above", "100"),
+        ("hold_above", "0"),
+        ("pause_above", "100"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}\n[disk]\n{key} = {value}\n"),
+        );
+        refused(
+            &repo,
+            &format!("disk {key} {value} is not a percent between 1 and 99"),
+        );
+    }
+}
+
+/// One image is the current one with no rollback, and none would take the
+/// image a cycle runs on out from under it.
+#[test]
+fn disk_refuses_a_keep_images_that_leaves_no_rollback() {
+    for value in ["0", "1", "9"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}\n[disk]\nkeep_images = {value}\n"),
+        );
+        refused(
+            &repo,
+            &format!("disk keep_images {value} is not between 2 and 8"),
+        );
+    }
+}
+
+/// A floor of 0 bytes asks a factory to fill the disk; one of a terabyte asks
+/// it to stop forever. Neither is what the person at the keyboard meant.
+#[test]
+fn disk_refuses_a_floor_that_is_no_floor() {
+    for value in ["0", "1023", "274877906945"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}\n[disk]\nmin_free_bytes = {value}\n"),
+        );
+        refused(
+            &repo,
+            &format!("disk min_free_bytes {value} is not between 1 MiB and 256 GiB"),
+        );
+    }
+}
+
+/// A key the section does not have is refused, and is the only thing the file
+/// is wrong about: the guard's knobs are the five above and nothing else.
+#[test]
+fn disk_refuses_an_unknown_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{DISK}prune = true\n"));
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(
+        problems[0].contains("unknown field `prune`"),
+        "{problems:#?}"
+    );
+}
+
+/// The section's own problem, listed with the rest of the file's rather than
+/// the guard silently taking its defaults (AGENTS.md rule 2).
+#[test]
+fn disk_problems_are_all_listed() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[archive]\ndir = \"archive\"\n[disk]\nkeep_images = 1\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    for says in [
+        "archive dir \"archive\" is not an absolute path",
+        "disk keep_images 1 is not between 2 and 8",
+    ] {
+        assert!(
+            problems.iter().any(|p| p.contains(says)),
+            "{says:?} not in {problems:#?}"
+        );
+    }
+}
+
+/// The commented `[disk]` of `example/industry.toml` loads once uncommented,
+/// and gives the numbers the comments show: the example is what an operator
+/// copies, so a line that would be refused there is a bug in the example.
+#[test]
+fn the_examples_commented_disk_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[disk]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    assert_eq!(repo.load().unwrap().disk, settings::Disk::default());
+}
+
 // --- People who call the gateway from their own machines ------------------------
 
 fn with_developer(repo: &Repo, entry: &str) {
