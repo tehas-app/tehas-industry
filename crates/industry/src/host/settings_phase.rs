@@ -362,6 +362,8 @@ fn secrets<R: Runner, P: Prompt>(
     if let Some(foreman) = &s.foreman {
         text = renamed_app_key(&text, say)?;
         asked.push(settings::FOREMAN_APP_KEY.to_owned());
+        asked.push(settings::FOREMAN_CLIENT_ID.to_owned());
+        asked.push(settings::FOREMAN_CLIENT_SECRET.to_owned());
         generated.extend(foreman.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each

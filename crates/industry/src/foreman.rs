@@ -1206,6 +1206,21 @@ fn foreman_secrets(
         )),
         Some(k) => out.push((gateway, k)),
     }
+    // Nothing of foreman is served without a GitHub sign-in, which needs
+    // the App's client id and secret and the url GitHub sends people back to.
+    for name in [settings::FOREMAN_CLIENT_ID, settings::FOREMAN_CLIENT_SECRET] {
+        match value_of(tokens, name) {
+            None => problems.push(missing(name)),
+            Some(v) if !word(&v) => problems.push(format!("{name}: not one word")),
+            Some(v) => out.push((name.to_owned(), v)),
+        }
+    }
+    if chat.url.is_none() {
+        problems.push(
+            "industry.toml: [foreman] url is needed for the sign-in: GitHub sends people back to <url>/auth/callback"
+                .to_owned(),
+        );
+    }
     for f in &chat.factories {
         let name = settings::mcp_key_env(f);
         match value_of(tokens, &name) {

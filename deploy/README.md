@@ -524,6 +524,26 @@ container, `foreman`, beside the factories. Off until `industry.toml` has
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_FOREMAN_APP_KEY
    ```
+
+   Nothing of foreman is served without a GitHub sign-in. In the App's
+   settings on GitHub, add two callback URLs: `<url>/auth/callback` and the
+   same on the chat's name (`http://industry.tehas` gives
+   `http://industry.tehas/auth/callback` and
+   `http://chat.tehas/auth/callback`). `<url>` is `[foreman] url`, which is now
+   required. Each site signs in for itself with a cookie of its own; once a
+   person has allowed the App, the second site passes through GitHub without
+   a question. `sudo industry init`
+   asks for the App's client id and a client secret made there, or set them
+   yourself:
+
+   ```
+   sudo industry secrets set INDUSTRY_FOREMAN_CLIENT_ID
+   sudo industry secrets set INDUSTRY_FOREMAN_CLIENT_SECRET
+   ```
+
+   Any GitHub account may sign in. What a person can change is still the
+   factory's rule (its allowed labellers), applied to their own account. A
+   restart of foreman signs everyone out.
 4. Foreman's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-foreman`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
@@ -667,8 +687,12 @@ origin is that URL with `industry` replaced by the factory's name, which is what
 `acme-web.tehas` here, gets the item, and only that origin may frame its page.
 Every other page of the site refuses any frame.
 
-The page is for the tailnet only. It has no login, and the tailnet is what keeps
-strangers out. So a factory whose dashboard is on a public name gets no item,
+The page is for the tailnet only, and like every page of foreman it needs a
+GitHub sign-in. Inside the dashboard's frame it shows the sign-in page, whose
+button opens the sign-in in the whole window, since GitHub's own page refuses
+to be framed. The session cookie is the landing site's own and goes in no
+frame on another name, so over http the item keeps showing the sign-in page;
+the page itself opens from the landing page. So a factory whose dashboard is on a public name gets no item,
 since a public page would have a menu item that opens nothing for most who see
 it. Its page still opens from the landing page.
 
