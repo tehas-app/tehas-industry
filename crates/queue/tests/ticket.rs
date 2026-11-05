@@ -1,0 +1,456 @@
+use std::collections::BTreeSet;
+
+use queue::ticket::{
+    Action, HOLD_MARKER, Hold, REASON_MAX, Ticket, act, hold_comment, hold_live, locked, read,
+    says, words,
+};
+
+fn labels<'a>(l: &[&'a str]) -> BTreeSet<&'a str> {
+    l.iter().copied().collect()
+}
+
+fn hold(waited_on: &[u64]) -> Hold {
+    Hold {
+        by: "janit".into(),
+        reason: "waits for the spec (#423)".into(),
+        waited_on: waited_on.to_vec(),
+    }
+}
+
+// --- read, as github::state reads the same labels ---------------------------
+
+#[test]
+fn read_follows_the_labels_as_the_queue_does() {
+    assert_eq!(
+        read(&labels(&["tehas:running", "tehas:ready"]), &[], None),
+        Ticket::Running
+    );
+    assert_eq!(
+        read(&labels(&["tehas:planning"]), &[], None),
+        Ticket::Planning
+    );
+    assert_eq!(
+        read(&labels(&["tehas:refreshing"]), &[], None),
+        Ticket::Refreshing
+    );
+    assert_eq!(read(&labels(&["tehas:ready"]), &[], None), Ticket::Queued);
+    assert_eq!(read(&labels(&[]), &[], None), Ticket::NotReady);
+    assert_eq!(
+        read(&labels(&["tehas:ready", "tehas:blocked"]), &[7], None),
+        Ticket::Waits(vec![7])
+    );
+    assert_eq!(
+        read(&labels(&["tehas:question"]), &[], None),
+        Ticket::Question
+    );
+    assert_eq!(
+        read(&labels(&["needs-human-attention"]), &[], None),
+        Ticket::NeedsPerson
+    );
+    assert_eq!(
+        read(&labels(&["tehas:awaiting-merge"]), &[], None),
+        Ticket::InReview
+    );
+    assert_eq!(read(&labels(&["tehas:shipped"]), &[], None), Ticket::Done);
+}
+
+#[test]
+fn a_lone_blocked_ticket_whose_blockers_closed_is_queued() {
+    // tehas starts it once its blockers close, as if it carried tehas:ready.
+    assert_eq!(read(&labels(&["tehas:blocked"]), &[], None), Ticket::Queued);
+    assert_eq!(
+        read(&labels(&["tehas:blocked", "tehas:plan"]), &[], None),
+        Ticket::NotReady
+    );
+}
+
+#[test]
+fn a_hold_counts_only_while_ready_is_off() {
+    let h = hold(&[]);
+    assert_eq!(read(&labels(&[]), &[], Some(&h)), Ticket::Held(h.clone()));
+    // Someone put tehas:ready back: tehas starts it whatever the comment says.
+    assert_eq!(
+        read(&labels(&["tehas:ready"]), &[], Some(&h)),
+        Ticket::Queued
+    );
+    // Work that runs is never shown held.
+    assert_eq!(
+        read(&labels(&["tehas:running"]), &[], Some(&h)),
+        Ticket::Running
+    );
+}
+
+#[test]
+fn a_persons_label_is_never_undone() {
+    // A person took tehas:ready off on GitHub: the state follows it, and no
+    // state read from labels alone puts the label back.
+    let now = read(&labels(&[]), &[], None);
+    assert_eq!(now, Ticket::NotReady);
+    let start = act(&now, &Action::Start, "janit").unwrap();
+    assert_eq!(start.add, vec!["tehas:ready"], "only a press puts it back");
+}
+
+// --- the working lock -----------------------------------------------------
+
+#[test]
+fn a_locked_ticket_takes_no_action() {
+    let every = [
+        Action::Start,
+        Action::Hold { reason: "x".into() },
+        Action::Release,
+        Action::Top,
+        Action::Retry,
+        Action::Plan,
+        Action::Refine,
+        Action::Answer { choice: "a".into() },
+        Action::Log {
+            text: "a note".into(),
+        },
+    ];
+    for now in [Ticket::Running, Ticket::Planning, Ticket::Refreshing] {
+        assert!(locked(&now).is_some());
+        for a in &every {
+            let why = act(&now, a, "janit").unwrap_err();
+            assert!(
+                why.contains("Nothing can be added to the logbook until it stops"),
+                "{why}"
+            );
+        }
+    }
+    assert_eq!(
+        locked(&Ticket::Question),
+        None,
+        "between planning turns it is open"
+    );
+}
+
+#[test]
+fn a_running_ticket_cannot_be_held() {
+    assert!(
+        act(
+            &Ticket::Running,
+            &Action::Hold { reason: "x".into() },
+            "janit"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_question_between_turns_takes_an_answer() {
+    let s = act(
+        &Ticket::Question,
+        &Action::Answer {
+            choice: "Update this issue".into(),
+        },
+        "janit",
+    )
+    .unwrap();
+    assert!(s.add.is_empty() && s.remove.is_empty());
+    assert_eq!(s.comment, "janit answered: Update this issue");
+    assert!(
+        act(
+            &Ticket::NotReady,
+            &Action::Answer { choice: "a".into() },
+            "janit"
+        )
+        .is_err()
+    );
+}
+
+// --- epic order and dependencies ------------------------------------------
+
+#[test]
+fn nothing_starts_a_ticket_that_waits() {
+    let now = Ticket::Waits(vec![423, 424]);
+    for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
+        let why = act(&now, &a, "janit").unwrap_err();
+        assert_eq!(
+            why,
+            "It waits on #423 and #424. It can be assigned to be worked on once they close."
+        );
+    }
+}
+
+#[test]
+fn a_waiting_ticket_keeps_its_logbook_open() {
+    let now = Ticket::Waits(vec![423]);
+    assert!(
+        act(
+            &now,
+            &Action::Log {
+                text: "a note".into()
+            },
+            "janit"
+        )
+        .is_ok()
+    );
+    assert!(act(&now, &Action::Top, "janit").is_ok());
+    assert!(
+        act(
+            &now,
+            &Action::Hold {
+                reason: "later".into()
+            },
+            "janit"
+        )
+        .is_ok()
+    );
+}
+
+// --- holds ----------------------------------------------------------------
+
+#[test]
+fn holding_takes_ready_off_and_says_why() {
+    let s = act(
+        &Ticket::Queued,
+        &Action::Hold {
+            reason: "waits for the spec (#423)".into(),
+        },
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(s.remove, vec!["tehas:ready"]);
+    assert!(s.comment.starts_with(HOLD_MARKER));
+    assert!(
+        s.comment
+            .contains("Held by janit: waits for the spec (#423)")
+    );
+    assert!(s.comment.contains("Add `tehas:ready` again to release it."));
+}
+
+#[test]
+fn holding_a_blocked_ticket_removes_blocked_and_keeps_its_blockers() {
+    let s = act(
+        &Ticket::Waits(vec![423, 424]),
+        &Action::Hold {
+            reason: "later".into(),
+        },
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(s.remove, vec!["tehas:ready", "tehas:blocked"]);
+    let h = hold_live(&[(10, "janit", &s.comment)], None).unwrap();
+    assert_eq!(h.waited_on, vec![423, 424]);
+    assert_eq!(h.reason, "later");
+}
+
+#[test]
+fn release_puts_ready_and_blocked_back() {
+    let s = act(&Ticket::Held(hold(&[423])), &Action::Release, "janit").unwrap();
+    assert_eq!(s.add, vec!["tehas:ready", "tehas:blocked"]);
+    let s = act(&Ticket::Held(hold(&[])), &Action::Release, "janit").unwrap();
+    assert_eq!(s.add, vec!["tehas:ready"]);
+    assert!(act(&Ticket::Queued, &Action::Release, "janit").is_err());
+}
+
+#[test]
+fn a_hold_takes_one_short_line() {
+    assert!(
+        act(
+            &Ticket::Queued,
+            &Action::Hold {
+                reason: "  ".into()
+            },
+            "janit"
+        )
+        .is_err()
+    );
+    assert!(
+        act(
+            &Ticket::Queued,
+            &Action::Hold {
+                reason: "a\nb".into()
+            },
+            "janit"
+        )
+        .is_err()
+    );
+    let long = "x".repeat(REASON_MAX + 1);
+    assert!(act(&Ticket::Queued, &Action::Hold { reason: long }, "janit").is_err());
+    let fits = "ä".repeat(REASON_MAX);
+    assert!(act(&Ticket::Queued, &Action::Hold { reason: fits }, "janit").is_ok());
+}
+
+#[test]
+fn a_hold_is_live_until_ready_comes_after_it() {
+    let c = hold_comment("janit", "later", &[]);
+    assert!(hold_live(&[(10, "janit", &c)], None).is_some());
+    assert!(hold_live(&[(10, "janit", &c)], Some(9)).is_some());
+    assert!(hold_live(&[(10, "janit", &c)], Some(11)).is_none());
+}
+
+#[test]
+fn the_latest_hold_is_the_one_that_counts() {
+    let a = hold_comment("janit", "first", &[]);
+    let b = hold_comment("alice", "second", &[5]);
+    let h = hold_live(&[(20, "alice", &b), (10, "janit", &a)], Some(15)).unwrap();
+    assert_eq!(h.reason, "second");
+    assert_eq!(h.by, "alice");
+}
+
+#[test]
+fn a_hold_comment_counts_only_from_the_person_it_names() {
+    let c = hold_comment("janit", "later", &[]);
+    assert!(hold_live(&[(10, "mallory", &c)], None).is_none());
+}
+
+#[test]
+fn a_comment_that_only_looks_like_a_hold_is_none() {
+    for body in [
+        "Held by janit: later",
+        "<!-- industry:hold -->\nHeld by janit: later",
+        "<!-- industry:hold by=janit waited_on=x -->\nHeld by janit: later",
+        "<!-- industry:hold by=janit extra=1 -->\nHeld by janit: later",
+        "<!-- industry:hold by=janit -->\nHeld by alice: later",
+    ] {
+        assert!(hold_live(&[(1, "janit", body)], None).is_none(), "{body}");
+    }
+}
+
+// --- other actions ----------------------------------------------------------
+
+#[test]
+fn start_retry_plan_and_refine_write_their_one_label() {
+    assert_eq!(
+        act(&Ticket::NotReady, &Action::Start, "janit").unwrap().add,
+        vec!["tehas:ready"]
+    );
+    assert_eq!(
+        act(&Ticket::NeedsPerson, &Action::Retry, "janit")
+            .unwrap()
+            .add,
+        vec!["tehas:ready"]
+    );
+    assert_eq!(
+        act(&Ticket::NotReady, &Action::Plan, "janit").unwrap().add,
+        vec!["tehas:plan"]
+    );
+    assert_eq!(
+        act(&Ticket::Queued, &Action::Refine, "janit").unwrap().add,
+        vec!["tehas:refine"]
+    );
+    assert!(act(&Ticket::Queued, &Action::Start, "janit").is_err());
+    assert!(act(&Ticket::Queued, &Action::Retry, "janit").is_err());
+    assert!(act(&Ticket::Held(hold(&[])), &Action::Start, "janit").is_err());
+}
+
+#[test]
+fn every_press_posts_one_comment_as_the_person() {
+    let s = act(&Ticket::NotReady, &Action::Start, "janit").unwrap();
+    assert_eq!(s.comment, "janit assigned this to be worked on.");
+    let s = act(&Ticket::Queued, &Action::Top, "alice").unwrap();
+    assert_eq!(s.comment, "alice moved this to the top of the queue.");
+    let s = act(
+        &Ticket::Queued,
+        &Action::Log {
+            text: "  decided: keep it  ".into(),
+        },
+        "alice",
+    )
+    .unwrap();
+    assert_eq!(s.comment, "decided: keep it");
+    assert!(act(&Ticket::Queued, &Action::Log { text: " ".into() }, "alice").is_err());
+}
+
+#[test]
+fn a_done_ticket_takes_only_a_note() {
+    assert!(act(&Ticket::Done, &Action::Start, "janit").is_err());
+    assert!(act(&Ticket::Done, &Action::Top, "janit").is_err());
+    assert!(act(&Ticket::Done, &Action::Hold { reason: "x".into() }, "janit").is_err());
+    assert!(
+        act(
+            &Ticket::Done,
+            &Action::Log {
+                text: "shipped fine".into()
+            },
+            "janit"
+        )
+        .is_ok()
+    );
+}
+
+// --- plain words --------------------------------------------------------------
+
+#[test]
+fn words_never_name_a_label() {
+    let all = [
+        "tehas:ready",
+        "tehas:plan",
+        "tehas:refine",
+        "tehas:urgent",
+        "tehas:next",
+        "tehas:blocked",
+        "tehas:lean",
+        "tehas:running",
+        "tehas:planning",
+        "tehas:refreshing",
+        "tehas:question",
+        "needs-human-attention",
+        "tehas:awaiting-merge",
+        "tehas:shipped",
+        "tehas:made-up",
+    ];
+    for l in all {
+        for added in [true, false] {
+            for by in [Some("janit"), None] {
+                let w = words(l, added, by);
+                assert!(
+                    !w.contains("tehas:") && !w.contains("needs-human"),
+                    "{l}: {w}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        words("tehas:ready", true, Some("janit")),
+        "janit assigned this to be worked on"
+    );
+    assert_eq!(
+        words("tehas:running", true, None),
+        "the factory started work"
+    );
+}
+
+#[test]
+fn says_never_names_a_label() {
+    for t in [
+        Ticket::Queued,
+        Ticket::Running,
+        Ticket::Planning,
+        Ticket::Refreshing,
+        Ticket::Held(hold(&[1])),
+        Ticket::Waits(vec![1, 2, 3]),
+        Ticket::Question,
+        Ticket::NeedsPerson,
+        Ticket::InReview,
+        Ticket::Done,
+        Ticket::NotReady,
+    ] {
+        assert!(!says(&t).contains("tehas:"), "{t:?}");
+    }
+    assert_eq!(
+        says(&Ticket::Waits(vec![1, 2, 3])),
+        "Waits on #1, #2 and #3"
+    );
+}
+
+#[test]
+fn only_the_hold_comment_names_ready() {
+    // Someone reading GitHub without industry needs it to release a hold.
+    let s = act(
+        &Ticket::Queued,
+        &Action::Hold { reason: "x".into() },
+        "janit",
+    )
+    .unwrap();
+    assert!(s.comment.contains("`tehas:ready`"));
+    for (now, a) in [
+        (Ticket::NotReady, Action::Start),
+        (Ticket::Held(hold(&[])), Action::Release),
+        (Ticket::NeedsPerson, Action::Retry),
+        (Ticket::Queued, Action::Plan),
+    ] {
+        assert!(!act(&now, &a, "janit").unwrap().comment.contains("tehas:"));
+    }
+}
