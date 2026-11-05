@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket #398</title>
+<link rel="stylesheet" href="../../../crates/foreman/assets/theme.css">
+<link rel="stylesheet" href="../../../crates/foreman/assets/chat.css">
+<style>
+  /* Every class is tp- so nothing from chat.css applies by accident. */
+  .tp { max-width: 1280px; margin: 0 auto; padding: 20px clamp(16px, 2.4vw, 32px) 32px; }
+  .tp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }
+  .tp-head h1 { font-size: clamp(18px, 2.2vw, 24px); font-weight: 600; letter-spacing: -0.03em; flex: 1 1 320px; min-width: 0; }
+  .tp-head h1 span { color: var(--text-quiet); font-weight: 500; }
+  .tp-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 3px 10px; background: var(--stage-review-soft); color: var(--stage-review); border: var(--edge) solid currentColor; }
+  .tp-facts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }
+  .tp-facts b { color: var(--text); font-weight: 600; }
+
+  .tp-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+  .tp-switch { display: none; }
+  .tp-pane { display: flex; flex-direction: column; height: min(78vh, 760px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; }
+  .tp-ph { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 14px 18px 12px; border-bottom: var(--edge) solid var(--rule); }
+  .tp-ph h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+  .tp-ph span { font-size: 12px; color: var(--text-quiet); }
+
+  /* The chat: the one place to act. */
+  .tp-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }
+  .tp-day { align-self: center; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-quiet); padding: 6px 0 2px; }
+  .tp-ev { align-self: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; }
+  .tp-ev b { color: var(--text-cool); font-weight: 600; }
+  .tp-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); }
+  .tp-msg.them { align-self: flex-start; border-top-left-radius: 3px; }
+  .tp-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }
+  .tp-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }
+  .tp-who.bot { color: var(--stage-line); }
+  .tp-msg p { font-size: 14px; line-height: 1.45; }
+  .tp-msg a, .tp-gh a { color: var(--text-cool); font-weight: 600; text-underline-offset: 2px; }
+  .tp-meta { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
+  .tp-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+  .tp-filed { color: var(--text-cool); font-weight: 600; }
+  .tp-choices { display: grid; gap: 6px; margin-top: 10px; }
+  .tp-choice { font: inherit; font-size: 13px; font-weight: 600; text-align: center; padding: 8px 10px; border-radius: var(--radius); border: var(--edge) solid var(--good); background: var(--surface); color: var(--text-cool); cursor: pointer; }
+  .tp-choice:hover { background: var(--accent-soft); }
+  .tp-note { font-size: 11px; color: var(--text-quiet); text-align: center; margin-top: 4px; }
+  .tp-ref { display: block; margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--line); background: var(--surface-quiet); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; color: var(--text-quiet); }
+  .tp-ref b { color: var(--text); font-weight: 600; }
+
+  .tp-compose { border-top: var(--edge) solid var(--rule); background: var(--surface); padding: 10px 12px; display: grid; gap: 8px; }
+  .tp-quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+  .tp-quick button { font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; border: var(--frame); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+  .tp-quick button:hover { border-color: var(--good); color: var(--text-cool); }
+  .tp-row { display: flex; gap: 8px; align-items: flex-end; }
+  .tp-row textarea { flex: 1; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+  .tp-row textarea::placeholder { color: var(--text-quiet); }
+  .tp-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 10px 16px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
+  .tp-hint { font-size: 11px; color: var(--text-quiet); }
+
+  /* On GitHub: a plain read-only list, no bubbles, no buttons. */
+  .tp-gh { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  .tp-gh li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }
+  .tp-gh .tp-line1 { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }
+  .tp-gh .tp-line1 b { color: var(--text); font-weight: 600; }
+  .tp-gh p { font-size: 13px; line-height: 1.45; color: var(--text); }
+  .tp-gh .tp-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
+  .tp-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
+
+  .tp-mode { margin-left: auto; font: inherit; font-size: 12px; border: var(--frame); background: var(--surface); color: var(--bar-text); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+  .tp-user { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bar-text); }
+  .tp-user i { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--text-cool); display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 12px; }
+
+  @media (max-width: 900px) {
+    .tp-grid { grid-template-columns: minmax(0, 1fr); }
+    .tp-switch { display: flex; gap: 4px; background: var(--surface); border: var(--frame); border-radius: 999px; padding: 3px; margin-bottom: 12px; }
+    .tp-switch button { flex: 1; font: inherit; font-size: 13px; font-weight: 600; border: 0; border-radius: 999px; padding: 7px; background: none; color: var(--text-quiet); cursor: pointer; }
+    .tp-switch button[aria-selected="true"] { background: var(--accent); color: var(--text-cool); }
+    .tp-grid[data-show="chat"] .tp-github, .tp-grid[data-show="github"] .tp-chat { display: none; }
+    .tp-pane { height: calc(100dvh - 210px); }
+    .tp-msg { max-width: 88%; }
+    .topbar .mark small, .tp-user span { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="mark"><img src="../../../crates/foreman/assets/favicon.svg" alt=""> tehas industry <small>tehas-industry</small></div>
+  <button class="tp-mode" onclick="var r=document.documentElement;r.dataset.mode=r.dataset.mode==='dark'?'light':'dark'">Light / dark</button>
+  <div class="tp-user"><i>J</i><span>janit</span></div>
+</header>
+
+<main class="tp">
+  <div class="tp-head">
+    <h1><span>#398</span> Ticket view page + chat with history</h1>
+    <span class="tp-state" style="background:var(--stage-line-soft);color:var(--stage-line)">Waits on #423, #424</span>
+    <div class="tp-facts"><span>Factory <b>tehas-industry</b></span><span>Tokens <b>412k</b></span><span>Runs <b>2</b></span><span>Opened <b>4 Nov</b> by janit</span></div>
+  </div>
+
+  <div class="tp-switch" role="tablist">
+    <button role="tab" aria-selected="true" onclick="show('chat',this)">Chat</button>
+    <button role="tab" aria-selected="false" onclick="show('github',this)">Logbook (7)</button>
+  </div>
+
+  <div class="tp-grid" id="grid" data-show="chat">
+    <section class="tp-pane tp-chat">
+      <div class="tp-ph"><h2>Your chat about #398</h2><span>only you see this</span></div>
+      <div style="padding:10px 18px;border-bottom:var(--edge) solid var(--rule);background:var(--stage-line-soft);color:var(--text);font-size:13px"><b style="color:var(--stage-line)">⛓ Waits on <a href="#" style="color:inherit">#423</a> and <a href="#" style="color:inherit">#424</a>.</b> It can be assigned to be worked on once they close. You can still talk, hold it and add to the logbook.</div>
+      <div class="tp-thread">
+        <div class="tp-day">4 November</div>
+        <div class="tp-ev"><b>janit</b> asked for a plan · 08:58</div>
+        <div class="tp-msg them"><div class="tp-who bot">tehas</div><p>The drafted plan has 1 open point: a chat line on this ticket must reach only people on this ticket. I propose a stream per ticket.</p>
+          <div class="tp-choices"><button class="tp-choice">Update this issue</button><button class="tp-choice">End this planning session</button></div>
+          <div class="tp-meta"><span>09:12</span></div></div>
+        <div class="tp-msg me"><div class="tp-who">janit</div><p>✔ Update this issue</p><div class="tp-meta"><span>09:20</span><span class="tp-filed">In the logbook as janit</span></div></div>
+        <div class="tp-day">Today</div>
+        <div class="tp-ev"><b>teammate</b> decided: the chat stays in industry · in the logbook · 09:40</div>
+        <div class="tp-msg me"><div class="tp-who">janit</div><p>Should this wait for the state work? <a href="#">#423</a> changes where the state lives.</p><div class="tp-meta"><span>09:58</span></div></div>
+        <div class="tp-msg them"><div class="tp-who bot">concierge</div><p>I read #423. It is the spec this page is built on, and it is not merged yet.</p>
+          <span class="tp-ref"><b>#423</b> spec: ticket state in industry, with a GitHub sign-in · open · read only</span>
+          <div class="tp-meta"><span>09:59</span></div></div>
+        <div class="tp-msg me"><div class="tp-who">janit</div><p>Yes, hold it until #423 merges.</p><div class="tp-meta"><span>10:03</span><button class="tp-log">Add to logbook</button></div></div>
+        <div class="tp-msg them"><div class="tp-who bot">concierge</div><p>Hold #398 with the reason "waits for the ticket-state spec (#423)"?</p>
+          <div class="tp-choices"><button class="tp-choice">Hold #398</button><button class="tp-choice">Not now</button></div>
+          <div class="tp-note">Pressing writes the hold in the logbook as you.</div>
+          <div class="tp-meta"><span>10:04</span></div></div>
+        <div class="tp-msg me"><div class="tp-who">janit</div><p>⏸ Hold #398</p><div class="tp-meta"><span>10:05</span><span class="tp-filed">In the logbook as janit</span></div></div>
+        <div class="tp-ev"><b>janit</b> held this · 10:05</div>
+      </div>
+      <div class="tp-compose">
+        <div class="tp-quick"><button disabled style="opacity:.45" title="Waits on #423 and #424">▶ Start</button><button>⏸ Hold</button><button>⬆ To the top</button><button>↻ Retry</button><button>Plan</button></div>
+        <div class="tp-row"><textarea rows="1" placeholder="Message about #398"></textarea><button>Send</button></div>
+        <div class="tp-hint">Messages stay in the chat. Press "Add to logbook" on one to post it to #398 as you.</div>
+      </div>
+    </section>
+
+    <section class="tp-pane tp-github">
+      <div class="tp-ph"><h2>Logbook</h2><span>the record on GitHub · read only</span></div>
+      <ul class="tp-gh">
+        <li><div class="tp-line1"><span><b>janit</b> opened the issue</span><span>4 Nov 08:40</span></div><p>Ticket view page + chat with history. Many people might be working on the same issue…</p></li>
+        <li><div class="tp-line1"><span><b>tehas-app-bot</b></span><span>4 Nov 08:58</span></div><p>Tehas planning session started on tehas-industry.</p></li>
+        <li><div class="tp-line1"><span><b>tehas-app-bot</b> <span class="tp-kind">question</span></span><span>4 Nov 09:12</span></div><p>Drafted plan: feat: Ticket view page + chat with history. It has 1 open point…</p></li>
+        <li><div class="tp-line1"><span><b>janit</b> <span class="tp-kind">decision</span></span><span>4 Nov 09:20</span></div><p>Ticked "Update this issue".</p></li>
+        <li><div class="tp-line1"><span><b>tehas-app-bot</b></span><span>4 Nov 09:21</span></div><p>Tehas did not make the drafted plan this issue's text…</p></li>
+        <li><div class="tp-line1"><span><b>teammate</b> <span class="tp-kind">decision</span></span><span>09:40</span></div><p>Decided: the chat stays in industry, only decisions go to the ticket.</p></li>
+        <li><div class="tp-line1"><span><b>janit</b> <span class="tp-kind">hold</span></span><span>10:05</span></div><p>Held: waits for the ticket-state spec (#423). Add tehas:ready to release.</p></li>
+      </ul>
+      <div class="tp-ro">A reference: every entry is a comment on GitHub. Entries come from the chat, one button press each.</div>
+    </section>
+  </div>
+</main>
+<script>
+document.querySelectorAll('.tp-thread').forEach(function(t){t.scrollTop=t.scrollHeight});
+function show(which, btn) {
+  document.getElementById('grid').dataset.show = which;
+  document.querySelectorAll('.tp-switch button').forEach(function (b) { b.setAttribute('aria-selected', b === btn ? 'true' : 'false'); });
+}
+</script>
+</body>
+</html>
