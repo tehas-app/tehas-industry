@@ -425,6 +425,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         priority: Priority::Normal,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
+        tickets: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -494,6 +495,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         priority: Priority::Normal,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
+        tickets: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -922,6 +924,7 @@ impl Dirs {
                     priority: Priority::Normal,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
+                    tickets: None,
                 },
             )]),
             gateway: None,
@@ -1899,6 +1902,7 @@ fn chat_of(factories: &[&str]) -> settings::Foreman {
         model: "m".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        tickets: settings::Tickets::Labels,
     }
 }
 

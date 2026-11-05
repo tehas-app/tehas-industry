@@ -678,6 +678,27 @@ fn narrowing_keeps_one_factorys_rows_and_nothing_of_the_others() {
 }
 
 #[test]
+fn narrowing_keeps_one_factorys_rows_of_by_issue_and_nothing_of_the_others() {
+    // `by_issue` narrows with the rest, down to this factory's issues:
+    // another factory's tokens under this factory's name would be a number no
+    // one spent.
+    let n = usage::narrow(&fixture(), "acme-web");
+    let rows = n["by_issue"].as_object().unwrap();
+    assert_eq!(rows.keys().collect::<Vec<_>>(), ["31"]);
+    assert_eq!(rows["31"]["input"], 1200);
+    let all = n.to_string();
+    assert!(!all.contains("acme-api"), "{all}");
+    assert!(!all.contains("4000"), "another factory's tokens: {all}");
+    // A factory the gate gave no rows for keeps no rows, not someone else's.
+    assert!(
+        usage::narrow(&fixture(), "acme-docs")["by_issue"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn narrowing_keeps_not_known_as_not_known() {
     let mut v = fixture();
     v["in_flight"] = Value::Null;
