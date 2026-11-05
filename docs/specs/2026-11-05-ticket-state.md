@@ -324,9 +324,11 @@ A managed factory's releases are GitHub milestones, kept by industry.
   korppi, hauki, saukko, jänis and the like. Both words are in the basic form
   (nominative singular). The name keeps its letters (ä, ö) in the milestone's title; the
   tag is the version only.
-- **There is always a current milestone and a next one.** When the current
-  one is released, the next becomes current and a new next is made with a
-  fresh name.
+- **There is always a current milestone and a next one.** The current one
+  is the latest released minor (say 0.9 Ripeä Ilves, out as 0.9.0), which
+  takes the patches. The next one (0.10) gathers the epics pulled into it.
+  When the next one is released, the current one closes, the next becomes
+  current, and a new next is made with a fresh name.
 - **Epics are pulled into a milestone by a person,** in a new Milestones view
   of the factory: the current and the next milestone side by side, the open
   epics not in either, and each milestone's progress. Pulling an epic in sets
@@ -334,18 +336,18 @@ A managed factory's releases are GitHub milestones, kept by industry.
   The view is served by industry and plugged into the factory's dashboard as
   the concierge is.
 - **Bugs and chores add up on their own.** A Bug or Task closed as completed
-  that no milestone holds is put in the current milestone, as the next patch
-  of it. A patch has no name of its own: 0.9.1 is still Ripeä Ilves.
+  that no milestone holds is put in the current milestone, toward its next
+  patch. A patch has no name of its own: 0.9.1 is still Ripeä Ilves.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
   "Release a patch" in the Milestones view shows what the patch holds, then
   opens a version-bump pull request for the next patch version, as the person
   who pressed it. "Release the minor", or the major a person made, does the
-  same for the milestone's own version once its epics are closed.
+  same for the next milestone's own version once its epics are closed.
   - A person merges the pull request; nothing merges on its own.
   - Once it is merged, industry tags the merge commit with the version, as
     the App, and records who pressed and who merged. For a minor or major it
-    then closes the milestone, makes the next one current, and makes a new
-    next one.
+    then closes the current milestone, makes the released one current, and
+    makes a new next one.
   - Which files carry the version, and how they change, is a per-factory
     release setting. A factory without one shows no release buttons
     (AGENTS.md rule 2). What the project's CI does with the tag stays the
