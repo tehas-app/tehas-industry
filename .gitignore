@@ -5,3 +5,4 @@
 /scripts/check-generic.names
 # A local memory tool's files.
 /.claude/mind.mv2*
+.superpowers/
