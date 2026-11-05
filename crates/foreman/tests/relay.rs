@@ -19,6 +19,8 @@ fn scratch() -> PathBuf {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
+    // A runner reuses process ids: a directory left by an earlier run is not this run's.
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
