@@ -262,6 +262,22 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   quick action is that press. Each press posts one comment to the ticket on
   GitHub as the person who pressed it, and the bubble then says so.
 
+## GitHub's own fields
+
+Labels stay tehas's input. Beside them, a managed factory's tickets use
+GitHub's own structures where GitHub has one, so the ticket reads right on
+GitHub too:
+
+- **Assignee: the factory's bot while it works.** When the factory takes the
+  ticket (`tehas:running` or `tehas:planning` appears), industry assigns the
+  factory's App login; when the run ends, it takes it off. A person is never
+  the assignee because they started work: that is in the logbook. The builder
+  first checks that GitHub accepts an App's bot account as an assignee (the
+  assignees API takes only accounts that may be assigned); if it does not,
+  this item stops and comes back to the owner.
+
+More fields (type, priority, relationships, milestone) are to follow.
+
 ## The history
 
 One row per change: the ticket, the state before and after, the source (a
