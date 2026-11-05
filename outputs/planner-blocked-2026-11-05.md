@@ -40,6 +40,29 @@ not missing, and the conclusion cost me the evening.
 | #326, #303 | 0 | re-apply |
 | #402, #413, #414 | 0 | already split into filed children: label `tehas:ready` or close. Planning a parent re-duplicates its children |
 
+## Outcome of the pass (same evening)
+
+Nine issues moved to `tehas:ready` and none needed the planner: **#353, #308, #283**
+(heading renamed from `Done when`), **#462** (its `## Acceptance criteria` list was
+rebuilt from its own spec block, which is what `## Spec (pi-spec v1)` had been
+carrying while the heading the planner reads was absent), **#463, #464, #465, #466**
+(criteria and paths already present, and #462's siblings), and **#397** (body
+complete and verified against `crates/foreman/src/github.rs:84` and :708, parked
+since 2026-11-04 for want of this read).
+
+The rule that made this possible is `planning.md:33-35`: a body that already has
+Deliverables with paths and Acceptance criteria is a cycle's issue as it is, and
+the planner calls it a duplicate of itself. Eleven issues were sitting on
+`tehas:question` because someone reached for `tehas:plan` on a body that did not
+need planning. **Ask whether the body needs a plan before applying the label.**
+
+Still behind `tehas:question` and genuinely needing either the planner or an
+owner decision: **#449** (notice channel), **#436, #368, #327, #326, #303, #410**
+(no criteria section at all), **#403** (premise unsound, `tehas-industry-fleet` is
+not a repository), **#402, #413, #414** (already split; label ready or close, do not
+plan a parent), **#367** (two drafts parked on open points; read them off the
+comments), and **#113, #111, #58, #41, #38, #35** (long-standing).
+
 ## Notes for next time
 
 1. **Name the section the tool reads, not the section that reads well.** `Done
@@ -60,3 +83,9 @@ not missing, and the conclusion cost me the evening.
    recorded argv; only multi-word sequences go on source text.
 6. **Never name the private end-to-end repository in a public body.** #462 and #466
    named it inside the very criteria that forbid naming it. Zeroed.
+7. **A heading the planner reads is load-bearing, and so is keeping it.** #462 lost
+   its `## Acceptance criteria` heading when a resolutions section was spliced into
+   the body; the criteria survived inside the spec block, so nothing looked broken
+   and the issue was unplannable. After any body rewrite, re-check the headings
+   `## Deliverables` and `## Acceptance criteria` are present as headings, not just
+   present as content.
