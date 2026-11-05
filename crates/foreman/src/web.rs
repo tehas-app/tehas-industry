@@ -254,10 +254,11 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     r
 }
 
-/// A page: no script, style or connection but the site's own, and no frame.
+/// A page: no script, style, connection or form target but the site's own,
+/// and no frame. The sign-out button is a form that posts to the site.
 const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
      font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-     form-action 'none'; frame-ancestors 'none'";
+     form-action 'self'; frame-ancestors 'none'";
 
 fn page(body: String) -> Response<Out> {
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);

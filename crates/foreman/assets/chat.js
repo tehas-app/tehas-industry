@@ -433,6 +433,7 @@ const Chat = (() => {
         { class: "links" },
         domain ? el("a", { href: "//industry." + domain + "/", text: "Landing page" }) : null,
         dashboard,
+        el("form", { class: "signout", method: "post", action: "/auth/signout" }, el("button", { type: "submit", text: "Sign out" })),
       ),
     );
 
