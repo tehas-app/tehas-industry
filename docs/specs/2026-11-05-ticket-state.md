@@ -75,7 +75,7 @@ A person signs in to foreman with their GitHub account. It uses foreman's
 existing GitHub App, which can act for a signed-in person as well as for
 itself. The landing site and the chat's site each sign in for themselves,
 with a host-only cookie and a callback of their own: a cookie with a
-`Domain` is refused by browsers on a one-label name such as `koala`, and
+`Domain` is refused by browsers on a one-label name such as `tehas`, and
 where it is taken it would reach every factory's dashboard under the same
 name. Once a person has allowed the App, the second site passes through
 GitHub without a question.
