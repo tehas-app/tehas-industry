@@ -4,10 +4,14 @@
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
 //! GitHub, and applies the changes. The only label this decides is
 //! `tehas:next`: the queue only sorts.
+//!
+//! `ticket` is a managed factory's one state per ticket and what each action
+//! on it changes (spec `docs/specs/2026-11-05-ticket-state.md`).
 
 mod order;
 mod pick;
 pub mod pull;
+pub mod ticket;
 
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
 pub use pick::{Changes, Epic, Item, Order, Pin, State, View, labels, pick};
