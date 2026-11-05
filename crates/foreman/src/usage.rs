@@ -329,8 +329,10 @@ pub enum Panel<'a> {
     },
 }
 
-/// `1,234,567`.
-fn full(n: u64) -> String {
+/// `1,234,567`. Crate-visible because the achievements panel prints the same
+/// counts of the same gate rows, and two panels of one page must not round a
+/// number two ways.
+pub(crate) fn full(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
@@ -361,7 +363,7 @@ pub fn compact(n: u64) -> String {
     }
 }
 
-fn plural(n: u64, one: &str) -> String {
+pub(crate) fn plural(n: u64, one: &str) -> String {
     format!("{} {one}{}", full(n), if n == 1 { "" } else { "s" })
 }
 

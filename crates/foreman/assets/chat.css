@@ -333,10 +333,66 @@ p.usage-unknown { margin-top: 6px; }
 .act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }
 .act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 
+/* The achievements panel. The cards are a grid of four, two where the page
+   narrows and one on a phone. The three medals keep their word beside them
+   always, so neither rests on colour, and every colour is checked against the
+   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the
+   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,
+   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a
+   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,
+   the least of them gold in the light theme. */
+.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }
+.ach-switch { flex-wrap: wrap; max-width: 100%; }
+.achievements:not(.is-switched) .ach-switch { display: none; }
+.achievements.is-switched .ach-tab h3 { display: none; }
+.ach-tab { display: grid; gap: 12px; min-width: 0; }
+.ach-tab[hidden] { display: none; }
+.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.ach-head b { color: var(--text); }
+.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }
+.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }
+.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }
+.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }
+.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }
+a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }
+.ach-epic { color: var(--stage-ship); }
+.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }
+.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }
+.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }
+.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.ach-num dd b { color: var(--text); }
+/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the
+   light theme, under the 4.5:1 the card's text has to hold. */
+.ach-stale { display: block; color: #7a4a12; }
+:root[data-mode="dark"] .ach-stale { color: var(--stage-review); }
+/* The cards are from the last good poll: a fetch that answered the token panel
+   but not the achievements block leaves the grid on screen, and it must not
+   read as current. Set by landing.js, so no server render carries it and the
+   dead-rule test cannot see it drawn; the client's own seam. */
+.achievements.is-stale .ach-body { opacity: 0.55; }
+/* The medal: a shape of its own, with its word beside it always. */
+.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }
+.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }
+.ach-gold { color: #6b4e12; }
+.ach-silver { color: #3a3f38; }
+.ach-bronze { color: #7a3f22; }
+.ach-none-mark { color: var(--text-faint); }
+:root[data-mode="dark"] .ach-gold { color: #f0c674; }
+:root[data-mode="dark"] .ach-silver { color: #dfe3dc; }
+:root[data-mode="dark"] .ach-bronze { color: #eb9b8c; }
+
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
   .layout > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
   .cols { grid-template-columns: minmax(0, 1fr); }
+  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
   .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }
@@ -366,6 +422,8 @@ p.usage-unknown { margin-top: 6px; }
   .usage-note { padding: 9px 16px; }
   .usage-graph, .usage-pace { padding: 12px 16px 14px; }
   .act-body { padding: 12px 16px 14px; }
+  .ach-body { padding: 12px 16px 14px; }
+  .ach-grid { grid-template-columns: minmax(0, 1fr); }
   .usage-axis { width: 38px; }
   .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }
   .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }
