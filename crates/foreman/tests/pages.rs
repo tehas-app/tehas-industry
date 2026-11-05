@@ -1255,3 +1255,31 @@ async fn the_panel_draws_the_line_once_seconds_have_come() {
             .is_err()
     );
 }
+
+#[test]
+fn landing_has_a_sign_out_button_that_posts() {
+    let html = pages::landing(
+        Some(&status()),
+        &known(),
+        &[FACTORY.to_owned()],
+        &pages::Landing {
+            now: 1793280030,
+            domain: None,
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    );
+    assert!(
+        html.contains("<form class=\"signout\" method=\"post\" action=\"/auth/signout\">"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
+    let html = pages::signin("/auth/signin?back=%2F");
+    assert!(!html.contains("<style"), "{html}");
+    assert!(!html.contains("style="), "{html}");
+    assert!(html.contains("width=\"120\" height=\"120\""), "{html}");
+}
