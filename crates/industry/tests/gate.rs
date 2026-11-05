@@ -28,6 +28,7 @@ fn chat() -> settings::Foreman {
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        tickets: settings::Tickets::Labels,
     }
 }
 
@@ -47,7 +48,26 @@ fn gate_allows_three_commands() {
 
 #[test]
 fn gate_allows_the_token_totals() {
-    assert_eq!(parse("usage --json", &chat()), Ok(Gated::Usage));
+    assert_eq!(
+        parse("usage --json acme-web", &chat()),
+        Ok(Gated::Usage("acme-web".to_owned()))
+    );
+}
+
+#[test]
+fn gate_refuses_a_usage_of_no_factory_or_of_another() {
+    // The verb answers for one factory's settings only, so it names one: a
+    // bare `usage --json` would print every factory the host holds, and one
+    // of them is not the caller's to ask about.
+    for command in [
+        "usage --json",
+        "usage",
+        "usage --json other",
+        "usage acme-web",
+    ] {
+        let e = parse(command, &chat()).unwrap_err();
+        assert!(e.contains("refused"), "{command}: {e}");
+    }
 }
 
 #[test]
@@ -203,6 +223,10 @@ fn gate_refuses_other_commands() {
         "usage --json\n",
         "usage\t--json",
         "usage --json; rm -rf /",
+        "usage --json acme-web --state /tmp",
+        "usage --json acme-web; rm -rf /",
+        "usage --json  acme-web",
+        "usage --json acme-web ",
         "factory  drain acme-web",
         "loop --repo x --state y",
         "",
@@ -439,7 +463,7 @@ impl Host {
 
     fn usage(&self) -> (i32, String, String) {
         gate(
-            Some("usage --json"),
+            Some("usage --json acme-web"),
             &[
                 Path::new("--repo"),
                 &self.repo,
@@ -468,6 +492,7 @@ fn record_line(when: DateTime<Utc>, input: u64) -> String {
         time: when,
         caller: "acme-web".to_owned(),
         project: None,
+        issue: None,
         pool: "main".to_owned(),
         model: Some("m".to_owned()),
         status: 200,
@@ -535,7 +560,10 @@ fn gate_usage_takes_the_records_from_the_setting() {
     let records = elsewhere.join("records.jsonl");
     std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
     set_records(&h, &records);
-    let (code, out, err) = gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]);
+    let (code, out, err) = gate(
+        Some("usage --json acme-web"),
+        &[Path::new("--repo"), &h.repo],
+    );
     assert_eq!(code, 0, "needs no --state: {err}");
     assert_eq!(answer_of(&out)["last_5m"][0]["input"], 7);
     assert!(elsewhere.join("usage.db").is_file());
@@ -638,7 +666,10 @@ fn gate_usage_without_a_gateway_exits_78() {
 fn gate_usage_without_state_exits_78() {
     let h = host();
     assert_stopped(
-        gate(Some("usage --json"), &[Path::new("--repo"), &h.repo]),
+        gate(
+            Some("usage --json acme-web"),
+            &[Path::new("--repo"), &h.repo],
+        ),
         "--state",
     );
 }
@@ -675,7 +706,7 @@ fn gate_usage_exits_78_without_chat() {
     let d = dir();
     let repo = settings_repo(&d, false);
     assert_stopped(
-        gate(Some("usage --json"), &[Path::new("--repo"), &repo]),
+        gate(Some("usage --json acme-web"), &[Path::new("--repo"), &repo]),
         "[foreman]",
     );
 }
@@ -714,7 +745,7 @@ fn a_gate_killed_at_any_moment_counts_each_record_once() {
             .arg(&h.repo)
             .arg("--state")
             .arg(&h.state)
-            .env("SSH_ORIGINAL_COMMAND", "usage --json")
+            .env("SSH_ORIGINAL_COMMAND", "usage --json acme-web")
             .stdout(process::Stdio::null())
             .stderr(process::Stdio::null())
             .spawn()

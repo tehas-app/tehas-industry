@@ -1,0 +1,76 @@
+[
+  {
+    "line": "- #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge (my pick) | Restart with raised build memory | Leave it",
+    "row": { "issue": 1260, "question": "Read and merge, or restart?", "options": ["Read and merge (my pick)", "Restart with raised build memory", "Leave it"], "link": "o/r/pull/1260" }
+  },
+  {
+    "line": "- #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:",
+    "row": { "issue": 1207, "question": "Name the findings backlog.", "options": [], "link": "o/r/issues/1207" }
+  },
+  {
+    "line": "  * #1260 https://github.com/o/r/pull/1260 Should @owner merge https://github.com/o/r/pull/1260? choices: Merge | Wait",
+    "row": { "issue": 1260, "question": "Should @owner merge https://github.com/o/r/pull/1260?", "options": ["Merge", "Wait"], "link": "o/r/pull/1260" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: a | b | c | d",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["a", "b", "c", "d"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: a | b | c | d | e",
+    "row": { "issue": 7, "question": "Which raise?", "options": [], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep | drop",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["keep", "drop"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep  |  drop",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["keep", "drop"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep |drop",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["keep |drop"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep | ",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["keep |"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep |  ",
+    "row": { "issue": 7, "question": "Which raise?", "options": ["keep |"], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #7 https://github.com/o/r/pull/7 Which raise? choices: keep |  | drop",
+    "row": { "issue": 7, "question": "Which raise?", "options": [], "link": "o/r/pull/7" }
+  },
+  {
+    "line": "- #8 https://github.com/o/r/pull/8 Merge https://github.com/o/r/pull/8? choices: <b>Yes</b>",
+    "row": { "issue": 8, "question": "Merge https://github.com/o/r/pull/8?", "options": [], "link": "o/r/pull/8" }
+  },
+  { "line": "nothing new", "row": null },
+  { "line": "nothing waits", "row": null },
+  { "line": "NOTHING_NEW", "row": null },
+  { "line": "# What waits:", "row": null },
+  { "line": "", "row": null },
+  { "line": "   ", "row": null },
+  { "line": "  - nothing waits  ", "row": null },
+  { "line": "#1260 https://github.com/o/r/pull/1260 q choices: Yes", "row": null },
+  { "line": "- 1260 https://github.com/o/r/pull/1260 q choices: Yes", "row": null },
+  { "line": "- #0 https://github.com/o/r/pull/0 q choices: Yes", "row": null },
+  { "line": "- #1260 q choices: Yes", "row": null },
+  { "line": "- #1260 q", "row": null },
+  { "line": "- #1260 github.com/o/r/pull/1260 q choices: Yes", "row": null },
+  { "line": "- #1260 http://github.com/o/r/pull/1260 q choices: Yes", "row": null },
+  { "line": "- #1260 https://example.org/o/r/pull/1260 q choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260/commits q choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260?q=1 q choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r q choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1 q choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 Restart?", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 Restart? choices", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 <b>now</b>? choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260   choices: Yes", "row": null },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 q choices: ", "row": { "issue": 1260, "question": "q", "options": [], "link": "o/r/pull/1260" } },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 q choices: a | b | c | <b>d</b>", "row": { "issue": 1260, "question": "q", "options": [], "link": "o/r/pull/1260" } },
+  { "line": "- #1260 https://github.com/o/r/pull/1260 q choices: yes<b>x</b>", "row": { "issue": 1260, "question": "q", "options": [], "link": "o/r/pull/1260" } }
+]

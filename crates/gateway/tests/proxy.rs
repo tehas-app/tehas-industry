@@ -381,6 +381,18 @@ async fn send(
     key: Option<&str>,
     body: &str,
 ) -> Response<Incoming> {
+    send_with(gw, method, path, key, &[], body).await
+}
+
+/// [`send`] with extra request headers.
+async fn send_with(
+    gw: &Gw,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Response<Incoming> {
     let client: Client<HttpConnector, Full<Bytes>> =
         Client::builder(TokioExecutor::new()).build_http();
     let mut req = Request::builder()
@@ -388,6 +400,9 @@ async fn send(
         .uri(format!("http://{}{path}", gw.addr))
         .header("content-type", "application/json")
         .header("accept-encoding", "gzip");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
     if let Some(k) = key {
         req = req.header("authorization", format!("Bearer {k}"));
     }
@@ -395,6 +410,19 @@ async fn send(
         .request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
         .await
         .unwrap()
+}
+
+/// A chat request with `X-Tehas-Issue: <issue>` on the caller's key.
+async fn chat_with_issue(gw: &Gw, key: &str, issue: &str) -> Response<Incoming> {
+    send_with(
+        gw,
+        "POST",
+        "/main/v1/chat/completions",
+        Some(key),
+        &[("x-tehas-issue", issue)],
+        r#"{"model":"chat","messages":[]}"#,
+    )
+    .await
 }
 
 async fn chat(gw: &Gw, body: &str) -> Response<Incoming> {
@@ -470,6 +498,264 @@ async fn a_persons_call_is_recorded_toward_their_project() {
             .all(|s| !format!("{s:?}").contains(PERSON_KEY)),
         "a person's key never reaches a server"
     );
+}
+
+// --- The issue a request is for ------------------------------------------------
+
+#[tokio::test]
+async fn a_factorys_issue_header_is_recorded() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat_with_issue(&gw, KEY, "378").await;
+    assert_eq!(resp.status(), 200);
+    text(resp).await;
+    assert_eq!(gw.record().await.issue, Some(378));
+}
+
+#[tokio::test]
+async fn a_persons_issue_header_records_nothing() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat_with_issue(&gw, PERSON_KEY, "378").await;
+    assert_eq!(resp.status(), 200);
+    text(resp).await;
+    let r = gw.record().await;
+    assert_eq!(
+        (r.caller.as_str(), r.project.as_deref(), r.issue),
+        ("alice", Some("factory-a"), None)
+    );
+}
+
+/// The first request sent to a gateway whose body the caller never finishes,
+/// so it is never answered and never recorded: a value continued on a second
+/// line is read by hyper as one value whose body then runs on past the
+/// `content-length`.
+const NO_END: &str = "{\"model\":\"stall\"";
+
+/// A chat request whose `X-Tehas-Issue` is written on the wire by hand, so a
+/// value hyper would not take as a header reaches the gateway all the same.
+/// The answer is read so the request finishes; the record is what the caller
+/// of this asks about. `issue` continues with what the caller meant to send
+/// after it, `body` is the request's body.
+async fn chat_with_issue_raw(gw: &Gw, key: &str, issue: &str, body: &str) {
+    let mut s = TcpStream::connect(gw.addr).await.unwrap();
+    let head = format!(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+         authorization: Bearer {key}\r\nx-tehas-issue: {issue}\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let mut got = [0u8; 256];
+    // A request the caller left unfinished is not answered at all, so only
+    // one that was answered as a whole is waited for.
+    let _ = timeout(Duration::from_secs(2), s.read(&mut got)).await;
+}
+
+#[tokio::test]
+async fn an_issue_header_that_is_not_a_number_records_nothing() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    // A number too long for a `u64` is not one either: 1 followed by 20 zeros
+    // is 21 digits. A digit that is not ASCII, a sign, a point and a leading
+    // zero are all shapes tehas does not send, and are refused rather than
+    // guessed at.
+    for issue in [
+        "abc",
+        "",
+        "+378",
+        "-1",
+        "0x10",
+        "007",
+        "1.0",
+        "١٢",
+        "18446744073709551616",
+    ] {
+        let resp = chat_with_issue(&gw, KEY, issue).await;
+        assert_eq!(resp.status(), 200, "{issue:?}");
+        text(resp).await;
+        assert_eq!(gw.record().await.issue, None, "{issue:?}");
+    }
+}
+
+/// How the gateway may answer a request whose `x-tehas-issue` was written on
+/// the wire: this number kept, or no record at all because the request was
+/// never answered, which names no ticket either.
+#[derive(Debug)]
+enum Kept {
+    Some(u64),
+    Nothing,
+}
+
+/// A header whose value is written across two lines, which hyper would not
+/// build from a `str`. A lone `\n` ends the request's headers, so the second
+/// line is read as a header of its own and only the number before the break
+/// reaches the gateway. A `\r\n` followed by a space is read as one value that
+/// is not a number, and the gateway keeps nothing from it.
+#[tokio::test]
+async fn an_issue_header_written_across_two_lines_keeps_nothing_it_was_not_sent() {
+    // (value on the wire, what the gateway may make of it)
+    for (issue, kept) in [
+        ("378\nx-tehas-issue: 999", Kept::Some(378)),
+        ("378\r\nx-tehas-issue: 999", Kept::Some(378)),
+        ("378\r\n 999", Kept::Nothing),
+    ] {
+        let mut gw = gateway(&[upstream().await.addr]).await;
+        let body = if matches!(kept, Kept::Nothing) {
+            NO_END
+        } else {
+            r#"{"model":"chat","messages":[]}"#
+        };
+        chat_with_issue_raw(&gw, KEY, issue, body).await;
+        let r = timeout(Duration::from_secs(5), gw.records.recv()).await;
+        match (kept, r) {
+            (Kept::Some(n), Ok(Some(r))) => assert_eq!(r.issue, Some(n), "{issue:?}"),
+            (Kept::Nothing, Err(_)) => {}
+            (kept, got) => panic!("{issue:?}: wanted {kept:?}, got a record {got:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn zero_is_an_issue_number() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    text(chat_with_issue(&gw, KEY, "0").await).await;
+    assert_eq!(gw.record().await.issue, Some(0));
+}
+
+#[tokio::test]
+async fn a_request_with_no_issue_header_records_nothing_and_the_line_has_no_issue() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    text(chat(&gw, r#"{"model":"chat"}"#).await).await;
+    let r = gw.record().await;
+    assert_eq!(r.issue, None);
+    assert_eq!(serde_json::to_value(&r).unwrap().get("issue"), None);
+}
+
+#[tokio::test]
+async fn the_issue_header_does_not_reach_the_model_server() {
+    let up = upstream().await;
+    let gw = gateway(&[up.addr]).await;
+    text(chat_with_issue(&gw, KEY, "378").await).await;
+    let seen = &up.seen()[0];
+    assert!(
+        seen.headers.get("x-tehas-issue").is_none(),
+        "{:?}",
+        seen.headers
+    );
+    assert!(
+        !format!("{seen:?}").to_lowercase().contains("x-tehas-issue"),
+        "{:?}",
+        seen.headers
+    );
+    // What is forwarded besides that is untouched.
+    assert_eq!(seen.headers["authorization"], format!("Bearer {TOKEN}"));
+}
+
+#[tokio::test]
+async fn a_busy_answer_and_a_failure_still_record_the_issue() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    for (model, status) in [("busy429", 429), ("busy503", 503)] {
+        let resp = send_with(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[("x-tehas-issue", "378")],
+            &format!(r#"{{"model":"{model}"}}"#),
+        )
+        .await;
+        assert_eq!(resp.status(), status);
+        text(resp).await;
+        let r = gw.record().await;
+        assert_eq!((r.status, r.issue), (status, Some(378)));
+    }
+    // A server nothing listens on: the gateway's own 502.
+    let mut gw = gateway(&[closed().await]).await;
+    let resp = send_with(
+        &gw,
+        "POST",
+        "/main/v1/chat/completions",
+        Some(KEY),
+        &[("x-tehas-issue", "7")],
+        r#"{"model":"chat"}"#,
+    )
+    .await;
+    assert_eq!(resp.status(), 502);
+    text(resp).await;
+    let r = gw.record().await;
+    assert_eq!((r.status, r.issue), (502, Some(7)));
+}
+
+#[tokio::test]
+async fn a_stream_the_caller_hangs_up_records_the_issue_too() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = send_with(
+        &gw,
+        "POST",
+        "/main/v1/chat/completions",
+        Some(KEY),
+        &[("x-tehas-issue", "378")],
+        r#"{"model":"slow","stream":true}"#,
+    )
+    .await;
+    let mut body = resp.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+    up.gate.notify_one();
+    let r = gw.record().await;
+    // The headers had already come, so this is the answer that broke off, not
+    // the caller leaving before them: 200 with usage it never gave.
+    assert_eq!(
+        (r.status, r.tokens, r.issue),
+        (200, Tokens::Unknown, Some(378))
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_before_the_headers_records_the_issue_too() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let body = r#"{"model":"stall"}"#;
+    let mut socket = TcpStream::connect(gw.addr).await.unwrap();
+    let head = format!(
+        "POST /main/v1/chat/completions HTTP/1.1\r\nhost: gw\r\n\
+         authorization: Bearer {KEY}\r\nx-tehas-issue: 378\r\n\
+         content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    gw.in_flight(open("stall", 1)).await;
+    drop(socket);
+    let r = gw.record().await;
+    assert_eq!(
+        (r.status, r.tokens, r.issue),
+        (499, Tokens::Unknown, Some(378))
+    );
+    gw.no_record().await;
+}
+
+#[tokio::test]
+async fn a_read_of_the_cluster_records_nothing_whatever_the_header() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = send_with(
+        &gw,
+        "GET",
+        "/main/v1/cluster",
+        Some(KEY),
+        &[("x-tehas-issue", "378")],
+        "",
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    text(resp).await;
+    gw.no_record().await;
 }
 
 #[tokio::test]
@@ -1202,6 +1488,7 @@ async fn records_are_written_as_lines() {
         time: chrono::Utc::now(),
         caller: "a".into(),
         project: None,
+        issue: None,
         pool: "main".into(),
         model: None,
         status: 200,
@@ -1227,6 +1514,7 @@ fn a_record() -> Record {
         time: chrono::Utc::now(),
         caller: "a".into(),
         project: None,
+        issue: None,
         pool: "main".into(),
         model: None,
         status: 200,

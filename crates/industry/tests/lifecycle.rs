@@ -499,6 +499,7 @@ impl Dirs {
                     priority: decision::Priority::Normal,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
+                    tickets: None,
                 },
             )]),
             gateway: None,

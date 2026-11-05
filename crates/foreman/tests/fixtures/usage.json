@@ -137,5 +137,13 @@
     }
   ],
   "unreadable": 0,
-  "first_error": null
+  "first_error": null,
+  "by_issue": {
+    "acme-web": {
+      "31": { "input": 1200, "output": 300 }
+    },
+    "acme-api": {
+      "7": { "input": 4000, "output": 900 }
+    }
+  }
 }
