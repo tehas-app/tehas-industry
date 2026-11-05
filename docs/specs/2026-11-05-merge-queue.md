@@ -376,9 +376,22 @@ In short:
   so a second forge needs only an adapter. GitHub-only words in this spec
   (draft, `gh pr merge`, verify) name what the GitHub adapter does.
 
+- **A merge hold for a release: the release sets it, a person can too, and
+  both end on their own.**
+  - *By default the release sets it.* The release tooling (`tag-release.sh`,
+    or the millwright when it cuts a release) holds the product's merges from
+    the moment the release pull request is opened until the tag is pushed,
+    then releases the hold. Building and CI go on during a hold; only merging
+    waits.
+  - *A person can set one:* "Hold" in the factory page's merge queue section,
+    or a request in the chat, for anything else (an incident, a risky deploy,
+    a release cut by hand). "Release" ends it.
+  - *Every hold has a time limit* (`hold_max`, default 1 hour, a setting), so
+    a forgotten or crashed hold cannot stop the queue. The merge queue section
+    shows who set the hold, why, and when it ends.
+  - *Where a release can tag a fixed commit*, the hold only needs to cover the
+    release pull request's own merge.
+
 ## Open questions
 
-1. A release may need main still for a while (in the run, no merges while
-   v0.24.7 was tagged). Building and CI go on; only merging waits, with a time
-   limit. Where does that hold come from: a button, a chat request, or the
-   release itself?
+None left at the time of writing.
