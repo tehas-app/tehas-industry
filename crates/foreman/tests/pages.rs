@@ -338,6 +338,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            login: None,
             now: 1793280030,
             domain: Some("example.org".to_owned()),
             usage: String::new(),
@@ -365,6 +366,7 @@ fn a_reported_tag_is_escaped() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            login: None,
             now: 1793280030,
             domain: Some("example.org".to_owned()),
             usage: String::new(),
@@ -398,6 +400,7 @@ fn landing_without_a_domain_has_no_links() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            login: None,
             now: 1793280030,
             domain: None,
             usage: String::new(),
@@ -847,6 +850,7 @@ fn the_landing_page_shows_pools_then_tokens_then_activity_then_endpoints() {
         &k,
         &[],
         &pages::Landing {
+            login: None,
             now: seconds_now(),
             domain: None,
             usage: "<section id=\"usage-mark\"></section>".to_owned(),
@@ -877,6 +881,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         &k,
         &[],
         &pages::Landing {
+            login: None,
             now: seconds_now(),
             domain: None,
             usage: "<section class=\"panel\" id=\"usage\"><h2>Token use</h2></section>".to_owned(),
@@ -931,6 +936,7 @@ fn no_endpoints_draw_nothing() {
         &known(),
         &[],
         &pages::Landing {
+            login: None,
             now: seconds_now(),
             domain: None,
             usage: String::new(),
@@ -1263,6 +1269,7 @@ fn landing_has_a_sign_out_button_that_posts() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            login: None,
             now: 1793280030,
             domain: None,
             usage: String::new(),
@@ -1282,4 +1289,49 @@ fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
     assert!(!html.contains("<style"), "{html}");
     assert!(!html.contains("style="), "{html}");
     assert!(html.contains("width=\"120\" height=\"120\""), "{html}");
+}
+
+#[test]
+fn landing_says_who_is_signed_in_before_sign_out() {
+    let opts = |login: Option<&str>| pages::Landing {
+        login: login.map(str::to_owned),
+        now: 1793280030,
+        domain: None,
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let html = pages::landing(
+        Some(&status()),
+        &known(),
+        &[FACTORY.to_owned()],
+        &opts(Some("octo-cat")),
+    );
+    assert!(
+        html.contains("<span class=\"who\">octo-cat</span><form class=\"signout\""),
+        "{html}"
+    );
+    // A login is GitHub's, and goes on the page as text.
+    let html = pages::landing(Some(&status()), &known(), &[], &opts(Some("<b>")));
+    assert!(
+        html.contains("<span class=\"who\">&lt;b&gt;</span>"),
+        "{html}"
+    );
+    let html = pages::landing(Some(&status()), &known(), &[], &opts(None));
+    assert!(!html.contains("class=\"who\""), "{html}");
+    assert!(!html.contains("{{who}}"), "{html}");
+}
+
+#[test]
+fn the_chat_page_hands_its_script_who_is_signed_in() {
+    let html = pages::chat(Some("octo-cat"));
+    assert!(html.contains("data-login=\"octo-cat\""), "{html}");
+    let html = pages::chat(Some("\"><script>"));
+    assert!(
+        html.contains("data-login=\"&quot;&gt;&lt;script&gt;\""),
+        "{html}"
+    );
+    let html = pages::chat(None);
+    assert!(html.contains("data-login=\"\""), "{html}");
+    assert!(!html.contains("{{login}}"), "{html}");
 }

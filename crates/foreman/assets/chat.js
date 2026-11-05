@@ -403,6 +403,8 @@ const Chat = (() => {
     // chat.<domain>: the other names are under the same domain.
     const domain = host.split(".").slice(1).join(".");
     const me = viewerId(env.session);
+    // Who is signed in, as the server wrote it into the page.
+    const login = (root.getAttribute && root.getAttribute("data-login")) || "";
 
     let factories = [];
     let current = null;
@@ -433,6 +435,7 @@ const Chat = (() => {
         { class: "links" },
         domain ? el("a", { href: "//industry." + domain + "/", text: "Landing page" }) : null,
         dashboard,
+        login ? el("span", { class: "who", text: login }) : null,
         el("form", { class: "signout", method: "post", action: "/auth/signout" }, el("button", { type: "submit", text: "Sign out" })),
       ),
     );
