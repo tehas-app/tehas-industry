@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS skill_reads (
 
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
+/// The waits the last reports named, as JSON, so the page and a restart see
+/// the same deck the session read from its own replies.
+const WAITS: &str = "waits";
 /// Under no factory: the landing page's colours are the whole industry's.
 const COLOURS: (&str, &str) = ("", "usage colours");
 
@@ -270,6 +273,22 @@ impl Store {
     pub fn set_colours(&self, book: &Book) -> Result<(), String> {
         let json = serde_json::to_string(book).map_err(|e| format!("store: {e}"))?;
         self.set(COLOURS.0, COLOURS.1, &json)
+    }
+
+    /// What the reports say waits on the administrator, and the press that
+    /// took a row. Held in the store because the session that reads the
+    /// reports and the server that serves the page share the store and
+    /// nothing else: a second copy would be a second answer.
+    pub fn waits(&self, factory: &str) -> Result<crate::ask::Waits, String> {
+        match self.get(factory, WAITS)? {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: waits: {e}")),
+            None => Ok(crate::ask::Waits::default()),
+        }
+    }
+
+    pub fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
+        let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, WAITS, &json)
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {

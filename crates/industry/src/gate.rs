@@ -9,9 +9,12 @@
 pub enum Gated {
     /// What `industry status --json` prints.
     Status,
-    /// The gateway's token totals, apart from `Status` so that a problem
-    /// with the records cannot touch the factories panel.
-    Usage,
+    /// The gateway's token totals of one factory, apart from `Status` so
+    /// that a problem with the records cannot touch the factories panel. The
+    /// factory is asked for by name, and the answer is built from its
+    /// settings alone: a verb that read the host's whole `[gateway]` could
+    /// print a factory the caller was not asking about.
+    Usage(String),
     /// The gateway's tokens of the last seconds, a line a second for as long
     /// as foreman reads, at most `LIVE_FOR`.
     Live,
@@ -46,7 +49,7 @@ pub const REFUSED: u8 = 77;
 /// cannot keep it going.
 pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 
-/// The request in `command`: exactly `status --json`, `usage --json`,
+/// The request in `command`: exactly `status --json`, `usage --json <p>`,
 /// `live --json`,
 /// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
 /// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
@@ -68,7 +71,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
     };
     match words.as_slice() {
         ["status", "--json"] => Ok(Gated::Status),
-        ["usage", "--json"] => Ok(Gated::Usage),
+        ["usage", "--json", p] => factory(p).map(Gated::Usage),
         ["live", "--json"] => Ok(Gated::Live),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
@@ -85,7 +88,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
         }),
         ["factory", "history", p] => factory(p).map(Gated::History),
         _ => Err(format!(
-            "refused {}: only status --json, usage --json, live --json, and factory drain, undrain, api, disk [--full], clean [--dry-run] or history of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, api, disk [--full], clean [--dry-run] or history of a project",
             shown(command)
         )),
     }

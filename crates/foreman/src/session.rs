@@ -887,12 +887,39 @@ impl Keeper {
             text: self.spec.scrub.clean(&line.text),
             ..line.clone()
         };
+        self.tell_waits(&line);
         match self.store.append(&self.spec.factory, &line) {
             Ok(seq) => {
                 // No page listening is not an error.
                 let _ = self.notify.send((self.spec.factory.clone(), seq));
             }
             Err(e) => eprintln!("industry-foreman: {}: {e}", self.spec.factory),
+        }
+    }
+
+    /// What `line` says waits on the administrator, taken to the store.
+    ///
+    /// The report is read here because this is where the model's own reply is
+    /// written, and the store is the one thing this keeper and the page's
+    /// server share. A line that names no waits changes nothing: ordinary
+    /// talk does not clear a deck an earlier report raised. A row a report
+    /// names again is held by that report's time, so an answer the millwright
+    /// has not settled comes back rather than disappearing.
+    fn tell_waits(&self, line: &Line) {
+        if !matches!(line.kind, Kind::Millwright | Kind::Question) {
+            return;
+        }
+        let rows = crate::ask::waits_of(&line.text, line.at);
+        if rows.is_empty() {
+            return;
+        }
+        let mut held = self.store.waits(&self.spec.factory).unwrap_or_else(|e| {
+            eprintln!("industry-foreman: {}: {e}", self.spec.factory);
+            crate::ask::Waits::default()
+        });
+        held.record(rows);
+        if let Err(e) = self.store.set_waits(&self.spec.factory, &held) {
+            eprintln!("industry-foreman: {}: {e}", self.spec.factory);
         }
     }
 

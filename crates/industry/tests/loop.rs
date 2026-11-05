@@ -150,6 +150,7 @@ fn settings_with(
                     priority: *priority,
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
+                    tickets: None,
                 },
             )
         })
