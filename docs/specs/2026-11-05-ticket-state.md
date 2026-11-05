@@ -292,12 +292,41 @@ GitHub too:
   on GitHub what it waits on. The marker stays too, since tehas counts it.
 - **Development: the cycle's pull request** is linked to its issue, as the
   closing reference already does. Industry only checks that it is there.
-- **Milestone and Projects stay the owner's.** Industry does not set them.
+- **Milestone: see Milestones below.** Projects stay the owner's.
 
 Industry writes these as the App, like `tehas:next`. A field a person changes
 on GitHub is read back like a label: their change stands. tehas reading these
 fields itself, in place of some of its labels, would be a proposal in the
 tehas repository and is not part of this spec.
+
+## Milestones
+
+A managed factory's releases are GitHub milestones, kept by industry.
+
+- **A milestone is a named major or minor release:** a version made by
+  industry and a name of an adjective and an animal, as "0.9 Brisk Badger".
+  The version follows from the project's latest release tag (semver): the
+  next minor by default, the next major when a person makes it one. Names
+  come from word lists in the code, never repeat within a project, and are
+  set when the milestone is made.
+- **There is always a current milestone and a next one.** When the current
+  one is released, the next becomes current and a new next is made with a
+  fresh name.
+- **Epics are pulled into a milestone by a person,** in a new Milestones view
+  of the factory: the current and the next milestone side by side, the open
+  epics not in either, and each milestone's progress. Pulling an epic in sets
+  it and its parts to that milestone on GitHub, as the person who pulled it.
+  The view is served by industry and plugged into the factory's dashboard as
+  the concierge is.
+- **Bugs and chores add up on their own.** A Bug or Task closed as completed
+  that no milestone holds is put in the current milestone, as the next patch
+  of it. A patch has no name of its own: 0.9.1 is still Brisk Badger.
+- **A release is formed by a press, never on its own** (AGENTS.md rule 6).
+  "Release a patch" in the Milestones view tags the next patch version on the
+  default branch, as the person who pressed it, after showing what it holds;
+  "Release the minor" (or major) does the same for the milestone's own
+  version once its epics are closed, and closes the milestone. What the
+  project's CI does with a tag stays the project's.
 
 ## The history
 
