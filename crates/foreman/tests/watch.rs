@@ -290,7 +290,7 @@ async fn gate_status_is_asked_for_as_json() {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
-            r#"printf '{"asked":"%s %s"}' "$1" "$2""#.into(),
+            r#"printf '{"asked":"%s"}' "$*""#.into(),
             "sh".into(),
         ],
     };
@@ -317,7 +317,10 @@ async fn gate_status_is_asked_for_as_json() {
 async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
     let busy = gate_running("exit 75");
     for (asked, err) in [
-        ("status", watch::status_once(&busy).await.unwrap_err()),
+        (
+            "status --json",
+            watch::status_once(&busy).await.unwrap_err(),
+        ),
         (
             "usage --json acme-web",
             watch::usage_once(&busy, FACTORY).await.unwrap_err(),
@@ -346,9 +349,10 @@ async fn gate_usage_is_asked_for_of_one_factory() {
     let v = watch::usage_once(&gate, FACTORY).await.unwrap();
     assert_eq!(v, json!({"asked": "usage --json acme-web"}));
 
-    // The three words are three arguments, not one: the gate splits the
-    // request on single spaces and matches it whole. The trailing `--json`
-    // is the one `ask` always appends.
+    // The three words are three arguments, not one, and nothing follows
+    // them: the gate splits the request on single spaces and matches it
+    // whole, so `usage --json acme-web --json` is refused with 77
+    // (tehas-industry#450).
     let one_word = Gate {
         program: "/bin/sh".into(),
         args: vec![
@@ -358,14 +362,14 @@ async fn gate_usage_is_asked_for_of_one_factory() {
         ],
     };
     let v = watch::usage_once(&one_word, FACTORY).await.unwrap();
-    assert_eq!(v, json!({"words": "usage --json acme-web --json"}));
+    assert_eq!(v, json!({"words": "usage --json acme-web"}));
     let split = Gate {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), r#"printf '{"n":%d}' $#"#.into(), "sh".into()],
     };
     assert_eq!(
         watch::usage_once(&split, FACTORY).await.unwrap(),
-        json!({"n": 4})
+        json!({"n": 3})
     );
 
     // A gate that does not know the form is a failed read, as an older gate is.
@@ -466,12 +470,13 @@ async fn gate_history_is_asked_for_by_project() {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
-            r#"printf '{"api":1,"asked":"%s %s %s","lines":[]}' "$1" "$2" "$3""#.into(),
+            r#"[ "$*" = "factory history acme-web" ] || exit 77; echo '{"api":1,"lines":[]}'"#
+                .into(),
             "sh".into(),
         ],
     };
     let v = watch::history_once(&gate, "acme-web").await.unwrap();
-    // The gate was asked for the project's name, and what it printed of that
+    // The gate was asked exactly its form, with nothing after the name, and what it printed of that
     // factory is what this read holds: an empty window, and not "no history".
     assert_eq!(
         v.lines(),

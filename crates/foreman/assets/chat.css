@@ -41,6 +41,7 @@ a.tab { text-decoration: none; }
 .links { display: flex; align-items: center; gap: 18px; white-space: nowrap; font-size: max(var(--type-small), 13px); }
 .links a { color: var(--bar-quiet); text-decoration: none; }
 .links a:hover { color: var(--bar-text); text-decoration: underline; text-underline-offset: 3px; }
+.who { color: var(--bar-quiet); }
 .signout { margin: 0; }
 .signout button { font: inherit; color: var(--bar-quiet); background: none; border: var(--edge) solid var(--line); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }
 .signout button:hover { color: var(--bar-text); border-color: var(--bar-quiet); }

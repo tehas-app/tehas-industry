@@ -227,6 +227,7 @@ fn gate_refuses_other_commands() {
         "usage --json acme-web; rm -rf /",
         "usage --json  acme-web",
         "usage --json acme-web ",
+        "usage --json acme-web --json",
         "factory  drain acme-web",
         "loop --repo x --state y",
         "",
