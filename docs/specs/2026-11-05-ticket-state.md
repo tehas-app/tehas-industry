@@ -84,8 +84,21 @@ itself.
 - The history and every comment name the signed-in login, not a typed name.
   The unverified viewer name (`crates/foreman/src/presence.rs`) is no longer
   used for anything that writes.
-- Reading needs no sign-in, as today. Every action that writes to GitHub does,
-  and a page without a signed-in person shows no action buttons.
+- Nothing of foreman is served without a sign-in: the landing page, every
+  factory's pages, their JSON and their streams. A request without one gets
+  the sign-in page, or 401 for JSON and streams. This holds whatever a
+  factory's `tickets` setting is.
+- Any GitHub account may sign in. Who may change work is still tehas's rule
+  (its allowed labellers), applied to the person's own account.
+- The sign-in page is a standard one: a large tehas logo, the industry's name
+  and one "Sign in with GitHub" button, in foreman's theme
+  (`crates/foreman/assets/theme.css`), light and dark. The logo is drawn from
+  the mark in `crates/foreman/assets/favicon.svg`.
+- Callers that are programs keep their own keys, as today: the industry MCP
+  server and the model gateway are not behind the sign-in.
+- A factory's page framed by its own dashboard needs the sign-in too. The
+  session cookie must work inside that frame; the builder checks this in a
+  browser.
 - The App's client secret is in industry's Secrets. A person's token is held
   only in foreman's memory for the session and never written to the store,
   a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
