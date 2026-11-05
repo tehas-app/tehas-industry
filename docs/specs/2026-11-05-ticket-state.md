@@ -115,7 +115,7 @@ itself.
 | The ticket state | follows from the labels | one row per ticket |
 | Queue order and pins | `tehas:next` only | yes, as today |
 | History of states | no | yes |
-| The ticket chat (#398) | only its decisions and conclusions, as comments | the whole conversation |
+| The ticket chat (#398), one per person | what someone pressed "Add to logbook" on, decisions and actions, as comments | each person's conversation, seen only by them |
 | Tokens per ticket | no | read from the gateway, as today |
 
 Anything in industry's database that is lost costs convenience, not
@@ -197,6 +197,59 @@ Today `queue::labels` removes a `tehas:next` the rule did not pick, whoever
 set it. Under managed state, a `tehas:next` a person adds is read as a pin to
 the top of the priority order, and the queue leaves that label alone until a
 person takes it off.
+
+## The ticket page
+
+Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
+beesknees26 (`crates/foreman/assets/theme.css`). It works on a phone and a
+wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
+
+- **The chat is the one place to act.** It reads like a messaging app:
+  bubbles, yours on the right, state changes as small lines between them,
+  questions with their choices as buttons, quick actions (start, hold, to the
+  top, retry, plan) above the message box.
+- **The chat is about this ticket only.** It may link to other tickets, and
+  the assistant in it may read other tickets and their comments to answer,
+  shown as a read-only reference. It never acts on another ticket and never
+  moves the conversation to one: every button and quick action is about the
+  ticket the page is for.
+- **The chat is per person.** Each signed-in person has their own chat with
+  the assistant about the ticket, which no one else sees. What comes out of
+  it goes to the logbook, where everyone sees it.
+- **Everyone sees the latest decisions.** A decision anyone posts to the
+  logbook also shows in every person's chat as a line between the bubbles
+  ("teammate held #398 · in the logbook"), so no one decides on an old
+  picture. The assistant reads the logbook before it answers.
+- **The chat is locked while the ticket is worked on.** While a cycle runs
+  on it, a planning turn runs, or a cycle refreshes its pull request
+  (`tehas:running`, `tehas:planning`, `tehas:refreshing`), nothing can be
+  posted to the logbook from the chat: no "Add to logbook", no decision
+  buttons, no quick actions. The person can still talk with the assistant. A
+  line at the top says what runs and that logging opens again when it stops.
+  Between planning turns, when a question waits for an answer, the chat is
+  open, so the question can be answered. The lock is checked again on the
+  server when a press arrives, not only in the page.
+- **While locked, a person can ask how the work is going.** The assistant
+  answers from what industry already reads, without touching the run: the
+  step the cycle or planning turn is on, how long it has run against the
+  usual for this factory, the tokens it has used, when it last did something,
+  and whether anything looks stuck. It says plainly when it cannot tell. It
+  never stops, retries or changes the run from the chat (AGENTS.md rule 3).
+- **No label names on the page.** The chat and the logbook say what a label
+  change means, in plain words, never the label: "janit assigned this to be
+  worked on" for `tehas:ready`, "janit asked for a plan" for `tehas:plan`,
+  "janit held this" for a hold, "the factory started work" for
+  `tehas:running`, "waiting on an answer" for `tehas:question`. The words for
+  each label live in one table in the code, so the page and the assistant say
+  the same thing. A hold comment on GitHub still names `tehas:ready`, since
+  someone reading GitHub without industry needs it to release the hold.
+- **The logbook is the reference.** A plain read-only list of the ticket's
+  comments on GitHub, with who and when, set apart from the chat. It has no
+  message box and no buttons.
+- **The chat posts to the logbook only on a press.** A message stays in the
+  chat until someone presses "Add to logbook" on it; a decision button or a
+  quick action is that press. Each press posts one comment to the ticket on
+  GitHub as the person who pressed it, and the bubble then says so.
 
 ## The history
 
