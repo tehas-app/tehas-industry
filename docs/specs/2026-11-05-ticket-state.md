@@ -315,9 +315,8 @@ A managed factory's releases are GitHub milestones, kept by industry.
   set when the milestone is made. The name is in Finnish, adjective and animal
   both, and the animals are Finnish fauna only, wild species native to
   Finland: karhu, ilves, ahma, hirvi, poro, norppa, metso, joutsen, kurki,
-  korppi, hauki, saukko, jänis and the like. The adjective agrees with the
-  animal as Finnish needs, so the lists hold whole names' parts in their
-  basic form. The name keeps its letters (ä, ö) in the milestone's title; the
+  korppi, hauki, saukko, jänis and the like. Both words are in the basic form
+  (nominative singular). The name keeps its letters (ä, ö) in the milestone's title; the
   tag is the version only.
 - **There is always a current milestone and a next one.** When the current
   one is released, the next becomes current and a new next is made with a
