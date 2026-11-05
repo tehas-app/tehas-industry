@@ -177,7 +177,7 @@ pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
 }
 
 /// How to ask industry for something: through the gate, as
-/// `<program> <args...> <verb> --json`.
+/// `<program> <args...> <words...>`.
 #[derive(Debug, Clone)]
 pub struct Gate {
     pub program: PathBuf,
@@ -187,7 +187,9 @@ pub struct Gate {
 /// The exit code the gate answers with when it did what was asked.
 const GATE_OK: i32 = 0;
 
-/// What the gate prints for `words`, once: `<words...> --json`. Its exit
+/// What the gate prints for `words`, once. The words are the whole request,
+/// sent as they are: the gate matches the request whole, so each caller
+/// names one of its forms exactly (`gate::parse` in industry). Its exit
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
@@ -210,7 +212,6 @@ async fn ask_ok(
     command
         .args(&gate.args)
         .args(words)
-        .arg("--json")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
@@ -235,7 +236,7 @@ async fn ask_ok(
 
 /// Industry's status once, as the gate prints it.
 pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["status"]).await
+    ask(gate, &["status", "--json"]).await
 }
 
 /// The token use of one factory, as the gate prints it: `usage --json

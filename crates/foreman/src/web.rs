@@ -878,7 +878,7 @@ impl App {
         if site == Site::Industry {
             let domain = domain_of(host);
             return Ok(match (&method, path.as_str()) {
-                (&Method::GET, "/") => self.landing(domain.as_deref()),
+                (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
                 (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
@@ -897,7 +897,7 @@ impl App {
         }
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         Ok(match (&method, parts.as_slice()) {
-            (&Method::GET, [""]) => self.chat_page(),
+            (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.tabs.get(*f) else {
@@ -926,7 +926,15 @@ impl App {
         })
     }
 
-    fn landing(&self, domain: Option<&str>) -> Response<Out> {
+    /// The GitHub login of who signed in with `req`'s cookie, when the site
+    /// has a sign-in.
+    fn login(&self, req: &Request<Incoming>) -> Option<String> {
+        let cookie = req.headers().get(header::COOKIE)?.to_str().ok();
+        let person = self.auth.get()?.person(cookie, now())?;
+        Some(person.login)
+    }
+
+    fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
         let status = self.status();
         let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
@@ -944,6 +952,7 @@ impl App {
                 at,
                 achievements::section,
             ),
+            login,
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
@@ -1050,8 +1059,8 @@ impl App {
         r
     }
 
-    fn chat_page(&self) -> Response<Out> {
-        page(pages::chat())
+    fn chat_page(&self, login: Option<String>) -> Response<Out> {
+        page(pages::chat(login.as_deref()))
     }
 
     fn factories(&self) -> Response<Out> {
