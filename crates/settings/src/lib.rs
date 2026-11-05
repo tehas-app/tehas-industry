@@ -106,10 +106,6 @@
 //! A factory's `factory.toml` may hold `[foreman]` with `tickets` only, to
 //! set it for that factory (spec `2026-11-05-ticket-state.md`).
 //!
-//! With `url`, a factory's dashboard origin is derived from it, see
-//! [`panel_origin`]. A factory there gets the Tokens panel (spec
-//! `2026-11-01-factory-token-view.md`).
-//!
 //! No factory may be named `chat`, `industry`, `concierge` or `gateway`: those are the
 //! chat's, the landing page's, the concierge's and the gateway's names under the domain.
 //!
@@ -3099,15 +3095,6 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with(['.', ':'])).then(|| format!("{scheme}://{factory}{rest}"))
 }
 
-/// The dashboard origin of a factory that gets a panel: one whose
-/// `TEHAS_DOMAIN`, in `instance_env`, is the derived host. Any other factory
-/// is on a name this cannot vouch for, a public one say, and gets none.
-pub fn panel_origin(url: &str, factory: &str, instance_env: &str) -> Option<String> {
-    let origin = dashboard_origin(url, factory)?;
-    let domain = env_value(instance_env, "TEHAS_DOMAIN")?;
-    (origin_host(&origin) == Some(domain.as_str())).then_some(origin)
-}
-
 /// One pool as a person points a tool at it: the base URL on the tailnet
 /// and the models there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3143,22 +3130,6 @@ pub fn endpoints(s: &Settings) -> Vec<Endpoint> {
             pool: pool.clone(),
             url: format!("{origin}/{pool}/v1"),
             models: models.clone(),
-        })
-        .collect()
-}
-
-/// Each factory that gets a panel and its dashboard origin. One place, so
-/// the page that may be framed and the panel that frames it cannot disagree.
-/// An `instance.env` that cannot be read gives no panel.
-pub fn panels(s: &Settings) -> BTreeMap<String, String> {
-    let Some(url) = s.foreman.as_ref().and_then(|c| c.url.as_deref()) else {
-        return BTreeMap::new();
-    };
-    s.factories
-        .iter()
-        .filter_map(|(name, f)| {
-            let env = std::fs::read_to_string(f.dir.join("instance.env")).ok()?;
-            Some((name.clone(), panel_origin(url, name, &env)?))
         })
         .collect()
 }

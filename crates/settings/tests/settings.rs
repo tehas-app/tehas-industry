@@ -1991,56 +1991,6 @@ fn a_dashboard_origin_is_the_url_with_the_factorys_name_for_its_first_label() {
 }
 
 #[test]
-fn a_factory_has_a_panel_only_on_the_derived_host() {
-    let url = "http://industry.tehas";
-    let panel = |env: &str| settings::panel_origin(url, "acme-web", env);
-    assert_eq!(
-        panel("TEHAS_DOMAIN=acme-web.tehas\n").as_deref(),
-        Some("http://acme-web.tehas")
-    );
-    assert_eq!(
-        settings::panel_origin(
-            "http://industry.tehas:8490",
-            "acme-web",
-            "TEHAS_DOMAIN=acme-web.tehas\n"
-        )
-        .as_deref(),
-        Some("http://acme-web.tehas:8490")
-    );
-    assert_eq!(panel("TEHAS_DOMAIN=acme-web.example.org\n"), None);
-    assert_eq!(panel("TEHAS_DOMAIN=other.tehas\n"), None);
-    assert_eq!(panel("TEHAS_REPO=acme/web\n"), None);
-}
-
-#[test]
-fn panels_lists_every_factory_on_its_derived_host_and_no_other() {
-    let repo = foreman_repo();
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}{FOREMAN_ENV_MORE}TEHAS_DOMAIN=acme-web.tehas\n"),
-    );
-    repo.write(
-        "factories/acme-api/instance.env",
-        &format!("{ENV}TEHAS_DOMAIN=api.example.org\n"),
-    );
-    assert!(settings::panels(&repo.load().unwrap()).is_empty());
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
-    );
-    let got = settings::panels(&repo.load().unwrap());
-    assert_eq!(
-        got,
-        std::collections::BTreeMap::from([(
-            "acme-web".to_owned(),
-            "http://acme-web.tehas".to_owned()
-        )])
-    );
-}
-
-#[test]
 fn foreman_pass_minutes_defaults_to_ten() {
     let repo = foreman_repo();
     rewrite_industry(&repo, "pass_minutes = 10\n", "");

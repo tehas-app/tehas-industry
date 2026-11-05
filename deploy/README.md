@@ -673,40 +673,25 @@ and graphs, and nothing of any other factory (spec
 page links to it. It shows what goes through the gateway, so a factory with its
 own `models.json` that points straight at a server has no rows.
 
-To also open the page from the factory's dashboard, as a **Tokens** item, set
-where a browser reaches the landing site and run `foreman create`:
+The page is for the tailnet only, and like every page of foreman it needs a
+GitHub sign-in. No page of the site may be framed.
+
+There is no **Tokens** item in a factory's dashboard any more: tehas has no
+`panel` command (tehas#1145 was never released), and over http a session
+cannot be held inside a frame on another name. A factory's page opens from its
+row on the landing page. A factory that was given the item by hand keeps it
+until a person runs `tehas panel clear tokens` there.
+
+`[foreman] url`, where a browser reaches the landing site, is required for the
+sign-in:
 
 ```toml
 [foreman]
 url = "http://industry.tehas"
 ```
 
-It is an origin, and its first label must be `industry`. A factory's dashboard
-origin is that URL with `industry` replaced by the factory's name, which is what
-`names` gives every factory. Only a factory whose `TEHAS_DOMAIN` is that host,
-`acme-web.tehas` here, gets the item, and only that origin may frame its page.
-Every other page of the site refuses any frame.
-
-The page is for the tailnet only, and like every page of foreman it needs a
-GitHub sign-in. Inside the dashboard's frame it shows the sign-in page, whose
-button opens the sign-in in the whole window, since GitHub's own page refuses
-to be framed. The session cookie is the landing site's own and goes in no
-frame on another name, so over http the item keeps showing the sign-in page;
-the page itself opens from the landing page. So a factory whose dashboard is on a public name gets no item,
-since a public page would have a menu item that opens nothing for most who see
-it. Its page still opens from the landing page.
-
-`foreman create` restarts foreman when the URL changes, after pulling the settings
-into its clone, and then runs `tehas panel set tokens --label Tokens --url
-<url>/factory/<project>` on each factory that qualifies. The URL is public, as
-all of a factory's `live/` is, and holds no secret. A set that fails is said in
-the output and changes nothing else, neither the exit nor the other factories.
-A tehas without panels (tehas#1145) fails this way.
-
-A factory added later, or one that first gains panels from an upgrade, has the
-item after the next `foreman create`, and foreman, which reads the settings when it
-starts, answers 404 for a new factory until then. Removing the setting leaves the
-item on the dashboard until a person runs `tehas panel clear tokens`.
+It is an origin, and its first label must be `industry`. `foreman create`
+restarts foreman when it changes, after pulling the settings into its clone.
 
 ### Local work through the gateway
 

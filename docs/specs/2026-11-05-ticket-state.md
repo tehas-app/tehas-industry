@@ -100,11 +100,9 @@ GitHub without a question.
   the mark in `crates/foreman/assets/favicon.svg`.
 - Callers that are programs keep their own keys, as today: the industry MCP
   server and the model gateway are not behind the sign-in.
-- A factory's page framed by its own dashboard needs the sign-in too. Inside
-  the frame it shows the sign-in page, whose button opens the sign-in in the
-  whole window. Over http the landing site's cookie goes in no frame on
-  another name, so the framed Tokens item cannot hold a session: it waits on
-  the owner (#438).
+- No page of foreman may be framed. The Tokens item in a factory's
+  dashboard is dropped (owner, 2026-11-05): over http a session cannot be held
+  in a frame on another name, and tehas has no `panel` command.
 - A sign-in is tied to the browser that started it by a nonce cookie, so no
   one can hand a person a callback that signs them in as someone else.
 - The App's client secret is in industry's Secrets. A person's token is held
@@ -276,12 +274,10 @@ Labels stay tehas's input. Beside them, a managed factory's tickets use
 GitHub's own structures where GitHub has one, so the ticket reads right on
 GitHub too:
 
-- **Assignee: waits on the owner.** The owner asked for the factory's bot as
-  the assignee while it works. GitHub takes no App's bot account as an
-  assignee: its assignable check answers 404 for `tehas-app-bot[bot]` and 204
-  for a person (checked 2026-11-05). So it is either a machine user per
-  factory or no assignee; #430 asks which. A person is never the assignee
-  because they started work: that is in the logbook.
+- **No assignee** (owner, 2026-11-05). GitHub takes no App's bot account as
+  an assignee: its assignable check answers 404 for a factory's App login and
+  204 for a person. The ticket page and the logbook say who started work and
+  that the factory works on it; nobody is assigned.
 - **Type: Feature, Bug or Task**, GitHub's standard issue types, from the
   title's conventional-commit prefix: `feat` is Feature, `fix` is Bug, the
   rest (`chore`, `docs`, `test`, `refactor`) Task. An epic is Epic when the

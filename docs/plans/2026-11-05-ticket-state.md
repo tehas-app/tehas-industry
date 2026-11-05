@@ -113,9 +113,9 @@ once the parts it waits on have merged: never stacked.
   `/api/<f>/queue`); `the_callback_with_a_bad_state_is_400`;
   `a_signed_in_person_gets_the_page` (fake GitHub token exchange);
   `a_token_is_never_in_the_store_or_a_log`; `signout_forgets_the_session`;
-  `the_signin_page_has_the_logo_and_one_button` (pages.rs, both modes);
-  `a_framed_page_signs_in_inside_its_frame` (cookie `SameSite=None; Secure`
-  only for the framed factory page, `Lax` otherwise).
+  `the_signin_page_has_the_logo_and_one_button` (pages.rs, both modes).
+  Built in #443 with a sign-in per site and host-only cookies; no page may
+  be framed (the Tokens item is dropped).
 - [ ] The viewer name of presence.rs shows the login; nothing that writes
   uses the typed name again.
 - [ ] Implement, `scripts/verify.sh`, commit. Note in the PR the owner step.
@@ -236,7 +236,7 @@ once the parts it waits on have merged: never stacked.
 - Produces: `pub fn fields(title: &str, place: &Place, now: &Fields, options: &Options) -> Changes`
   with type (Feature, Bug, Task, Epic when defined), priority (Urgent, High,
   Medium, Low by the field's own options), blocked-by links. Pure half in its
-  own pull request; the assignee waits on the owner (GitHub takes no App bot
+  own pull request. No assignee, by the owner's choice (GitHub takes no App bot
   as an assignee, see #430).
 
 - [ ] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
