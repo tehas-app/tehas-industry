@@ -71,10 +71,14 @@ and no state on the ticket page beyond what the labels say.
 
 ## Sign-in
 
-A person signs in to foreman with their GitHub account, once for the whole
-industry: the landing page and every factory's pages. It uses foreman's
+A person signs in to foreman with their GitHub account. It uses foreman's
 existing GitHub App, which can act for a signed-in person as well as for
-itself.
+itself. The landing site and the chat's site each sign in for themselves,
+with a host-only cookie and a callback of their own: a cookie with a
+`Domain` is refused by browsers on a one-label name such as `koala`, and
+where it is taken it would reach every factory's dashboard under the same
+name. Once a person has allowed the App, the second site passes through
+GitHub without a question.
 
 - Everything a person does from a page (start, move a `tehas:ready`, hold,
   release, answer) is written to GitHub with their own token, so GitHub shows
@@ -84,8 +88,25 @@ itself.
 - The history and every comment name the signed-in login, not a typed name.
   The unverified viewer name (`crates/foreman/src/presence.rs`) is no longer
   used for anything that writes.
-- Reading needs no sign-in, as today. Every action that writes to GitHub does,
-  and a page without a signed-in person shows no action buttons.
+- Nothing of foreman is served without a sign-in: the landing page, every
+  factory's pages, their JSON and their streams. A request without one gets
+  the sign-in page, or 401 for JSON and streams. This holds whatever a
+  factory's `tickets` setting is.
+- Any GitHub account may sign in. Who may change work is still tehas's rule
+  (its allowed labellers), applied to the person's own account.
+- The sign-in page is a standard one: a large tehas logo, the industry's name
+  and one "Sign in with GitHub" button, in foreman's theme
+  (`crates/foreman/assets/theme.css`), light and dark. The logo is drawn from
+  the mark in `crates/foreman/assets/favicon.svg`.
+- Callers that are programs keep their own keys, as today: the industry MCP
+  server and the model gateway are not behind the sign-in.
+- A factory's page framed by its own dashboard needs the sign-in too. Inside
+  the frame it shows the sign-in page, whose button opens the sign-in in the
+  whole window. Over http the landing site's cookie goes in no frame on
+  another name, so the framed Tokens item cannot hold a session: it waits on
+  the owner (#438).
+- A sign-in is tied to the browser that started it by a nonce cookie, so no
+  one can hand a person a callback that signs them in as someone else.
 - The App's client secret is in industry's Secrets. A person's token is held
   only in foreman's memory for the session and never written to the store,
   a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
@@ -102,7 +123,7 @@ itself.
 | The ticket state | follows from the labels | one row per ticket |
 | Queue order and pins | `tehas:next` only | yes, as today |
 | History of states | no | yes |
-| The ticket chat (#398) | only its decisions and conclusions, as comments | the whole conversation |
+| The ticket chat (#398), one per person | what someone pressed "Add to logbook" on, decisions and actions, as comments | each person's conversation, seen only by them |
 | Tokens per ticket | no | read from the gateway, as today |
 
 Anything in industry's database that is lost costs convenience, not
@@ -184,6 +205,159 @@ Today `queue::labels` removes a `tehas:next` the rule did not pick, whoever
 set it. Under managed state, a `tehas:next` a person adds is read as a pin to
 the top of the priority order, and the queue leaves that label alone until a
 person takes it off.
+
+## The ticket page
+
+Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
+beesknees26 (`crates/foreman/assets/theme.css`). It works on a phone and a
+wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
+
+- **The chat is the one place to act.** It reads like a messaging app:
+  bubbles, yours on the right, state changes as small lines between them,
+  questions with their choices as buttons, quick actions (start, hold, to the
+  top, retry, plan) above the message box.
+- **The chat is about this ticket only.** It may link to other tickets, and
+  the assistant in it may read other tickets and their comments to answer,
+  shown as a read-only reference. It never acts on another ticket and never
+  moves the conversation to one: every button and quick action is about the
+  ticket the page is for.
+- **The chat is per person.** Each signed-in person has their own chat with
+  the assistant about the ticket, which no one else sees. What comes out of
+  it goes to the logbook, where everyone sees it.
+- **Everyone sees the latest decisions.** A decision anyone posts to the
+  logbook also shows in every person's chat as a line between the bubbles
+  ("teammate held #398 · in the logbook"), so no one decides on an old
+  picture. The assistant reads the logbook before it answers.
+- **The chat is locked while the ticket is worked on.** While a cycle runs
+  on it, a planning turn runs, or a cycle refreshes its pull request
+  (`tehas:running`, `tehas:planning`, `tehas:refreshing`), nothing can be
+  posted to the logbook from the chat: no "Add to logbook", no decision
+  buttons, no quick actions. The person can still talk with the assistant. A
+  line at the top says what runs and that logging opens again when it stops.
+  Between planning turns, when a question waits for an answer, the chat is
+  open, so the question can be answered. The lock is checked again on the
+  server when a press arrives, not only in the page.
+- **While locked, a person can ask how the work is going.** The assistant
+  answers from what industry already reads, without touching the run: the
+  step the cycle or planning turn is on, how long it has run against the
+  usual for this factory, the tokens it has used, when it last did something,
+  and whether anything looks stuck. It says plainly when it cannot tell. It
+  never stops, retries or changes the run from the chat (AGENTS.md rule 3).
+- **A part of an epic waits for the parts before it.** An epic's parts go
+  to the factory in the epic's order. While an earlier part, or another
+  ticket it is marked blocked on, is still open (`State::Waits`, as the queue
+  reads it), nothing on the page sends this ticket to the factory: "Start",
+  "Retry", "Plan" and "Refine" are greyed out. A line at the top of the chat
+  says so, as the working lock does: "Part 3 of epic #405. It waits on #423
+  and #424, and can be assigned to be worked on once they close." The tickets
+  named are links. The logbook stays open: talking, holding, moving it in the
+  order and adding to the logbook all work. When the last one closes, the
+  line goes and the buttons open. The server checks this again when a press
+  arrives.
+- **No label names on the page.** The chat and the logbook say what a label
+  change means, in plain words, never the label: "janit assigned this to be
+  worked on" for `tehas:ready`, "janit asked for a plan" for `tehas:plan`,
+  "janit held this" for a hold, "the factory started work" for
+  `tehas:running`, "waiting on an answer" for `tehas:question`. The words for
+  each label live in one table in the code, so the page and the assistant say
+  the same thing. A hold comment on GitHub still names `tehas:ready`, since
+  someone reading GitHub without industry needs it to release the hold.
+- **The logbook is the reference.** A plain read-only list of the ticket's
+  comments on GitHub, with who and when, set apart from the chat. It has no
+  message box and no buttons.
+- **The chat posts to the logbook only on a press.** A message stays in the
+  chat until someone presses "Add to logbook" on it; a decision button or a
+  quick action is that press. Each press posts one comment to the ticket on
+  GitHub as the person who pressed it, and the bubble then says so.
+
+## GitHub's own fields
+
+Labels stay tehas's input. Beside them, a managed factory's tickets use
+GitHub's own structures where GitHub has one, so the ticket reads right on
+GitHub too:
+
+- **Assignee: waits on the owner.** The owner asked for the factory's bot as
+  the assignee while it works. GitHub takes no App's bot account as an
+  assignee: its assignable check answers 404 for `tehas-app-bot[bot]` and 204
+  for a person (checked 2026-11-05). So it is either a machine user per
+  factory or no assignee; #430 asks which. A person is never the assignee
+  because they started work: that is in the logbook.
+- **Type: Feature, Bug or Task**, GitHub's standard issue types, from the
+  title's conventional-commit prefix: `feat` is Feature, `fix` is Bug, the
+  rest (`chore`, `docs`, `test`, `refactor`) Task. An epic is Epic when the
+  organisation defines that type, otherwise Feature. A type a person set by
+  hand is kept.
+- **Priority: the issue field.** From the queue: urgent is Urgent, the issues
+  carrying `tehas:next` are High, the rest of the order Medium, an issue
+  outside the order Low. The names are the field's own options, read from
+  GitHub; a field that is missing or has other options is left alone and
+  said in the queue view, not guessed (AGENTS.md rule 2).
+- **Relationships: sub-issues and "blocked by".** An epic's parts are its
+  sub-issues, as the queue already reads them (`github::parts`). The epic's
+  order and the blocked marker become "blocked by" links, so a ticket shows
+  on GitHub what it waits on. The marker stays too, since tehas counts it.
+- **Development: the cycle's pull request** is linked to its issue, as the
+  closing reference already does. Industry only checks that it is there.
+- **Milestone: see Milestones below.** Projects stay the owner's.
+
+Industry writes these as the App, like `tehas:next`. A field a person changes
+on GitHub is read back like a label: their change stands. tehas reading these
+fields itself, in place of some of its labels, would be a proposal in the
+tehas repository and is not part of this spec.
+
+## Milestones
+
+A managed factory's releases are GitHub milestones, kept by industry.
+
+- **A milestone is a named major or minor release:** a version made by
+  industry and a name of an adjective and an animal, as "0.9 Ripeä Ilves".
+  The version follows from the project's latest release tag (semver), and
+  industry only ever makes minors.
+- **A major is a manual action,** since majors are rare and high impact. A
+  person turns the next milestone into a major in the Milestones view, after
+  a confirmation that names the version it will become; industry never
+  proposes or makes one on its own. Names
+  come from two fixed lists, not from a model: 200 adjectives
+  (`docs/specs/2026-11-05-ticket-state/adjectives.txt`) and 200 animals
+  (`animals.txt` beside it), which the builder moves into the code. Neither
+  word repeats within a project's last 50 milestones; patches do not count,
+  as they have no name of their own. The pick is a pure function of the
+  project's milestone history and the new version (AGENTS.md rule 4), so the
+  same history gives the same name. The name is set when the milestone is
+  made. The name is in Finnish, adjective and animal
+  both, and the animals are Finnish fauna only, wild species native to
+  Finland: karhu, ilves, ahma, hirvi, poro, norppa, metso, joutsen, kurki,
+  korppi, hauki, saukko, jänis and the like. Both words are in the basic form
+  (nominative singular). The name keeps its letters (ä, ö) in the milestone's title; the
+  tag is the version only.
+- **There is always a current milestone and a next one.** The current one
+  is the latest released minor (say 0.9 Ripeä Ilves, out as 0.9.0), which
+  takes the patches. The next one (0.10) gathers the epics pulled into it.
+  When the next one is released, the current one closes, the next becomes
+  current, and a new next is made with a fresh name.
+- **Epics are pulled into a milestone by a person,** in a new Milestones view
+  of the factory: the current and the next milestone side by side, the open
+  epics not in either, and each milestone's progress. Pulling an epic in sets
+  it and its parts to that milestone on GitHub, as the person who pulled it.
+  The view is served by industry and plugged into the factory's dashboard as
+  the concierge is.
+- **Bugs and chores add up on their own.** A Bug or Task closed as completed
+  that no milestone holds is put in the current milestone, toward its next
+  patch. A patch has no name of its own: 0.9.1 is still Ripeä Ilves.
+- **A release is formed by a press, never on its own** (AGENTS.md rule 6).
+  "Release a patch" in the Milestones view shows what the patch holds, then
+  opens a version-bump pull request for the next patch version, as the person
+  who pressed it. "Release the minor", or the major a person made, does the
+  same for the next milestone's own version once its epics are closed.
+  - A person merges the pull request; nothing merges on its own.
+  - Once it is merged, industry tags the merge commit with the version, as
+    the App, and records who pressed and who merged. For a minor or major it
+    then closes the current milestone, makes the released one current, and
+    makes a new next one.
+  - Which files carry the version, and how they change, is a per-factory
+    release setting. A factory without one shows no release buttons
+    (AGENTS.md rule 2). What the project's CI does with the tag stays the
+    project's.
 
 ## The history
 
