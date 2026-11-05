@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +30,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
+use crate::auth::{self, Auth};
 use crate::line::{Kind, Line};
 use crate::pacer::Input;
 use crate::pages::{self, Known};
@@ -139,6 +140,10 @@ pub struct App {
     /// The achievements reads: the closed issues and the history lines of each
     /// factory, each with the failure of its own.
     achievements: Mutex<Achievements>,
+    /// The sign-in, once `serve` sets it. Without it the pages answer as
+    /// before, which only a test's server does: `serve` refuses to start
+    /// without the App's client secret.
+    auth: OnceLock<Arc<Auth>>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -285,6 +290,18 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
+/// A 303 to `to`, with a cookie to set when there is one.
+fn redirect(to: &str, cookie: Option<&str>) -> Response<Out> {
+    let mut r = full(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "");
+    if let Ok(v) = HeaderValue::from_str(to) {
+        r.headers_mut().insert(header::LOCATION, v);
+    }
+    if let Some(c) = cookie.and_then(|c| HeaderValue::from_str(c).ok()) {
+        r.headers_mut().insert(header::SET_COOKIE, c);
+    }
+    r
+}
+
 fn not_found() -> Response<Out> {
     full(
         StatusCode::NOT_FOUND,
@@ -370,7 +387,94 @@ impl App {
             live: broadcast::channel(16).0,
             activity: Mutex::new(activity::Kept::default()),
             achievements: Mutex::new(Achievements::default()),
+            auth: OnceLock::new(),
         })
+    }
+
+    /// From now on nothing is served without a GitHub sign-in.
+    pub fn sign_in_with(&self, auth: Arc<Auth>) {
+        let _ = self.auth.set(auth);
+    }
+
+    /// The sign-in's routes, and the gate before every other route: the
+    /// response when the request is the sign-in's or has no live session.
+    async fn gate(
+        &self,
+        site: Site,
+        method: &Method,
+        path: &str,
+        query: &str,
+        req: &Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Option<Response<Out>> {
+        let auth = self.auth.get()?;
+        // millwright on this machine moves the queue through
+        // `industry-foreman queue`, with no window and no sign-in, as
+        // `mover_of` takes it; windows never come from the loopback.
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        if site == Site::Chat
+            && matches!(parts.as_slice(), ["api", _, "queue"])
+            && matches!(
+                mover_of(req.headers().get("x-viewer"), peer.ip()),
+                Ok(Who::Millwright)
+            )
+        {
+            return None;
+        }
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        let origin = auth.oauth.origin.clone();
+        match (method, path) {
+            (&Method::GET, "/auth/signin") => {
+                let chat = param(query, "site") == Some("chat");
+                let path = param(query, "back").and_then(auth::unform);
+                let back = auth::back_of(chat, path.as_deref());
+                return Some(match auth.start(back, now()) {
+                    Ok(url) => redirect(&url, None),
+                    Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+                });
+            }
+            (&Method::GET, "/auth/callback") => {
+                let code = param(query, "code").unwrap_or("");
+                let state = param(query, "state").unwrap_or("");
+                return Some(match auth.finish(code, state, now()).await {
+                    Ok((id, back)) => redirect(
+                        &auth::back_url(&origin, &back),
+                        Some(&auth::set_cookie(&origin, &id)),
+                    ),
+                    Err(e) => {
+                        eprintln!("industry-foreman: sign-in: {e}");
+                        error(StatusCode::BAD_REQUEST, &e)
+                    }
+                });
+            }
+            (&Method::POST, "/auth/signout") => {
+                auth.sign_out(cookie);
+                return Some(redirect(
+                    &format!("{origin}/"),
+                    Some(&auth::clear_cookie(&origin)),
+                ));
+            }
+            _ => {}
+        }
+        if auth.person(cookie, now()).is_some() {
+            return None;
+        }
+        if auth::wants_data(path) {
+            return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
+        }
+        let site_param = if site == Site::Chat {
+            "chat"
+        } else {
+            "industry"
+        };
+        let href = format!(
+            "{origin}/auth/signin?site={site_param}&back={}",
+            auth::form(path)
+        );
+        Some(page(pages::signin(&href)))
     }
 
     /// Answers connections on `listener` for ever.
@@ -653,6 +757,9 @@ impl App {
             && let Some((kind, bytes)) = pages::asset(&path)
         {
             return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+        }
+        if let Some(answer) = self.gate(site, &method, &path, &query, &req, peer).await {
+            return Ok(answer);
         }
         if site == Site::Industry {
             let domain = domain_of(host);

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use foreman::auth;
 use foreman::config::{self, FactoryConfig};
 use foreman::github::Gh;
 use foreman::pages::Known;
@@ -32,7 +33,7 @@ use tokio::sync::broadcast;
 
 const USAGE: &str =
     "usage: industry-foreman serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
-                              [--github-api URL]
+                              [--github-api URL] [--github-web URL]
        industry-foreman queue <factory> [<move json>]
        industry-foreman relay --listen ADDRESS --gateway URL --key-file FILE
   serve   run a millwright per factory of [foreman], and the web server
@@ -41,11 +42,15 @@ const USAGE: &str =
           --state    where foreman keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_FOREMAN_APP_KEY, each factory's MCP
-                     key and INDUSTRY_FOREMAN_GATE_KEY. The gateway key must
-                     not be here: pi could read it
+                     key, INDUSTRY_FOREMAN_GATE_KEY, and the App's
+                     INDUSTRY_FOREMAN_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_SECRET
+                     for the GitHub sign-in. The gateway key must not be
+                     here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
           --github-api  GitHub's API root (https://api.github.com), for a
+                     stand-in in tests
+          --github-web  GitHub's sign-in root (https://github.com), for a
                      stand-in in tests
   queue   the factory's queue as JSON; with a move, make it first. The
           server is at INDUSTRY_FOREMAN_LISTEN, which serve gives pi
@@ -70,6 +75,7 @@ struct Serve {
     pi: PathBuf,
     gate: String,
     github_api: Option<String>,
+    github_web: Option<String>,
 }
 
 struct RelayArgs {
@@ -95,7 +101,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
                     f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate"
-                    | "--github-api") => f,
+                    | "--github-api" | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -124,6 +130,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
+                github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
             }))
         }
         [verb, rest @ ..] if verb == "relay" => {
@@ -315,6 +322,7 @@ struct Ready {
     gh: Gh,
     gate: Gate,
     scrub: Scrub,
+    oauth: auth::Oauth,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -342,6 +350,16 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         value
     };
     let pem = secret(settings::FOREMAN_APP_KEY, &mut problems);
+    // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
+    // so foreman does not start without one.
+    let client_id = secret(settings::FOREMAN_CLIENT_ID, &mut problems);
+    let client_secret = secret(settings::FOREMAN_CLIENT_SECRET, &mut problems);
+    if foreman.url.is_none() {
+        problems.push(
+            "industry.toml: [foreman] url is needed: GitHub sends people back to <url>/auth/callback"
+                .to_owned(),
+        );
+    }
     if let Some(pem) = &pem
         && let Err(e) = github_app::jwt(foreman.app_id, pem, github_app::now())
     {
@@ -455,7 +473,17 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         gh = gh.with_api(api);
     }
     let shift = shift::millwright(foreman.shift_hours, foreman.shift_context_tokens);
+    let oauth = auth::Oauth {
+        client_id: client_id.unwrap_or_default(),
+        client_secret: client_secret.unwrap_or_default(),
+        web: s
+            .github_web
+            .clone()
+            .unwrap_or_else(|| "https://github.com".to_owned()),
+        origin: foreman.url.clone().unwrap_or_default(),
+    };
     Ok(Ready {
+        oauth,
         gh,
         shift,
         foreman,
@@ -548,6 +576,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
     }
     let app = App::new(Arc::clone(&store), notify, tabs);
+    app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
     app.set_known(r.known);
     for (w, session) in watched {
         tokio::spawn(watch::watch(

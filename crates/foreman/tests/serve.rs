@@ -85,6 +85,8 @@ struct Setup {
     d: Dir,
     repo: PathBuf,
     port: u16,
+    /// The session cookie once `up` signed in.
+    cookie: std::sync::Mutex<Option<String>>,
 }
 
 /// The example's pool, which ships with no servers, with one: `[foreman]` needs it.
@@ -111,7 +113,8 @@ fn setup(mcp_url: &str) -> Setup {
         &format!(
             "\n[foreman]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
              app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             url = \"http://industry.example.org\"\n"
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -127,7 +130,12 @@ fn setup(mcp_url: &str) -> Setup {
     std::fs::create_dir_all(d.0.join("state")).unwrap();
     std::fs::create_dir_all(d.0.join("log")).unwrap();
     std::fs::create_dir_all(d.0.join("bin")).unwrap();
-    Setup { d, repo, port }
+    Setup {
+        d,
+        repo,
+        port,
+        cookie: std::sync::Mutex::new(None),
+    }
 }
 
 impl Setup {
@@ -144,6 +152,12 @@ impl Setup {
         write_mode(
             &s.join("INDUSTRY_FOREMAN_GATE_KEY"),
             "not a real key",
+            0o600,
+        );
+        write_mode(&s.join("INDUSTRY_FOREMAN_CLIENT_ID"), "client-id", 0o600);
+        write_mode(
+            &s.join("INDUSTRY_FOREMAN_CLIENT_SECRET"),
+            "client-secret",
             0o600,
         );
         s
@@ -203,6 +217,8 @@ impl Setup {
             .arg(bin.join("pi"))
             .arg("--github-api")
             .arg(github)
+            .arg("--github-web")
+            .arg(github)
             .env(
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -215,29 +231,91 @@ impl Setup {
     }
 
     async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let cookie = self.cookie.lock().unwrap().clone();
+        let (status, _, body) = self
+            .request(method, "chat.example.org", path, cookie.as_deref(), body)
+            .await;
+        (status, body)
+    }
+
+    /// One request as a browser sends it: the status, the headers and the body.
+    async fn request(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, hyper::HeaderMap, String) {
         let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
         tokio::spawn(conn);
-        let req = Request::builder()
+        let mut req = Request::builder()
             .method(method)
             .uri(path)
-            .header("host", "chat.example.org")
-            .header("x-viewer", "w1")
+            .header("host", host)
+            .header("x-viewer", "w1");
+        if let Some(c) = cookie {
+            req = req.header("cookie", c);
+        }
+        let req = req
             .body(Full::new(Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
             .unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
         let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
+        (status, headers, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// Signs in as GitHub's web flow does: the button, GitHub's answer with
+    /// the state foreman gave, and the cookie foreman sets. Returns the
+    /// cookie as a browser would send it back.
+    async fn sign_in(&self, code: &str) -> (u16, Option<String>) {
+        let (status, headers, _) = self
+            .request(
+                "GET",
+                "industry.example.org",
+                "/auth/signin?site=chat&back=%2F",
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 303);
+        let to = headers["location"].to_str().unwrap().to_owned();
+        let state = to
+            .split("state=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_owned();
+        let (status, headers, _) = self
+            .request(
+                "GET",
+                "industry.example.org",
+                &format!("/auth/callback?code={code}&state={state}"),
+                None,
+                None,
+            )
+            .await;
+        let cookie = headers
+            .get("set-cookie")
+            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
+        (status, cookie)
     }
 
     async fn up(&self) {
         for _ in 0..200 {
             if TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
+                let (status, cookie) = self.sign_in("good").await;
+                assert_eq!(status, 303, "the sign-in did not go through");
+                *self.cookie.lock().unwrap() = cookie;
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -451,4 +529,194 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
         assert!(!transcript.contains(secret), "{secret}: {transcript}");
         assert!(!lines.contains(secret), "{secret}: {lines}");
     }
+}
+
+// --- The sign-in (spec 2026-11-05-ticket-state.md, "Sign-in") ---------------
+
+#[tokio::test]
+async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    for (host, path) in [
+        ("industry.example.org", "/"),
+        ("industry.example.org", "/factory/acme-web"),
+        ("chat.example.org", "/"),
+    ] {
+        let (status, _, body) = s.request("GET", host, path, None, None).await;
+        assert_eq!(status, 200, "{host}{path}");
+        assert!(body.contains("Sign in with GitHub"), "{host}{path}");
+        assert!(body.contains("/auth/signin?site="), "{host}{path}");
+    }
+    for (host, path) in [
+        ("industry.example.org", "/usage.json"),
+        ("industry.example.org", "/live"),
+        ("chat.example.org", "/api/factories"),
+        ("chat.example.org", "/api/acme-web/queue"),
+        ("chat.example.org", "/api/acme-web/lines?after=0"),
+    ] {
+        let (status, _, _) = s.request("GET", host, path, None, None).await;
+        assert_eq!(status, 401, "{host}{path}");
+    }
+    // The assets the sign-in page needs are served to anyone.
+    let (status, _, _) = s
+        .request("GET", "industry.example.org", "/favicon.svg", None, None)
+        .await;
+    assert_eq!(status, 200);
+    // Signed in, the same page is the page.
+    let (status, body) = s.ask("GET", "/api/factories", None).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (status, headers, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            &format!("/auth/callback?code=good&state={}", "0".repeat(64)),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert!(headers.get("set-cookie").is_none());
+    let (status, cookie) = s.sign_in("bad").await;
+    assert_eq!(status, 400);
+    assert_eq!(cookie, None);
+}
+
+#[tokio::test]
+async fn a_state_is_used_once() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (_, headers, _) = s
+        .request("GET", "industry.example.org", "/auth/signin", None, None)
+        .await;
+    let to = headers["location"].to_str().unwrap().to_owned();
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    let path = format!("/auth/callback?code=good&state={state}");
+    let (first, _, _) = s
+        .request("GET", "industry.example.org", &path, None, None)
+        .await;
+    let (again, _, _) = s
+        .request("GET", "industry.example.org", &path, None, None)
+        .await;
+    assert_eq!((first, again), (303, 400));
+}
+
+#[tokio::test]
+async fn signout_forgets_the_session() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let cookie = s.cookie.lock().unwrap().clone().unwrap();
+    let (status, headers, _) = s
+        .request(
+            "POST",
+            "industry.example.org",
+            "/auth/signout",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    assert!(
+        headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    let (status, _, _) = s
+        .request(
+            "GET",
+            "chat.example.org",
+            "/api/factories",
+            Some(&cookie),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_token_is_never_in_the_state_or_the_output() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let _ = s.ask("GET", "/api/factories", None).await;
+    drop(child);
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out)
+            } else {
+                out.push(p)
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&s.d.0.join("state"), &mut files);
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(fake_github::USER_TOKEN), "{}", f.display());
+        assert!(!text.contains("client-secret"), "{}", f.display());
+    }
+}
+
+#[tokio::test]
+async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    std::fs::remove_file(secrets.join("INDUSTRY_FOREMAN_CLIENT_SECRET")).unwrap();
+    let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
+    std::fs::write(
+        s.repo.join("industry.toml"),
+        toml.replace("url = \"http://industry.example.org\"\n", ""),
+    )
+    .unwrap();
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_FOREMAN_CLIENT_SECRET"), "{err}");
+    assert!(err.contains("[foreman] url is needed"), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
 }

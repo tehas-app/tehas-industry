@@ -408,6 +408,10 @@ pub fn schedule(
 
 /// The variable in industry's secrets that holds foreman's App private key.
 pub const FOREMAN_APP_KEY: &str = "INDUSTRY_FOREMAN_APP_KEY";
+/// The variables in industry's secrets that hold foreman's App's client id
+/// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
+pub const FOREMAN_CLIENT_ID: &str = "INDUSTRY_FOREMAN_CLIENT_ID";
+pub const FOREMAN_CLIENT_SECRET: &str = "INDUSTRY_FOREMAN_CLIENT_SECRET";
 /// [`FOREMAN_APP_KEY`]'s name before the rename, read for one release when
 /// the new one is not set.
 pub const OLD_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";

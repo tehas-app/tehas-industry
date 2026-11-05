@@ -524,6 +524,21 @@ container, `foreman`, beside the factories. Off until `industry.toml` has
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_FOREMAN_APP_KEY
    ```
+
+   Nothing of foreman is served without a GitHub sign-in. In the App's
+   settings on GitHub, set the callback URL to `<url>/auth/callback`, where
+   `<url>` is `[foreman] url`, which is now required. `sudo industry init`
+   asks for the App's client id and a client secret made there, or set them
+   yourself:
+
+   ```
+   sudo industry secrets set INDUSTRY_FOREMAN_CLIENT_ID
+   sudo industry secrets set INDUSTRY_FOREMAN_CLIENT_SECRET
+   ```
+
+   Any GitHub account may sign in. What a person can change is still the
+   factory's rule (its allowed labellers), applied to their own account. A
+   restart of foreman signs everyone out.
 4. Foreman's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-foreman`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
