@@ -37,9 +37,20 @@ fn foot() -> String {
     format!("tehas industry v{}", escape(VERSION))
 }
 
-/// The chat page. Its script draws everything above the foot.
-pub fn chat() -> String {
-    CHAT_HTML.replace("{{foot}}", &foot())
+/// The chat page. Its script draws everything above the foot, and shows
+/// `login`, who is signed in, beside Sign out.
+pub fn chat(login: Option<&str>) -> String {
+    CHAT_HTML
+        .replace("{{login}}", &escape(login.unwrap_or("")))
+        .replace("{{foot}}", &foot())
+}
+
+/// Who is signed in, for the top bar, before the Sign out button.
+fn who(login: Option<&str>) -> String {
+    match login {
+        Some(l) => format!("<span class=\"who\">{}</span>", escape(l)),
+        None => String::new(),
+    }
 }
 
 /// The sign-in page: a large tehas logo and one button, whose link is
@@ -363,6 +374,8 @@ pub struct Landing {
     pub usage: String,
     pub activity: String,
     pub achievements: String,
+    /// The GitHub login of who is signed in, shown beside Sign out.
+    pub login: Option<String>,
 }
 
 pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
@@ -409,6 +422,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
         .replace("{{title}}", &title)
         .replace("{{tabs}}", &tabs)
         .replace("{{chat}}", &chat_link)
+        .replace("{{who}}", &who(opts.login.as_deref()))
         .replace("{{foot}}", &foot())
         .replace("{{body}}", &body)
 }
