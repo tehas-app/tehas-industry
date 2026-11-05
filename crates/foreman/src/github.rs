@@ -520,6 +520,85 @@ impl Gh {
         Ok(value)
     }
 
+    /// A person's user token for the `code` GitHub's sign-in gave, through
+    /// the App's web flow at `web` (`https://github.com`). The secret goes in
+    /// the body only, and no error names it or the code.
+    pub async fn user_token(
+        &self,
+        web: &str,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+    ) -> Result<String, String> {
+        let url = format!("{}/login/oauth/access_token", web.trim_end_matches('/'));
+        let body = json!({"client_id": client_id, "client_secret": client_secret, "code": code});
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(&url)
+            .header(header::USER_AGENT, AGENT)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(body.to_string())))
+            .map_err(|_| "the sign-in request could not be made".to_owned())?;
+        let (status, answer) = self.send(req, "the sign-in").await?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the sign-in"));
+        }
+        let v: Value = serde_json::from_slice(&answer)
+            .map_err(|_| "GitHub's answer to the sign-in could not be read".to_owned())?;
+        if let Some(e) = v["error"].as_str() {
+            // GitHub's error is a code such as bad_verification_code.
+            let e: String = e
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take(64)
+                .collect();
+            return Err(format!("GitHub refused the sign-in: {e}"));
+        }
+        v["access_token"]
+            .as_str()
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+            .map(str::to_owned)
+            .ok_or_else(|| "GitHub's answer to the sign-in has no token".to_owned())
+    }
+
+    /// The login of the person whose user token `token` is.
+    pub async fn user_login(&self, token: &str) -> Result<String, String> {
+        let url = format!("{}/user", self.api);
+        let (status, body) = self.ask(Method::GET, &url, token, None).await?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to who signed in"));
+        }
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|_| "GitHub's answer of who signed in could not be read".to_owned())?;
+        v["login"]
+            .as_str()
+            .filter(|l| settings::is_login(l))
+            .map(str::to_owned)
+            .ok_or_else(|| "GitHub's answer of who signed in has no login".to_owned())
+    }
+
+    /// Sends `req` with the bounds every request here has.
+    async fn send(&self, req: Request<Full<Bytes>>, what: &str) -> Result<(u16, Bytes), String> {
+        let answer = async {
+            let resp = self
+                .client
+                .request(req)
+                .await
+                .map_err(|_| format!("{what}: GitHub could not be reached"))?;
+            let status = resp.status().as_u16();
+            let body = Limited::new(resp.into_body(), ANSWER_MAX)
+                .collect()
+                .await
+                .map_err(|_| format!("{what}: GitHub's answer could not be read"))?
+                .to_bytes();
+            Ok((status, body))
+        };
+        tokio::time::timeout(TIMEOUT, answer)
+            .await
+            .map_err(|_| format!("{what}: GitHub did not answer in time"))?
+    }
+
     async fn ask(
         &self,
         method: Method,

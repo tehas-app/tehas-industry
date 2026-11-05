@@ -13,6 +13,7 @@ use serde_json::Value;
 const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
+const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -41,6 +42,14 @@ fn foot() -> String {
 /// The chat page. Its script draws everything above the foot.
 pub fn chat() -> String {
     CHAT_HTML.replace("{{foot}}", &foot())
+}
+
+/// The sign-in page: a large tehas logo and one button, whose link is
+/// `href`, the start of GitHub's sign-in.
+pub fn signin(href: &str) -> String {
+    SIGNIN_HTML
+        .replace("{{href}}", &escape(href))
+        .replace("{{foot}}", &foot())
 }
 
 /// A file the pages load, by its path: its type and its bytes.
