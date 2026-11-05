@@ -594,6 +594,71 @@ impl App {
         })
     }
 
+    /// The achievements panel, drawn from what the readers kept. The cards are
+    /// made here, from the closed issues, the history lines and the gate's
+    /// tokens, so the panel always says what the reads said just now.
+    fn achievements_panel<T>(
+        &self,
+        known: &Known,
+        factories: Vec<String>,
+        tabs: bool,
+        at: i64,
+        then: impl FnOnce(&achievements::Panel<'_>) -> T,
+    ) -> T {
+        // The gate's tokens come from the usage read, not the achievements
+        // reads. `by_issue` is keyed by factory, so each factory gets its own
+        // rows and no other's. A factory the gate gave no rows for has none;
+        // rows that are there and do not read are refused whole, and the note
+        // says so rather than drawing a factory that spent nothing.
+        let mut tokens = BTreeMap::new();
+        let mut tokens_failed = BTreeMap::new();
+        if let Some((answer, _, _)) = &lock(&self.usage).last {
+            for factory in &factories {
+                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
+                    continue;
+                };
+                match achievements::read_tokens(rows) {
+                    Ok(one) => {
+                        tokens.insert(factory.clone(), one);
+                    }
+                    Err(why) => {
+                        tokens_failed.insert(factory.clone(), why);
+                    }
+                }
+            }
+        }
+        let kept = lock(&self.achievements);
+        if !factories.iter().any(|f| kept.known(f)) {
+            return then(&achievements::Panel::Unread);
+        }
+        let lines: BTreeMap<String, achievements::History> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.history_lines()))
+            })
+            .collect();
+        let issues: BTreeMap<String, Vec<Value>> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.closed_issues().to_vec()))
+            })
+            .collect();
+        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        then(&achievements::Panel::Read {
+            cards: &cards,
+            kept: &kept,
+            tokens_failed: &tokens_failed,
+            repos: &known.repos,
+            factories: &factories,
+            tabs,
+            now: at,
+        })
+    }
+
     /// What `/usage.json` answers: the gate's answer, how long ago it was
     /// read, and the panel drawn from them, which the page swaps in.
     pub fn usage_json(&self) -> Value {
@@ -770,15 +835,20 @@ impl App {
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         let at = now();
         let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
-        page(pages::landing(
-            status.as_ref(),
-            &known,
-            &chat,
-            domain,
-            at,
-            &self.usage_view(|view, _| usage::section(view)),
-            &activity,
-        ))
+        let opts = pages::Landing {
+            now: at,
+            domain: domain.map(str::to_owned),
+            usage: self.usage_view(|view, _| usage::section(view)),
+            activity,
+            achievements: self.achievements_panel(
+                &known,
+                known.factories.iter().cloned().collect(),
+                true,
+                at,
+                achievements::section,
+            ),
+        };
+        page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
@@ -791,8 +861,20 @@ impl App {
             }
             known.panels.get(name).cloned()
         };
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The whole section, not its body: a factory's page holds the panel in
+        // its own template, which writes it out as it stands, and the poll's
+        // swap looks the block up by its id.
+        let panel = self.achievements_panel(
+            &known,
+            vec![name.to_owned()],
+            false,
+            at,
+            achievements::section,
+        );
         framed_by(
-            pages::factory(name, &self.factory_view(name, usage::section)),
+            pages::factory(name, &self.factory_view(name, usage::section), &panel),
             origin.as_deref(),
         )
     }
@@ -803,7 +885,16 @@ impl App {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
-        json_answer(StatusCode::OK, &json!({ "panel": panel }))
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The body alone: the page already holds the section, and the script
+        // swaps the block inside it rather than the section around it.
+        let achievements =
+            self.achievements_panel(&known, vec![name.to_owned()], false, at, achievements::body);
+        json_answer(
+            StatusCode::OK,
+            &json!({ "panel": panel, "achievements": achievements }),
+        )
     }
 
     /// The blocks that move each second, on the landing page or

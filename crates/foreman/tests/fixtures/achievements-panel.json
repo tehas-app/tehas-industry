@@ -1,0 +1,107 @@
+{
+  "now": "2026-11-03T12:00:00Z",
+  "issues": {
+    "acme-web": [
+      {
+        "__typename": "Issue",
+        "number": 20,
+        "title": "Checkout rework",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-11-02T09:00:00Z",
+        "body": "## Why\n\nThe cart and the payment step are reworked together, so the totals are worked out once.\n\nMore words nobody reads.",
+        "labels": { "nodes": [{ "name": "epic" }] },
+        "subIssues": { "nodes": [{ "number": 21 }, { "number": 22 }] },
+        "closedByPullRequestsReferences": { "nodes": [] }
+      },
+      {
+        "__typename": "Issue",
+        "number": 21,
+        "title": "Cart totals",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-11-01T10:30:00Z",
+        "body": "Totals are worked out once, in one place.",
+        "labels": { "nodes": [] },
+        "subIssues": { "nodes": [] },
+        "closedByPullRequestsReferences": {
+          "nodes": [
+            { "number": 31, "merged": true, "mergedAt": "2026-10-30T10:00:00Z", "additions": 120, "deletions": 40 }
+          ]
+        }
+      },
+      {
+        "__typename": "Issue",
+        "number": 22,
+        "title": "Payment step",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-10-30T08:00:00Z",
+        "body": "",
+        "labels": { "nodes": [{ "name": "tehas:ready" }] },
+        "subIssues": { "nodes": [] },
+        "closedByPullRequestsReferences": {
+          "nodes": [
+            { "number": 32, "merged": true, "mergedAt": "2026-10-27T11:00:00Z", "additions": 15, "deletions": 3 }
+          ]
+        }
+      },
+      {
+        "__typename": "Issue",
+        "number": 23,
+        "title": "Typo in the footer",
+        "state": "CLOSED",
+        "stateReason": "NOT_PLANNED",
+        "closedAt": "2026-10-29T08:00:00Z",
+        "body": "Closed by hand.",
+        "labels": { "nodes": [] },
+        "subIssues": { "nodes": [] },
+        "closedByPullRequestsReferences": { "nodes": [] }
+      },
+      {
+        "__typename": "Issue",
+        "number": 24,
+        "title": "Closed last month",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-09-01T08:00:00Z",
+        "body": "Out of the window.",
+        "labels": { "nodes": [] },
+        "subIssues": { "nodes": [] },
+        "closedByPullRequestsReferences": { "nodes": [] }
+      }
+    ],
+    "acme-api": [
+      {
+        "__typename": "Issue",
+        "number": 7,
+        "title": "A <script>alert(1)</script> title",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "closedAt": "2026-11-02T06:00:00Z",
+        "body": "Said \"plainly\", with a [link](https://example.org/away) and nothing else.",
+        "labels": { "nodes": [] },
+        "subIssues": { "nodes": [] },
+        "closedByPullRequestsReferences": {
+          "nodes": [
+            { "number": 8, "merged": true, "mergedAt": "2026-11-02T06:00:00Z", "additions": 10, "deletions": 2 }
+          ]
+        }
+      }
+    ]
+  },
+  "lines": {
+    "acme-web": [
+      { "kind": "work", "issue": 21, "started": "2026-11-01T09:00:00Z", "ended": "2026-11-01T10:30:00Z", "outcome": "parked", "parkReason": "merge" },
+      { "kind": "work", "issue": 21, "started": "2026-10-31T10:00:00Z", "ended": "2026-10-31T10:30:00Z", "outcome": "failed", "failureKind": "model" },
+      { "kind": "work", "issue": 22, "started": "2026-10-30T07:00:00Z", "ended": "2026-10-30T08:00:00Z", "outcome": "closed" },
+      { "kind": "plan", "issue": 20, "started": "2026-10-31T09:00:00Z", "ended": "2026-10-31T09:20:00Z", "outcome": "done" },
+      { "kind": "telemetry-rename", "issue": 22, "started": "2026-10-30T06:00:00Z", "ended": "2026-10-30T06:30:00Z" }
+    ],
+    "acme-api": null
+  },
+  "tokens": {
+    "acme-web": { "21": { "input": 1200, "output": 300 } },
+    "acme-api": {}
+  }
+}
