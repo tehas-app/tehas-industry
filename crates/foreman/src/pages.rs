@@ -17,15 +17,13 @@ const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
-/// links, and the dashboard origin of each factory that gets a panel, which
-/// alone may frame its page. A factory's tag is not here: it comes from
+/// links. A factory's tag is not here: it comes from
 /// `industry status --json`, which the loop refreshes every 30 seconds and
 /// which holds what factory.toml says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Known {
     pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
-    pub panels: BTreeMap<String, String>,
     /// The gateway's pools as a person on the tailnet calls them.
     pub endpoints: Vec<settings::Endpoint>,
 }

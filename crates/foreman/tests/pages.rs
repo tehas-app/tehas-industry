@@ -63,7 +63,6 @@ fn known() -> Known {
             "acme-docs".to_owned(),
         ]),
         repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
-        panels: BTreeMap::from([("acme-web".to_owned(), "http://acme-web.tehas".to_owned())]),
         endpoints: Vec::new(),
     }
 }
@@ -733,24 +732,23 @@ async fn a_factorys_page_is_only_on_the_landing_site() {
 }
 
 #[tokio::test]
-async fn only_a_factory_with_a_panel_can_be_framed_and_only_by_its_dashboard() {
+async fn no_page_can_be_framed() {
     let s = server().await;
     s.app.set_status(status());
-    let with = s.get("/factory/acme-web", "industry.example.org").await;
-    assert_eq!(
-        frame_ancestors(&with.csp),
-        "frame-ancestors http://acme-web.tehas"
-    );
-    let without = s.get("/factory/acme-api", "industry.example.org").await;
-    assert_eq!(frame_ancestors(&without.csp), "frame-ancestors 'none'");
-    let rest = |csp: &str| csp.rsplit_once(';').unwrap().0.to_owned();
-    assert_eq!(rest(&with.csp), rest(&without.csp));
-    assert!(with.csp.contains("connect-src 'self'"), "{}", with.csp);
-
-    let landing = s.get("/", "industry.example.org").await;
-    assert_eq!(frame_ancestors(&landing.csp), "frame-ancestors 'none'");
-    let chat = s.get("/", "chat.example.org").await;
-    assert_eq!(frame_ancestors(&chat.csp), "frame-ancestors 'none'");
+    for (path, host) in [
+        ("/factory/acme-web", "industry.example.org"),
+        ("/factory/acme-api", "industry.example.org"),
+        ("/", "industry.example.org"),
+        ("/", "chat.example.org"),
+    ] {
+        let page = s.get(path, host).await;
+        assert_eq!(
+            frame_ancestors(&page.csp),
+            "frame-ancestors 'none'",
+            "{host}{path}"
+        );
+        assert!(page.csp.contains("connect-src 'self'"), "{}", page.csp);
+    }
 }
 
 #[tokio::test]

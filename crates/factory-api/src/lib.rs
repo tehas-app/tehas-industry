@@ -1,7 +1,7 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, and the arguments of `tehas limit set`,
-//! `tehas panel set` and `tehas history`. The shapes are
+//! `tehas history --json`, and the arguments of `tehas limit set` and
+//! `tehas history`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -358,36 +358,4 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
         );
     }
     None
-}
-
-/// tehas's own caps on a panel.
-pub const PANEL_ID_MAX: usize = 32;
-pub const PANEL_LABEL_MAX: usize = 24;
-pub const PANEL_URL_MAX: usize = 512;
-
-/// The arguments after `tehas` for `tehas panel set`. None when tehas would
-/// refuse them, or read one as an option.
-pub fn panel_set(id: &str, label: &str, url: &str) -> Option<Vec<String>> {
-    let id_ok = (1..=PANEL_ID_MAX).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !id.starts_with('-');
-    let label_ok = (1..=PANEL_LABEL_MAX).contains(&label.chars().count())
-        && !label.chars().any(char::is_control)
-        && !label.starts_with('-');
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    let url_ok = url.len() <= PANEL_URL_MAX
-        && rest.is_some_and(|r| {
-            let host = r.split(['/', '?', '#']).next().unwrap_or("");
-            !host.is_empty() && !host.contains('@')
-        })
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
-    (id_ok && label_ok && url_ok).then(|| {
-        ["panel", "set", id, "--label", label, "--url", url]
-            .map(str::to_owned)
-            .to_vec()
-    })
 }

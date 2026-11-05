@@ -260,20 +260,10 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      form-action 'none'; frame-ancestors 'none'";
 
 fn page(body: String) -> Response<Out> {
-    framed_by(body, None)
-}
-
-/// `page`, with `origin` the one site that may frame it. An origin that
-/// cannot go in a header gives no frame, not a wider one.
-fn framed_by(body: String, origin: Option<&str>) -> Response<Out> {
-    let framed = origin.and_then(|o| {
-        let policy = POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {o}"));
-        HeaderValue::from_str(&policy).ok()
-    });
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        framed.unwrap_or(HeaderValue::from_static(POLICY)),
+        HeaderValue::from_static(POLICY),
     );
     r
 }
@@ -474,15 +464,6 @@ impl App {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
-        // A factory's page is framed by its own dashboard: the sign-in page
-        // may be framed there too, and its button opens the sign-in in the
-        // whole window, since GitHub's own page refuses to be framed.
-        if site == Site::Industry
-            && let ["factory", name] = parts.as_slice()
-            && let Some(panel) = lock(&self.known).panels.get(*name).cloned()
-        {
-            return Some(framed_by(pages::signin(&href), Some(&panel)));
-        }
         Some(page(pages::signin(&href)))
     }
 
@@ -969,13 +950,9 @@ impl App {
     /// `name`'s page, when the settings have such a factory. A name that is
     /// only in the usage rows gets no page.
     fn factory_page(&self, name: &str) -> Response<Out> {
-        let origin = {
-            let known = lock(&self.known);
-            if !known.factories.contains(name) {
-                return not_found();
-            }
-            known.panels.get(name).cloned()
-        };
+        if !lock(&self.known).factories.contains(name) {
+            return not_found();
+        }
         let at = now();
         let known = lock(&self.known).clone();
         // The whole section, not its body: a factory's page holds the panel in
@@ -988,10 +965,11 @@ impl App {
             at,
             achievements::section,
         );
-        framed_by(
-            pages::factory(name, &self.factory_view(name, usage::section), &panel),
-            origin.as_deref(),
-        )
+        page(pages::factory(
+            name,
+            &self.factory_view(name, usage::section),
+            &panel,
+        ))
     }
 
     /// What `name`'s page polls: the panel, and no rows.
