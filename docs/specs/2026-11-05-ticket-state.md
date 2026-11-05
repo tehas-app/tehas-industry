@@ -337,11 +337,19 @@ A managed factory's releases are GitHub milestones, kept by industry.
   that no milestone holds is put in the current milestone, as the next patch
   of it. A patch has no name of its own: 0.9.1 is still Ripeä Ilves.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
-  "Release a patch" in the Milestones view tags the next patch version on the
-  default branch, as the person who pressed it, after showing what it holds;
-  "Release the minor", or the major a person made, does the same for the milestone's own
-  version once its epics are closed, and closes the milestone. What the
-  project's CI does with a tag stays the project's.
+  "Release a patch" in the Milestones view shows what the patch holds, then
+  opens a version-bump pull request for the next patch version, as the person
+  who pressed it. "Release the minor", or the major a person made, does the
+  same for the milestone's own version once its epics are closed.
+  - A person merges the pull request; nothing merges on its own.
+  - Once it is merged, industry tags the merge commit with the version, as
+    the App, and records who pressed and who merged. For a minor or major it
+    then closes the milestone, makes the next one current, and makes a new
+    next one.
+  - Which files carry the version, and how they change, is a per-factory
+    release setting. A factory without one shows no release buttons
+    (AGENTS.md rule 2). What the project's CI does with the tag stays the
+    project's.
 
 ## The history
 
