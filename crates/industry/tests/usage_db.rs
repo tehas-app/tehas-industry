@@ -764,6 +764,52 @@ fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
     );
 }
 
+/// Version 3 as 0.8.x made it, with no `issue` column at all: the shape of
+/// a host that had token use before 0.9.0. Its move to 4 failed with "no
+/// such column: issue" until the copy asked what the table holds.
+#[test]
+fn a_database_of_version_3_as_released_keeps_every_total() {
+    let d = dir();
+    {
+        let old = Connection::open(d.db()).unwrap();
+        old.execute_batch(
+            "CREATE TABLE totals (
+               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
+               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
+               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
+               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
+               timed INTEGER NOT NULL DEFAULT 0, rate_sum INTEGER NOT NULL DEFAULT 0,
+               PRIMARY KEY (span, at, factory, person, pool, model));
+             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2, 1, 50000);
+             INSERT INTO kv VALUES ('offset', '0');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let day = today(&d);
+    assert_eq!(
+        (
+            day.issue,
+            day.requests,
+            day.input,
+            day.cached,
+            day.timed,
+            day.rate_sum
+        ),
+        (None, 3, 40, 2, 1, 50_000)
+    );
+    let version: i64 = Connection::open(d.db())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+    append(&d.records(), &line(10));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    assert_eq!(today(&d).input, 50);
+}
+
 // --- The rows of an issue -----------------------------------------------------
 
 /// A factory's own counted record of `input` and `output` tokens on issue
