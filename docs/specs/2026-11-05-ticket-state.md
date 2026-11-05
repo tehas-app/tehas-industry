@@ -71,10 +71,14 @@ and no state on the ticket page beyond what the labels say.
 
 ## Sign-in
 
-A person signs in to foreman with their GitHub account, once for the whole
-industry: the landing page and every factory's pages. It uses foreman's
+A person signs in to foreman with their GitHub account. It uses foreman's
 existing GitHub App, which can act for a signed-in person as well as for
-itself.
+itself. The landing site and the chat's site each sign in for themselves,
+with a host-only cookie and a callback of their own: a cookie with a
+`Domain` is refused by browsers on a one-label name such as `koala`, and
+where it is taken it would reach every factory's dashboard under the same
+name. Once a person has allowed the App, the second site passes through
+GitHub without a question.
 
 - Everything a person does from a page (start, move a `tehas:ready`, hold,
   release, answer) is written to GitHub with their own token, so GitHub shows
@@ -96,9 +100,13 @@ itself.
   the mark in `crates/foreman/assets/favicon.svg`.
 - Callers that are programs keep their own keys, as today: the industry MCP
   server and the model gateway are not behind the sign-in.
-- A factory's page framed by its own dashboard needs the sign-in too. The
-  session cookie must work inside that frame; the builder checks this in a
-  browser.
+- A factory's page framed by its own dashboard needs the sign-in too. Inside
+  the frame it shows the sign-in page, whose button opens the sign-in in the
+  whole window. Over http the landing site's cookie goes in no frame on
+  another name, so the framed Tokens item cannot hold a session: it waits on
+  the owner (#438).
+- A sign-in is tied to the browser that started it by a nonce cookie, so no
+  one can hand a person a callback that signs them in as someone else.
 - The App's client secret is in industry's Secrets. A person's token is held
   only in foreman's memory for the session and never written to the store,
   a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
