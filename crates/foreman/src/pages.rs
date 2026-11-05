@@ -112,6 +112,77 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str()
 }
 
+/// A moment as a `<time>`, with how long ago it was: the one rendering the
+/// activity rows and the achievements cards share, so a page cannot hold two
+/// ideas of what "three hours ago" looks like. `at` and `now` are seconds since
+/// the epoch. A moment that will not format is drawn as a plain age in a
+/// `<span>`: an empty `datetime` beside an age that still prints would read as
+/// a card whose moment was known.
+pub(crate) fn when(at: i64, now: i64) -> String {
+    let Some(t) = chrono::DateTime::from_timestamp(at, 0) else {
+        return format!("<span>{}</span>", crate::usage::ago(now.saturating_sub(at)));
+    };
+    let iso = t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let shown = t.format("%Y-%m-%d %H:%M UTC").to_string();
+    format!(
+        "<time datetime=\"{}\" title=\"{}\">{}</time>",
+        escape(&iso),
+        escape(&shown),
+        crate::usage::ago(now.saturating_sub(at))
+    )
+}
+
+/// An issue number, linked to its repository when one is known. `class` is the
+/// class the panel's own style sheet gives it, since the activity rows and the
+/// cards draw the same element under different names. Without a repository the
+/// number stands alone in a `<span>` of the same class.
+pub(crate) fn issue_link(class: &str, repo: Option<&str>, issue: u64) -> String {
+    match repo {
+        Some(r) => format!(
+            "<a class=\"{class}\" href=\"https://github.com/{}/issues/{}\" target=\"_blank\" \
+             rel=\"noopener\">#{}</a>",
+            escape(r),
+            issue,
+            issue
+        ),
+        None => format!("<span class=\"{class}\">#{issue}</span>"),
+    }
+}
+
+/// Text cut to `limit` characters on a word: its `words`, run together with one
+/// space between them, shortened to the last whole word that fits. The second
+/// is true when the words are longer than `limit` — whether or not the cut
+/// changed anything, which is what both panels ask when they decide to carry
+/// the whole elsewhere. When even one word is too long the cut takes the first
+/// `limit` characters of it rather than drawing nothing, and with `ellipsis` it
+/// ends on the mark the activity rows print.
+pub(crate) fn cut_to_words(words: &[&str], limit: usize, ellipsis: bool) -> (String, bool) {
+    let joined = words.join(" ");
+    let cut = joined.chars().count() > limit;
+    if !cut {
+        return (joined, false);
+    }
+    let room = limit - usize::from(ellipsis);
+    let mut out = String::new();
+    for w in words {
+        let n = out.chars().count() + usize::from(!out.is_empty()) + w.chars().count();
+        if n > room {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out = joined.chars().take(room).collect();
+    }
+    if ellipsis {
+        out.push('…');
+    }
+    (out, true)
+}
+
 fn number(v: &Value, key: &str) -> Option<u64> {
     v[key].as_u64()
 }
@@ -204,12 +275,12 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// One factory's page: its name and `usage`, the token panel, drawn already
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
-pub fn factory(name: &str, usage: &str) -> String {
+pub fn factory(name: &str, usage: &str, achievements: &str) -> String {
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
         .replace("{{foot}}", &foot())
-        .replace("{{body}}", usage)
+        .replace("{{body}}", &format!("{usage}{achievements}"))
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its
@@ -284,23 +355,25 @@ pub fn tabs(body: &str) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the pools
-/// with their factories, then `usage`, the token panel, and `activity`,
-/// millwright's panel, both drawn already. The endpoints come last.
-pub fn landing(
-    status: Option<&Value>,
-    known: &Known,
-    chat: &[String],
-    domain: Option<&str>,
-    now: i64,
-    usage: &str,
-    activity: &str,
-) -> String {
+/// with their factories, then the panels of `opts`, each drawn already: the
+/// tokens, millwright's activity and the achievements. The endpoints come last.
+pub struct Landing {
+    /// When the page is drawn, in seconds since the epoch.
+    pub now: i64,
+    /// The host the page was asked for, which the links are built from.
+    pub domain: Option<String>,
+    pub usage: String,
+    pub activity: String,
+    pub achievements: String,
+}
+
+pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
     let mut body = String::new();
     if let Some(at) = status.and_then(|s| s["at"].as_i64()) {
         let _ = writeln!(
             body,
             "<p class=\"lede\">Industry's last turn was {} s ago.</p>",
-            now.saturating_sub(at).max(0)
+            opts.now.saturating_sub(at).max(0)
         );
     }
     match status {
@@ -315,19 +388,20 @@ pub fn landing(
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
-                body.push_str(&pool_panel(p, known, chat, domain));
+                body.push_str(&pool_panel(p, known, chat, opts.domain.as_deref()));
             }
         }
     }
-    body.push_str(usage);
-    body.push_str(activity);
+    body.push_str(&opts.usage);
+    body.push_str(&opts.activity);
+    body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     // The name, without the port the links keep.
-    let title = domain.map_or_else(
+    let title = opts.domain.as_deref().map_or_else(
         || "Industry".to_owned(),
         |d| escape(d.split(':').next().unwrap_or(d)),
     );
-    let chat_link = match domain {
+    let chat_link = match opts.domain.as_deref() {
         Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
         _ => String::new(),
     };

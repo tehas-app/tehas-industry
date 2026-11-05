@@ -99,6 +99,7 @@ struct Tab {
 enum Change {
     Queue(String),
     Presence(String),
+    Waits(String),
 }
 
 /// The token use the landing page shows.
@@ -705,6 +706,71 @@ impl App {
         })
     }
 
+    /// The achievements panel, drawn from what the readers kept. The cards are
+    /// made here, from the closed issues, the history lines and the gate's
+    /// tokens, so the panel always says what the reads said just now.
+    fn achievements_panel<T>(
+        &self,
+        known: &Known,
+        factories: Vec<String>,
+        tabs: bool,
+        at: i64,
+        then: impl FnOnce(&achievements::Panel<'_>) -> T,
+    ) -> T {
+        // The gate's tokens come from the usage read, not the achievements
+        // reads. `by_issue` is keyed by factory, so each factory gets its own
+        // rows and no other's. A factory the gate gave no rows for has none;
+        // rows that are there and do not read are refused whole, and the note
+        // says so rather than drawing a factory that spent nothing.
+        let mut tokens = BTreeMap::new();
+        let mut tokens_failed = BTreeMap::new();
+        if let Some((answer, _, _)) = &lock(&self.usage).last {
+            for factory in &factories {
+                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
+                    continue;
+                };
+                match achievements::read_tokens(rows) {
+                    Ok(one) => {
+                        tokens.insert(factory.clone(), one);
+                    }
+                    Err(why) => {
+                        tokens_failed.insert(factory.clone(), why);
+                    }
+                }
+            }
+        }
+        let kept = lock(&self.achievements);
+        if !factories.iter().any(|f| kept.known(f)) {
+            return then(&achievements::Panel::Unread);
+        }
+        let lines: BTreeMap<String, achievements::History> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.history_lines()))
+            })
+            .collect();
+        let issues: BTreeMap<String, Vec<Value>> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.closed_issues().to_vec()))
+            })
+            .collect();
+        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        then(&achievements::Panel::Read {
+            cards: &cards,
+            kept: &kept,
+            tokens_failed: &tokens_failed,
+            repos: &known.repos,
+            factories: &factories,
+            tabs,
+            now: at,
+        })
+    }
+
     /// What `/usage.json` answers: the gate's answer, how long ago it was
     /// read, and the panel drawn from them, which the page swaps in.
     pub fn usage_json(&self) -> Value {
@@ -739,6 +805,64 @@ impl App {
             }
             Err(e) => eprintln!("industry-foreman: {factory}: {e}"),
         }
+    }
+
+    /// What waits on `factory`'s administrator, as its reports said it. The
+    /// rows live in the store, which the session that reads the reports and
+    /// this server both reach, so there is one deck and not two. A row whose
+    /// report has gone quiet is not sent, so the deck cannot grow for ever.
+    fn waits_json(&self, f: &str) -> Option<Value> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let at = now();
+        let held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                crate::ask::Waits::default()
+            }
+        };
+        Some(Value::Array(
+            held.kept(at)
+                .iter()
+                .map(|r| {
+                    json!({
+                        "issue": r.issue,
+                        "question": r.question,
+                        "options": r.options,
+                        "link": r.link,
+                        "waiting": at - r.at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// The administrator pressed a row's choice: it is no longer held. The
+    /// choice itself goes as their message by `say`, which is what settles
+    /// the ask; nothing here claims to have settled it, and the row returns
+    /// with the next report that names the wait again.
+    fn pressed(&self, f: &str, issue: u64) -> Option<bool> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let mut held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                return Some(false);
+            }
+        };
+        if !held.pressed(issue) {
+            return Some(false);
+        }
+        if let Err(e) = self.store.set_waits(f, &held) {
+            eprintln!("industry-foreman: {f}: {e}");
+            return Some(false);
+        }
+        let _ = self.changes.send(Change::Waits(f.to_owned()));
+        Some(true)
     }
 
     async fn handle(
@@ -805,7 +929,12 @@ impl App {
                         Ok(v) => json_answer(StatusCode::OK, &v),
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
                     },
+                    (&Method::GET, "waits") => match self.waits_json(&f) {
+                        Some(v) => json_answer(StatusCode::OK, &v),
+                        None => not_found(),
+                    },
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
+                    (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
                     (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
                     (&Method::POST, "control") => self.control(&f, tab, &req),
                     _ => not_found(),
@@ -821,15 +950,20 @@ impl App {
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         let at = now();
         let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
-        page(pages::landing(
-            status.as_ref(),
-            &known,
-            &chat,
-            domain,
-            at,
-            &self.usage_view(|view, _| usage::section(view)),
-            &activity,
-        ))
+        let opts = pages::Landing {
+            now: at,
+            domain: domain.map(str::to_owned),
+            usage: self.usage_view(|view, _| usage::section(view)),
+            activity,
+            achievements: self.achievements_panel(
+                &known,
+                known.factories.iter().cloned().collect(),
+                true,
+                at,
+                achievements::section,
+            ),
+        };
+        page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
@@ -842,8 +976,20 @@ impl App {
             }
             known.panels.get(name).cloned()
         };
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The whole section, not its body: a factory's page holds the panel in
+        // its own template, which writes it out as it stands, and the poll's
+        // swap looks the block up by its id.
+        let panel = self.achievements_panel(
+            &known,
+            vec![name.to_owned()],
+            false,
+            at,
+            achievements::section,
+        );
         framed_by(
-            pages::factory(name, &self.factory_view(name, usage::section)),
+            pages::factory(name, &self.factory_view(name, usage::section), &panel),
             origin.as_deref(),
         )
     }
@@ -854,7 +1000,16 @@ impl App {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
-        json_answer(StatusCode::OK, &json!({ "panel": panel }))
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The body alone: the page already holds the section, and the script
+        // swaps the block inside it rather than the section around it.
+        let achievements =
+            self.achievements_panel(&known, vec![name.to_owned()], false, at, achievements::body);
+        json_answer(
+            StatusCode::OK,
+            &json!({ "panel": panel, "achievements": achievements }),
+        )
     }
 
     /// The blocks that move each second, on the landing page or
@@ -1046,6 +1201,38 @@ impl App {
         );
         tab.sink.input(Input::Admin(text));
         json_answer(StatusCode::OK, &json!({"ok": true}))
+    }
+
+    /// The administrator pressed a row's choice. The row is taken away, and
+    /// that is all this says: the choice itself goes by `say`, and the
+    /// millwright's own `ask answer` is what settles the ask. The row returns
+    /// with the next report that names the wait, so a press that was never
+    /// acted on is not lost, only shown again.
+    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let issue = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
+            Err(_) => None,
+        };
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "the wait has no issue");
+        };
+        // Pressing a row is an act on the factory, so it follows the same
+        // rule as sending a message: one person at the controls.
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        match self.pressed(f, issue) {
+            Some(_) => json_answer(StatusCode::OK, &json!({"ok": true})),
+            None => not_found(),
+        }
     }
 
     async fn move_queue(
@@ -1252,6 +1439,7 @@ impl Stream {
     ) -> Result<(), ()> {
         self.presence().await?;
         self.queue().await?;
+        self.waits().await?;
         self.lines().await?;
         let mut tick =
             tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
@@ -1267,10 +1455,12 @@ impl Stream {
                 r = changes.recv() => match r {
                     Ok(Change::Queue(f)) if f == self.factory => self.queue().await?,
                     Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
+                    Ok(Change::Waits(f)) if f == self.factory => self.waits().await?,
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.queue().await?;
                         self.presence().await?;
+                        self.waits().await?;
                     }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
@@ -1305,6 +1495,14 @@ impl Stream {
                 eprintln!("industry-foreman: {}: {e}", self.factory);
                 Ok(())
             }
+        }
+    }
+
+    async fn waits(&self) -> Result<(), ()> {
+        match self.app.waits_json(&self.factory) {
+            Some(w) => self.send(event("waits", None, &w)).await,
+            // A tab closed between the change and this read is no one's error.
+            None => Ok(()),
         }
     }
 

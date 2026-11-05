@@ -318,7 +318,10 @@ async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
     let busy = gate_running("exit 75");
     for (asked, err) in [
         ("status", watch::status_once(&busy).await.unwrap_err()),
-        ("usage", watch::usage_once(&busy).await.unwrap_err()),
+        (
+            "usage --json acme-web",
+            watch::usage_once(&busy, FACTORY).await.unwrap_err(),
+        ),
     ] {
         assert!(
             err.contains(&format!("the gate's {asked} exited 75")),
@@ -329,17 +332,48 @@ async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
 }
 
 #[tokio::test]
-async fn gate_usage_is_asked_for_as_json() {
+async fn gate_usage_is_asked_for_of_one_factory() {
     let gate = Gate {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
-            r#"printf '{"asked":"%s %s"}' "$1" "$2""#.into(),
+            r#"printf '{"asked":"%s %s %s"}' "$1" "$2" "$3""#.into(),
             "sh".into(),
         ],
     };
-    let v = watch::usage_once(&gate).await.unwrap();
-    assert_eq!(v, json!({"asked": "usage --json"}));
+    // The verb names the factory, because the gate answers for one factory's
+    // settings only and cannot print a factory the caller did not ask about.
+    let v = watch::usage_once(&gate, FACTORY).await.unwrap();
+    assert_eq!(v, json!({"asked": "usage --json acme-web"}));
+
+    // The three words are three arguments, not one: the gate splits the
+    // request on single spaces and matches it whole. The trailing `--json`
+    // is the one `ask` always appends.
+    let one_word = Gate {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"printf '{"words":"%s"}' "$*""#.into(),
+            "sh".into(),
+        ],
+    };
+    let v = watch::usage_once(&one_word, FACTORY).await.unwrap();
+    assert_eq!(v, json!({"words": "usage --json acme-web --json"}));
+    let split = Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), r#"printf '{"n":%d}' $#"#.into(), "sh".into()],
+    };
+    assert_eq!(
+        watch::usage_once(&split, FACTORY).await.unwrap(),
+        json!({"n": 4})
+    );
+
+    // A gate that does not know the form is a failed read, as an older gate is.
+    let refused = Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "exit 77".into(), "sh".into()],
+    };
+    assert!(watch::usage_once(&refused, FACTORY).await.is_err());
 }
 
 fn gate_running(script: &str) -> Gate {
@@ -386,7 +420,7 @@ fn shell_quote(s: &str) -> String {
 }
 
 async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
-    let task = tokio::spawn(watch::keep_usage(s.app.clone(), gate));
+    let task = tokio::spawn(watch::keep_usage(s.app.clone(), gate, FACTORY.to_owned()));
     let app = s.app.clone();
     until(words, move || {
         app.usage_json()["panel"]

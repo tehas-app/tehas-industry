@@ -4,6 +4,7 @@
 
 pub mod achievements;
 pub mod activity;
+pub mod ask;
 pub mod auth;
 pub mod config;
 pub mod github;

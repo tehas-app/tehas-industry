@@ -99,7 +99,12 @@
 //! pool = "main"                  # the gateway pool its model calls go through
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
 //!                                # reaches it: an origin named `industry`
+//! tickets = "managed"            # optional, "labels" (the default) or
+//!                                # "managed"; a factory's own wins
 //! ```
+//!
+//! A factory's `factory.toml` may hold `[foreman]` with `tickets` only, to
+//! set it for that factory (spec `2026-11-05-ticket-state.md`).
 //!
 //! With `url`, a factory's dashboard origin is derived from it, see
 //! [`panel_origin`]. A factory there gets the Tokens panel (spec
@@ -260,6 +265,18 @@ pub struct Settings {
     pub notes: Vec<String>,
 }
 
+impl Settings {
+    /// How `factory`'s tickets are kept: its own `[foreman] tickets`, else
+    /// industry's, else by labels.
+    pub fn tickets(&self, factory: &str) -> Tickets {
+        self.factories
+            .get(factory)
+            .and_then(|f| f.tickets)
+            .or_else(|| self.foreman.as_ref().map(|f| f.tickets))
+            .unwrap_or_default()
+    }
+}
+
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
 /// module doc says who reads it and what is checked of `dir`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +332,31 @@ pub struct Foreman {
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
+    /// How every factory's tickets are kept unless it sets its own.
+    pub tickets: Tickets,
+}
+
+/// How a factory's tickets are kept (spec `2026-11-05-ticket-state.md`):
+/// by GitHub labels alone, as tehas keeps them, or managed by industry in
+/// its own store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tickets {
+    #[default]
+    Labels,
+    Managed,
+}
+
+fn tickets_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Tickets> {
+    match value? {
+        "labels" => Some(Tickets::Labels),
+        "managed" => Some(Tickets::Managed),
+        v => {
+            problems.push(format!(
+                "{at}: foreman tickets {v:?} is not labels or managed"
+            ));
+            None
+        }
+    }
 }
 
 /// The pass's interval when `[foreman]` sets none.
@@ -749,6 +791,8 @@ pub struct Factory {
     /// What the factory may spend, beside its pool's; [`Budget::is_none`]
     /// when it sets none.
     pub budget: Budget,
+    /// Its own `[foreman] tickets`, which wins over industry's.
+    pub tickets: Option<Tickets>,
 }
 
 /// What a factory's `[machine]` adds to the image.
@@ -838,6 +882,7 @@ struct ForemanFile {
     model: String,
     pool: String,
     url: Option<String>,
+    tickets: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -934,6 +979,14 @@ struct FactoryFile {
     #[serde(default)]
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
+    foreman: Option<FactoryForemanFile>,
+}
+
+/// A factory's `[foreman]`: only what a factory may set apart from industry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryForemanFile {
+    tickets: Option<String>,
 }
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
@@ -2270,6 +2323,11 @@ fn factory(
     }
     let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
     problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
+    let tickets = tickets_of(
+        &format!("{at}/factory.toml"),
+        file.foreman.as_ref().and_then(|f| f.tickets.as_deref()),
+        &mut problems,
+    );
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -2282,6 +2340,7 @@ fn factory(
         priority: prio,
         machine: file.machine,
         budget,
+        tickets,
     })
 }
 
@@ -2798,6 +2857,7 @@ fn foreman(
             }
         }
     }
+    let tickets = tickets_of("industry.toml", c.tickets.as_deref(), problems).unwrap_or_default();
     if problems.len() != start {
         return None;
     }
@@ -2813,6 +2873,7 @@ fn foreman(
         model: c.model,
         pool: c.pool,
         url: c.url,
+        tickets,
     })
 }
 

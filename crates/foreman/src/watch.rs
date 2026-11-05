@@ -187,11 +187,6 @@ pub struct Gate {
 /// The exit code the gate answers with when it did what was asked.
 const GATE_OK: i32 = 0;
 
-/// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["status"]).await
-}
-
 /// What the gate prints for `words`, once: `<words...> --json`. Its exit
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
@@ -238,10 +233,18 @@ async fn ask_ok(
     serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
 }
 
-/// The token use once, as the gate prints it. An older gate refuses the
-/// verb, which is a failed read like any other.
-pub async fn usage_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["usage"]).await
+/// Industry's status once, as the gate prints it.
+pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+    ask(gate, &["status"]).await
+}
+
+/// The token use of one factory, as the gate prints it: `usage --json
+/// <project>`, which is what the gate allows. The factory is named because
+/// the verb answers for one factory's settings only, so the gate cannot print
+/// a factory the caller was not asking about. An older gate refuses the form,
+/// which is a failed read like any other.
+pub async fn usage_once(gate: &Gate, factory: &str) -> Result<Value, String> {
+    ask(gate, &["usage", "--json", factory]).await
 }
 
 /// The exit codes of the gate's `factory history <p>`: 1 when the factory
@@ -284,11 +287,12 @@ pub async fn keep_status(app: Arc<App>, gate: Gate) {
 
 /// Reads the token use every `STATUS_EVERY` for the landing page, apart from
 /// the status so neither can touch the other. A failed read keeps the last
-/// one, and its age shows it.
-pub async fn keep_usage(app: Arc<App>, gate: Gate) {
+/// one, and its age shows it. The gate answers for one factory's settings
+/// only, so `factory` names the one the page is drawn from.
+pub async fn keep_usage(app: Arc<App>, gate: Gate, factory: String) {
     loop {
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
-        let read = usage_once(&gate).await;
+        let read = usage_once(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-foreman: token use: {e}");
             app.usage_failed();
