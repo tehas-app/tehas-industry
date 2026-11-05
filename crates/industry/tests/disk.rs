@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use industry::backend::Output;
 use industry::create::Runner;
@@ -304,7 +305,7 @@ fn above_the_prune_line_every_factory_is_pruned() {
     );
     // The floor of the settings travels to tehas, which is the one that knows
     // whose lock is held and what it may remove.
-    let asked: Vec<String> = h.lines("incus exec nessie --cwd /home/tehas -- runuser -u tehas -- env HOME=/home/tehas tehas clean");
+    let asked: Vec<String> = h.lines("incus exec nessie --cwd /home/tehas -- runuser -u tehas -- env HOME=/home/tehas nice -n 19 timeout 1500 tehas clean");
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(
         asked[0].contains(&format!("--min-free-bytes {}", s.disk.min_free_bytes)),
@@ -775,8 +776,8 @@ fn a_cycle_is_named_by_its_factory_and_its_machine() {
 fn a_factory_whose_tehas_has_no_verb_is_said_not_worked_around() {
     let h = full_host();
     h.answer(
-        "incus exec nessie --cwd /home/tehas -- runuser -u tehas -- env HOME=/home/tehas tehas clean",
-        126,
+        "incus exec nessie --cwd /home/tehas -- runuser -u tehas -- env HOME=/home/tehas nice -n 19 timeout 1500 tehas clean",
+        64,
         "",
     );
     let s = settings();
@@ -784,7 +785,8 @@ fn a_factory_whose_tehas_has_no_verb_is_said_not_worked_around() {
     assert!(
         turn.said
             .iter()
-            .any(|l| l.contains("work dirs: not asked") && l.starts_with("nessie: pruned")),
+            .any(|l| l.contains("work dirs: tehas refused the ask")
+                && l.starts_with("nessie: pruned")),
         "{:?}",
         turn.said
     );
@@ -904,6 +906,79 @@ fn an_image_docker_will_not_take_is_said_and_the_prune_goes_on() {
             .any(|c| c.contains(" -f") && c.contains("image rm")),
         "the guard forced a removal: {:?}",
         h.calls.borrow()
+    );
+}
+
+/// A step that outlives the runner's bound is the failure the guard was
+/// written for: on 2026-11-05 the host was full, its daemon slow, and a
+/// `docker builder prune -f` of 30G of cache was exactly the step that took
+/// longer than a boot probe's 25 s. A runner that ends a question at the bound
+/// it was handed sees this; one that ends every question at the same 25 s does
+/// not, and the prune of the minute the disk needed room would be reported as
+/// a failure with no room made.
+#[test]
+fn a_step_that_ignores_the_short_bound_is_allowed_the_guard_s_own_one() {
+    /// A runner that ends a question at the bound it was given, as the real
+    /// one does: asked at the boot probe's 25 s the prune gets no answer, and
+    /// asked at the guard's own it does.
+    struct Late;
+
+    impl Runner for Late {
+        fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+            // The guard asks nothing at the default bound; a runner that did
+            // would be answering a boot probe, whose bound is 25 s.
+            let _ = (program, args);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no answer in 25s".to_owned(),
+            ))
+        }
+
+        fn ask_bound(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+            let line = format!("{program} {}", args.join(" "));
+            // The host's own probe answers at 3 s, well inside any bound: a
+            // turn that could not read the disk would do nothing at all.
+            if line.contains("DockerRootDir") {
+                return Ok(Output {
+                    status: Some(0),
+                    stdout: FULL.as_bytes().to_vec(),
+                    stderr: String::new(),
+                });
+            }
+            if bound > Duration::from_secs(25) {
+                // The reads of the turn answer as the machine would, so the
+                // turn reaches the prune and the prune is what the test is
+                // about.
+                let stdout = match () {
+                    _ if line.contains("builder prune") => "Total: 28.4GB",
+                    _ if line.contains("docker images") => "sha256:old 2026-10-01T10:00:00Z\n",
+                    _ => "",
+                };
+                return Ok(Output {
+                    status: Some(0),
+                    stdout: stdout.as_bytes().to_vec(),
+                    stderr: String::new(),
+                });
+            }
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program}: no answer in {bound:?}"),
+            ))
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+            self.ask(program, args)
+        }
+    }
+
+    let s = settings();
+    let turn = disk::turn(&Late, &s, "tehas-tehas", &Held::default(), T).unwrap();
+    assert!(
+        turn.said
+            .iter()
+            .any(|l| l.starts_with("nessie: pruned") && l.contains("cache: Total: 28.4GB")),
+        "the prune was not given the guard's bound: {:?}",
+        turn.said
     );
 }
 

@@ -32,7 +32,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
-use crate::backend::{Output, as_factory_user, as_root, first_meaningful};
+use crate::backend::{
+    GUARD_TIMEOUT, Output, as_factory_user, as_root, as_root_step, first_meaningful,
+};
 use crate::create::Runner;
 use crate::guard::{self, Cycle, Held, Plan, Reading};
 
@@ -43,12 +45,12 @@ pub const HELD: &str = "held.json";
 /// The finding `industry status` and foreman read.
 pub const FINDING: &str = "disk.json";
 
-/// How long one step of the guard may take. `timeout` runs inside the
-/// container so a wedged Docker daemon cannot hold the guard, and the runner's
-/// own bound on `incus` is a little longer, so a step that ignores `timeout`
-/// is ended by the caller rather than hanging the timer.
-pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
-pub const STEP_BOUND: Duration = Duration::from_secs(1600);
+/// How long one step of the guard may take: [`GUARD_TIMEOUT`], the bound the
+/// runner puts on the `incus` child and the number `timeout` prints inside the
+/// factory's machine. Both are asked of one constant, so a step that ignores
+/// the TERM is ended by the caller rather than hanging the timer, and neither
+/// bound is shorter than the other and truncates it.
+pub const STEP_BOUND: Duration = GUARD_TIMEOUT;
 
 /// The probe's first line, as a test names it, and as the guard's probe prints
 /// it: the guard asks the host one `bash -c` of this and a factory a `bash -c`
@@ -335,7 +337,7 @@ fn factory_issues<R: Runner>(
     factory: &str,
 ) -> Result<Vec<u64>, String> {
     let args = as_factory_user(factory, user, home, &["tehas", "status", "--json"]);
-    let out = ask(r, "incus", &args).map_err(|e| e.to_string())?;
+    let out = ask(r, "incus", &args).map_err(|e| format!("incus: {e}"))?;
     if !out.ok() {
         return Err(out.failure());
     }
@@ -485,7 +487,12 @@ fn do_act<R: Runner>(r: &R, settings: &Settings, act: &guard::Act) -> Result<Str
             // issue is closed and whose lock is held are the factory's own
             // answers, so tehas makes them: industry only asks, and a release
             // without the verb is said rather than worked around.
-            let args = as_factory_user(
+            // The clean runs as the factory's user, but as a step: `nice`
+            // and `timeout` in front of it as the root steps have them. It is
+            // the one step whose whole job is removing work dirs from the
+            // machine that is already full and giving `disk I/O error`, so it
+            // is the last thing that should run at normal priority.
+            let args = as_root_step(
                 factory,
                 &user,
                 &home,
@@ -498,13 +505,16 @@ fn do_act<R: Runner>(r: &R, settings: &Settings, act: &guard::Act) -> Result<Str
                 ],
             );
             let out = ask(r, "incus", &args)?;
-            said.push(if out.ok() {
-                one("work dirs", &out)
-            } else {
+            // A release without the verb answers 64 (EX_USAGE). Say what was
+            // not done and that its cause may be the tehas of this release:
+            // one line, not two, and never a failure of the guard's own.
+            said.push(if out.status == Some(64) {
                 format!(
-                    "work dirs: not asked: {}; tehas of this release may not have the verb",
+                    "work dirs: tehas refused the ask ({}): it may not have the verb",
                     out.failure()
                 )
+            } else {
+                one("work dirs", &out)
             });
             Ok(format!("{factory}: pruned; {}", said.join("; ")))
         }
@@ -554,9 +564,9 @@ fn do_act<R: Runner>(r: &R, settings: &Settings, act: &guard::Act) -> Result<Str
 }
 
 /// One command as root inside a factory's machine: `timeout` bounds it inside,
-/// the runner bounds `incus` outside.
+/// the runner bounds `incus` outside at the same number (see [`STEP_BOUND`]).
 fn root<R: Runner>(r: &R, factory: &str, cmd: &[&str]) -> Result<Output, String> {
-    ask(r, "incus", &as_root(factory, cmd)).map_err(|e| format!("incus: {e}"))
+    ask(r, "incus", &as_root(factory, cmd))
 }
 
 /// A step's answer in one line for the journal: what it said, or that it said
@@ -604,8 +614,13 @@ fn list_images<R: Runner>(r: &R, factory: &str) -> Result<Vec<String>, String> {
 }
 
 /// Ask a program and hand back what it gave, or why it could not be asked.
+/// Every ask of the guard is bounded by [`STEP_BOUND`], not by the runner's
+/// default bound: the boot probe's 25 s is written for a question about a
+/// container that has just booted, and a `docker builder prune -f` on a host
+/// whose build cache is 30G is not that question.
 fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<Output, String> {
-    r.ask(program, args).map_err(|e| format!("{program}: {e}"))
+    r.ask_bound(program, args, STEP_BOUND)
+        .map_err(|e| format!("{program}: {e}"))
 }
 
 /// What the guard leaves for `industry status`, foreman and the owner: what it

@@ -76,9 +76,23 @@ pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
 /// while on a full host.
 pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
 
+/// How long one step of the guard may take. The guard asks each step twice
+/// over: `timeout` runs inside the container so a step that can be interrupted
+/// is ended there, and the runner bounds the `incus` child outside it for a
+/// step that ignores the TERM. The two are one fact, in [`STEP_SECONDS`], so
+/// the outer bound is never shorter than the inner one and a slow prune is
+/// never truncated by the wrong clock.
+pub const STEP_SECONDS: u64 = 1500;
+
 /// A step of the disk guard on one factory: prunes and pauses, so it can run
 /// for as long as the cleaner does, and for the same reason.
-pub const GUARD_TIMEOUT: Duration = Duration::from_secs(1800);
+pub const GUARD_TIMEOUT: Duration = Duration::from_secs(STEP_SECONDS);
+
+/// The `timeout` the guard puts inside a factory's machine, as its argv asks
+/// for it. Kept beside [`GUARD_TIMEOUT`] so the two bounds cannot drift.
+pub fn step_timeout() -> String {
+    format!("{STEP_SECONDS}")
+}
 
 /// The probe `factory disk` runs, the same text the skill's adapter sends
 /// over SSH.
@@ -109,15 +123,50 @@ pub fn as_factory_user(factory: &str, user: &str, home: &str, cmd: &[&str]) -> V
     .collect()
 }
 
-/// `incus exec <factory> --user root -- nice -n 19 timeout 1500 <cmd>`: the
-/// guard reaches Docker and a container's processes as root, which the
+/// `incus exec <factory> --user root -- nice -n 19 timeout <STEP_SECONDS> <cmd>`:
+/// the guard reaches Docker and a container's processes as root, which the
 /// factory's user cannot. Nothing a person typed reaches the shell here; each
 /// argument goes to `incus` as it is. `timeout` is inside the container, so a
-/// wedged Docker daemon cannot hold the guard: `incus` itself is bounded by
-/// [`GUARD_TIMEOUT`] more than `timeout` is.
+/// step that can be interrupted is ended there; the caller bounds `incus`
+/// itself with [`Runner::ask_bound`] at [`GUARD_TIMEOUT`], which is the same
+/// number, so neither bound truncates the other.
 pub fn as_root(factory: &str, cmd: &[&str]) -> Vec<String> {
+    let timeout = step_timeout();
     let mut out = [
-        "exec", factory, "--user", "root", "--", "nice", "-n", "19", "timeout", "1500",
+        "exec", factory, "--user", "root", "--", "nice", "-n", "19", "timeout", &timeout,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<String>>();
+    out.extend(cmd.iter().map(|s| (*s).to_owned()));
+    out
+}
+
+/// What the guard asks the factory's user to run, on its own machine, as a
+/// step: the same argv as [`as_factory_user`], with `nice` and `timeout` in
+/// front of it as [`as_root`] has them. The one step of the guard that runs as
+/// the factory's user is the cleaner removing work dirs from a machine that is
+/// already full, which is the last thing that should run at normal priority
+/// and the one that must be allowed to finish.
+pub fn as_root_step(factory: &str, user: &str, home: &str, cmd: &[&str]) -> Vec<String> {
+    let timeout = step_timeout();
+    let mut out = [
+        "exec",
+        factory,
+        "--cwd",
+        home,
+        "--",
+        "runuser",
+        "-u",
+        user,
+        "--",
+        "env",
+        &format!("HOME={home}"),
+        "nice",
+        "-n",
+        "19",
+        "timeout",
+        &timeout,
     ]
     .into_iter()
     .map(str::to_owned)
@@ -127,7 +176,9 @@ pub fn as_root(factory: &str, cmd: &[&str]) -> Vec<String> {
 }
 
 /// One run of a program as root inside a factory's machine, with `timeout`
-/// around it: the guard's Docker steps, which a wedged daemon can hold.
+/// around it: the guard's Docker steps, which a wedged daemon can hold. The
+/// guard asks them through `Runner::ask_bound` with [`GUARD_TIMEOUT`], which
+/// is the same bound as the `timeout` [`as_root`] prints inside the container.
 pub async fn root_cmd(factory: &str, cmd: &[&str]) -> io::Result<Output> {
     incus(&as_root(factory, cmd), GUARD_TIMEOUT).await
 }

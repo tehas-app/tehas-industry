@@ -153,6 +153,15 @@ pub trait Runner {
     fn pause(&self, time: Duration) {
         let _ = time;
     }
+    /// `ask`, giving up on the child at `bound` rather than at the boot
+    /// probe's [`ASK_BOUND`]. The disk guard's steps run `docker builder
+    /// prune`, `docker image rm` and `docker stats` on a host that is full,
+    /// which is the one time they are slowest, and 25 s is inside what they
+    /// cost. A runner that bounds every question the same keeps `ask`.
+    fn ask_bound(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        let _ = bound;
+        self.ask(program, args)
+    }
 }
 
 pub struct System;
@@ -172,20 +181,24 @@ impl Runner for System {
         command
             .args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        bounded(program, command, None)
+        bounded(program, command, None, ASK_BOUND)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         // A secret on its way in: written to the child, never through a shell.
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, Some(stdin.to_vec()))
+        bounded(program, command, Some(stdin.to_vec()), ASK_BOUND)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask_bound(program, args, ASK_BOUND)
+    }
+
+    fn ask_bound(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None)
+        bounded(program, command, None, bound)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -370,24 +383,32 @@ const ASK_BOUND: Duration = Duration::from_secs(25);
 /// How often the wait looks to see whether the child has exited.
 const ASK_POLL: Duration = Duration::from_millis(20);
 
-/// What a question that outlived [`ASK_BOUND`] says. The same shape as
-/// backend's timed-out `incus`, so a caller reads one form of failure.
-fn no_answer(program: &str) -> io::Error {
+/// What a question that outlived its bound says. The same shape as backend's
+/// timed-out `incus`, so a caller reads one form of failure.
+fn no_answer(program: &str, bound: Duration) -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
-        format!("{program}: no answer in {ASK_BOUND:?}"),
+        format!("{program}: no answer in {bound:?}"),
     )
 }
 
 /// Run `command` with `stdin` as its input, or none, and return what it
-/// printed within [`ASK_BOUND`]. A child still running at the bound is killed
-/// and reaped, so nothing of the question is left behind.
+/// printed within `bound`. A child still running at the bound is killed and
+/// reaped, so nothing of the question is left behind. The questions of the
+/// boot each pass [`ASK_BOUND`]; a step that has to wait on a full host's
+/// Docker daemon passes a longer one, so no step is ended by a bound written
+/// for something else.
 ///
 /// The input and both outputs each have a thread: a child that prints more
 /// than a pipe holds, or takes none of its input, still leaves this thread
 /// free to watch the clock. Killing the child closes its pipes, which ends
 /// those threads.
-fn bounded(program: &str, mut command: Command, stdin: Option<Vec<u8>>) -> io::Result<Output> {
+fn bounded(
+    program: &str,
+    mut command: Command,
+    stdin: Option<Vec<u8>>,
+    bound: Duration,
+) -> io::Result<Output> {
     let named = |e: io::Error| io::Error::new(e.kind(), format!("{program}: {e}"));
     let mut child = command
         .stdin(if stdin.is_some() {
@@ -411,14 +432,14 @@ fn bounded(program: &str, mut command: Command, stdin: Option<Vec<u8>>) -> io::R
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() < ASK_BOUND => thread::sleep(ASK_POLL),
+            Ok(None) if began.elapsed() < bound => thread::sleep(ASK_POLL),
             ended => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = (out.join(), err.join());
                 return Err(match ended {
                     Err(e) => named(e),
-                    _ => no_answer(program),
+                    _ => no_answer(program, bound),
                 });
             }
         }
