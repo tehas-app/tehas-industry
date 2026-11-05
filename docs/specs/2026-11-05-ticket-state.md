@@ -276,7 +276,28 @@ GitHub too:
   assignees API takes only accounts that may be assigned); if it does not,
   this item stops and comes back to the owner.
 
-More fields (type, priority, relationships, milestone) are to follow.
+- **Type: Feature, Bug or Task**, GitHub's standard issue types, from the
+  title's conventional-commit prefix: `feat` is Feature, `fix` is Bug, the
+  rest (`chore`, `docs`, `test`, `refactor`) Task. An epic is Epic when the
+  organisation defines that type, otherwise Feature. A type a person set by
+  hand is kept.
+- **Priority: the issue field.** From the queue: urgent is Urgent, the issues
+  carrying `tehas:next` are High, the rest of the order Medium, an issue
+  outside the order Low. The names are the field's own options, read from
+  GitHub; a field that is missing or has other options is left alone and
+  said in the queue view, not guessed (AGENTS.md rule 2).
+- **Relationships: sub-issues and "blocked by".** An epic's parts are its
+  sub-issues, as the queue already reads them (`github::parts`). The epic's
+  order and the blocked marker become "blocked by" links, so a ticket shows
+  on GitHub what it waits on. The marker stays too, since tehas counts it.
+- **Development: the cycle's pull request** is linked to its issue, as the
+  closing reference already does. Industry only checks that it is there.
+- **Milestone and Projects stay the owner's.** Industry does not set them.
+
+Industry writes these as the App, like `tehas:next`. A field a person changes
+on GitHub is read back like a label: their change stands. tehas reading these
+fields itself, in place of some of its labels, would be a proposal in the
+tehas repository and is not part of this spec.
 
 ## The history
 
