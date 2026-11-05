@@ -3,7 +3,6 @@
 //! factory's host with a kept workspace in it, and an `ssh` of the test's own
 //! that runs the host's script there.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,6 +12,7 @@ use millwright::takeover::{
     default_branch, from_first_mail, last_run, mail_of_diff, origin_repo, parse_read,
     refuse_running, render_pr, test_files,
 };
+use testing::write_exe;
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -506,6 +506,14 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// A script the fixture runs, as opposed to a file it only reads. Mode 0755
+/// comes from `write_exe`, which never has the target open for writing, so a
+/// thread forking elsewhere in this test binary cannot hold it and fail the
+/// exec.
+fn write_script(path: &Path, text: &str) {
+    write_exe(path, text);
+}
+
 impl Fixture {
     /// Origin with a default branch, the checkout, and a host with a kept
     /// workspace cloned from origin, so far with no work in it.
@@ -546,14 +554,13 @@ impl Fixture {
         let tehas = f.dir.join("host/tehas/bin/tehas");
         // Status exits 1 here, as on a factory in `fail`: the object still
         // counts.
-        write(
+        write_script(
             &tehas,
             "#!/bin/bash\nd=$(dirname \"$0\")\n\
              if [ \"$1\" = status ]; then cat \"$d/status.json\"; exit 1; fi\n\
              cat \"$d/history.json\"\n",
         );
-        std::fs::set_permissions(tehas, std::fs::Permissions::from_mode(0o755)).unwrap();
-        write(
+        write_script(
             &f.dir.join("bin/ssh"),
             &format!(
                 "#!/bin/bash\nd='{d}'\nprintf '%s\\n' \"${{@:1:$(($#-1))}}\" >>\"$d/ssh.args\"\n\
@@ -562,11 +569,6 @@ impl Fixture {
                 d = f.dir.display()
             ),
         );
-        std::fs::set_permissions(
-            f.dir.join("bin/ssh"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
         f
     }
 
@@ -1050,8 +1052,7 @@ fn a_stop_after_the_patch_applied_keeps_nothing() {
     f.fail_on("FAILED: test/a_test.sh: a case");
     // The takeover's own worktree gets through; the default branch's does not.
     let hook = f.checkout().join(".git/hooks/post-checkout");
-    write(&hook, "#!/bin/bash\ncase $PWD in */main) exit 1 ;; esac\n");
-    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&hook, "#!/bin/bash\ncase $PWD in */main) exit 1 ;; esac\n");
     let out = f.run(&["12"]);
     assert_eq!(code(&out), 4, "{}{}", stdout(&out), stderr(&out));
     assert!(stderr(&out).contains("nothing kept"), "{}", stderr(&out));

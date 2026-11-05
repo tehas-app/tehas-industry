@@ -3,13 +3,13 @@
 //! reports, and the commands against a `gh` of the test's own.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 use millwright::pulls::{Keeper, Linked, Note, Pull, Titles, ago, cap_of, keep, keeper, stuck};
 use serde_json::{Value, json};
+use testing::write_exe;
 
 const BOT: &str = "factory-bot[bot]";
 const NEEDS: &str = "needs-human-attention";
@@ -334,8 +334,7 @@ fn stub(name: &str, graphql: Option<&Value>) -> PathBuf {
         d = dir.display()
     );
     let gh = dir.join("gh");
-    std::fs::write(&gh, script).unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_exe(&gh, &script);
     dir
 }
 

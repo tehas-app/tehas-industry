@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::pages::escape;
 
@@ -125,9 +125,11 @@ impl Usage {
 /// null, since "not known" is not "none". On the JSON because a drawn row has
 /// no factory, and before drawing so a mistake there cannot leak a row.
 ///
-/// `by_issue` is keyed by factory above its rows, so it keeps that factory's
-/// entry and no other's: on the same JSON the achievements panel is drawn from
-/// the narrowed answer, and a row of another factory would be its tokens.
+/// `by_issue` is narrowed too, down to the one row of `factory`: leaving the
+/// whole map in would keep every other factory's tokens in the value a
+/// factory's page is drawn from. `achievements::read_tokens` reads what is
+/// left, so it is the object of issue numbers and nothing else: `{"101":
+/// {"input": 1200, "output": 300}}`.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
     for key in [
@@ -142,8 +144,9 @@ pub fn narrow(v: &Value, factory: &str) -> Value {
             rows.retain(|r| r["factory"] == factory);
         }
     }
-    if let Some(rows) = out.get_mut("by_issue").and_then(Value::as_object_mut) {
-        rows.retain(|name, _| name == factory);
+    if let Some(by) = out.get_mut("by_issue").and_then(Value::as_object_mut) {
+        let rows = by.remove(factory).unwrap_or_else(|| json!({}));
+        *by = rows.as_object().cloned().unwrap_or_default();
     }
     if let Some(o) = out.as_object_mut() {
         o.remove("first_error");

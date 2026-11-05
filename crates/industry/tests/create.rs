@@ -425,6 +425,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         priority: Priority::Normal,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
+        tickets: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -494,6 +495,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         priority: Priority::Normal,
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
+        tickets: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -865,6 +867,8 @@ impl Dirs {
         std::fs::write(dir.join("instance.env"), ENV).unwrap();
         std::fs::write(dir.join("models.json"), MODELS).unwrap();
         let env = secrets.join("acme-web.env");
+        // A secret the command reads, never runs: the 0600 is the rule being
+        // checked, so it is set here rather than staged by `write_exe`.
         std::fs::write(&env, format!("GH_TOKEN={TOKEN}\n")).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Dirs {
@@ -920,6 +924,7 @@ impl Dirs {
                     priority: Priority::Normal,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
+                    tickets: None,
                 },
             )]),
             gateway: None,
@@ -1095,6 +1100,9 @@ fn the_tokens_come_from_the_shared_file_the_factorys_or_both() {
 
 #[test]
 fn the_tokens_files_are_private_and_outside_the_repository() {
+    // None of these files are `write_exe` material: the command reads them and
+    // never runs what it wrote, so no fork can hold one open, and the modes
+    // below are the thing the assertions read back.
     let d = Dirs::new();
     let e = tokens(&d.secrets, &d.repo, "other").unwrap_err();
     assert!(e.contains("industry.env") && e.contains("other.env"), "{e}");
@@ -1894,6 +1902,7 @@ fn chat_of(factories: &[&str]) -> settings::Foreman {
         model: "m".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        tickets: settings::Tickets::Labels,
     }
 }
 

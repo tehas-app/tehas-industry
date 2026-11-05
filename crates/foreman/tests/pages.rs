@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
+use foreman::achievements;
 use foreman::pacer::Input;
 use foreman::pages::{self, Known};
 use foreman::store::Store;
@@ -1085,17 +1086,20 @@ fn head_of(html: &str) -> Option<&str> {
 /// One factory's two reads, both of which worked: an issue closed a day ago
 /// that its history shows the factory worked on an hour ago.
 fn read_one(app: &App) {
-    app.set_closed(
+    let now = seconds_now();
+    app.closed_read(
         FACTORY,
-        vec![closed_issue(31, "Rework the footer")],
-        seconds_now(),
+        achievements::Closed::read(vec![closed_issue(31, "Rework the footer")], now),
+        now,
     );
-    app.set_history(
+    app.history_read(
         FACTORY,
-        vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
-                    "ended": iso_ago(3_600)})],
-        false,
-        seconds_now(),
+        achievements::Lines::read(
+            vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
+                        "ended": iso_ago(3_600)})],
+            false,
+        ),
+        now,
     );
 }
 

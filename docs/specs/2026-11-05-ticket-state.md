@@ -1,0 +1,212 @@
+# Ticket state in industry
+
+Date: 2026-11-05. Industry keeps each ticket's state in its own database and
+manages it from there. GitHub labels become tehas's input and output, not the
+place a person reads or manages work. The ticket page of #398 is built on
+this.
+
+## Why
+
+Managing work through labels takes a lot of clicking, one label at a time,
+and the labels together do not say where an issue stands. One issue can carry
+`tehas:ready`, `tehas:next`, `tehas:blocked` and `needs-human-attention` at
+once. Priority already has one home, foreman's queue order, but the rest of
+the state does not. With one state per ticket in one place, the queue can be
+managed without guessing what goes where.
+
+## Goals
+
+- One plain state per ticket, which a person can read at a glance: queued
+  (with its place), running, planning, held, waiting on a person (and why),
+  in review, done.
+- A person changes priority and state from foreman's pages, in one action,
+  not by toggling labels.
+- A history per ticket: each change of state, who or what made it, and when.
+- The state database is the base of the ticket page (#398).
+
+## Non-goals
+
+- No change to tehas. It stays as it is, and its labels keep their meaning
+  (AGENTS.md rule 1). If industry needs more from tehas, that is a proposal
+  in the tehas repository.
+- No new GitHub labels.
+- Not a replacement for the millwright's tickets index
+  (`crates/millwright/src/tickets.rs`), which stays a mirror of GitHub.
+
+## Anti-goals
+
+- A factory that cannot work without industry. With industry gone, every
+  ticket must still say on GitHub what a person decided and why, and the
+  factory must carry on with labels alone.
+- Industry fighting a person. A label a person changes on GitHub is never
+  put back.
+- Decisions that live only in industry's database.
+
+## Two modes
+
+**Factory alone.** As today. A person labels an issue `tehas:ready`, the
+factory builds it, asks with `tehas:question` or parks with
+`needs-human-attention`.
+
+**With industry, managed.** `tehas:ready` by hand still starts work. Industry
+reads every label into its state database, works out one state per ticket
+and keeps it. Foreman's pages show that state and are where a person changes
+it. Industry writes the labels that follow from a change, as it already writes
+`tehas:next` from the queue order.
+
+## Configuration
+
+Managed state is set by industry, with a per-factory override, the same way
+tokens and models are:
+
+- `[foreman] tickets = "managed"` or `"labels"` in `industry.toml` is the
+  default for every factory foreman runs.
+- `[foreman] tickets = ...` in a factory's `factory.toml` overrides it for
+  that factory.
+- Unset everywhere means `"labels"`: foreman behaves as today. Any other value
+  stops `industry` loading the settings (AGENTS.md rule 2).
+
+A factory under `"labels"` gets no state rows, no hold or decision actions
+and no state on the ticket page beyond what the labels say.
+
+## Sign-in
+
+A person signs in to foreman with their GitHub account, once for the whole
+industry: the landing page and every factory's pages. It uses foreman's
+existing GitHub App, which can act for a signed-in person as well as for
+itself.
+
+- Everything a person does from a page (start, move a `tehas:ready`, hold,
+  release, answer) is written to GitHub with their own token, so GitHub shows
+  it as theirs and tehas treats it as it would a click on GitHub: its
+  allowed-labellers rule and its answer rules apply unchanged. Industry never
+  widens who may start work.
+- The history and every comment name the signed-in login, not a typed name.
+  The unverified viewer name (`crates/foreman/src/presence.rs`) is no longer
+  used for anything that writes.
+- Reading needs no sign-in, as today. Every action that writes to GitHub does,
+  and a page without a signed-in person shows no action buttons.
+- The App's client secret is in industry's Secrets. A person's token is held
+  only in foreman's memory for the session and never written to the store,
+  a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
+- What the queue writes on its own (`tehas:next`) is still written as the
+  App, as today.
+
+## What lives where
+
+| | GitHub | Industry's database |
+|---|---|---|
+| Labels, as tehas reads and writes them | yes | read in |
+| What a person decided and why | a comment on the ticket | linked to the comment |
+| Holds | a comment, and no `tehas:ready` | the hold and its reason |
+| The ticket state | follows from the labels | one row per ticket |
+| Queue order and pins | `tehas:next` only | yes, as today |
+| History of states | no | yes |
+| The ticket chat (#398) | only its decisions and conclusions, as comments | the whole conversation |
+| Tokens per ticket | no | read from the gateway, as today |
+
+Anything in industry's database that is lost costs convenience, not
+knowledge: the state is rebuilt from labels and comments on the next sync,
+and the order is industry's own today too.
+
+## How state changes
+
+Every change goes through one pure function (AGENTS.md rule 4): given the
+stored state, the labels as read and the action, it returns the new state and
+the label changes and comment to write. The caller reads GitHub and the
+factory and applies the result. It is beside `queue::pick` and `queue::apply`
+in `crates/queue`.
+
+The inputs are:
+
+1. **A label read on sync.** A label the factory writes (`tehas:running`,
+   `tehas:planning`, `tehas:refreshing`, `tehas:awaiting-merge`,
+   `tehas:shipped`, `tehas:question`, `needs-human-attention`) moves the state
+   and is never written back by industry. A label a person writes
+   (`tehas:ready`, `tehas:blocked`, `tehas:urgent`, `tehas:plan`,
+   `tehas:refine`, `tehas:lean`) is an action by that person: industry takes
+   it, records who and when, and does not undo it.
+2. **An action on foreman's pages** by a signed-in person: move, pin, hold,
+   release, start, answer a decision. Each writes the labels it needs and, for
+   a hold, a release or a decision, a comment on the ticket, as that person.
+
+Who set a label comes from the issue's timeline label events, read in the
+sync. A label written as foreman's App is the queue's.
+
+`github::state` (`crates/foreman/src/github.rs`) already works out where one
+issue stands for the queue from its labels. The new function starts from it
+and adds what labels cannot carry: held, and the reason a ticket waits.
+
+### Holds
+
+A hold ("don't touch this until I say so") is:
+
+1. a comment on the ticket naming who held it, why, and that adding
+   `tehas:ready` again releases it;
+2. `tehas:ready` removed, so a factory working alone does not start it either;
+3. a row in industry's database, so the queue view says "held" with the
+   reason, and the queue never gives it `tehas:next`.
+
+Releasing is adding `tehas:ready` again, from the page or on GitHub.
+
+- Only a ticket that has not started can be held: not one running, planning
+  or in review. A cycle is never stopped (AGENTS.md rule 3).
+- A held ticket waiting on others loses `tehas:blocked` too, since tehas
+  starts a lone blocked issue once its blockers close. The hold comment lists
+  what it waited on, and a release puts it back.
+- The hold comment carries a hidden marker. A hold is live until `tehas:ready`
+  is added after it, so it is rebuilt from GitHub when the store is lost.
+- The millwright respects a hold by reading that marker on GitHub, not
+  industry's database, so it holds without industry too. Its skill and
+  scripts change for this.
+
+### Decisions
+
+The checkboxes tehas writes in a question comment are shown as buttons in the
+ticket page's chat. Any signed-in person can press one, and it is always
+taken as the person pressing it:
+
+- The button updates the GitHub ticket through the API with that person's
+  token: it ticks the box in the question comment, or posts the reply, as a
+  tick or a reply on GitHub would. The record is on GitHub, with their name.
+- The chat and the history show who pressed it and when.
+- Whether the answer counts is still tehas's rule: it counts answers only from
+  an account that may authorise work. When it would not count one, the page
+  says so in plain words before the press, and does not write it.
+
+A button answers a `tehas:question` or a plan question, and offers a retry
+(`tehas:ready` again) on a parked ticket. Anything else is a written reply,
+posted as a comment.
+
+### `tehas:next` set by hand
+
+Today `queue::labels` removes a `tehas:next` the rule did not pick, whoever
+set it. Under managed state, a `tehas:next` a person adds is read as a pin to
+the top of the priority order, and the queue leaves that label alone until a
+person takes it off.
+
+## The history
+
+One row per change: the ticket, the state before and after, the source (a
+label and who set it, an action on the page and who made it, the factory) and
+the time. The ticket page shows it as the timeline, beside millwright's
+actions (`crates/foreman/src/activity.rs`) and the factory's history.
+
+## Storage
+
+New tables in foreman's store (`crates/foreman/src/store.rs`), keyed by
+factory and issue: the current state, holds, and the history. An older store
+opens and gains them. The builder names the tables and columns.
+
+## Left to the builder
+
+- The exact state names shown on the pages, in plain words.
+- The table layout and how often the state is re-read from GitHub, within
+  foreman's existing sync.
+- The wording of the hold, release and decision comments, which must stand on
+  their own for someone reading GitHub without industry.
+
+## Related
+
+- #398, the ticket page and its chat, built on this.
+- `docs/specs/2026-10-29-millwright-chat.md`, the queue rule.

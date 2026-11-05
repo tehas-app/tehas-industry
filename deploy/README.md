@@ -150,6 +150,14 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+Without `--tag`, an upgrade from a release first asks GitHub for the newest
+release of `release_repo`, with no token, so that repository must be public.
+When it is newer than the tag in `factory.toml`, the upgrade writes it into
+the file as `--tag` would, and you commit that change. A tag in the file
+that is the same or newer, such as a release candidate, is kept. When GitHub
+cannot be asked, the upgrade stops before it touches the machine: pass
+`--tag`. A factory from a checkout still follows its file.
+
 A release candidate of tehas, `vX.Y.Z-rc.N`, is a tag like any other here:
 name it in `factory.toml` or with `--tag`. tehas publishes a candidate as a
 prerelease, which a plain `tehas update` passes over, so only a factory whose

@@ -4,7 +4,11 @@
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
 //! GitHub, and applies the changes. The only label this decides is
 //! `tehas:next`: the queue only sorts.
+//!
+//! `milestone` names and numbers a managed factory's releases (spec
+//! `docs/specs/2026-11-05-ticket-state.md`, "Milestones").
 
+pub mod milestone;
 mod order;
 mod pick;
 pub mod pull;

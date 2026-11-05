@@ -22,9 +22,17 @@ use crate::usage::{self, Answer, Group, Spending, Stored, Tally};
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 
-/// 2 added `person` (spec `2026-11-02-developer-callers.md`, "Totals"), 3
-/// added `timed` and `rate_sum`.
-const VERSION: i64 = 3;
+/// The versions of the schema and what each added: 2 added `person` (spec
+/// `2026-11-02-developer-callers.md`, "Totals"), 3 added `timed` and
+/// `rate_sum`, 4 added `issue` (spec `2026-11-03-achievements.md`, "Tokens").
+const VERSION: i64 = 4;
+
+/// The version whose rows are the first to be moved: below it there is
+/// nothing to move, only the tables to make. A database of [`FIRST_VERSION`]
+/// has the tables of 1 and no version of its own, which is a file made before
+/// the pragma was kept, so all three moves are made for it.
+const MOVED_FROM: i64 = 1;
+const FIRST_VERSION: i64 = 0;
 
 const TOTALS: &str = "
     CREATE TABLE totals (
@@ -32,6 +40,7 @@ const TOTALS: &str = "
       at TEXT NOT NULL,
       factory TEXT NOT NULL,
       person TEXT NOT NULL DEFAULT '-',
+      issue TEXT NOT NULL DEFAULT '-',
       pool TEXT NOT NULL,
       model TEXT NOT NULL,
       requests INTEGER NOT NULL,
@@ -41,36 +50,114 @@ const TOTALS: &str = "
       cached INTEGER NOT NULL,
       timed INTEGER NOT NULL DEFAULT 0,
       rate_sum INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (span, at, factory, person, pool, model)
+      PRIMARY KEY (span, at, factory, person, issue, pool, model)
+    );
+";
+/// What 1 made, so a new database and one that grew through the versions
+/// reach the same shape by the same road: 1 had no `person`, no speeds and no
+/// issue, and the columns a later move adds each say what nothing was known
+/// for (`COPY_1`, `COPY_2`).
+const TOTALS_1: &str = "
+    CREATE TABLE totals (
+      span TEXT NOT NULL,
+      at TEXT NOT NULL,
+      factory TEXT NOT NULL,
+      pool TEXT NOT NULL,
+      model TEXT NOT NULL,
+      requests INTEGER NOT NULL,
+      unknown INTEGER NOT NULL,
+      input INTEGER NOT NULL,
+      output INTEGER NOT NULL,
+      cached INTEGER NOT NULL,
+      PRIMARY KEY (span, at, factory, pool, model)
     );
 ";
 
 const KV: &str = "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
-/// From 1: the totals move to a table with `person`, each row the factory's
-/// own, and no total changes. SQLite cannot change a primary key in place.
-const FROM_1: &str = "
-    ALTER TABLE totals RENAME TO totals_1;
-";
-const FROM_1_COPY: &str = "
-    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached)
-    SELECT span, at, factory, '-', pool, model, requests, unknown, input, output, cached FROM totals_1;
-    DROP TABLE totals_1;
+/// The `issue` of a row that names none, so the primary key has something to
+/// match: NULL never conflicts, and a row that is read twice over would then
+/// stand twice (`ADD`, `issue_of`).
+const NO_ISSUE: &str = "-";
+
+/// A row's `issue` column as `Group` has it: `-` is a row that names no
+/// issue, and a number is one.
+fn issue_of(text: Option<String>) -> Option<u64> {
+    match text.as_deref() {
+        None | Some(NO_ISSUE) => None,
+        Some(s) => s.parse().ok(),
+    }
+}
+
+/// One step up the schema: the table of the version before is renamed, this
+/// version's is made, and the rows are copied into it. No total changes on any
+/// of them.
+///
+/// SQLite cannot change a primary key in place, so a move that adds a column
+/// of the key has to move the rows, and all three go the one way that works
+/// for any of them. From 1 nobody was known, so every row is the factory's
+/// own; from 2 no speed is known, so those rows have none and the speeds start
+/// with the next read; from 3 no issue is known, so those rows name none. A
+/// database of version 3 holds its issues as numbers, which version 4 cannot
+/// keep in a key, so a row of none or of what does not read as a number moves
+/// to `-`, which is what the column means from 4 on.
+const MOVES: &[(&str, &str); 3] = &[
+    ("totals_1", COPY_1),
+    ("totals_2", COPY_2),
+    ("totals_3", COPY_3),
+];
+
+/// No person, no speeds and no issue were known, so the rows of a version 1
+/// database are all a factory's own, and none has a speed.
+const COPY_1: &str = "
+    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    SELECT span, at, factory, '-', '-', pool, model, requests, unknown, input, output, cached, 0, 0 FROM totals_1;
 ";
 
-/// From 2: no speed is known for what was read before, so those rows have
-/// none, and the speeds start with the next read.
-const FROM_2: &str = "
-    ALTER TABLE totals ADD COLUMN timed INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE totals ADD COLUMN rate_sum INTEGER NOT NULL DEFAULT 0;
+/// The speeds of what was read before 3 are not known, so the rows of a
+/// version 2 database come into 3 with none, and the speeds start with the
+/// next read.
+const COPY_2: &str = "
+    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    SELECT span, at, factory, person, '-', pool, model, requests, unknown, input, output, cached, 0, 0 FROM totals_2;
 ";
+
+/// The issues of a version 3 database are numbers in a column the key does
+/// not take; from 4 the key does, and a row that names none says `-`
+/// (`NO_ISSUE`).
+const COPY_3: &str = "
+    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    SELECT span, at, factory, person,
+           CASE WHEN issue IS NULL OR CAST(issue AS TEXT) GLOB '*[^0-9]*'
+                THEN '-' ELSE CAST(issue AS TEXT) END,
+           pool, model, requests, unknown, input, output, cached, timed, rate_sum
+    FROM totals_3;
+";
+
+/// The rows of one span the answer is built from, oldest first, in the order
+/// a reader wants them: by the day, the factory, whose work it was, the
+/// issue it worked on, the pool and the model. `-` is the issue of a row that
+/// names none (`ADD`), and `MAX` keeps the number before the name, so the
+/// rows of a ticket sort after those that name none and not as `-`.
+/// One factory only: `?3` is the one the request named.
+const ROWS: &str = "
+    SELECT at, factory, person, issue, pool, model, requests, unknown, input, output, cached,
+           timed, rate_sum
+     FROM totals WHERE span = ?1 AND at >= ?2 AND factory = ?3
+     ORDER BY at, factory, person, MAX(issue, '-'), pool, model";
 
 /// Past `i64::MAX` SQLite turns a sum into a float, which would not read back
 /// as a count, so a sum stops there.
+///
+/// A NULL never conflicts, so the rows that name no issue — every row of a
+/// person, and every row of a gateway that wrote no header — name `-` in the
+/// key instead, and a row is read back as no issue when its key says `-`.
+/// Without that an insert of the same row again would sit beside it and the
+/// day would say two requests where it made one.
 const ADD: &str = "
-    INSERT INTO totals (span, at, factory, person, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-    ON CONFLICT (span, at, factory, person, pool, model) DO UPDATE SET
+    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
+    VALUES (?1, ?2, ?3, ?4, COALESCE(?5, '-'), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+    ON CONFLICT (span, at, factory, person, issue, pool, model) DO UPDATE SET
       requests = MIN(requests + excluded.requests, 9223372036854775807),
       unknown = MIN(unknown + excluded.unknown, 9223372036854775807),
       input = MIN(input + excluded.input, 9223372036854775807),
@@ -229,13 +316,15 @@ impl Store {
         Ok(reading)
     }
 
-    /// The rows the answer at `now` can show.
-    pub fn stored(&self, now: DateTime<Utc>) -> Result<Stored, String> {
+    /// The rows the answer at `now` can show, of `factory` alone: the
+    /// records of a mesh name every caller that used the gateway, and a
+    /// caller is shown only what it asked for.
+    pub fn stored(&self, now: DateTime<Utc>, factory: &str) -> Result<Stored, String> {
         let shown = usage::shown_from(now);
         Ok(Stored {
-            minutes: self.rows("minute", &shown.hour_of_minutes)?,
-            hours: self.rows("hour", &shown.hour)?,
-            days: self.rows("day", &shown.day)?,
+            minutes: self.rows("minute", &shown.hour_of_minutes, factory)?,
+            hours: self.rows("hour", &shown.hour, factory)?,
+            days: self.rows("day", &shown.day, factory)?,
         })
     }
 
@@ -274,32 +363,64 @@ impl Store {
         Ok(spending)
     }
 
-    fn rows(&self, span: &str, from: &str) -> Result<Vec<Group>, String> {
+    fn rows(&self, span: &str, from: &str, factory: &str) -> Result<Vec<Group>, String> {
         let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
-        let mut query = self
-            .db
-            .prepare_cached(
-                "SELECT at, factory, person, pool, model, requests, unknown, input, output, cached,
-                   timed, rate_sum
-                 FROM totals WHERE span = ?1 AND at >= ?2
-                 ORDER BY at, factory, person, pool, model",
-            )
-            .map_err(failed)?;
+        let mut query = self.db.prepare_cached(ROWS).map_err(failed)?;
         query
-            .query_map(params![span, from], |r| {
+            .query_map(params![span, from, factory], |r| {
                 Ok(Group {
                     at: r.get(0)?,
                     factory: r.get(1)?,
                     person: r.get(2)?,
-                    pool: r.get(3)?,
-                    model: r.get(4)?,
-                    requests: r.get(5)?,
-                    unknown: r.get(6)?,
-                    input: r.get(7)?,
-                    output: r.get(8)?,
-                    cached: r.get(9)?,
-                    timed: r.get(10)?,
-                    rate_sum: r.get(11)?,
+                    issue: issue_of(r.get(3)?),
+                    pool: r.get(4)?,
+                    model: r.get(5)?,
+                    requests: r.get(6)?,
+                    unknown: r.get(7)?,
+                    input: r.get(8)?,
+                    output: r.get(9)?,
+                    cached: r.get(10)?,
+                    timed: r.get(11)?,
+                    rate_sum: r.get(12)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// The day rows of `factory` that name an issue, from `from` on: the rows
+    /// `by_issue` could be made of. A person's work is not among them, and
+    /// neither is a row of no issue: `issue` is only ever set for a factory's
+    /// own request (`usage::rows_of`). `factory` is required because a reader
+    /// of issue rows wants one factory's, as `rows` takes it for every span.
+    pub fn issue_days(&self, from: &str, factory: &str) -> Result<Vec<Group>, String> {
+        let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
+        let mut query = self
+            .db
+            .prepare_cached(
+                "SELECT at, factory, person, issue, pool, model, requests, unknown, input, output,
+                        cached, timed, rate_sum
+                 FROM totals WHERE span = 'day' AND at >= ?1 AND factory = ?2 AND issue <> '-'
+                 ORDER BY at, factory, person, MAX(issue, '-'), pool, model",
+            )
+            .map_err(failed)?;
+        query
+            .query_map(params![from, factory], |r| {
+                Ok(Group {
+                    at: r.get(0)?,
+                    factory: r.get(1)?,
+                    person: r.get(2)?,
+                    issue: issue_of(r.get(3)?),
+                    pool: r.get(4)?,
+                    model: r.get(5)?,
+                    requests: r.get(6)?,
+                    unknown: r.get(7)?,
+                    input: r.get(8)?,
+                    output: r.get(9)?,
+                    cached: r.get(10)?,
+                    timed: r.get(11)?,
+                    rate_sum: r.get(12)?,
                 })
             })
             .map_err(failed)?
@@ -310,23 +431,36 @@ impl Store {
 
 /// WAL on, the tables made if nobody has made them, and a database of an
 /// older version brought up to this one, in one transaction. The version it
-/// finds after that; one it does not know is left as it is.
+/// finds after that; one it does not know, or one older than the store can
+/// read, is left as it is.
 fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    match version {
-        0 => {
-            tx.execute_batch(TOTALS)?;
+    // A database of [`FIRST_VERSION`] has the tables of 1 and no version of
+    // its own, which is a file made before the pragma was kept: `kv` is made
+    // with the tables, which are the ones of 1 and have no `person`, no
+    // speeds and no issue. One older than 1 or newer than this is left as it
+    // is, and `open` says so.
+    let version = match version {
+        FIRST_VERSION => {
+            // Nothing is there yet: the tables are made as 1 had them, and
+            // the three moves take them from there, which is how a new
+            // database gets the same shape as one that grew through them.
+            tx.execute_batch(TOTALS_1)?;
             tx.execute_batch(KV)?;
+            MOVED_FROM
         }
-        1 => {
-            tx.execute_batch(FROM_1)?;
-            tx.execute_batch(TOTALS)?;
-            tx.execute_batch(FROM_1_COPY)?;
-        }
-        2 => tx.execute_batch(FROM_2)?,
+        MOVED_FROM..=VERSION => version,
         _ => return Ok(version),
+    };
+    // Every move from the version found on is made, so a database of 1 takes
+    // the person of 2, the speeds of 3 and the key of 4: each move expects
+    // the shape of the version it comes from, which is why they go in order.
+    for (table, copy) in MOVES.iter().skip((version - MOVED_FROM) as usize) {
+        tx.execute_batch(&format!("ALTER TABLE totals RENAME TO {table};"))?;
+        tx.execute_batch(TOTALS)?;
+        tx.execute_batch(copy)?;
     }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -517,7 +651,7 @@ fn read_piece(records: &Path, offset: u64, size: u64, cap: u64) -> Result<Piece,
 
 fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
     let mut add = tx.prepare_cached(ADD)?;
-    for ((span, key, person), t) in &tally.rows {
+    for ((span, key, person, issue), t) in &tally.rows {
         let Total {
             requests,
             unknown,
@@ -532,6 +666,7 @@ fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
             key.at,
             key.caller,
             person,
+            issue,
             key.pool,
             key.model,
             stored(requests),
@@ -645,18 +780,25 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
     store.spent_since(&format!("{}-01", usage::month(&now)))
 }
 
-/// The whole of `usage --json` at `now`, for the records file at `records`.
-/// `usage.db` and `live.json` sit beside it. A missing state directory fails,
-/// and nothing is made in its place. Only a directory that is there with no
-/// records file in it is a gateway that has written nothing yet.
-pub fn answer_at(records: &Path, now: DateTime<Utc>) -> Result<Answer, String> {
+/// The whole of `usage --json` at `now`, for the records file at `records`,
+/// of one factory only. `usage.db` and `live.json` sit beside it. A missing
+/// state directory fails, and nothing is made in its place. Only a directory
+/// that is there with no records file in it is a gateway that has written
+/// nothing yet.
+///
+/// `factory` is the one the request named, and the only name the answer can
+/// hold: the records of a mesh name every caller that used the gateway, so a
+/// verb that printed them all would tell the caller about factories they did
+/// not ask about. What a request cannot answer is a request refused: a name
+/// that is not a factory of `[foreman]` never reaches here (`gate::parse`).
+pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<Answer, String> {
     let dir = records
         .parent()
         .filter(|d| d.is_dir())
         .ok_or_else(|| format!("{}: no state directory there", records.display()))?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let reading = store.catch_up(records, MAX_READ_BYTES, now)?;
-    let stored = store.stored(now)?;
+    let stored = store.stored(now, factory)?;
     let live = std::fs::read_to_string(dir.join("live.json")).ok();
     Ok(usage::answer(
         now,
@@ -665,5 +807,6 @@ pub fn answer_at(records: &Path, now: DateTime<Utc>) -> Result<Answer, String> {
         &stored,
         reading.unreadable,
         reading.first_error,
+        factory,
     ))
 }

@@ -96,6 +96,21 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .btn { font-size: max(var(--type-small), 12px); font-weight: 500; padding: 4px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; }
 .btn:hover { border-color: var(--good); color: var(--text-cool); }
+button.btn { font: inherit; cursor: pointer; }
+button.btn:disabled { opacity: 0.55; cursor: default; }
+button.btn:disabled:hover { border-color: var(--line); color: var(--text); }
+/* What waits on the administrator, read from the reports in this chat. It is
+   the one part of a report a person answers by pressing, so it is set apart
+   from the prose and held above the box the answer would otherwise be typed
+   into. */
+.waits-panel { flex: none; border-top: var(--edge) solid var(--rule); background: var(--surface-quiet); padding: 12px 20px 14px; }
+.waits-panel[hidden] { display: none; }
+.waits { display: flex; flex-direction: column; gap: 10px; }
+.wait { padding: 10px 12px; background: var(--surface); border: var(--edge) solid color-mix(in srgb, var(--stage-stop) 30%, transparent); border-radius: calc(var(--radius) * 1.6); }
+.wait-q { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.wait-n { flex: none; font-weight: 600; color: var(--text-cool); text-decoration: none; }
+.wait-n:hover { text-decoration: underline; text-underline-offset: 3px; }
+.wait-typed { margin: 6px 0 0; font-size: max(var(--type-small), 12px); color: var(--text-faint); }
 .note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 99); overflow-wrap: anywhere; }
 .note.local { color: var(--stage-stop); border-color: color-mix(in srgb, var(--stage-stop) 35%, transparent); }
 /* A message's time, a link to it, and a button to copy that link. Shown on
