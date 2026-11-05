@@ -1,6 +1,6 @@
 use foreman::auth::{
-    Back, COOKIE, IDLE, Oauth, authorize_url, back_of, back_url, callback, clear_cookie, form,
-    session_of, set_cookie, shared_domain, unform, wants_data,
+    COOKIE, IDLE, NONCE, Oauth, STATE_TTL, authorize_url, back_of, callback, clear_cookie,
+    clear_nonce, form, nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
 };
 
 fn oauth() -> Oauth {
@@ -8,27 +8,33 @@ fn oauth() -> Oauth {
         client_id: "Iv1.abc".into(),
         client_secret: "never-shown".into(),
         web: "https://github.com/".into(),
-        origin: "http://industry.tehas".into(),
+        origin: "http://industry.koala".into(),
     }
 }
 
 #[test]
-fn the_authorize_url_sends_people_back_to_the_callback() {
-    let u = authorize_url(&oauth(), "s123");
+fn each_site_has_its_own_origin_and_callback() {
+    assert_eq!(oauth().site(false), "http://industry.koala");
+    assert_eq!(oauth().site(true), "http://chat.koala");
+    assert_eq!(
+        callback("http://chat.koala/"),
+        "http://chat.koala/auth/callback"
+    );
+}
+
+#[test]
+fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
+    let u = authorize_url(&oauth(), "http://chat.koala", "s123");
     assert!(
         u.starts_with("https://github.com/login/oauth/authorize?client_id=Iv1.abc&"),
         "{u}"
     );
     assert!(
-        u.contains("redirect_uri=http%3A%2F%2Findustry.tehas%2Fauth%2Fcallback"),
+        u.contains("redirect_uri=http%3A%2F%2Fchat.koala%2Fauth%2Fcallback"),
         "{u}"
     );
     assert!(u.contains("state=s123"));
     assert!(!u.contains("never-shown"), "the secret is in the URL");
-    assert_eq!(
-        callback("http://industry.tehas/"),
-        "http://industry.tehas/auth/callback"
-    );
 }
 
 #[test]
@@ -39,31 +45,31 @@ fn an_oauth_s_debug_holds_no_secret() {
 }
 
 #[test]
-fn the_cookie_is_shared_by_both_sites_and_http_only() {
+fn the_cookie_is_host_only_and_http_only() {
+    // A Domain on a one-label name such as koala is refused by browsers, and
+    // where it is taken it reaches every factory's dashboard under the name.
     let id = "a".repeat(64);
-    let c = set_cookie("http://industry.tehas", &id);
+    let c = set_cookie("http://industry.koala", &id);
     assert!(c.starts_with(&format!("{COOKIE}={id}; ")), "{c}");
     assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax") && c.contains("Path=/"));
-    assert!(c.contains("Domain=tehas"), "{c}");
+    assert!(!c.contains("Domain"), "{c}");
     assert!(c.contains(&format!("Max-Age={IDLE}")));
     assert!(!c.contains("Secure"), "http has no Secure cookie");
     assert!(set_cookie("https://industry.example.org:8443", &id).contains("Secure"));
-    assert!(set_cookie("https://industry.example.org:8443", &id).contains("Domain=example.org"));
-    assert!(clear_cookie("http://industry.tehas").contains("Max-Age=0"));
+    assert!(!set_cookie("https://industry.example.org", &id).contains("Domain"));
+    assert!(clear_cookie("http://industry.koala").contains("Max-Age=0"));
 }
 
 #[test]
-fn the_shared_domain_is_the_landing_host_less_industry() {
-    assert_eq!(
-        shared_domain("http://industry.tehas").as_deref(),
-        Some("tehas")
+fn the_nonce_cookie_goes_to_the_sign_in_s_paths_only() {
+    let c = nonce_cookie("http://chat.koala", "n1");
+    assert!(
+        c.starts_with(&format!("{NONCE}=n1; Path=/auth; HttpOnly; SameSite=Lax")),
+        "{c}"
     );
-    assert_eq!(
-        shared_domain("https://industry.a.b:9").as_deref(),
-        Some("a.b")
-    );
-    assert_eq!(shared_domain("http://industry"), None);
-    assert_eq!(shared_domain("http://other.tehas"), None);
+    assert!(c.contains(&format!("Max-Age={STATE_TTL}")));
+    assert!(!c.contains("Domain"));
+    assert!(clear_nonce("http://chat.koala").contains("Max-Age=0"));
 }
 
 #[test]
@@ -79,8 +85,8 @@ fn only_our_cookie_is_read() {
 }
 
 #[test]
-fn back_is_a_path_on_our_sites_only() {
-    assert_eq!(back_of(false, Some("/factory/acme")).path, "/factory/acme");
+fn back_is_a_path_on_the_same_site_only() {
+    assert_eq!(back_of(Some("/factory/acme")), "/factory/acme");
     for bad in [
         "//evil.example/x",
         "https://evil.example/",
@@ -89,23 +95,23 @@ fn back_is_a_path_on_our_sites_only() {
         "/a b",
         "",
     ] {
-        assert_eq!(back_of(false, Some(bad)).path, "/", "{bad}");
+        assert_eq!(back_of(Some(bad)), "/", "{bad}");
     }
-    assert_eq!(
-        back_of(true, None),
-        Back {
-            chat: true,
-            path: "/".into()
-        }
-    );
-    assert_eq!(
-        back_url("http://industry.tehas", &back_of(true, Some("/x"))),
-        "http://chat.tehas/x"
-    );
-    assert_eq!(
-        back_url("http://industry.tehas", &back_of(false, Some("/x"))),
-        "http://industry.tehas/x"
-    );
+    assert_eq!(back_of(None), "/");
+}
+
+#[test]
+fn sign_out_takes_the_site_s_own_origin_only() {
+    assert!(same_origin(Some("http://chat.koala"), "http://chat.koala"));
+    assert!(!same_origin(
+        Some("http://evil.example"),
+        "http://chat.koala"
+    ));
+    assert!(!same_origin(
+        Some("http://industry.koala"),
+        "http://chat.koala"
+    ));
+    assert!(!same_origin(None, "http://chat.koala"));
 }
 
 #[test]
@@ -131,4 +137,22 @@ fn a_query_value_goes_and_comes_back() {
         assert_eq!(unform(&form(s)).as_deref(), Some(s));
     }
     assert_eq!(unform("%zz"), None);
+}
+
+#[test]
+fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
+    use std::sync::Arc;
+    let gh = Arc::new(foreman::github::Gh::new(1, 2, String::new()));
+    let auth = foreman::auth::Auth::new(oauth(), gh);
+    let site = oauth().site(false);
+    for _ in 0..foreman::auth::STATES_MAX + 50 {
+        auth.start(&site, "/", 1_000).unwrap();
+    }
+    assert_eq!(auth.pending(), foreman::auth::STATES_MAX);
+    // A real person's start still goes through, after the flood.
+    assert!(auth.start(&site, "/", 1_100).is_ok());
+    assert_eq!(auth.pending(), foreman::auth::STATES_MAX);
+    // Expired starts are swept before any is dropped.
+    auth.start(&site, "/", 1_100 + STATE_TTL + 1).unwrap();
+    assert_eq!(auth.pending(), 1);
 }

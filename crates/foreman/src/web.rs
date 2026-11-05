@@ -290,14 +290,14 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
-/// A 303 to `to`, with a cookie to set when there is one.
-fn redirect(to: &str, cookie: Option<&str>) -> Response<Out> {
+/// A 303 to `to`, with the cookies to set.
+fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
     let mut r = full(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "");
     if let Ok(v) = HeaderValue::from_str(to) {
         r.headers_mut().insert(header::LOCATION, v);
     }
-    if let Some(c) = cookie.and_then(|c| HeaderValue::from_str(c).ok()) {
-        r.headers_mut().insert(header::SET_COOKIE, c);
+    for c in cookies.iter().filter_map(|c| HeaderValue::from_str(c).ok()) {
+        r.headers_mut().append(header::SET_COOKIE, c);
     }
     r
 }
@@ -425,24 +425,24 @@ impl App {
             .headers()
             .get(header::COOKIE)
             .and_then(|c| c.to_str().ok());
-        let origin = auth.oauth.origin.clone();
+        // Each site signs in for itself, with a cookie of its own.
+        let here = auth.oauth.site(site == Site::Chat);
         match (method, path) {
             (&Method::GET, "/auth/signin") => {
-                let chat = param(query, "site") == Some("chat");
                 let path = param(query, "back").and_then(auth::unform);
-                let back = auth::back_of(chat, path.as_deref());
-                return Some(match auth.start(back, now()) {
-                    Ok(url) => redirect(&url, None),
+                let back = auth::back_of(path.as_deref());
+                return Some(match auth.start(&here, &back, now()) {
+                    Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
                     Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
                 });
             }
             (&Method::GET, "/auth/callback") => {
                 let code = param(query, "code").unwrap_or("");
                 let state = param(query, "state").unwrap_or("");
-                return Some(match auth.finish(code, state, now()).await {
+                return Some(match auth.finish(&here, code, state, cookie, now()).await {
                     Ok((id, back)) => redirect(
-                        &auth::back_url(&origin, &back),
-                        Some(&auth::set_cookie(&origin, &id)),
+                        &format!("{here}{back}"),
+                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
                     ),
                     Err(e) => {
                         eprintln!("industry-foreman: sign-in: {e}");
@@ -451,11 +451,18 @@ impl App {
                 });
             }
             (&Method::POST, "/auth/signout") => {
+                let from = req
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|o| o.to_str().ok());
+                if !auth::same_origin(from, &here) {
+                    return Some(error(
+                        StatusCode::FORBIDDEN,
+                        "sign out from the site itself",
+                    ));
+                }
                 auth.sign_out(cookie);
-                return Some(redirect(
-                    &format!("{origin}/"),
-                    Some(&auth::clear_cookie(&origin)),
-                ));
+                return Some(redirect(&format!("{here}/"), &[auth::clear_cookie(&here)]));
             }
             _ => {}
         }
@@ -465,15 +472,16 @@ impl App {
         if auth::wants_data(path) {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
-        let site_param = if site == Site::Chat {
-            "chat"
-        } else {
-            "industry"
-        };
-        let href = format!(
-            "{origin}/auth/signin?site={site_param}&back={}",
-            auth::form(path)
-        );
+        let href = format!("/auth/signin?back={}", auth::form(path));
+        // A factory's page is framed by its own dashboard: the sign-in page
+        // may be framed there too, and its button opens the sign-in in the
+        // whole window, since GitHub's own page refuses to be framed.
+        if site == Site::Industry
+            && let ["factory", name] = parts.as_slice()
+            && let Some(panel) = lock(&self.known).panels.get(*name).cloned()
+        {
+            return Some(framed_by(pages::signin(&href), Some(&panel)));
+        }
         Some(page(pages::signin(&href)))
     }
 

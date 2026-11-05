@@ -272,21 +272,43 @@ impl Setup {
         (status, headers, String::from_utf8_lossy(&body).into_owned())
     }
 
-    /// Signs in as GitHub's web flow does: the button, GitHub's answer with
-    /// the state foreman gave, and the cookie foreman sets. Returns the
+    /// Signs in on the chat's site as GitHub's web flow does: the button,
+    /// which sets the nonce, GitHub's answer with the state foreman gave,
+    /// and the session cookie foreman sets. Returns the status and the
     /// cookie as a browser would send it back.
     async fn sign_in(&self, code: &str) -> (u16, Option<String>) {
+        let (start, nonce) = self.start_sign_in("chat.example.org").await;
         let (status, headers, _) = self
             .request(
                 "GET",
-                "industry.example.org",
-                "/auth/signin?site=chat&back=%2F",
-                None,
+                "chat.example.org",
+                &format!("/auth/callback?code={code}&state={start}"),
+                Some(&nonce),
                 None,
             )
             .await;
+        let cookie = headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .find(|c| c.starts_with("industry_session=") && c.len() > "industry_session=".len());
+        (status, cookie)
+    }
+
+    /// The button on `host`: the state GitHub is sent, and the nonce cookie
+    /// as the browser sends it back.
+    async fn start_sign_in(&self, host: &str) -> (String, String) {
+        let (status, headers, _) = self
+            .request("GET", host, "/auth/signin?back=%2F", None, None)
+            .await;
         assert_eq!(status, 303);
         let to = headers["location"].to_str().unwrap().to_owned();
+        assert!(
+            to.contains(&format!(
+                "redirect_uri=http%3A%2F%2F{host}%2Fauth%2Fcallback"
+            )),
+            "{to}"
+        );
         let state = to
             .split("state=")
             .nth(1)
@@ -295,19 +317,43 @@ impl Setup {
             .next()
             .unwrap()
             .to_owned();
-        let (status, headers, _) = self
-            .request(
-                "GET",
-                "industry.example.org",
-                &format!("/auth/callback?code={code}&state={state}"),
-                None,
-                None,
-            )
-            .await;
-        let cookie = headers
+        let nonce = headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(nonce.starts_with("industry_signin="), "{nonce}");
+        (state, nonce)
+    }
+
+    /// A sign-out POST as a browser sends it, with its `Origin`.
+    async fn signout(&self, host: &str, cookie: &str, origin: Option<&str>) -> (u16, String) {
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/auth/signout")
+            .header("host", host)
+            .header("cookie", cookie);
+        if let Some(o) = origin {
+            req = req.header("origin", o);
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::new())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let set = resp
+            .headers()
             .get("set-cookie")
-            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
-        (status, cookie)
+            .map(|c| c.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (status, set)
     }
 
     async fn up(&self) {
@@ -550,7 +596,7 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
         let (status, _, body) = s.request("GET", host, path, None, None).await;
         assert_eq!(status, 200, "{host}{path}");
         assert!(body.contains("Sign in with GitHub"), "{host}{path}");
-        assert!(body.contains("/auth/signin?site="), "{host}{path}");
+        assert!(body.contains("href=\"/auth/signin?back="), "{host}{path}");
     }
     for (host, path) in [
         ("industry.example.org", "/usage.json"),
@@ -598,7 +644,7 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
 }
 
 #[tokio::test]
-async fn a_state_is_used_once() {
+async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let gh = fake_github::start(fake_github::Script::default());
     let s = setup(&mcp.url);
@@ -606,30 +652,27 @@ async fn a_state_is_used_once() {
     let secrets = s.secrets();
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
-    let (_, headers, _) = s
-        .request("GET", "industry.example.org", "/auth/signin", None, None)
-        .await;
-    let to = headers["location"].to_str().unwrap().to_owned();
-    let state = to
-        .split("state=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap()
-        .to_owned();
+    let host = "chat.example.org";
+    // Someone else's callback, handed to a person: no nonce, no session.
+    let (state, _) = s.start_sign_in(host).await;
     let path = format!("/auth/callback?code=good&state={state}");
-    let (first, _, _) = s
-        .request("GET", "industry.example.org", &path, None, None)
-        .await;
-    let (again, _, _) = s
-        .request("GET", "industry.example.org", &path, None, None)
-        .await;
+    let (status, _, _) = s.request("GET", host, &path, None, None).await;
+    assert_eq!(status, 400);
+    // The right browser, once.
+    let (state, nonce) = s.start_sign_in(host).await;
+    let path = format!("/auth/callback?code=good&state={state}");
+    let (first, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
+    let (again, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
     assert_eq!((first, again), (303, 400));
+    // A state started on one site is not taken on the other.
+    let (state, nonce) = s.start_sign_in("industry.example.org").await;
+    let path = format!("/auth/callback?code=good&state={state}");
+    let (status, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]
-async fn signout_forgets_the_session() {
+async fn signout_forgets_the_session_from_the_site_only() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let gh = fake_github::start(fake_github::Script::default());
     let s = setup(&mcp.url);
@@ -638,30 +681,20 @@ async fn signout_forgets_the_session() {
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
     let cookie = s.cookie.lock().unwrap().clone().unwrap();
-    let (status, headers, _) = s
-        .request(
-            "POST",
-            "industry.example.org",
-            "/auth/signout",
-            Some(&cookie),
-            None,
-        )
+    let host = "chat.example.org";
+    let (status, _) = s.signout(host, &cookie, Some("http://evil.example")).await;
+    assert_eq!(status, 403);
+    let (status, _, _) = s
+        .request("GET", host, "/api/factories", Some(&cookie), None)
+        .await;
+    assert_eq!(status, 200, "a sign-out from another site changed nothing");
+    let (status, set) = s
+        .signout(host, &cookie, Some("http://chat.example.org"))
         .await;
     assert_eq!(status, 303);
-    assert!(
-        headers["set-cookie"]
-            .to_str()
-            .unwrap()
-            .contains("Max-Age=0")
-    );
+    assert!(set.contains("Max-Age=0"), "{set}");
     let (status, _, _) = s
-        .request(
-            "GET",
-            "chat.example.org",
-            "/api/factories",
-            Some(&cookie),
-            None,
-        )
+        .request("GET", host, "/api/factories", Some(&cookie), None)
         .await;
     assert_eq!(status, 401);
 }

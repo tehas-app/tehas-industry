@@ -3,9 +3,17 @@
 //!
 //! foreman's App signs a person in with GitHub's web flow and keeps their
 //! user token in memory only, under a random session id that their browser
-//! holds as a cookie (AGENTS.md rule 5). A restart signs everyone out. The
-//! rules about cookies, states and where a person may be sent back to are
-//! pure, here, so they are tested without a browser.
+//! holds as a cookie (AGENTS.md rule 5). A restart signs everyone out.
+//!
+//! Each site, the landing site and the chat's, runs its own sign-in with its
+//! own callback and holds its own host-only cookie. A cookie with a `Domain`
+//! is refused by browsers on a one-label name such as `koala`, and where it
+//! is taken it would reach every factory's dashboard under the same name.
+//! Once a person has allowed the App, the second site's sign-in passes
+//! through GitHub without a question.
+//!
+//! The rules about cookies, states and where a person may be sent back to
+//! are pure, here, so they are tested without a browser.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,13 +24,16 @@ use crate::github::Gh;
 
 /// The cookie that holds a session id.
 pub const COOKIE: &str = "industry_session";
+/// The cookie that ties a sign-in to the browser that started it, so no one
+/// can hand a person a callback that signs them in as someone else.
+pub const NONCE: &str = "industry_signin";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
 /// How long a session lives without a request, in seconds.
 pub const IDLE: i64 = 12 * 3600;
-/// The most sign-ins under way at once: a page that is reloaded in a loop
-/// must not fill the memory.
-const STATES_MAX: usize = 1024;
+/// The most sign-ins kept under way at once. A full table drops its oldest,
+/// so a flood of starts delays no one but the oldest of them.
+pub const STATES_MAX: usize = 1024;
 
 /// A signed-in person: their GitHub login and their user token, which the
 /// pages write to GitHub with.
@@ -59,8 +70,20 @@ pub struct Oauth {
     /// Where people sign in: `https://github.com`, or a test's fake.
     pub web: String,
     /// The landing site's origin as a browser reaches it (`[foreman] url`).
-    /// GitHub sends people back to `<origin>/auth/callback`.
+    /// The chat's site is the same with `chat` for `industry`.
     pub origin: String,
+}
+
+impl Oauth {
+    /// The origin of the landing site, or of the chat's.
+    pub fn site(&self, chat: bool) -> String {
+        let landing = self.origin.trim_end_matches('/').to_owned();
+        if chat {
+            settings::dashboard_origin(&landing, settings::CHAT_NAME).unwrap_or(landing)
+        } else {
+            landing
+        }
+    }
 }
 
 // The secret is left out (rule 5).
@@ -74,12 +97,12 @@ impl fmt::Debug for Oauth {
     }
 }
 
-/// Where a person goes once signed in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Back {
-    /// The chat's site, or else the landing site.
-    pub chat: bool,
-    pub path: String,
+struct Pending {
+    at: i64,
+    nonce: String,
+    /// The site it started on, which GitHub sends the person back to.
+    site: String,
+    path: String,
 }
 
 struct Kept {
@@ -91,7 +114,7 @@ struct Kept {
 pub struct Auth {
     pub oauth: Oauth,
     gh: Arc<Gh>,
-    states: Mutex<HashMap<String, (i64, Back)>>,
+    states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
 }
 
@@ -101,6 +124,14 @@ impl fmt::Debug for Auth {
             .field("oauth", &self.oauth)
             .finish_non_exhaustive()
     }
+}
+
+/// A sign-in under way: where to send the browser, and the nonce cookie to
+/// set on it.
+#[derive(Debug)]
+pub struct Started {
+    pub url: String,
+    pub nonce: String,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -131,40 +162,62 @@ impl Auth {
         Some(kept.person.clone())
     }
 
-    /// Where GitHub's sign-in starts for someone who will come back to
-    /// `back`. The state is random and kept until GitHub's answer uses it.
-    pub fn start(&self, back: Back, now: i64) -> Result<String, String> {
+    /// GitHub's sign-in for someone on `site` who will come back to `path`
+    /// there. The state and the nonce are random; the state goes to GitHub,
+    /// the nonce only to this browser.
+    pub fn start(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
         let state = random_id()?;
+        let nonce = random_id()?;
         let mut states = lock(&self.states);
-        states.retain(|_, (at, _)| now - *at <= STATE_TTL);
-        if states.len() >= STATES_MAX {
-            return Err("too many sign-ins are under way; try again in a few minutes".into());
+        states.retain(|_, p| now - p.at <= STATE_TTL);
+        while states.len() >= STATES_MAX {
+            let Some(oldest) = states
+                .iter()
+                .min_by_key(|(_, p)| p.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            states.remove(&oldest);
         }
-        states.insert(state.clone(), (now, back));
-        Ok(authorize_url(&self.oauth, &state))
+        states.insert(
+            state.clone(),
+            Pending {
+                at: now,
+                nonce: nonce.clone(),
+                site: site.to_owned(),
+                path: path.to_owned(),
+            },
+        );
+        Ok(Started {
+            url: authorize_url(&self.oauth, site, &state),
+            nonce,
+        })
     }
 
-    /// GitHub's answer: the state must be one this server gave out, once,
-    /// in the last [`STATE_TTL`] seconds. The code is exchanged for the
-    /// person's token, and a session opened. Returns the session id and
-    /// where they go next.
+    /// GitHub's answer on `site`. The state must be one this server gave
+    /// out, once, in the last [`STATE_TTL`] seconds, for this site, and the
+    /// browser must hold its nonce. The code is exchanged for the person's
+    /// token, and a session opened. Returns the session id and the path to
+    /// go back to.
     pub async fn finish(
         &self,
+        site: &str,
         code: &str,
         state: &str,
+        cookie_header: Option<&str>,
         now: i64,
-    ) -> Result<(String, Back), String> {
-        let back = {
-            let mut states = lock(&self.states);
-            match states.remove(state) {
-                Some((at, back)) if now - at <= STATE_TTL => back,
-                _ => {
-                    return Err(
-                        "the sign-in is not one this server started, or it took too long".into(),
-                    );
-                }
-            }
-        };
+    ) -> Result<(String, String), String> {
+        let refused =
+            || "the sign-in is not one this browser started, or it took too long".to_owned();
+        let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
+        let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
+        if now - pending.at > STATE_TTL
+            || pending.site != site
+            || nonce != Some(pending.nonce.as_str())
+        {
+            return Err(refused());
+        }
         if code.is_empty()
             || !code
                 .bytes()
@@ -192,7 +245,7 @@ impl Auth {
                 last: now,
             },
         );
-        Ok((id, back))
+        Ok((id, pending.path))
     }
 
     /// Forgets the session the cookie names.
@@ -202,97 +255,92 @@ impl Auth {
         }
     }
 
-    /// A session opened for `person`, without GitHub: for a test.
-    pub fn open_for_test(&self, person: Person, now: i64) -> String {
-        let id = random_id().unwrap_or_else(|_| "test".into());
-        lock(&self.sessions).insert(id.clone(), Kept { person, last: now });
-        id
+    /// How many sign-ins are kept under way: for a test.
+    pub fn pending(&self) -> usize {
+        lock(&self.states).len()
     }
 }
 
-/// GitHub's authorize URL for `state`.
-pub fn authorize_url(oauth: &Oauth, state: &str) -> String {
+/// GitHub's authorize URL for `state`, coming back to `site`.
+pub fn authorize_url(oauth: &Oauth, site: &str, state: &str) -> String {
     format!(
         "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
         oauth.web.trim_end_matches('/'),
         form(&oauth.client_id),
-        form(&callback(&oauth.origin)),
+        form(&callback(site)),
     )
 }
 
-/// Where GitHub sends a person back to.
-pub fn callback(origin: &str) -> String {
-    format!("{}/auth/callback", origin.trim_end_matches('/'))
+/// Where GitHub sends a person back to on `site`.
+pub fn callback(site: &str) -> String {
+    format!("{}/auth/callback", site.trim_end_matches('/'))
+}
+
+/// A cookie's value in a `Cookie` header.
+fn cookie_of<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    header
+        .split(';')
+        .filter_map(|p| p.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+fn is_id(v: &str) -> bool {
+    v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The session id in a `Cookie` header, if it holds one that could be ours.
 pub fn session_of(header: &str) -> Option<&str> {
-    header
-        .split(';')
-        .filter_map(|p| p.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
-        .map(|(_, v)| v)
-        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    cookie_of(header, COOKIE).filter(|v| is_id(v))
 }
 
-/// The `Set-Cookie` value of a new session. It is sent to the landing site
-/// and the chat's site both, so `Domain` is the name they share; `Secure`
-/// when the site is https.
-pub fn set_cookie(origin: &str, id: &str) -> String {
-    cookie(origin, &format!("{COOKIE}={id}"), IDLE)
+/// The `Set-Cookie` value of a new session on `site`: host-only, so it goes
+/// to that site alone; `Secure` when the site is https.
+pub fn set_cookie(site: &str, id: &str) -> String {
+    cookie(site, &format!("{COOKIE}={id}"), "/", IDLE)
 }
 
 /// The `Set-Cookie` value that forgets the session in the browser.
-pub fn clear_cookie(origin: &str) -> String {
-    cookie(origin, &format!("{COOKIE}="), 0)
+pub fn clear_cookie(site: &str) -> String {
+    cookie(site, &format!("{COOKIE}="), "/", 0)
 }
 
-fn cookie(origin: &str, pair: &str, max_age: i64) -> String {
-    let mut c = format!("{pair}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}");
-    if let Some(d) = shared_domain(origin) {
-        c.push_str(&format!("; Domain={d}"));
-    }
-    if origin.starts_with("https://") {
+/// The `Set-Cookie` value of a sign-in's nonce, sent back with GitHub's
+/// answer only.
+pub fn nonce_cookie(site: &str, nonce: &str) -> String {
+    cookie(site, &format!("{NONCE}={nonce}"), "/auth", STATE_TTL)
+}
+
+/// The `Set-Cookie` value that forgets the nonce once it is used.
+pub fn clear_nonce(site: &str) -> String {
+    cookie(site, &format!("{NONCE}="), "/auth", 0)
+}
+
+fn cookie(site: &str, pair: &str, path: &str, max_age: i64) -> String {
+    let mut c = format!("{pair}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+    if site.starts_with("https://") {
         c.push_str("; Secure");
     }
     c
 }
 
-/// The name the landing site and the chat's site share: the landing host
-/// without its first label, `industry`. None when the host is only that.
-pub fn shared_domain(origin: &str) -> Option<String> {
-    let host = origin.split_once("://")?.1;
-    let host = host.split(':').next()?;
-    let rest = host
-        .strip_prefix(settings::INDUSTRY_NAME)?
-        .strip_prefix('.')?;
-    (!rest.is_empty()).then(|| rest.to_owned())
+/// Whether a POST's `Origin` header is the site's own. A browser sends one
+/// with every POST; none, or another site's, is refused.
+pub fn same_origin(origin_header: Option<&str>, site: &str) -> bool {
+    origin_header.is_some_and(|o| o.trim_end_matches('/') == site.trim_end_matches('/'))
 }
 
-/// The `back` a sign-in link carries: a path on the site the person was on.
+/// The path a sign-in link carries: a path on the site the person was on.
 /// Anything else is the site's front page, so no link can send a person
 /// signing in to another site.
-pub fn back_of(chat: bool, path: Option<&str>) -> Back {
+pub fn back_of(path: Option<&str>) -> String {
     let ok = |p: &&str| {
         p.starts_with('/')
             && !p.starts_with("//")
             && p.len() <= 512
             && p.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
     };
-    Back {
-        chat,
-        path: path.filter(ok).unwrap_or("/").to_owned(),
-    }
-}
-
-/// The URL a person goes to once signed in.
-pub fn back_url(origin: &str, back: &Back) -> String {
-    let site = if back.chat {
-        settings::dashboard_origin(origin, settings::CHAT_NAME).unwrap_or_else(|| origin.to_owned())
-    } else {
-        origin.to_owned()
-    };
-    format!("{}{}", site.trim_end_matches('/'), back.path)
+    path.filter(ok).unwrap_or("/").to_owned()
 }
 
 /// Whether a request for `path` wants data, which answers 401 without a
