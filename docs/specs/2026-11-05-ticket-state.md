@@ -305,8 +305,12 @@ A managed factory's releases are GitHub milestones, kept by industry.
 
 - **A milestone is a named major or minor release:** a version made by
   industry and a name of an adjective and an animal, as "0.9 Brisk Badger".
-  The version follows from the project's latest release tag (semver): the
-  next minor by default, the next major when a person makes it one. Names
+  The version follows from the project's latest release tag (semver), and
+  industry only ever makes minors.
+- **A major is a manual action,** since majors are rare and high impact. A
+  person turns the next milestone into a major in the Milestones view, after
+  a confirmation that names the version it will become; industry never
+  proposes or makes one on its own. Names
   come from word lists in the code, never repeat within a project, and are
   set when the milestone is made.
 - **There is always a current milestone and a next one.** When the current
@@ -324,7 +328,7 @@ A managed factory's releases are GitHub milestones, kept by industry.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
   "Release a patch" in the Milestones view tags the next patch version on the
   default branch, as the person who pressed it, after showing what it holds;
-  "Release the minor" (or major) does the same for the milestone's own
+  "Release the minor", or the major a person made, does the same for the milestone's own
   version once its epics are closed, and closes the milestone. What the
   project's CI does with a tag stays the project's.
 
