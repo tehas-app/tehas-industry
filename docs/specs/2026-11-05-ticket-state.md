@@ -235,14 +235,17 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   usual for this factory, the tokens it has used, when it last did something,
   and whether anything looks stuck. It says plainly when it cannot tell. It
   never stops, retries or changes the run from the chat (AGENTS.md rule 3).
-- **A ticket with open dependencies cannot be assigned.** When the ticket
-  waits on others that are still open, as the queue already reads it
-  (`State::Waits`: the blocked marker tehas counts, or an earlier part of its
-  epic), "Start" is greyed out and a line at the top of the chat says so, as
-  the working lock does: "Waits on #A and #B. It can be assigned to be worked
-  on once they close." The tickets named are links. Talking, holding and
-  adding to the logbook stay open. When the last one closes, the line goes
-  and "Start" opens. The server checks this again when a press arrives.
+- **A part of an epic waits for the parts before it.** An epic's parts go
+  to the factory in the epic's order. While an earlier part, or another
+  ticket it is marked blocked on, is still open (`State::Waits`, as the queue
+  reads it), nothing on the page sends this ticket to the factory: "Start",
+  "Retry", "Plan" and "Refine" are greyed out. A line at the top of the chat
+  says so, as the working lock does: "Part 3 of epic #405. It waits on #423
+  and #424, and can be assigned to be worked on once they close." The tickets
+  named are links. The logbook stays open: talking, holding, moving it in the
+  order and adding to the logbook all work. When the last one closes, the
+  line goes and the buttons open. The server checks this again when a press
+  arrives.
 - **No label names on the page.** The chat and the logbook say what a label
   change means, in plain words, never the label: "janit assigned this to be
   worked on" for `tehas:ready`, "janit asked for a plan" for `tehas:plan`,
