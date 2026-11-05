@@ -116,13 +116,29 @@ check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'l
 m act 12 label "tehas:ready" && m observe eras "x"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
 check "ask add prints an id" 1 "$a1"
-check "an open ask is listed with its issue" 1 "$(m ask open | grep -c 'issue 12 | Rust or a reviewed bash raise?')"
-check "another factory does not see it" 0 "$(MW_FACTORY=f2 m ask open | grep -c 'issue 12')"
+check "an open ask is listed with its issue" 1 "$(m ask open | awk -F'\t' '$3 == 12 && $4 == "Rust or a reviewed bash raise?"' | wc -l | tr -d ' ')"
+check "another factory does not see it" 0 "$(MW_FACTORY=f2 m ask open | awk -F'\t' '$3 == 12' | wc -l | tr -d ' ')"
 m ask answer "$a1" "Rust"
-check "an answered ask is not open" 0 "$(m ask open | grep -c 'issue 12')"
+check "an answered ask is not open" 0 "$(m ask open | awk -F'\t' '$3 == 12' | wc -l | tr -d ' ')"
 m ask answer 99 x >/dev/null 2>&1
 check "answering no ask fails" 1 $?
+a1=$(m ask add 12 "Merge now, or restart with raised memory?" "Merge now | Restart with raised memory | Leave it")
+check "ask add keeps the options, pipes and all" 1 \
+  "$(m ask open | awk -F'\t' -v q='Merge now, or restart with raised memory?' \
+       -v o='Merge now | Restart with raised memory | Leave it' '$3 == 12 && $4 == q && $5 == o' | wc -l | tr -d ' ')"
+a2=$(m ask add 12 "An ask with no options")
+check "an ask with no options prints an empty last field" 1 \
+  "$(m ask open | awk -F'\t' '$4 == "An ask with no options" && NF == 5 && $5 == ""' | wc -l | tr -d ' ')"
+check "a question holding a pipe is still one row" 1 \
+  "$(m ask add 13 "a | b?" "x | y" >/dev/null; m ask open | awk -F'\t' '$3 == 13 && $4 == "a | b?" && $5 == "x | y" && NF == 5' | wc -l | tr -d ' ')"
+check "a tab is refused, since it is the field separator" 64 \
+  "$(m ask add 14 "a	b?" "x" >/dev/null 2>&1; echo $?)"
+m ask answer "$a2" "whatever"
+check "an ask with no options is answered the same way" 0 "$(m ask open | grep -c 'issue 12 | An ask')"
+m ask answer "$a1" "Merge now"
 check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
+check "the memory holds the options column" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from pragma_table_info('asks') where name = 'options'")"
 
 # Audits: one lens each, never two of a lens at once, oldest lens first.
 check "a fresh target starts with the first lens" security "$(m audit next comp-a)"
@@ -440,7 +456,7 @@ sed -i '$d' "$tmp/.config/millwright/f3.env"
 printf 'health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
 echo 'MW_RESERVED="12"' >>"$tmp/.config/millwright/f1.env"
 check "a stop on a reserved issue is not a park" "f1 park | free 0, queued 1; stopped #14" "$(ind status | grep '^f1')"
-MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?" >/dev/null
+aid=$(MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?")
 check "a stop an open ask holds is not a park" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 MW_FACTORY='' ind status >/dev/null 2>&1
@@ -469,15 +485,15 @@ echo 'MW_RESERVED="22"' >>"$tmp/.config/millwright/f1.env"
 check "a pull request of a reserved issue is not stale work" "f1 stale | free 0, queued 1; stale #21" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 sqlite3 "$MW_MEMORY" "update asks set at = '2026-01-01T00:00:00Z' where issue = 14"
-check "an ask older than the hours is stale too" "f1 stale | free 0, queued 1; stale #21 #40 ask#2" "$(ind status | grep '^f1')"
-check "and mw-mem lists it" "#2 | 2026-01-01T00:00 | issue 14 | split it?" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
+check "an ask older than the hours is stale too" "f1 stale | free 0, queued 1; stale #21 #40 ask#$aid" "$(ind status | grep '^f1')"
+check "and mw-mem lists it" "$aid	2026-01-01T00:00	14	split it?	" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
 check "a younger ask is not stale" "" "$(MW_FACTORY=f1 MW_STALE_HOURS=720 "$here/mw-mem" ask stale | grep -v 2026-01 || true)"
 rm "$STUB/f1.stale"
-check "no stale ticket: the old ask alone" "f1 stale | free 0, queued 1; stale ask#2" "$(ind status | grep '^f1')"
+check "no stale ticket: the old ask alone" "f1 stale | free 0, queued 1; stale ask#$aid" "$(ind status | grep '^f1')"
 check "stale unread: named" 1 "$(STALE_RC=2 ind status 2>/dev/null | grep -c '^f1 .*; stale unknown (exit 2)')"
 echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
-check "MW_STALE_HOURS of 0 exits 78" 78 $
+check "MW_STALE_HOURS of 0 exits 78" 78 $?
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 echo 'MW_MERGE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
@@ -490,6 +506,13 @@ sed -i '$d' "$tmp/.config/millwright/f1.env"
 # Blocked on merges: the line waits on people's merges, so feeding it more
 # only parks another pull request. The counts come from the sweep's own lines;
 # what they mean has Rust tests (crates/millwright/tests/merge.rs).
+# These checks read only the sweep's merge lines, so nothing is left waiting
+# here: an ask the earlier checks kept open is answered first, or its age puts
+# it in the stale window and every line below says `stale` for a reason it
+# never tested.
+for id in $(MW_FACTORY=f1 "$here/mw-mem" ask open | awk -F'\t' '{ print $1 }'); do
+  MW_FACTORY=f1 "$here/mw-mem" ask answer "$id" "answered by the checks above" >/dev/null
+done
 printf 'health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
 check "waiting PRs at least the queue, nothing merged: merges" \
   "f1 merges | free 0, queued 1; 3 wait for a merge, none in the window" "$(ind status | grep '^f1')"

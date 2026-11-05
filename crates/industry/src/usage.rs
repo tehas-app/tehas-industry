@@ -70,6 +70,11 @@ pub struct Group {
     /// The person whose local work it was, or [`NO_PERSON`] for the
     /// factory's own (spec `2026-11-02-developer-callers.md`, "Totals").
     pub person: String,
+    /// The issue the request worked on, from `X-Tehas-Issue` (spec
+    /// `2026-11-03-achievements.md`, "Tokens"). `None` for a person's work,
+    /// which names no ticket, and for a record with no header, which is
+    /// every line an older gateway wrote.
+    pub issue: Option<u64>,
     pub pool: String,
     /// The model, or "-" when the record has none.
     pub model: String,
@@ -311,6 +316,7 @@ fn groups(records: &[Record], span: Span, at: &str) -> Vec<Group> {
             at: key.at,
             factory: key.caller,
             person: NO_PERSON.to_owned(),
+            issue: None,
             pool: key.pool,
             model: if key.model.is_empty() {
                 "-".to_owned()
@@ -413,11 +419,16 @@ pub fn span_name(span: Span) -> &'static str {
     }
 }
 
-/// The row of each span a record adds to, and the person it is for. Tokens
-/// count when the answer ended, so a long stream is not filed under its
-/// start. A person's record goes under their project, so the key's `caller`
-/// is always the factory, millwright or the concierge whose row it is.
-pub fn rows_of(r: &Record) -> [(Span, Key, String, Total); 3] {
+/// The row of each span a record adds to, the person it is for, and the
+/// issue it worked on. Tokens count when the answer ended, so a long stream
+/// is not filed under its start. A person's record goes under their project,
+/// so the key's `caller` is always the factory, millwright or the concierge
+/// whose row it is. The issue goes with the rows: a person's tokens count
+/// toward their project and no ticket, so theirs carry none whatever a
+/// header said (the gateway keeps one only for a caller that is not a
+/// person, and this is the second place that keeps it that way).
+pub fn rows_of(r: &Record) -> [(Span, Key, String, Option<u64>, Total); 3] {
+    let issue = if r.project.is_some() { None } else { r.issue };
     let finished = r.finished();
     let mut total = Total {
         requests: 1,
@@ -444,7 +455,7 @@ pub fn rows_of(r: &Record) -> [(Span, Key, String, Total); 3] {
             pool: r.pool.clone(),
             model: model_name(r.model.as_deref()),
         };
-        (span, key, person.clone(), total)
+        (span, key, person.clone(), issue, total)
     })
 }
 
@@ -479,8 +490,8 @@ pub fn add(to: &mut Total, t: &Total) {
 /// What a run of whole lines adds up to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
-    /// By span name, key and person.
-    pub rows: BTreeMap<(&'static str, Key, String), Total>,
+    /// By span name, key, person and issue.
+    pub rows: BTreeMap<(&'static str, Key, String, Option<u64>), Total>,
     pub unreadable: u64,
     pub first_error: Option<String>,
 }
@@ -510,9 +521,11 @@ pub fn tally(lines: &[u8], start: u64) -> Tally {
         }
         match serde_json::from_slice::<Record>(text) {
             Ok(r) => {
-                for (span, key, person, total) in rows_of(&r) {
+                for (span, key, person, issue, total) in rows_of(&r) {
                     add(
-                        t.rows.entry((span_name(span), key, person)).or_default(),
+                        t.rows
+                            .entry((span_name(span), key, person, issue))
+                            .or_default(),
                         &total,
                     );
                 }
@@ -547,17 +560,21 @@ pub struct Shown {
     /// The first of the last 60 whole minutes, which leave out the one in
     /// progress.
     pub hour_of_minutes: String,
+    /// The first day `by_issue` adds up: eight days counting the one in
+    /// progress, which is what an Achievements card calls recent.
+    pub day_of_issue: String,
 }
 
 /// The last five whole minutes and the one in progress, the last 24 hours and
-/// the last 30 days, each counting the one in progress, and the last 60 whole
-/// minutes.
+/// the last 30 days, each counting the one in progress, the last 60 whole
+/// minutes, and the last 8 days for the tokens by issue.
 pub fn shown_from(now: DateTime<Utc>) -> Shown {
     Shown {
         hour_of_minutes: span_at(&(now - TimeDelta::minutes(60)), Span::Minute),
         minute: span_at(&(now - TimeDelta::minutes(5)), Span::Minute),
         hour: span_at(&(now - TimeDelta::hours(23)), Span::Hour),
         day: span_at(&(now - TimeDelta::days(29)), Span::Day),
+        day_of_issue: span_at(&(now - TimeDelta::days(7)), Span::Day),
     }
 }
 
@@ -595,6 +612,15 @@ pub struct Flow {
     pub rate_sum: u64,
 }
 
+/// What one issue's requests spent: the input and output tokens of the
+/// factory's own work on it, cached tokens left out because they are input
+/// the server did not do again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct IssueTokens {
+    pub input: u64,
+    pub output: u64,
+}
+
 /// What `usage --json` prints. Foreman is built from this shape on its own:
 /// see `docs/specs/2026-11-01-token-dashboard.md`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -614,6 +640,22 @@ pub struct Answer {
     pub minutes: Vec<Group>,
     pub hours: Vec<Group>,
     pub days: Vec<Group>,
+    /// What the one factory the request named spent on each issue it worked
+    /// on, over the last eight days (spec `2026-11-03-achievements.md`,
+    /// "Tokens"), keyed by that factory's name: `{"acme-web": {"101":
+    /// {"input": 1200, "output": 300}}}`. There is one key at the top because
+    /// `usage_db::answer_at` answers for one factory only (`gate::parse`), and
+    /// the key names it: a reader that kept the whole answer has to say which
+    /// factory's rows it is taking, so a factory's card cannot be drawn from
+    /// another's. `foreman`'s `usage::narrow` drops that outer key when it
+    /// narrows an answer to one factory, and what is left — the object of
+    /// issue numbers, `{"101": {"input": 1200, "output": 300}}` — is exactly
+    /// what `achievements::read_tokens` reads, so a card is built from the
+    /// narrowed answer and never from the mesh's. An issue with nothing
+    /// recorded is no key, which an Achievements card shows as no tokens line
+    /// rather than a 0. A person's work is never in it: their tokens count
+    /// toward their project and no ticket.
+    pub by_issue: BTreeMap<String, BTreeMap<u64, IssueTokens>>,
     pub unreadable: u64,
     pub first_error: Option<String>,
 }
@@ -732,10 +774,15 @@ struct LiveRow {
     requests: u64,
 }
 
-/// What `live.json` says at `now`. The gate decides here whether it is too old
-/// to show, in its own frame, so the page cannot flicker with its poll. The
-/// age is measured both ways: a stamp far ahead of the clock is no fresher
-/// than one far behind it.
+/// What `live.json` says at `now`, of every caller it names. The gate decides
+/// here whether it is too old to show, in its own frame, so the page cannot
+/// flicker with its poll. The age is measured both ways: a stamp far ahead of
+/// the clock is no fresher than one far behind it.
+///
+/// The rows are not narrowed to one factory: the gateway's live file is the
+/// mesh's, and `live --json` prints the same rows for whoever asks. What the
+/// gate scopes to the factory the request named is the *totals* it answers
+/// with, which is the setting the request is about (`usage_db::answer_at`).
 pub fn read_live(text: Option<&str>, now: DateTime<Utc>) -> Live {
     let Some(file) = text.and_then(|t| serde_json::from_str::<LiveFile>(t).ok()) else {
         return Live {
@@ -770,6 +817,8 @@ fn stamp(when: DateTime<Utc>) -> String {
 
 /// The answer at `now`. A row outside its span's window is left out, and that
 /// includes a row ahead of the clock.
+/// The answer of one factory named `factory`, which is what `answer_at` gives
+/// the caller that asked for it.
 pub fn answer(
     now: DateTime<Utc>,
     live: Live,
@@ -777,6 +826,7 @@ pub fn answer(
     stored: &Stored,
     unreadable: u64,
     first_error: Option<String>,
+    factory: &str,
 ) -> Answer {
     let shown = shown_from(now);
     let within = |rows: &[Group], from: &str, span: Span| -> Vec<Group> {
@@ -806,9 +856,48 @@ pub fn answer(
         minutes: within(&stored.minutes, &shown.minute, Span::Minute),
         hours: within(&stored.hours, &shown.hour, Span::Hour),
         days: within(&stored.days, &shown.day, Span::Day),
+        by_issue: by_issue(
+            &stored.days,
+            &shown.day_of_issue,
+            &span_at(&now, Span::Day),
+            factory,
+        ),
         unreadable,
         first_error,
     }
+}
+
+/// The day rows' tokens by issue, over the days from `from` to `to` inclusive,
+/// under `factory`'s name. Only `factory`'s own rows count: a person's work
+/// names no ticket (their rows carry no issue whatever the record said), a row
+/// of no issue belongs to no ticket, and a row of another factory is not this
+/// one's, so none of them makes a key.
+fn by_issue(
+    days: &[Group],
+    from: &str,
+    to: &str,
+    factory: &str,
+) -> BTreeMap<String, BTreeMap<u64, IssueTokens>> {
+    let mut out: BTreeMap<String, BTreeMap<u64, IssueTokens>> = BTreeMap::new();
+    for g in days {
+        let (Some(issue), NO_PERSON) = (g.issue, g.person.as_str()) else {
+            continue;
+        };
+        if g.factory != factory {
+            continue;
+        }
+        if g.at.as_str() < from || g.at.as_str() > to {
+            continue;
+        }
+        let row = out
+            .entry(factory.to_owned())
+            .or_default()
+            .entry(issue)
+            .or_default();
+        row.input = row.input.saturating_add(g.input);
+        row.output = row.output.saturating_add(g.output);
+    }
+    out
 }
 
 fn added_up(rows: &[Group]) -> Vec<Flow> {

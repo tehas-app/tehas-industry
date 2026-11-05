@@ -12,8 +12,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::pages::escape;
-use crate::usage::ago;
+use crate::pages::{self, escape};
 
 /// How many actions each view shows: the whole industry's and each
 /// factory's.
@@ -113,30 +112,21 @@ pub fn is_action(a: &Act) -> bool {
 
 /// `detail` as one line of at most `LINE` characters: its first line, its
 /// spaces run together, cut at a word with an ellipsis when it is longer.
-/// The second is true when something was left out.
+/// The second is true when something was left out. The cut is the one the
+/// achievements cards make too, through [`pages::cut_to_words`], so the two
+/// panels round the same words the same way.
 pub fn line(detail: &str) -> (String, bool) {
     let first = detail.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let words: Vec<&str> = first.split_whitespace().collect();
     let joined = words.join(" ");
+    // The row carries the whole detail in its title attribute whenever the
+    // detail is not exactly what it prints, so `more` answers that question
+    // rather than the cut's.
     let more = detail.trim() != joined;
     if joined.chars().count() <= LINE {
         return (joined, more);
     }
-    let mut out = String::new();
-    for w in words {
-        let n = out.chars().count() + usize::from(!out.is_empty()) + w.chars().count();
-        if n > LINE - 1 {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(w);
-    }
-    if out.is_empty() {
-        out = joined.chars().take(LINE - 1).collect();
-    }
-    out.push('…');
+    let (out, _) = pages::cut_to_words(&words, LINE, true);
     (out, true)
 }
 
@@ -161,27 +151,18 @@ pub struct Kept {
     pub failed: Option<String>,
 }
 
+/// A moment as a `<time>`, with how long ago it was: the achievements cards
+/// print theirs through the same [`pages::when`].
 fn when(at: i64, now: i64) -> String {
-    let t = chrono::DateTime::from_timestamp(at, 0);
-    let iso = t.map_or_else(String::new, |t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-    let shown = t.map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M UTC").to_string());
-    format!(
-        "<time datetime=\"{}\" title=\"{}\">{}</time>",
-        escape(&iso),
-        escape(&shown),
-        ago(now.saturating_sub(at))
-    )
+    pages::when(at, now)
 }
 
 fn row(a: &Act, repos: &BTreeMap<String, String>, now: i64) -> String {
+    // The activity row's own ticket, with no issue as `0`: a row of the factory
+    // itself names nothing and is drawn as the factory, so it never links.
     let ticket = match (a.issue, repos.get(&a.factory)) {
         (0, _) => "<span class=\"act-ticket quiet\">factory</span>".to_owned(),
-        (n, Some(repo)) => format!(
-            "<a class=\"act-ticket\" href=\"https://github.com/{}/issues/{n}\" \
-             target=\"_blank\" rel=\"noopener\">#{n}</a>",
-            escape(repo)
-        ),
-        (n, None) => format!("<span class=\"act-ticket\">#{n}</span>"),
+        (n, repo) => pages::issue_link("act-ticket", repo.map(String::as_str), n),
     };
     let (why, cut) = line(&a.detail);
     let title = if cut {

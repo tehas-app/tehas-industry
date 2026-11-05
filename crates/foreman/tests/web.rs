@@ -270,6 +270,136 @@ fn pin9(at: usize) -> Value {
     json!({"kind": "pin", "pin": {"issue": 9}, "at": at})
 }
 
+// --- what waits on the administrator ---------------------------------------------
+
+/// The report `text` as the session's keeper leaves it: the waits it names,
+/// read into the store the page serves from.
+fn feed(s: &Server, text: &str) {
+    // The hold ages a row out from the report's own time, so a test's report
+    // is dated now: an old one would be held no more than it is in life.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let mut held = s.store.waits(FACTORY).unwrap();
+    held.record(foreman::ask::waits_of(text, at));
+    s.store.set_waits(FACTORY, &held).unwrap();
+}
+
+/// A report that names two waits, as the skill teaches the model to write it.
+fn report() -> &'static str {
+    "2 pushes, 1 merged.\n\nWhat waits:\n\n\
+     - #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge | Leave it\n\
+     - #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:\n\n\
+     Nothing else waits."
+}
+
+#[tokio::test]
+async fn the_deck_is_served_and_a_press_takes_its_row() {
+    let s = crate::server().await;
+    // Nothing has said anything waits, so the deck is empty and says so.
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "[]", "{body}");
+
+    feed(&s, report());
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(v[0]["issue"], 1260);
+    assert_eq!(v[0]["options"][0], "Read and merge");
+    assert_eq!(v[0]["link"], "o/r/pull/1260");
+
+    // A press takes its row and leaves the other.
+    let (status, _) = s
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/waits"),
+            Some("v1"),
+            Some(json!({"issue": 1260})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (_, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(v[0]["issue"], 1207);
+}
+
+#[tokio::test]
+async fn a_press_follows_the_presence_rule_and_needs_an_issue() {
+    let s = crate::server().await;
+    feed(&s, report());
+    // Someone else has control: a press is an act on the factory, so it is
+    // refused as a message is.
+    s.ask(
+        "POST",
+        &format!("/api/{FACTORY}/control"),
+        Some("other"),
+        None,
+    )
+    .await;
+    let (status, body) = s
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/waits"),
+            Some("v1"),
+            Some(json!({"issue": 1260})),
+        )
+        .await;
+    assert_eq!(status, 423, "{body}");
+    // The row is still held: a refused press changes nothing.
+    let (_, kept) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // A press with no issue, or one that is not a number, is a bad request.
+    for bad in [
+        json!({}),
+        json!({"issue": 0}),
+        json!({"issue": "x"}),
+        json!(null),
+    ] {
+        let (status, _) = s
+            .ask(
+                "POST",
+                &format!("/api/{FACTORY}/waits"),
+                Some("v1"),
+                Some(bad.clone()),
+            )
+            .await;
+        assert_eq!(status, 400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_reply_of_the_millwright_fills_the_deck() {
+    let s = crate::server().await;
+    // What the administrator typed is not a report, even when it reads like
+    // one: the deck is what the millwright says waits, and only the session's
+    // own reply puts rows in the store.
+    let (status, _) = s.say("v1", report()).await;
+    assert_eq!(status, 200);
+    let (_, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(body, "[]", "{body}");
+}
+
 #[tokio::test]
 async fn say_appends_and_reaches_session() {
     let s = server().await;

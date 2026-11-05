@@ -1896,6 +1896,7 @@ fn foreman_loads() {
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
             url: None,
+            tickets: settings::Tickets::Labels,
         })
     );
 }
@@ -3493,4 +3494,106 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
             models: vec!["qwen3.8-flash-next".to_owned()],
         }
     );
+}
+
+// --- Ticket state: `tickets` (spec 2026-11-05-ticket-state.md) ---------------
+
+#[test]
+fn tickets_default_to_labels() {
+    let s = foreman_repo().load().unwrap();
+    assert_eq!(
+        s.foreman.as_ref().unwrap().tickets,
+        settings::Tickets::Labels
+    );
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
+}
+
+#[test]
+fn tickets_without_foreman_are_labels() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(
+        repo.load().unwrap().tickets("acme-web"),
+        settings::Tickets::Labels
+    );
+}
+
+#[test]
+fn industry_sets_tickets_for_every_factory() {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\ntickets = \"managed\"\n",
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
+}
+
+#[test]
+fn a_factory_overrides_industry() {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\ntickets = \"managed\"\n",
+    );
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"labels\"\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
+    assert_eq!(s.tickets("acme-api"), settings::Tickets::Managed);
+}
+
+#[test]
+fn a_factory_can_be_managed_alone() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
+    );
+    assert_eq!(
+        repo.load().unwrap().tickets("acme-web"),
+        settings::Tickets::Managed
+    );
+}
+
+#[test]
+fn a_bad_tickets_value_stops_loading() {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\ntickets = \"auto\"\n",
+    );
+    refused(
+        &repo,
+        "industry.toml: foreman tickets \"auto\" is not labels or managed",
+    );
+}
+
+#[test]
+fn a_bad_factory_tickets_value_stops_loading() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"Managed\"\n"),
+    );
+    refused(
+        &repo,
+        "factory.toml: foreman tickets \"Managed\" is not labels or managed",
+    );
+}
+
+#[test]
+fn a_factory_foreman_table_takes_only_tickets() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\npass_minutes = 5\n"),
+    );
+    refused(&repo, "factory.toml");
 }

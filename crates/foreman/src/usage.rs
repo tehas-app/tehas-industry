@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::pages::escape;
 
@@ -124,6 +124,12 @@ impl Usage {
 /// the records. The count in `unreadable` stays, and a null `in_flight` stays
 /// null, since "not known" is not "none". On the JSON because a drawn row has
 /// no factory, and before drawing so a mistake there cannot leak a row.
+///
+/// `by_issue` is narrowed too, down to the one row of `factory`: leaving the
+/// whole map in would keep every other factory's tokens in the value a
+/// factory's page is drawn from. `achievements::read_tokens` reads what is
+/// left, so it is the object of issue numbers and nothing else: `{"101":
+/// {"input": 1200, "output": 300}}`.
 pub fn narrow(v: &Value, factory: &str) -> Value {
     let mut out = v.clone();
     for key in [
@@ -137,6 +143,10 @@ pub fn narrow(v: &Value, factory: &str) -> Value {
         if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
             rows.retain(|r| r["factory"] == factory);
         }
+    }
+    if let Some(by) = out.get_mut("by_issue").and_then(Value::as_object_mut) {
+        let rows = by.remove(factory).unwrap_or_else(|| json!({}));
+        *by = rows.as_object().cloned().unwrap_or_default();
     }
     if let Some(o) = out.as_object_mut() {
         o.remove("first_error");
@@ -319,8 +329,10 @@ pub enum Panel<'a> {
     },
 }
 
-/// `1,234,567`.
-fn full(n: u64) -> String {
+/// `1,234,567`. Crate-visible because the achievements panel prints the same
+/// counts of the same gate rows, and two panels of one page must not round a
+/// number two ways.
+pub(crate) fn full(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
@@ -351,7 +363,7 @@ pub fn compact(n: u64) -> String {
     }
 }
 
-fn plural(n: u64, one: &str) -> String {
+pub(crate) fn plural(n: u64, one: &str) -> String {
     format!("{} {one}{}", full(n), if n == 1 { "" } else { "s" })
 }
 

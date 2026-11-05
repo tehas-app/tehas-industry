@@ -572,7 +572,12 @@ async fn serve(s: Serve) -> ExitCode {
     }
     tokio::spawn(watch::keep_status(Arc::clone(&app), gate.clone()));
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
-    tokio::spawn(watch::keep_usage(Arc::clone(&app), gate));
+    // The gate answers for one factory's settings, so the landing page's
+    // token use is read of the first of [foreman] factories: the verb names
+    // one, and an answer cannot hold another. `[foreman]` has a factory or
+    // `Loaded` refused the settings.
+    let usage_factory = r.foreman.factories.first().cloned().unwrap_or_default();
+    tokio::spawn(watch::keep_usage(Arc::clone(&app), gate, usage_factory));
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     tokio::spawn(watch::keep_activity(
         Arc::clone(&app),
