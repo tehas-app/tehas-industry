@@ -11,6 +11,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 fn dir() -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("concierge-config-{}-{n}", std::process::id()));
+    // A runner reuses process ids: a directory left by an earlier run is not this run's.
+    let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
 }

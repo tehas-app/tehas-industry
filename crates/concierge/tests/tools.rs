@@ -25,6 +25,8 @@ struct Setup {
 fn setup() -> Setup {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("concierge-tools-{}-{n}", std::process::id()));
+    // A runner reuses process ids: a directory left by an earlier run is not this run's.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let store = Store::open(&dir.join("concierge.db")).unwrap();
     let address = store.address(store::day(NOW), "203.0.113.7").unwrap();
