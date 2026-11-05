@@ -417,9 +417,34 @@ impl App {
             .headers()
             .get(header::COOKIE)
             .and_then(|c| c.to_str().ok());
-        // Each site signs in for itself, with a cookie of its own.
+        // Each site holds a cookie of its own; the chat's comes from the
+        // landing site's session (auth.rs).
         let here = auth.oauth.site(site == Site::Chat);
         match (method, path) {
+            (&Method::GET, "/auth/pass") if site == Site::Industry => {
+                let state = param(query, "state").unwrap_or("");
+                return Some(match auth.pass(state, cookie, now()) {
+                    Ok(Some(to)) => redirect(&to, &[]),
+                    Ok(None) => {
+                        let back = format!("/auth/pass?state={}", auth::form(state));
+                        page(pages::signin(&format!(
+                            "/auth/signin?back={}",
+                            auth::form(&back)
+                        )))
+                    }
+                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
+                });
+            }
+            (&Method::GET, "/auth/take") if site == Site::Chat => {
+                let code = param(query, "code").unwrap_or("");
+                return Some(match auth.take(code, cookie, now()) {
+                    Ok((id, back)) => redirect(
+                        &format!("{here}{back}"),
+                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+                    ),
+                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
+                });
+            }
             (&Method::GET, "/auth/signin") => {
                 let path = param(query, "back").and_then(auth::unform);
                 let back = auth::back_of(path.as_deref());
@@ -463,6 +488,13 @@ impl App {
         }
         if auth::wants_data(path) {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
+        }
+        if site == Site::Chat {
+            // Signed in on the landing site is signed in here.
+            return Some(match auth.ask(&auth::back_of(Some(path)), now()) {
+                Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
+                Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+            });
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
         Some(page(pages::signin(&href)))
