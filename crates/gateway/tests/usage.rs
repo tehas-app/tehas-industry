@@ -116,6 +116,7 @@ fn record(hour: u32, caller: &str, tokens: Tokens) -> Record {
         time: Utc.with_ymd_and_hms(2026, 10, 17, hour, 5, 0).unwrap(),
         caller: caller.into(),
         project: None,
+        issue: None,
         pool: "main".into(),
         model: Some("m".into()),
         status: 200,
@@ -123,6 +124,25 @@ fn record(hour: u32, caller: &str, tokens: Tokens) -> Record {
         tokens,
         ended: None,
     }
+}
+
+#[test]
+fn a_line_with_no_issue_field_still_reads() {
+    // A line an older gateway wrote, and one written before a factory sent
+    // the header: no `issue`, and nothing else about it changed.
+    let without = r#"{"time":"2026-10-17T13:05:00Z","caller":"a","pool":"main","model":"m","status":200,"stream":true,"usage":"none"}"#;
+    let r: Record = serde_json::from_str(without).unwrap();
+    assert_eq!(r.issue, None);
+    assert_eq!(r, record(13, "a", Tokens::None));
+    // A number reads, and so does the line the gateway writes for one.
+    let with = Record {
+        issue: Some(378),
+        ..record(13, "a", Tokens::None)
+    };
+    assert_eq!(
+        serde_json::from_str::<Record>(&serde_json::to_string(&with).unwrap()).unwrap(),
+        with
+    );
 }
 
 #[test]

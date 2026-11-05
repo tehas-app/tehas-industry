@@ -76,7 +76,15 @@ To make them recorded:
    there was none and in lines an older gateway wrote. The header is taken
    only from a factory's key, never from a person's.
 3. **Gate**: `usage --json` gains `by_issue`, the input and output tokens of
-   the last 8 days by factory and issue.
+   the last 8 days by factory and issue. `usage.db` keeps the issue as a
+   column of its key (version 4); a row of no issue says `-` there, because
+   NULL never conflicts and a row read twice would stand twice. Moving a
+   database to 4 keeps every total and leaves the rows already there with no
+   issue.
+
+The verb answers for one factory's settings only, so it names the project it
+is asked about (`usage --json <project>`) and prints no row of another. A
+factory's card reads its own factory's `by_issue`.
 
 Once `by_issue` has rows for a ticket, its card shows them. The panel's head
 shows each tab's total tokens for the 7 days already, from the records by
