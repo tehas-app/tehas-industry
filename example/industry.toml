@@ -24,6 +24,11 @@ ceiling = 1
 # ]
 servers = []
 
+# A size is a machine's limits.cpu and limits.memory. `industry factory
+# create` gives a machine that is there its size, then reloads systemd in it
+# so tehas.slice takes 75% of the new memory, and checks that it did. A
+# running machine is only given more memory; for less, drain and stop it
+# first. `industry doctor` names a machine whose limits or slice differ.
 [size.small]
 cpus = 4
 memory_gib = 16

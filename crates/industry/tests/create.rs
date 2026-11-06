@@ -15,8 +15,9 @@ use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
     Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
-    release_files, release_steps, restore_steps, run_steps, tokens, upgrade_files, with_mcp,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
+    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, slice_check,
+    tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -261,8 +262,24 @@ impl Fake {
     }
 
     fn lookup(&self, line: &str) -> io::Result<Output> {
+        // The machine is at its size, 4 CPUs and 8 GiB, and its systemd
+        // sees it, unless a test answers otherwise.
+        let sized = [
+            ("ask: incus config get acme-web limits.cpu", "4\n"),
+            ("ask: incus config get acme-web limits.memory", "8GiB\n"),
+            (
+                "ask: incus exec acme-web -- systemctl show tehas.slice",
+                "6442450944\n",
+            ),
+        ];
+        let stdout = sized
+            .iter()
+            .find(|(starts, _)| line.starts_with(starts))
+            .map(|(_, out)| out.as_bytes().to_vec())
+            .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
             status: Some(0),
+            stdout,
             ..Output::default()
         }))
     }
@@ -2898,6 +2915,173 @@ fn a_question_that_timed_out_counts_as_no_answer() {
         assert!(e.contains("acme-web"), "{e}");
         assert!(e.contains("no answer"), "{e}");
     }
+}
+
+#[test]
+fn incus_memory_values_are_read_as_bytes() {
+    assert_eq!(memory_bytes("8GiB"), Some(8 << 30));
+    assert_eq!(memory_bytes("8192MiB"), Some(8 << 30));
+    assert_eq!(memory_bytes("2GB"), Some(2_000_000_000));
+    assert_eq!(memory_bytes("1024"), Some(1024));
+    assert_eq!(memory_bytes(" 24GiB\n"), Some(24 << 30));
+    for unknown in ["", "50%", "GiB", "8 GiB", "8XiB"] {
+        assert_eq!(memory_bytes(unknown), None, "{unknown:?}");
+    }
+}
+
+#[test]
+fn the_slice_is_three_quarters_of_the_size() {
+    // 75% of 8 GiB, and of 24 GiB, as systemd answers them.
+    slice_check("6442450944\n", 8).unwrap();
+    slice_check("19327352832", 24).unwrap();
+    // systemd rounds to its pages.
+    slice_check("6442446848", 8).unwrap();
+    // A slice loaded at 16 GiB on a machine given 24: 12 GiB, not 18.
+    let e = slice_check("12884901888", 24).unwrap_err();
+    assert!(
+        e.contains("12.0 GiB") && e.contains("18.0 GiB") && e.contains("24 GiB"),
+        "{e}"
+    );
+    // No ceiling, or no answer, fails closed.
+    for odd in ["infinity", "", "[not set]"] {
+        assert!(slice_check(odd, 8).is_err(), "{odd:?}");
+    }
+}
+
+#[test]
+fn every_create_lets_systemd_see_the_size() {
+    let steps = machine_steps(&machine());
+    let reload = steps.last().unwrap();
+    assert_eq!(args(reload), "exec acme-web -- systemctl daemon-reload");
+    assert!(reload.unless.is_none(), "applied on every run");
+}
+
+/// A machine that is there and runs, with the user made.
+fn made_machine() -> Fake {
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    fake
+}
+
+#[test]
+fn a_running_machine_below_its_size_is_given_it_and_systemd_reloaded() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.cpu", 0, "2\n");
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "4GiB\n");
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let at = |start: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in {calls:#?}"))
+    };
+    let set = at("incus config set acme-web limits.cpu=4 limits.memory=8GiB");
+    let reload = at("incus exec acme-web -- systemctl daemon-reload");
+    let slice = at("ask: incus exec acme-web -- systemctl show tehas.slice -p MemoryMax --value");
+    let timers = calls
+        .iter()
+        .position(|c| c.contains("start the enabled") || c.contains("list-unit-files"))
+        .unwrap();
+    assert!(
+        set < reload && reload < slice && slice < timers,
+        "{calls:#?}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
+}
+
+#[test]
+fn a_machine_at_its_size_is_left_as_it_is() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set")),
+        "nothing to set"
+    );
+    assert!(said.iter().any(|l| l == "the machine is at its size"));
+}
+
+#[test]
+fn a_running_machine_is_never_given_less_memory() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("16GiB") && e.contains("industry factory drain acme-web"),
+        "{e}"
+    );
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set") || c.contains("tehas setup")),
+        "stopped before the machine was touched"
+    );
+}
+
+#[test]
+fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    fake.answer("ask: incus exec acme-web -- true", 1, "");
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let set = calls
+        .iter()
+        .position(|c| c.starts_with("incus config set acme-web limits.cpu=4 limits.memory=8GiB"))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c == "incus start acme-web")
+        .unwrap();
+    assert!(set < start, "{calls:#?}");
+}
+
+#[test]
+fn a_limit_that_cannot_be_read_stops_the_create() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer_err(
+        "ask: incus config get acme-web limits.cpu",
+        1,
+        "no such key",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("limits.cpu") && e.contains("no such key"), "{e}");
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set"))
+    );
+}
+
+#[test]
+fn a_slice_behind_the_size_stops_the_create_before_the_timers_start() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer(
+        "ask: incus exec acme-web -- systemctl show tehas.slice",
+        0,
+        "4294967296\n",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("tehas.slice") && e.contains("4.0 GiB"), "{e}");
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("list-unit-files") || c.contains("install.sh --check")),
+        "no timer started on a slice behind the size"
+    );
 }
 
 const RELEASE_CHECK: &str = "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
