@@ -1,0 +1,23 @@
+//! industry-fleet: the laptop program that moves one industry, its
+//! factories and its settings forward from one press.
+//!
+//! This much of it is the approval: the plan as canonical bytes, the file
+//! the laptop writes them to on the host before it asks, the per-industry
+//! key that never leaves the laptop, and the ticket that proves a person
+//! said yes to exactly those bytes. Nothing here reads a clock: `now` is
+//! always a parameter.
+//!
+//! The crate does not depend on the `industry` crate. It carries its own
+//! layout and its own runner, so no crate in the workspace depends back on
+//! `industry`.
+
+pub mod approval;
+pub mod hex;
+pub mod keys;
+pub mod layout;
+pub mod plan;
+pub mod run;
+pub mod ticket;
+
+/// Seconds since the epoch, as the laptop's clock gives them.
+pub type Seconds = i64;
