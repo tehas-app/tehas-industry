@@ -585,8 +585,8 @@ will start on it; a factory may hold a requeue after a park on any body it
 already ran. A change to the body ends the person's approval, so the
 requeue is the person's. That, and anything else
 that starts work (a new or reshaped issue's first approval, a planning
-session), is prepared by the millwright, then asked of the person in the
-chat with the issue's link.
+session, a refine again after one that failed), is prepared by the
+millwright, then asked of the person in the chat with the issue's link.
 
 With `MW_FEED=1` the grant also lets the millwright give the first ready to
 an issue a person wrote. Take those clear enough to run as they are, in the
@@ -681,6 +681,11 @@ while the URL is wrong.
   comment that does.
 - An approval covers the issue as it was when approved. Change the issue
   first, approve after.
+- A person's `tehas:refine` (the adapter's ask for a refining session) is
+  an approval beside `tehas:ready`, on the same terms: the newest of them
+  from an allowed account counts, and an edit since ends it. A refine that
+  failed or parked is the millwright's to pick up and work to an outcome:
+  a filed issue or a named ask to the owner, never a silent park.
 - Never edit an issue while a run owns it. Never relabel an issue in review.
 - Never stop, pause or resume runs or the factory unless the owner said so
   for this job.
