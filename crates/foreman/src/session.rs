@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::line::{Kind, Line};
@@ -165,6 +165,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
 /// A running session. Dropping it stops the session and its pi.
 pub struct Session {
     tx: mpsc::UnboundedSender<Input>,
+    stop: mpsc::UnboundedSender<oneshot::Sender<()>>,
 }
 
 impl Session {
@@ -180,6 +181,7 @@ impl Session {
     ) -> Session {
         let (tx, rx) = mpsc::unbounded_channel();
         let (pi_tx, pi_rx) = mpsc::unbounded_channel();
+        let (stop, stop_rx) = mpsc::unbounded_channel();
         let keeper = Keeper {
             spec,
             store,
@@ -206,10 +208,29 @@ impl Session {
             dropped: Vec::new(),
             steers: Vec::new(),
             queue: Vec::new(),
+            stop_rx,
+            beat: Beat {
+                started: now(),
+                pass: None,
+                waiting: None,
+            },
+            beat_written: None,
+            turn_refused: false,
         };
         tokio::spawn(keeper.run(rx));
         tokio::spawn(ticker(tx.downgrade()));
-        Session { tx }
+        Session { tx, stop }
+    }
+
+    /// Stops pi in order, as a shift's end does, and returns once it is
+    /// down: its stdin closes, it has `STOP_GRACE_SECONDS` to exit, and only
+    /// then is it killed. What pi writes meanwhile is still read, so it never
+    /// writes into a closed pipe. The session takes nothing after this.
+    pub async fn shutdown(&self) {
+        let (done, wait) = oneshot::channel();
+        if self.stop.send(done).is_ok() {
+            let _ = wait.await;
+        }
     }
 
     pub fn input(&self, i: Input) {
@@ -301,6 +322,33 @@ struct Keeper {
     steers: Vec<(String, bool)>,
     /// The steers pi's latest queue update says it holds.
     queue: Vec<String>,
+    /// Asks the keeper to stop pi and end, and is answered once it has.
+    stop_rx: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    /// What the loop's liveness check reads of this session, and what was
+    /// last written of it.
+    beat: Beat,
+    beat_written: Option<Beat>,
+    /// pi refused the prompt whose settle is being fed: no pass ran.
+    turn_refused: bool,
+}
+
+/// The liveness file of one factory's session, `liveness/<factory>.json`
+/// in the state directory (spec `2026-11-06-liveness.md`). The loop reads it
+/// through Incus. Each time is in seconds since the epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Beat {
+    /// When this session started: a pass's age counts from here until the
+    /// first pass ends.
+    pub started: i64,
+    /// When the last pass settled, whatever it found.
+    pub pass: Option<i64>,
+    /// Since when an administrator's message has waited for pi's answer.
+    pub waiting: Option<i64>,
+}
+
+/// Where the session of `factory` keeps its [`Beat`] under `state`.
+pub fn beat_path(state: &Path, factory: &str) -> PathBuf {
+    state.join("liveness").join(format!("{factory}.json"))
 }
 
 impl Keeper {
@@ -321,6 +369,7 @@ impl Keeper {
                 return;
             }
         }
+        self.write_beat();
         loop {
             tokio::select! {
                 i = rx.recv() => match i {
@@ -337,9 +386,41 @@ impl Keeper {
                         self.on_pi(record).await;
                     }
                 }
+                Some(done) = self.stop_rx.recv() => {
+                    self.stop().await;
+                    let _ = done.send(());
+                    return;
+                }
             }
+            self.write_beat();
         }
         // The child is killed when it is dropped.
+    }
+
+    /// Writes the liveness file when what it says changed. A file that
+    /// cannot be written is logged: the loop then reads an old one, or none,
+    /// and reports the session as failing, which is the side to fail on.
+    fn write_beat(&mut self) {
+        if self.unsettled.is_empty() {
+            self.beat.waiting = None;
+        } else if self.beat.waiting.is_none() {
+            self.beat.waiting = Some(now());
+        }
+        if self.beat_written == Some(self.beat) {
+            return;
+        }
+        let path = beat_path(&self.spec.state, &self.spec.factory);
+        let text = serde_json::to_string(&self.beat).expect("a beat is JSON");
+        let tmp = path.with_extension("json.new");
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&tmp, text))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        match written {
+            Ok(()) => self.beat_written = Some(self.beat),
+            Err(e) => eprintln!("industry-foreman: {}: {e}", path.display()),
+        }
     }
 
     /// The system prompt and the transcript, before any pi starts: a
@@ -466,7 +547,12 @@ impl Keeper {
                 self.stopped_on.retain(|m| unsettled.contains(m));
                 self.steers.retain(|(m, _)| held.contains(m));
             }
-            for action in self.pacer.on(i) {
+            let actions = self.pacer.on(i);
+            // A refused prompt settles, but no pass ran.
+            if self.pacer.take_pass_end() && !self.turn_refused {
+                self.beat.pass = Some(now());
+            }
+            for action in actions {
                 match action {
                     Action::Send(m) => self.send(&m).await,
                     Action::Handover(p) => {
@@ -676,7 +762,9 @@ impl Keeper {
             if !self.handing_over {
                 self.note(REFUSED);
             }
+            self.turn_refused = true;
             self.feed(Input::TurnEnd).await;
+            self.turn_refused = false;
             return;
         }
         if answers_steer(&raw) {

@@ -199,6 +199,10 @@ pub struct Pacer {
     /// Short shifts in a row, and whether the note on them was shown.
     short: u32,
     warned: bool,
+    /// The run going is a pass, so its settle ends the pass.
+    in_pass: bool,
+    /// A pass settled since [`Pacer::take_pass_end`] last asked.
+    pass_ended: bool,
 }
 
 impl Pacer {
@@ -237,7 +241,16 @@ impl Pacer {
             start_size: None,
             short: 0,
             warned: false,
+            in_pass: false,
+            pass_ended: false,
         }
+    }
+
+    /// Whether a pass settled since this was last asked, whatever the pass
+    /// found. The session stamps the pass's end for the loop's liveness
+    /// check on it (spec `2026-11-06-liveness.md`).
+    pub fn take_pass_end(&mut self) -> bool {
+        std::mem::take(&mut self.pass_ended)
     }
 
     pub fn on(&mut self, input: Input) -> Vec<Action> {
@@ -302,11 +315,13 @@ impl Pacer {
             }
             Input::Refused(first) => {
                 self.running = false;
+                self.in_pass = false;
                 self.refused = Some(first);
             }
             Input::Down(now) => {
                 self.up = false;
                 self.running = false;
+                self.in_pass = false;
                 self.jobs = 0;
                 self.holding = None;
                 // The keeper starts the next pi on them both: `first` as
@@ -337,6 +352,9 @@ impl Pacer {
                 // run's end is the turn's end.
                 if self.jobs == 0 {
                     self.running = false;
+                    if std::mem::take(&mut self.in_pass) {
+                        self.pass_ended = true;
+                    }
                     if std::mem::take(&mut self.first_pass) {
                         self.start_size = Some(self.context);
                     }
@@ -372,6 +390,7 @@ impl Pacer {
     fn up(&mut self) {
         self.up = true;
         self.running = false;
+        self.in_pass = false;
         // A new pi owes no reports; pi-rukas says "0" on attach too.
         self.jobs = 0;
         self.holding = None;
@@ -427,6 +446,7 @@ impl Pacer {
         let ran = self.clock - self.shift_start.unwrap_or(self.clock);
         self.up = false;
         self.running = false;
+        self.in_pass = false;
         self.jobs = 0;
         self.short = if why == Why::Context && ran < SHIFT_SHORT_SECONDS {
             self.short + 1
@@ -487,6 +507,7 @@ impl Pacer {
 
     fn prompt(&mut self, m: String) -> Action {
         self.running = true;
+        self.in_pass = m == PASS_PROMPT;
         Action::Send(ToPi::Prompt(m))
     }
 
