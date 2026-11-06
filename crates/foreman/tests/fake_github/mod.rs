@@ -54,6 +54,10 @@ pub struct Script {
     pub tag_on: Option<String>,
     /// The branches an open pull request uses.
     pub open_heads: Vec<String>,
+    /// The commit a branch that is there already points at, as GitHub gives
+    /// it: a person's own branch of the bump's name. None: the bump commit
+    /// last made, as industry made it.
+    pub branch_commit: Option<Value>,
 }
 
 impl Default for Script {
@@ -69,6 +73,7 @@ impl Default for Script {
             file: String::new(),
             tag_on: None,
             open_heads: Vec::new(),
+            branch_commit: None,
         }
     }
 }
@@ -89,6 +94,8 @@ pub struct Record {
     pub release: Vec<(String, String, Value)>,
     /// The branches made, which GitHub keeps after a pull request closes.
     pub branches: Vec<String>,
+    /// The body of the last commit made through the git data API.
+    pub commit: Option<Value>,
 }
 
 pub struct Fake {
@@ -382,7 +389,41 @@ fn release(
         }
         "/git/commits/base" if get => reply(200, json!({"tree": {"sha": "tree0"}})),
         "/git/trees" if post => reply(201, json!({"sha": "tree1"})),
-        "/git/commits" if post => reply(201, json!({"sha": "commit1"})),
+        "/git/commits" if post => {
+            record.lock().unwrap().commit = Some(body.clone());
+            reply(201, json!({"sha": "commit1"}))
+        }
+        p if get && p.starts_with("/git/ref/heads/") => {
+            let r = format!("refs/{}", &p["/git/ref/".len()..]);
+            if record.lock().unwrap().branches.contains(&r) {
+                reply(200, json!({"object": {"sha": "commit1"}}))
+            } else {
+                reply(404, json!({"message": "Not Found"}))
+            }
+        }
+        "/git/commits/commit1" if get => {
+            let made = record.lock().unwrap().commit.clone().unwrap_or_default();
+            let commit = script.branch_commit.clone().unwrap_or_else(|| {
+                let parents: Vec<Value> = made["parents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| json!({"sha": p}))
+                    .collect();
+                json!({"message": made["message"], "parents": parents})
+            });
+            reply(200, commit)
+        }
+        // The default branch is at `base`, after `old`.
+        p if get && p.starts_with("/compare/main...") => {
+            let status = match &p["/compare/main...".len()..] {
+                "base" => "identical",
+                "old" => "behind",
+                _ => "diverged",
+            };
+            reply(200, json!({"status": status}))
+        }
         "/git/refs" if post => match (&script.tag_on, body["ref"].as_str()) {
             (Some(_), Some(r)) if r.starts_with("refs/tags/") => {
                 reply(422, json!({"message": "Reference already exists"}))
