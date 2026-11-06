@@ -483,6 +483,17 @@ fn log(line: &str) {
     eprintln!("industry: {line}");
 }
 
+/// `line` on stderr after `prefix`, and with the UTC time in the host's
+/// journal under `tag`. A journal that cannot be written says so on stderr
+/// and changes nothing else: what was done is done.
+fn journal(tag: &str, prefix: &str, line: &str) {
+    eprintln!("{prefix}: {line}");
+    let at = industry::journal::line(Utc::now(), line);
+    if let Err(e) = industry::journal::write(&industry::create::System, tag, &at) {
+        eprintln!("{prefix}: {e}");
+    }
+}
+
 fn settings(repo: &Path) -> Result<Settings, String> {
     settings::load(repo).map_err(|p| p.to_string())
 }
@@ -606,7 +617,30 @@ async fn factory(
     } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
-    let mut say = |line: &str| log(&format!("{name}: {line}"));
+    // A drain, undrain or upgrade leaves its lines in the journal, as the
+    // gate's do, so every drain industry starts has one. The first is
+    // written before anything waits: a drain cut off while it waits for a
+    // cycle is still on the host.
+    let verb = match op {
+        Op::Drain => Some("drain"),
+        Op::Undrain => Some("undrain"),
+        Op::Upgrade => Some("upgrade"),
+        _ => None,
+    };
+    let note = |outcome: &str| {
+        let Some(verb) = verb else { return };
+        let line =
+            industry::journal::line(Utc::now(), &format!("factory {verb} {name}: {outcome}"));
+        if let Err(e) = industry::journal::write(&runner, industry::journal::FACTORY, &line) {
+            log(&format!("{name}: {e}"));
+        }
+    };
+    note("started");
+    let mut said = String::new();
+    let mut say = |line: &str| {
+        log(&format!("{name}: {line}"));
+        said = line.to_owned();
+    };
     let done = match op {
         Op::Adopt => {
             let (from, rehearse) = adopt.unwrap_or_default();
@@ -742,6 +776,10 @@ async fn factory(
             industry::archive::archive(&runner, &m, dir, &mut say).map_err(lifecycle::Stop::Failed)
         }
     };
+    note(&match &done {
+        Ok(()) => said,
+        Err(lifecycle::Stop::Settings(e) | lifecycle::Stop::Failed(e)) => format!("stopped: {e}"),
+    });
     match done {
         Ok(()) => ExitCode::SUCCESS,
         // 78, as for any setting or flag value industry cannot use: it
@@ -867,13 +905,17 @@ fn concierge_status() -> ExitCode {
 }
 
 /// Foreman's request, run when the gate allows it. Each request leaves one
-/// line on stderr: the request and its outcome, never the environment. What
-/// a drain says while it waits, a read of the disk and what the cleaner
-/// removed go to stdout, for foreman to read.
+/// line on stderr and the same line in the host's journal (`journalctl -t
+/// industry-millwright-gate`): the request and its outcome, never the
+/// environment. A drain, an undrain and live leave a `started` line first,
+/// since they wait. What a drain says while it waits, a read of the disk and
+/// what the cleaner removed go to stdout, for foreman to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
-    let record = |line: &str| eprintln!("industry millwright-gate: {line}");
+    let record = |line: &str| {
+        journal(industry::journal::GATE, "industry millwright-gate", line);
+    };
     let s = match settings(repo) {
         Ok(s) => s,
         Err(problems) => {
@@ -957,11 +999,15 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             record(&format!("{asked}: ended: {why}"));
             return ExitCode::SUCCESS;
         }
+        // Recorded before the drain waits, as live is: a chat whose session
+        // ends while a cycle runs leaves the request on the host.
         Gated::Drain(name) => {
+            record(&format!("{asked}: started"));
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
             lifecycle::drain(&backend, name, lifecycle::DRAIN_FOR, &mut say).await
         }
         Gated::Undrain(name) => {
+            record(&format!("{asked}: started"));
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
             lifecycle::undrain(&backend, name, &mut say).await
         }
