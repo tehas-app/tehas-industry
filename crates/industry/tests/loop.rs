@@ -189,6 +189,7 @@ fn settings_with(
         mcp: None,
         archive: None,
         developers: Default::default(),
+        apps: Default::default(),
     }
 }
 
