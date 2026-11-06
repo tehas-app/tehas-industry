@@ -643,6 +643,7 @@ dependencies = [
  "github-app",
  "millwright",
  "minisign-verify",
+ "queue",
  "rpassword",
  "rusqlite",
  "serde",

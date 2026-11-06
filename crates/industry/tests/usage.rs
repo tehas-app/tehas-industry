@@ -452,6 +452,7 @@ fn snapshot() -> industry::status::Snapshot {
         liveness: Vec::new(),
         alerts: Vec::new(),
         features: Vec::new(),
+        lines: Vec::new(),
     }
 }
 
