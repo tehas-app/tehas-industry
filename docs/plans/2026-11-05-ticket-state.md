@@ -239,12 +239,13 @@ once the parts it waits on have merged: never stacked.
   own pull request. No assignee, by the owner's choice (GitHub takes no App bot
   as an assignee, see #430).
 
-- [ ] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
-  `a_missing_priority_field_changes_nothing`; `an_epic_s_order_becomes_blocked_by`.
+- [x] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
+  `a_missing_priority_field_changes_nothing`; `an_epic_s_order_becomes_blocked_by`
+  (#439); foreman's read and write in `crates/foreman/tests/fields.rs`.
 - [x] First step, before code: check that GitHub takes the App's bot account
   as an assignee. It does not (404 for `tehas-app-bot[bot]`, 2026-11-05);
   commented on #430 for the owner.
-- [ ] Implement, `scripts/verify.sh`, commit.
+- [x] Implement, `scripts/verify.sh`, commit.
 
 ### Part 8: milestones
 

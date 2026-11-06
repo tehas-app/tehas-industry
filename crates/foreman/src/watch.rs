@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::achievements;
 use crate::activity;
+use crate::fields;
 use crate::github::{self, Gh};
 use crate::news::News;
 use crate::pacer::Input;
@@ -131,17 +132,39 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
     }
 }
 
+/// The note for a managed factory whose organisation has no Priority field
+/// of named options: the priority is left alone, not guessed.
+pub const NO_PRIORITY: &str =
+    "GitHub's Priority field is not set up for this organisation, so the queue writes no priority";
+
 /// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
 /// every move and event that asks, and every `SYNC_EVERY`. A sync that
 /// fails changes no label, and the tab says the queue is paused and why.
+/// For a managed factory, each sync that worked is followed by a pass over
+/// GitHub's own fields; one that fails is logged and leaves the queue as it
+/// is, since the labels are what tehas reads.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
     let Some(wanted) = app.sync_wanted(&f.name) else {
         return;
     };
+    let mut said = false;
     loop {
-        if let Err(why) = queue_pass(&app, &store, &gh, &f).await {
-            eprintln!("industry-foreman: {}: queue paused: {why}", f.name);
-            app.paused(&f.name, why);
+        match queue_pass(&app, &store, &gh, &f).await {
+            Ok((view, next)) if f.tickets == settings::Tickets::Managed => {
+                match fields::keep(&gh, &f.repo, &view, &next).await {
+                    Ok(r) if r.no_priority && !said => {
+                        app.note(&f.name, NO_PRIORITY);
+                        said = true;
+                    }
+                    Ok(_) => {}
+                    Err(why) => eprintln!("industry-foreman: {}: issue fields: {why}", f.name),
+                }
+            }
+            Ok(_) => {}
+            Err(why) => {
+                eprintln!("industry-foreman: {}: queue paused: {why}", f.name);
+                app.paused(&f.name, why);
+            }
         }
         tokio::select! {
             () = wanted.notified() => {}
@@ -180,7 +203,12 @@ pub async fn keep_milestones(
 /// history kept in the store. A store that cannot keep the tickets is logged
 /// and does not pause the queue: the labels were already put right, and the
 /// next sync records what this one missed.
-pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Result<(), String> {
+pub async fn queue_pass(
+    app: &App,
+    store: &Store,
+    gh: &Gh,
+    f: &Watched,
+) -> Result<(queue::View, Vec<u64>), String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     let rules = github::Rules {
@@ -196,7 +224,9 @@ pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Resul
             eprintln!("industry-foreman: {}: tickets: {e}", f.name);
         }
     }
-    app.synced(&f.name, r.view, r.next, r.notes).await
+    let kept = (r.view.clone(), r.next.clone());
+    app.synced(&f.name, r.view, r.next, r.notes).await?;
+    Ok(kept)
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
