@@ -237,6 +237,15 @@ const Chat = (() => {
     return v;
   }
 
+  // Why tehas holds an issue on no blocker it names, as the queue says it
+  // (queue::held_back). A Rust test holds the two to the same words.
+  const UNNAMED = {
+    NoMarker: "tehas holds it, and no comment names its blockers; the dispatcher counts a marker from an allowed account only",
+    Edited: "its blocker marker was edited by another account, so the dispatcher does not count it",
+    Unreadable: "its blocker marker does not read; check the numbers after `tehas:blocked by=`",
+    InBody: "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only",
+  };
+
   // Where an issue's state is shown: the words and the pill's colour.
   function stateOf(state) {
     if (state === "Running") return { text: "running", kind: "run" };
@@ -245,6 +254,9 @@ const Chat = (() => {
     if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
     if (state === "Reserved") return { text: "reserved", kind: "quiet" };
     if (state && state.Stuck) return stuckPill(state.Stuck);
+    if (state && UNNAMED[state.Unnamed]) {
+      return { text: "held, no blocker named", kind: "wait", hint: UNNAMED[state.Unnamed] };
+    }
     if (state && Array.isArray(state.Waits)) {
       const on = state.Waits.map((n) => "#" + n).join(", ");
       return { text: on ? "waits on " + on : "waits", kind: "wait" };
@@ -273,7 +285,7 @@ const Chat = (() => {
     if (stuck) return stuckPill(stuck.state.Stuck);
     if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
     if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
-    if (parts.some((p) => p.state && p.state.Waits)) return { text: "waits", kind: "wait" };
+    if (parts.some((p) => p.state && (p.state.Waits || p.state.Unnamed))) return { text: "waits", kind: "wait" };
     if (parts.length === 0) return { text: "no open parts", kind: "quiet" };
     return { text: "reserved", kind: "quiet" };
   }
