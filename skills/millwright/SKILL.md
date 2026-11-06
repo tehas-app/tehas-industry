@@ -79,6 +79,10 @@ A factory's settings come from two places. Run every script with
    - `MW_STALE_HOURS`, optional: how long a ticket or an ask goes untouched
      before it counts as abandoned, whole hours from 1 to 720. `12` when
      unset; any other value stops every script with 78.
+   - `MW_TAKEOVER_CHECK_SECONDS`, optional: how long each check of
+     `factory takeover` may run, whole seconds from 1 to 14400. `1800` when
+     unset; any other value stops the takeover with 78. A check past it is
+     killed with all it started and fails, and the worktree stays.
    - `MW_MILLWRIGHT_LOGIN`, optional: the millwright's own login, `<name>`
      or `<slug>[bot]`. Its touches do not keep a ticket from going stale.
      The chat sets it from the factory's `TEHAS_MILLWRIGHT_LOGIN`. Unset,
