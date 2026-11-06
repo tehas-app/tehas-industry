@@ -3,7 +3,6 @@
 //! call with the token it came with.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process;
@@ -45,6 +44,12 @@ struct Gh {
     issue: Value,
     timeline: Vec<Value>,
     next: u64,
+    /// Issues the fake made, newest first.
+    created: Vec<Value>,
+    /// Hang up on the next POST of an issue instead of answering.
+    drop_post: bool,
+    /// ... after making the issue (GitHub made it, the client never heard).
+    create_on_drop: bool,
 }
 
 fn public_repo(triage: bool) -> Value {
@@ -102,6 +107,9 @@ fn fake() -> Fake {
         issue: issue("janit", &[]),
         timeline: Vec::new(),
         next: 41,
+        created: Vec::new(),
+        drop_post: false,
+        create_on_drop: false,
     }));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -121,7 +129,7 @@ fn fake() -> Fake {
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
                         let (st, ca) = (Arc::clone(&st), Arc::clone(&ca));
-                        async move { Ok::<_, Infallible>(github(&st, &ca, req).await) }
+                        async move { github(&st, &ca, req).await }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -137,7 +145,18 @@ async fn github(
     st: &Mutex<Gh>,
     calls: &Mutex<Vec<Call>>,
     req: Request<Incoming>,
-) -> Response<Full<Bytes>> {
+) -> Result<Response<Full<Bytes>>, std::io::Error> {
+    answer(st, calls, req)
+        .await
+        .ok_or_else(|| std::io::Error::other("the fake hung up"))
+}
+
+/// None hangs up on the client.
+async fn answer(
+    st: &Mutex<Gh>,
+    calls: &Mutex<Vec<Call>>,
+    req: Request<Incoming>,
+) -> Option<Response<Full<Bytes>>> {
     let method = req.method().to_string();
     let path = req.uri().path_and_query().unwrap().as_str().to_owned();
     let auth = req
@@ -153,14 +172,14 @@ async fn github(
         .unwrap()
         .push((method.clone(), path.clone(), auth.clone(), body));
     if auth != format!("Bearer {PERSON_TOKEN}") {
-        return reply(401, json!({"message": "Bad credentials"}));
+        return Some(reply(401, json!({"message": "Bad credentials"})));
     }
     let mut g = st.lock().unwrap();
     let base = format!("/repos/{REPO}");
     let Some(rest) = path.strip_prefix(&base) else {
-        return reply(404, json!({}));
+        return Some(reply(404, json!({})));
     };
-    match (method.as_str(), rest) {
+    let r = match (method.as_str(), rest) {
         ("GET", "") => reply(g.repo_status, g.repo.clone()),
         ("GET", "/issues/7") => reply(200, g.issue.clone()),
         ("GET", r) if r.starts_with("/issues/7/timeline") => {
@@ -171,18 +190,32 @@ async fn github(
             };
             reply(200, Value::Array(items))
         }
+        ("GET", r) if r.starts_with("/issues?") => reply(200, Value::Array(g.created.clone())),
         ("POST", "/issues") => {
+            if g.drop_post && !g.create_on_drop {
+                g.drop_post = false;
+                return None;
+            }
             g.next += 1;
             let n = g.next;
-            reply(
-                201,
-                json!({"number": n, "html_url": format!("https://github.example/{REPO}/issues/{n}")}),
-            )
+            let url = format!("https://github.example/{REPO}/issues/{n}");
+            let sent = calls.lock().unwrap().last().unwrap().3.clone();
+            g.created.insert(
+                0,
+                json!({"number": n, "html_url": url, "title": sent["title"],
+                       "body": sent["body"], "user": {"login": "janit"}}),
+            );
+            if g.drop_post {
+                g.drop_post = false;
+                return None;
+            }
+            reply(201, json!({"number": n, "html_url": url}))
         }
         ("POST", "/issues/7/comments") => reply(201, json!({"id": 1})),
         ("PATCH", "/issues/7") => reply(200, json!({"number": 7})),
         _ => reply(404, json!({})),
-    }
+    };
+    Some(r)
 }
 
 // --- the foreman under test -----------------------------------------------------
@@ -207,6 +240,8 @@ struct Rig {
     addr: SocketAddr,
     gh: Fake,
     session: String,
+    store: Arc<Store>,
+    auth: Arc<Auth>,
 }
 
 fn now() -> i64 {
@@ -230,7 +265,11 @@ async fn rig() -> Rig {
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
-    let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
+    let app = App::new(
+        Arc::clone(&store),
+        notify,
+        vec![(FACTORY.to_string(), sink)],
+    );
     let ghc = Arc::new(foreman::github::Gh::new(1, 2, String::new()).with_api(&gh.url));
     let auth = Arc::new(Auth::new(
         Oauth {
@@ -267,11 +306,40 @@ async fn rig() -> Rig {
         addr,
         gh,
         session,
+        store,
+        auth,
     }
 }
 
 impl Rig {
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.call_with(&self.session, method, path, body).await
+    }
+
+    /// A frame session for another person, who signs in with the same fake token.
+    async fn session_for(&self, login: &str) -> String {
+        let code = self
+            .auth
+            .frame_code(
+                &Person::new(login.into(), PERSON_TOKEN.into()),
+                &challenge(VERIFIER),
+                now(),
+            )
+            .unwrap();
+        self.auth.frame_take(&code, VERIFIER, now()).unwrap()
+    }
+
+    async fn call_as(&self, session: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+        self.call_with(session, method, path, Some(body)).await
+    }
+
+    async fn call_with(
+        &self,
+        session: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -282,7 +350,7 @@ impl Rig {
             .uri(path)
             .header("host", LANDING)
             .header("x-industry-wizard", KEY)
-            .header("x-industry-session", &self.session)
+            .header("x-industry-session", session)
             .body(Full::new(Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
@@ -559,7 +627,7 @@ async fn withdraw_comments_then_closes_not_planned() {
 }
 
 #[tokio::test]
-async fn a_stranger_may_not_withdraw_or_change() {
+async fn a_stranger_may_not_withdraw() {
     let r = rig().await;
     r.gh.set(|g| g.issue = issue("someone-else", &[]));
     assert_eq!(r.withdraw().await.0, 403);
@@ -603,20 +671,20 @@ async fn change_while_a_cycle_runs_is_409() {
 }
 
 #[tokio::test]
-async fn change_edits_as_the_person_and_leaves_a_note() {
+async fn change_edits_as_the_person_and_posts_no_comment() {
     let r = rig().await;
     let (s, v) = r.change().await;
     assert_eq!(s, 200, "{v}");
     let w = r.gh.writes();
-    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(w[0].0, "PATCH");
     assert_eq!(w[0].3["title"], "New title");
     // The wizard's line stays on a body it shaped.
     assert_eq!(w[0].3["body"], format!("{SHAPED}\n\nNew text"));
-    assert_eq!(
-        w[1].3,
-        json!({"body": "Changed by janit: the title and the text."})
-    );
+    let noted = r.store.changes(FACTORY, 7).unwrap();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0]["login"], "janit");
+    assert!(noted[0]["at"].as_i64().unwrap() > 0);
     for (_, _, auth, _) in &w {
         assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
     }
@@ -636,4 +704,72 @@ fn a_reason_is_one_short_line() {
     assert_eq!(reason_of("  two\nlines\t here ").unwrap(), "two lines here");
     assert_eq!(reason_of("").unwrap(), "no reason given");
     assert!(reason_of(&"x".repeat(301)).is_err());
+}
+
+#[tokio::test]
+async fn changing_to_the_same_text_writes_nothing() {
+    let r = rig().await;
+    let (s, v) = r
+        .call(
+            "POST",
+            "/wizard/change",
+            Some(json!({"factory": FACTORY, "number": 7,
+                        "title": "Old title", "body": "Old text"})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["changed"], false);
+    assert!(r.gh.writes().is_empty());
+    assert!(r.store.changes(FACTORY, 7).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_press_whose_answer_was_lost_finds_its_issue_on_retry() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.drop_post = true;
+        g.create_on_drop = true;
+    });
+    let (s, _) = r.file("d").await;
+    assert_eq!(s, 502);
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["number"], 42);
+    // Once recorded, a third press is answered without asking GitHub again.
+    let (_, again) = r.file("d").await;
+    assert_eq!(again, v);
+    let posts =
+        r.gh.writes()
+            .iter()
+            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+            .count();
+    assert_eq!(posts, 1);
+}
+
+#[tokio::test]
+async fn a_lost_press_with_no_issue_found_is_409_and_files_nothing_more() {
+    let r = rig().await;
+    r.gh.set(|g| g.drop_post = true);
+    assert_eq!(r.file("d").await.0, 502);
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["error"], "Check GitHub before filing again.");
+    let posts =
+        r.gh.writes()
+            .iter()
+            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+            .count();
+    assert_eq!(posts, 1);
+}
+
+#[tokio::test]
+async fn the_same_draft_id_from_another_person_gets_their_own_issue() {
+    let r = rig().await;
+    let (_, first) = r.file("d").await;
+    // A second person, with a frame session of their own.
+    let other = r.session_for("someone-else").await;
+    let (s, second) = r.call_as(&other, "POST", "/wizard/file",
+        json!({"factory": FACTORY, "draft": "d", "title": "Show tokens per panel", "body": "x"})).await;
+    assert_eq!(s, 200, "{second}");
+    assert_ne!(first["number"], second["number"]);
 }

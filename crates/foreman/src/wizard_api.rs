@@ -454,13 +454,34 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         return fail(403, &format!("you cannot open issues on {repo}"));
     }
     let _filing = env.kept.filing.lock().await;
-    match env.store.filed(factory, draft) {
-        Ok(Some(first)) => return ok(first),
+    let login = person.login.as_str();
+    let body = format!("{SHAPED}\n\n{}", body.trim_start());
+    match env.store.filed(factory, login, draft) {
+        Ok(Some(row)) if row["number"].is_u64() => return ok(row),
+        Ok(Some(_)) => {
+            // A press began and nothing was recorded: GitHub may have made
+            // the issue. Look before filing again.
+            return match found(env, person, repo, title, &body).await {
+                Ok(Some(row)) => match env.store.set_filed(factory, login, draft, &row) {
+                    Ok(()) => ok(row),
+                    Err(e) => fail(500, &e),
+                },
+                Ok(None) => fail(409, "Check GitHub before filing again."),
+                Err(r) => r,
+            };
+        }
         Ok(None) => {}
         Err(e) => return fail(500, &e),
     }
+    // Written before the call, so no failure after it can lose the press.
+    if let Err(e) = env
+        .store
+        .set_filed(factory, login, draft, &json!({ "pending": true }))
+    {
+        return fail(500, &e);
+    }
     // No label: how a ticket gets one is the ticket page's business.
-    let issue = json!({ "title": title, "body": format!("{SHAPED}\n\n{}", body.trim_start()) });
+    let issue = json!({ "title": title, "body": body });
     let (status, made) = match env
         .gh
         .as_person(
@@ -472,20 +493,62 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         .await
     {
         Ok(a) => a,
+        // The answer is unknown: the row stays pending.
         Err(e) => return fail(502, &e),
     };
     if status != 201 {
+        // GitHub answered and made nothing.
+        if let Err(e) = env.store.forget_filed(factory, login, draft) {
+            return fail(500, &e);
+        }
         return refused(status, "open the issue");
     }
     let (Some(number), Some(url)) = (made["number"].as_u64(), made["html_url"].as_str()) else {
         return fail(502, "GitHub's answer to the new issue could not be read");
     };
     let first = json!({ "number": number, "url": url });
-    if let Err(e) = env.store.set_filed(factory, draft, &first) {
-        // The issue exists: say so, and say the retry is not covered.
-        eprintln!("industry-foreman: wizard: filed #{number} but not kept: {e}");
+    if let Err(e) = env.store.set_filed(factory, login, draft, &first) {
+        return fail(
+            500,
+            &format!("issue #{number} was filed but foreman could not record it: {e}"),
+        );
     }
     ok(first)
+}
+
+/// The issue the person's earlier press made, if GitHub has it: their latest
+/// issues, matched on the title and the wizard's first line.
+async fn found(
+    env: &Env<'_>,
+    person: &Person,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> Result<Option<Value>, Reply> {
+    let path = format!(
+        "/repos/{repo}/issues?creator={}&state=all&sort=created&direction=desc&per_page=30",
+        person.login
+    );
+    let (status, v) = env
+        .gh
+        .as_person(Method::GET, &path, person.token(), None)
+        .await
+        .map_err(|e| fail(502, &e))?;
+    if status != 200 {
+        return Err(refused(status, "look for the issue"));
+    }
+    let first = body.lines().next().unwrap_or("");
+    Ok(v.as_array().into_iter().flatten().find_map(|i| {
+        let same = i.get("pull_request").is_none()
+            && i["title"].as_str() == Some(title)
+            && i["body"]
+                .as_str()
+                .is_some_and(|b| b.lines().next() == Some(first));
+        match (same, i["number"].as_u64(), i["html_url"].as_str()) {
+            (true, Some(number), Some(url)) => Some(json!({ "number": number, "url": url })),
+            _ => None,
+        }
+    }))
 }
 
 /// The issue named in `v`, its state and what the person may do with it.
@@ -598,6 +661,10 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     } else {
         body.to_owned()
     };
+    // The same text writes nothing, here or on GitHub.
+    if t.title == title && t.body == body {
+        return ok(json!({ "number": n, "changed": false }));
+    }
     match env
         .gh
         .as_person(
@@ -612,29 +679,16 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Ok((status, _)) => return refused(status, "change the issue"),
         Err(e) => return fail(502, &e),
     }
-    // GitHub keeps a body's edit history but shows no line for it in the
-    // issue, so the logbook gets a comment.
-    let what = match (t.title == title, t.body == body) {
-        (false, false) => "the title and the text",
-        (false, true) => "the title",
-        (true, false) => "the text",
-        (true, true) => "nothing",
-    };
-    let note = json!({ "body": format!("Changed by {}: {what}.", person.login) });
+    // No comment: on a ticket that waits on a planning question a comment
+    // reads as the answer. The change is noted in foreman's store.
     match env
-        .gh
-        .as_person(
-            Method::POST,
-            &format!("/repos/{repo}/issues/{n}/comments"),
-            person.token(),
-            Some(note),
-        )
-        .await
+        .store
+        .note_change(text(v, "factory").unwrap_or(""), n, &person.login, env.now)
     {
-        Ok((201, _)) => ok(json!({ "number": n, "changed": true })),
-        Ok(_) | Err(_) => fail(
-            502,
-            "the change is saved, but the note of it in the logbook could not be written",
+        Ok(()) => ok(json!({ "number": n, "changed": true })),
+        Err(e) => fail(
+            500,
+            &format!("the change is saved, but foreman could not note it: {e}"),
         ),
     }
 }

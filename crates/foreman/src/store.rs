@@ -291,10 +291,17 @@ impl Store {
         self.set(factory, WAITS, &json)
     }
 
-    /// The issue the wizard filed for `draft` of `factory`, as it answered
-    /// the first time: a retry returns it instead of filing again.
-    pub fn filed(&self, factory: &str, draft: &str) -> Result<Option<serde_json::Value>, String> {
-        match self.get(factory, &format!("wizard-draft:{draft}"))? {
+    /// What the wizard did for `draft` of `login` on `factory`: the issue it
+    /// filed, `{number, url}`, or `{pending: true}` when a press began and no
+    /// issue was recorded. A retry returns the first and checks GitHub for
+    /// the second.
+    pub fn filed(
+        &self,
+        factory: &str,
+        login: &str,
+        draft: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        match self.get(factory, &Self::draft_key(login, draft))? {
             Some(v) => serde_json::from_str(&v)
                 .map(Some)
                 .map_err(|e| format!("store: filed draft: {e}")),
@@ -305,14 +312,51 @@ impl Store {
     pub fn set_filed(
         &self,
         factory: &str,
+        login: &str,
         draft: &str,
-        issue: &serde_json::Value,
+        row: &serde_json::Value,
     ) -> Result<(), String> {
+        self.set(factory, &Self::draft_key(login, draft), &row.to_string())
+    }
+
+    /// Drops a draft's row: GitHub refused, so nothing was filed.
+    pub fn forget_filed(&self, factory: &str, login: &str, draft: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM kv WHERE factory = ?1 AND key = ?2",
+                params![factory, Self::draft_key(login, draft)],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    fn draft_key(login: &str, draft: &str) -> String {
+        format!("wizard-draft:{}:{draft}", login.to_ascii_lowercase())
+    }
+
+    /// Records that `login` changed issue `number` of `factory` at `at`.
+    pub fn note_change(
+        &self,
+        factory: &str,
+        number: u64,
+        login: &str,
+        at: i64,
+    ) -> Result<(), String> {
+        let mut all = self.changes(factory, number)?;
+        all.push(serde_json::json!({ "login": login, "at": at }));
         self.set(
             factory,
-            &format!("wizard-draft:{draft}"),
-            &issue.to_string(),
+            &format!("wizard-change:{number}"),
+            &serde_json::Value::Array(all).to_string(),
         )
+    }
+
+    /// The changes noted for issue `number`, oldest first.
+    pub fn changes(&self, factory: &str, number: u64) -> Result<Vec<serde_json::Value>, String> {
+        match self.get(factory, &format!("wizard-change:{number}"))? {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: changes: {e}")),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
