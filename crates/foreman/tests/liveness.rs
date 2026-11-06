@@ -122,3 +122,32 @@ fn the_mark_survives_a_restart_and_starts_at_now() {
     write_mark(&path, T - 300).unwrap();
     assert_eq!(read_mark(&path, T + 3600), T - 300);
 }
+
+#[test]
+fn a_restart_carries_the_last_pass_the_wait_and_a_start_with_no_pass() {
+    use foreman::session::carried;
+    let fresh = Beat {
+        started: T,
+        pass: None,
+        waiting: None,
+    };
+    assert_eq!(carried(None, T), fresh);
+    let passed = Beat {
+        started: T - 7200,
+        pass: Some(T - 3600),
+        waiting: Some(T - 1800),
+    };
+    assert_eq!(
+        carried(Some(passed), T),
+        Beat {
+            started: T,
+            ..passed
+        }
+    );
+    let never = Beat {
+        started: T - 7200,
+        pass: None,
+        waiting: None,
+    };
+    assert_eq!(carried(Some(never), T), never);
+}
