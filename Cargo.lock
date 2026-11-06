@@ -147,6 +147,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 
@@ -339,6 +340,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "foreman"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
  "chrono",
  "factory-api",
@@ -423,6 +425,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "toml",
 ]
@@ -702,6 +705,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "tower-service",
 ]

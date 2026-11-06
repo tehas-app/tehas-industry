@@ -1573,13 +1573,24 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             }
             finish.push(start_units);
             finish.push(start_router);
-            finish.push(as_user(
+            let check = as_user(
                 m,
                 ids,
                 &current,
                 "install.sh --check",
                 &["./install.sh", "--check"],
-            ));
+            );
+            // tehas setup on a machine that has a tehas, and tehas update,
+            // leave the tools at the pins of the tree before: a release that
+            // moves host/versions.env names `./bootstrap.sh user` as its
+            // adopter action, and the check fails on Dependencies until it
+            // runs. It runs only when the check does not pass, so a machine
+            // at its pins is not rebuilt.
+            finish.push(Step {
+                unless: Some(check.args.clone()),
+                ..as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
+            });
+            finish.push(check);
         }
     }
     if src.mcp {
@@ -1610,6 +1621,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         finish,
     }
 }
+
+/// The step of a release's install that brings the tools level with the
+/// pins of the tree it installed, when `install.sh --check` does not pass.
+pub const LEVEL_TOOLS: &str = "bring the tools level with the release (bootstrap.sh user)";
 
 /// What of `~/.config/tehas` a create replaces: the instance, the tokens,
 /// the line naming the instance and the app's key, each as tehas reads it.

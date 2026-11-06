@@ -443,3 +443,17 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
 .signin-card p { color: var(--text-quiet); margin-bottom: 28px; }
 .signin-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; font: inherit; font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text-cool); background: var(--accent); border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 12px 16px; }
 .signin-button:hover { background: var(--accent-soft); }
+
+/* The Milestones view: the current and the next milestone side by side,
+   one above the other on a phone. */
+.milestones .factory-name a { color: inherit; }
+.ms-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; }
+.ms-note { padding: 9px 14px; border-radius: var(--radius); background: var(--stage-review-soft); color: var(--text); overflow-wrap: anywhere; }
+.ms-note.bad { background: var(--stage-stop-soft); }
+.milestones h3 { font-size: max(var(--type-small), 13px); font-weight: 600; margin: 14px 0 6px; }
+.ms-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.ms-list li { overflow-wrap: anywhere; }
+.ms-list a { color: var(--text-cool); }
+.ms-list .btns { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }
+.ms-progress { display: flex; align-items: center; gap: 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.ms-progress progress { flex: 1; min-width: 0; accent-color: var(--good); }
