@@ -57,6 +57,14 @@ c2=$(m case add 13 cap-b:develop "c" "act-b")
 m case outcome "$c2" moot
 check "a bare cap recalls its cases with a step" 1 "$(m recall cap-b | grep -c 'issue 13')"
 check "a bare cap does not recall a longer cap" 0 "$(m recall cap | grep -c 'issue 1[23]')"
+# Recall by issue: every case of it on this factory, the closed one too, so a
+# pass sees a stop already recorded; case open would show only the pending.
+c3=$(m case add 12 cap-c "again" "act-c")
+out=$(m recall 12)
+check "recall of an issue lists each of its cases, pending or not" "#$c3 #$c1" \
+  "$(grep -o '^#[0-9]*' <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+check "and no case of another issue or factory" 0 "$(MW_FACTORY=f2 m recall 12 | grep -c '^#')"
+m case outcome "$c3" moot
 out=$(MW_FACTORY=f2 m recall "" rule)
 check "a sibling factory sees the industry lesson" 1 "$(grep -c topic-i <<<"$out")"
 check "a sibling factory does not see the factory lesson" 0 "$(grep -c topic-f <<<"$out")"
@@ -382,6 +390,31 @@ r add 2x >/dev/null 2>&1
 check "reserved add of a non-number exits 64" 64 $?
 sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
 check "an empty MW_RESERVED reserves nothing" "0:" "$(out=$(r list); echo "$?:$out")"
+# Where a reservation comes from, and taking one back. The shared list holds 5
+# and the range 10-12; the local file sets none.
+sed -i 's|^MW_RESERVED=.*|MW_RESERVED="5 10-12"|' "$tmp/settings/s1/millwright.env"
+check "why names the shared list while the local file sets none" \
+  "shared $tmp/settings/s1/millwright.env" "$(r why 5)"
+check "why of an issue reserved nowhere is none" "none" "$(r why 7)"
+check "why names a person's hold" "held #13 by=alice wait for the design" "$(HELD_LIST=13 r why 13)"
+HELD_RC=2 r why 7 >/dev/null 2>&1
+check "why with a hold not read exits 2, not none" 2 $?
+r add 30 >/dev/null
+check "after an add the local list is the one loaded" "local $tmp/other/s1.env" "$(r why 30)"
+check "and why says the local list for a shared number too" "local $tmp/other/s1.env" "$(r why 5)"
+check "drop takes the issue off the local list" "reserved: 5 10-12" "$(r drop 30)"
+check "so it is no longer reserved" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+check "drop writes the local file, not the shared one" 'MW_RESERVED="5 10-12"' \
+  "$(grep '^MW_RESERVED=' "$tmp/settings/s1/millwright.env")"
+r drop 11 >/dev/null 2>&1
+check "drop of a number only a range covers exits 64" 64 $?
+check "and changes nothing" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+r drop 7 >/dev/null 2>&1
+check "drop of an issue not in the list exits 1" 1 $?
+r drop 7x >/dev/null 2>&1
+check "drop of a non-number exits 64" 64 $?
+sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
+sed -i 's|^MW_RESERVED=.*|MW_RESERVED=|' "$tmp/settings/s1/millwright.env"
 
 # Traits.
 for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
@@ -391,6 +424,14 @@ for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
 done
 sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
 check "every key of the vocabulary loads" "o/local" "$(load "$tmp/other/s1.env" | cut -d'|' -f1)"
+# A word of the vocabulary with no file loads, and factory status names it, once a
+# pass: step 0 reads nothing for it.
+check "the words with no traits file" "lang=c++ shape=fullstack tests=vitest gate=short ui=yes" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread | tr '\n' ' ' | sed 's/ $//')"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=rust lang=go"|' "$tmp/settings/s1/millwright.env"
+check "a word with a file is not named" "lang=go" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread)"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
 shapes=$(. "$here/mw-env.sh"; echo "$mw_trait_shapes")
 check "traits/README.md names every shape the loader knows" "$shapes" \
   "$(for s in $shapes; do grep -q "\`$s\`" "$here/../traits/README.md" && printf '%s ' "$s"; done | sed 's/ $//')"
@@ -847,6 +888,7 @@ cat >"$tmp/bin/industry-mcp" <<'SH'
 echo "$*" >>"$MCP_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
+  call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
   *) echo "mcp $*" ;;
 esac
 SH
@@ -917,12 +959,31 @@ exit 255
 SH
 check "a gate that does not answer is an unknown disk" "disk unknown" "$(mf status --sweep | tail -1)"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
-for v in decisions "park-evidence 12" eras; do
+: >"$MCP_LOG"
+check "mcp reach: decisions asks factory_decisions for the SSH path's 15" \
+  'mcp call factory_decisions {"limit":15}' "$(mf decisions 2>&1)"
+check "mcp reach: decisions takes its number" 'mcp call factory_decisions {"limit":40}' "$(mf decisions 40 2>&1)"
+check "mcp reach: park-evidence asks factory_park for the issue" \
+  'mcp call factory_park {"issue":12}' "$(mf park-evidence 12 2>&1)"
+for v in "decisions 201" "decisions x" "park-evidence" "park-evidence 0"; do
   # shellcheck disable=SC2086  # the verb and its argument
-  err=$(mf $v 2>&1 >/dev/null)
-  check "mcp reach: $v exits 69" 69 $?
+  mf $v >/dev/null 2>&1
+  check "mcp reach: $v exits 64" 64 $?
+done
+check "and nothing else was asked" 3 "$(wc -l <"$MCP_LOG")"
+# A tehas that does not serve the tool: industry-mcp exits 69, and the verb says
+# which tool it waits for.
+for v in decisions "park-evidence 12"; do
+  # shellcheck disable=SC2086  # the verb and its argument
+  err=$(MCP_CALL_RC=69 mf $v 2>&1 >/dev/null)
+  check "mcp reach: $v on a tehas without the tool exits 69" 69 $?
   check "and says what tehas lacks" 1 "$(grep -c 'not available over MCP until tehas has factory_' <<<"$err")"
 done
+MCP_CALL_RC=1 mf decisions >/dev/null 2>&1
+check "mcp reach: a decisions read that fails is 1, not 69" 1 $?
+err=$(mf eras 2>&1 >/dev/null)
+check "mcp reach: eras exits 69" 69 $?
+check "and says what tehas lacks" 1 "$(grep -c 'not available over MCP until tehas has factory_' <<<"$err")"
 mf follow >/dev/null 2>&1
 check "mcp reach: follow exits 69 until tehas has factory_events" 69 $?
 MCP_LOG_BEFORE=$(wc -l <"$MCP_LOG")
@@ -951,6 +1012,8 @@ printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
 chmod +x "$tmp/bin/industry-foreman"
 check "queue hands its arguments to industry-foreman, with the factory" "chat queue m1 move 12 1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
+check "queue with no move is the read, with the factory alone" "chat queue m1" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1

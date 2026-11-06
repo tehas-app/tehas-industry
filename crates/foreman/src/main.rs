@@ -54,8 +54,11 @@ const USAGE: &str =
                      stand-in in tests
           --github-web  GitHub's sign-in root (https://github.com), for a
                      stand-in in tests
-  queue   the factory's queue as JSON; with a move, make it first. The
-          server is at INDUSTRY_FOREMAN_LISTEN, which serve gives pi
+  queue   with no move, read the factory's queue: one line of JSON with
+          order, view, next and paused, generatedAt, when GitHub was last
+          read for it, and age, its seconds now (both null before the first
+          read). With a move, make it, then print the same. The server is at
+          INDUSTRY_FOREMAN_LISTEN, which serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
