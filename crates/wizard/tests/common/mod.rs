@@ -32,12 +32,16 @@ impl Drop for Tmp {
     }
 }
 
+/// A directory of this test's own. The counter keeps two tests that start
+/// in the same nanosecond apart: one's Drop would remove the other's.
 pub fn tmp(name: &str) -> Tmp {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let d = std::env::temp_dir().join(format!("wizard-{name}-{}-{nanos}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("wizard-{name}-{}-{nanos}-{n}", std::process::id()));
     fs::create_dir_all(&d).unwrap();
     Tmp(d)
 }
