@@ -1696,3 +1696,57 @@ async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
         .unwrap_err();
     assert!(e.contains("another commit"), "{e}");
 }
+
+/// `sync` over the usual issues with `status` as the factory's answer, and
+/// the writes it made to GitHub.
+async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await;
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_malformed_building_count_changes_no_labels() {
+    // Read as 0, a damaged count would free every lane.
+    for bad in [json!(2.5), json!(-1), json!("x")] {
+        let mut status = status_running_one();
+        status["queue"]["building"] = bad.clone();
+        status["cycles"] = json!([]);
+        let (report, writes) = sync_with(status).await;
+        let err = report.err().unwrap_or_else(|| panic!("{bad} was taken"));
+        assert!(err.contains("queue.building"), "{bad}: {err}");
+        assert!(writes.is_empty(), "{bad}: {writes:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_absent_building_count_reads_the_cycles() {
+    let (want, _) = sync_with(status_running_one()).await;
+    let mut status = status_running_one();
+    status["queue"].as_object_mut().unwrap().remove("building");
+    let (got, _) = sync_with(status.clone()).await;
+    assert_eq!(got.unwrap().next, want.unwrap().next);
+    // Without the running cycle too, both lanes are free: the cycle counted.
+    status["cycles"] = json!([]);
+    let (idle, _) = sync_with(status).await;
+    let (busy, _) = sync_with(status_running_one()).await;
+    assert_ne!(idle.unwrap().next, busy.unwrap().next);
+}
