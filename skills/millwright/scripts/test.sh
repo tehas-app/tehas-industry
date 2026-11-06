@@ -284,6 +284,12 @@ check "new files only in the backlog" "-R o/backlog" "$(grep 'issue create' "$GH
 check "new labels component, severity, source and untriaged" 1 \
   "$(grep -c -- '--label component:comp-b --label severity:critical --label from:millwright --label untriaged' "$GH_LOG")"
 check "the body names the factory" 1 "$(grep -c 'millwright of f1 (i1)' "$GH_BODY")"
+check "new without security adds no security label" 0 "$(grep -c -- '--label security' "$GH_LOG")"
+f new comp-a high t3 "$tmp/body.md" secret >/dev/null 2>&1
+check "new with a last word other than security exits 64" 64 $?
+f new comp-a high t3 "$tmp/body.md" security >/dev/null
+check "new with security adds the security label" 1 \
+  "$(grep 'issue create' "$GH_LOG" | grep -c -- '--label untriaged --label security$')"
 : >"$GH_LOG"
 f search some words >/dev/null
 check "search reads the backlog and each component with a repository" "o/a o/backlog" \
