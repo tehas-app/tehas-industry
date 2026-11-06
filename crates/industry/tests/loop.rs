@@ -151,6 +151,7 @@ fn settings_with(
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
+                    wizard: None,
                 },
             )
         })
@@ -171,6 +172,7 @@ fn settings_with(
         foreman: None,
         notes: Vec::new(),
         concierge: None,
+        wizard: None,
         mcp: None,
         archive: None,
         developers: Default::default(),
