@@ -1096,3 +1096,91 @@ fn gh_config_refuses_a_token_that_could_break_the_file() {
     assert!(github::write_gh_config(&d, "").is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
+
+#[tokio::test]
+async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!((base.branch.as_str(), base.sha.as_str()), ("main", "base"));
+    assert_eq!(
+        base.files[0].1,
+        "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4)
+    );
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let pr = gh
+        .open_bump(fake_github::USER_TOKEN, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let by = |what: &str| -> Vec<String> {
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with(what))
+            .map(|(_, who, _)| who.clone())
+            .collect()
+    };
+    assert_eq!(by("GET /repos/acme/acme-web/contents/"), ["app"]);
+    for write in [
+        "POST /repos/acme/acme-web/git/trees",
+        "POST /repos/acme/acme-web/git/commits",
+        "POST /repos/acme/acme-web/git/refs",
+        "POST /repos/acme/acme-web/pulls",
+    ] {
+        assert_eq!(by(write), ["user"], "{write}");
+    }
+    let pull = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/pulls"))
+        .unwrap();
+    assert_eq!(pull.2["head"], "release-v0.9.3");
+    assert_eq!(pull.2["base"], "main");
+    let tree = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/git/trees"))
+        .unwrap();
+    assert_eq!(tree.2["base_tree"], "tree0");
+    assert_eq!(tree.2["tree"][0]["content"], "version = \"0.9.3\"\n");
+}
+
+#[tokio::test]
+async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
+    use foreman::milestones::Forge;
+    let fake = fake_github::start(fake_github::Script::default());
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let r = fake.release();
+    assert_eq!(r[0].1, "app");
+    assert_eq!(r[0].2, json!({"ref": "refs/tags/v0.9.3", "sha": "merge"}));
+    // After a restart the tag may be there already: on the same commit it is
+    // fine, on another it is said.
+    fake.with(|s| fake_github::Script {
+        tag_on: Some("merge".into()),
+        ..s
+    });
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let e = gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "other")
+        .await
+        .unwrap_err();
+    assert!(e.contains("another commit"), "{e}");
+}

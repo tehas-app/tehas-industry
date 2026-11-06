@@ -47,6 +47,11 @@ pub struct Script {
     pub closed_fresh_cursor: Option<String>,
     /// How many fresh cursors this script has handed out, so no two are alike.
     pub fresh_issued: Arc<AtomicUsize>,
+    /// The text of every file the contents API is asked for.
+    pub file: String,
+    /// The commit a tag already points at: a new one of the same name is
+    /// refused with 422, as GitHub refuses it.
+    pub tag_on: Option<String>,
 }
 
 impl Default for Script {
@@ -59,6 +64,8 @@ impl Default for Script {
             next: Vec::new(),
             closed_fresh_cursor: None,
             fresh_issued: Arc::new(AtomicUsize::new(0)),
+            file: String::new(),
+            tag_on: None,
         }
     }
 }
@@ -74,6 +81,9 @@ pub struct Record {
     pub graphql: Vec<Value>,
     /// Every GraphQL request body of the closed issues query.
     pub closed: Vec<Value>,
+    /// The releases' requests: method and path, the token it came with
+    /// ("app" or "user"), and its body.
+    pub release: Vec<(String, String, Value)>,
 }
 
 pub struct Fake {
@@ -107,6 +117,10 @@ impl Fake {
 
     pub fn requests(&self) -> Vec<String> {
         self.record.lock().unwrap().requests.clone()
+    }
+
+    pub fn release(&self) -> Vec<(String, String, Value)> {
+        self.record.lock().unwrap().release.clone()
     }
 
     pub fn graphql(&self) -> Vec<Value> {
@@ -242,6 +256,9 @@ async fn answer(
         }
         return reply(200, json!({"login": LOGIN}));
     }
+    if let Some(r) = release(script, record, &method, &path, &auth, &body) {
+        return r;
+    }
     if auth != format!("Bearer {TOKEN}") {
         return reply(401, json!({"message": "Bad credentials"}));
     }
@@ -318,6 +335,68 @@ async fn answer(
         return reply(200, json!([]));
     }
     reply(404, json!({"message": "Not Found"}))
+}
+
+/// A release's requests: the repository, its default branch, a file, and the
+/// git and pull request writes a bump makes, and the tag. Either token is
+/// taken, and the record says which came.
+fn release(
+    script: &Script,
+    record: &Mutex<Record>,
+    method: &Method,
+    path: &str,
+    auth: &str,
+    body: &Value,
+) -> Option<Response<Full<Bytes>>> {
+    use base64::Engine as _;
+    let rest = path.strip_prefix("/repos/acme/acme-web")?;
+    let who = if auth == format!("Bearer {TOKEN}") {
+        "app"
+    } else if auth == format!("Bearer {USER_TOKEN}") {
+        "user"
+    } else {
+        return Some(reply(401, json!({"message": "Bad credentials"})));
+    };
+    let get = method == Method::GET;
+    let post = method == Method::POST;
+    let answer = match rest {
+        "" if get => reply(200, json!({"default_branch": "main"})),
+        "/git/ref/heads/main" if get => reply(200, json!({"object": {"sha": "base"}})),
+        p if get && p.starts_with("/contents/") && p.ends_with("?ref=base") => {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&script.file);
+            // GitHub wraps the content at 60 characters.
+            let wrapped: Vec<String> = b64
+                .as_bytes()
+                .chunks(60)
+                .map(|c| String::from_utf8_lossy(c).into_owned())
+                .collect();
+            reply(
+                200,
+                json!({"content": wrapped.join("\n"), "encoding": "base64"}),
+            )
+        }
+        "/git/commits/base" if get => reply(200, json!({"tree": {"sha": "tree0"}})),
+        "/git/trees" if post => reply(201, json!({"sha": "tree1"})),
+        "/git/commits" if post => reply(201, json!({"sha": "commit1"})),
+        "/git/refs" if post => match (&script.tag_on, body["ref"].as_str()) {
+            (Some(_), Some(r)) if r.starts_with("refs/tags/") => {
+                reply(422, json!({"message": "Reference already exists"}))
+            }
+            _ => reply(201, json!({"ref": body["ref"]})),
+        },
+        p if get && p.starts_with("/git/ref/tags/") => match &script.tag_on {
+            Some(sha) => reply(200, json!({"object": {"sha": sha}})),
+            None => reply(404, json!({"message": "Not Found"})),
+        },
+        "/pulls" if post => reply(201, json!({"number": 77})),
+        _ => return None,
+    };
+    record
+        .lock()
+        .unwrap()
+        .release
+        .push((format!("{method} {path}"), who.to_owned(), body.clone()));
+    Some(answer)
 }
 
 /// The page of the closed issues answer a request asks for. Two modes, and the
