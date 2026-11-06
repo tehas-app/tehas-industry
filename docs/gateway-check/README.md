@@ -68,8 +68,9 @@ Small and only what the spec asks:
   removes only that one usage chunk from what the agent receives. Every
   other byte is the server's.
 - **Counting**: one record per request (time, factory from its key, pool,
-  model, status, input, output and cached tokens, or `usage: unknown`),
-  no prompts or answers. Totals per hour and per day from those records.
+  model, status, input, output and cached tokens, or `usage: unknown`
+  with a `reason`: `gone`, `too_big`, `no_usage` or `broken`), no prompts
+  or answers. Totals per hour and per day from those records.
   Where they are stored (an append-only file on one machine, or SQLite) is
   decided when the counting is built.
 - `/v1/cluster` passed through read-only for the energy panel, so a factory

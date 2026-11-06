@@ -1346,7 +1346,7 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         let t = now();
-        for line in tick(&backend, &current, &mut memory, t).await {
+        for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }
         if let Err(e) = industry::save(state, &memory.saved) {
