@@ -15,8 +15,10 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
+use crate::bounded::{self, Kill};
 use crate::overlap;
 
 /// Applied, the checks passed, and the failure is outside the change.
@@ -41,6 +43,32 @@ const TAIL: usize = 20;
 /// Failing lines the pull request's text shows. Only the text is cut: the rules
 /// read them all.
 const SHOWN: usize = 40;
+
+/// How long one script on the host gets. The read runs git over each kept
+/// worktree, which takes seconds; a stalled one is ended here, as ssh's own
+/// keepalive ends only a peer that stops answering.
+const SSH_BOUND: Duration = Duration::from_secs(300);
+/// How long one local git call gets, a fetch included.
+const GIT_BOUND: Duration = Duration::from_secs(60);
+/// How long one check gets when `MW_TAKEOVER_CHECK_SECONDS` is unset.
+pub const CHECK_BOUND: Duration = Duration::from_secs(1800);
+/// The most `MW_TAKEOVER_CHECK_SECONDS` may be: four hours.
+const CHECK_BOUND_MAX: u64 = 14_400;
+
+/// The bound on one check, from `MW_TAKEOVER_CHECK_SECONDS`: whole seconds
+/// from 1 to 14400, [`CHECK_BOUND`] when unset. Any other value is an error.
+pub fn check_bound(value: Option<&str>) -> Result<Duration, String> {
+    let Some(v) = value else {
+        return Ok(CHECK_BOUND);
+    };
+    v.parse::<u64>()
+        .ok()
+        .filter(|s| (1..=CHECK_BOUND_MAX).contains(s))
+        .map(Duration::from_secs)
+        .ok_or(format!(
+            "MW_TAKEOVER_CHECK_SECONDS is {v:?}, not whole seconds from 1 to {CHECK_BOUND_MAX}"
+        ))
+}
 
 /// The factory's host, as this module needs it.
 pub trait Host {
@@ -85,7 +113,12 @@ impl Ssh {
         let mut a: Vec<String> = ["-l", &self.user]
             .iter()
             .chain(&["-o", "BatchMode=yes", "-o", "ConnectTimeout=20"])
-            .chain(&["-o", "ServerAliveInterval=60"])
+            .chain(&[
+                "-o",
+                "ServerAliveInterval=60",
+                "-o",
+                "ServerAliveCountMax=4",
+            ])
             .map(|s| (*s).to_owned())
             .collect();
         if let Some(key) = &self.key {
@@ -100,11 +133,9 @@ impl Ssh {
 
 impl Host for Ssh {
     fn run(&self, script: &str) -> Result<Vec<u8>, String> {
-        let out = Command::new("ssh")
-            .args(self.args(script))
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("ssh: {e}"))?;
+        let mut ssh = Command::new("ssh");
+        ssh.args(self.args(script));
+        let out = bounded::run("ssh", &mut ssh, None, SSH_BOUND, Kill::Child).map_err(|f| f.why)?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -757,20 +788,17 @@ pub fn last_run(history: &str) -> Result<LastRun, String> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
+    let name = format!("git {}", args.first().copied().unwrap_or(""));
+    let mut git = Command::new("git");
+    // A fetch that wants a password fails at once instead of waiting for one.
+    git.args(args)
         .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let out = bounded::run(&name, &mut git, None, GIT_BOUND, Kill::Child).map_err(|f| f.why)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
     } else {
-        Err(format!(
-            "git {}: {}",
-            args.first().copied().unwrap_or(""),
-            first_line(&out.stderr)
-        ))
+        Err(format!("{name}: {}", first_line(&out.stderr)))
     }
 }
 
@@ -781,10 +809,12 @@ struct Scratch {
     checkout: PathBuf,
     homes: u32,
     main: Option<PathBuf>,
+    /// How long each check gets.
+    bound: Duration,
 }
 
 impl Scratch {
-    fn new(issue: u64, checkout: &Path) -> Result<Scratch, String> {
+    fn new(issue: u64, checkout: &Path, bound: Duration) -> Result<Scratch, String> {
         let dir = std::env::temp_dir().join(format!(
             "industry-millwright-takeover-{issue}-{}",
             std::process::id()
@@ -798,6 +828,7 @@ impl Scratch {
             checkout: checkout.to_owned(),
             homes: 0,
             main: None,
+            bound,
         })
     }
 
@@ -849,14 +880,24 @@ fn clean_env(home: &Path) -> Vec<(&'static str, OsString)> {
     env
 }
 
-fn run_check(name: &str, dir: &Path, args: &[&str], home: &Path) -> Check {
-    let out = Command::new("bash")
-        .args(args)
+/// The last [`TAIL`] lines of what a check printed.
+fn tail(stdout: Vec<u8>, stderr: Vec<u8>) -> Vec<String> {
+    let text = [stdout, stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(TAIL);
+    lines[from..].iter().map(|l| (*l).to_owned()).collect()
+}
+
+/// A check that outlives `bound` is killed with all it started and counts as
+/// failed, not as a stop, so its worktree is kept as the work to fix.
+fn run_check(name: &str, dir: &Path, args: &[&str], home: &Path, bound: Duration) -> Check {
+    let mut bash = Command::new("bash");
+    bash.args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(clean_env(home))
-        .stdin(Stdio::null())
-        .output();
+        .envs(clean_env(home));
+    let out = bounded::run(name, &mut bash, None, bound, Kill::Group);
     let name = name.to_owned();
     match out {
         Ok(o) if o.status.success() => Check {
@@ -864,23 +905,22 @@ fn run_check(name: &str, dir: &Path, args: &[&str], home: &Path) -> Check {
             ending: Ending::Passed,
             tail: Vec::new(),
         },
-        Ok(o) => {
-            let text = [o.stdout, o.stderr].concat();
-            let text = String::from_utf8_lossy(&text);
-            let lines: Vec<&str> = text.lines().collect();
-            let from = lines.len().saturating_sub(TAIL);
-            Check {
-                name,
-                ending: Ending::Failed(match o.status.code() {
-                    Some(code) => format!("exit {code}"),
-                    None => "killed".to_owned(),
-                }),
-                tail: lines[from..].iter().map(|l| (*l).to_owned()).collect(),
-            }
-        }
-        Err(e) => Check {
+        Ok(o) => Check {
             name,
-            ending: Ending::Failed(format!("bash: {e}")),
+            ending: Ending::Failed(match o.status.code() {
+                Some(code) => format!("exit {code}"),
+                None => "killed".to_owned(),
+            }),
+            tail: tail(o.stdout, o.stderr),
+        },
+        Err(f) if f.timed_out => Check {
+            name,
+            ending: Ending::Failed(format!("timed out after {bound:?}")),
+            tail: tail(f.stdout, f.stderr),
+        },
+        Err(f) => Check {
+            name,
+            ending: Ending::Failed(f.why),
             tail: Vec::new(),
         },
     }
@@ -906,7 +946,7 @@ fn run_test_files(
                 ending,
                 tail: Vec::new(),
             },
-            None => run_check(f, dir, &[f.as_str()], &scratch.home()?),
+            None => run_check(f, dir, &[f.as_str()], &scratch.home()?, scratch.bound),
         });
     }
     Ok(checks)
@@ -928,6 +968,7 @@ fn run_verify(dir: &Path, scratch: &mut Scratch) -> Result<Check, String> {
         dir,
         &[VERIFY, "--changed"],
         &scratch.home()?,
+        scratch.bound,
     ))
 }
 
@@ -938,6 +979,8 @@ pub struct Request {
     pub issue: u64,
     /// The runners CI is red on, as the caller read them. This reads no CI.
     pub red_on: Vec<String>,
+    /// How long each check gets, see [`check_bound`].
+    pub check_bound: Duration,
 }
 
 /// A takeover that stopped before a report, with its exit code.
@@ -1157,7 +1200,7 @@ pub fn run(req: &Request, host: &dyn Host) -> Result<Done, Stop> {
 
     git(root, &["fetch", "-q", "origin"]).map_err(&taken)?;
     let start = format!("origin/{}", local.default);
-    let mut scratch = Scratch::new(req.issue, root).map_err(&taken)?;
+    let mut scratch = Scratch::new(req.issue, root, req.check_bound).map_err(&taken)?;
     let patch_file = scratch.dir.join("work.patch");
     std::fs::write(&patch_file, patch).map_err(|e| taken(e.to_string()))?;
     apply(root, &tree, &branch, &start, &patch_file)?;
