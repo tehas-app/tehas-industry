@@ -22,4 +22,4 @@ pub mod pull;
 pub mod ticket;
 
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
-pub use pick::{Changes, Epic, Item, Order, Pin, State, View, labels, pick};
+pub use pick::{Changes, Epic, Item, Order, Pin, State, Unnamed, View, labels, pick};
