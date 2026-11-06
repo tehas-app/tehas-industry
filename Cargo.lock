@@ -634,6 +634,7 @@ version = "0.10.0"
 dependencies = [
  "base64",
  "chrono",
+ "concierge",
  "control",
  "decision",
  "factory-api",
