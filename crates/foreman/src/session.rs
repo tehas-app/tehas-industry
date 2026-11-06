@@ -1012,11 +1012,16 @@ impl Keeper {
                 Kind::Factory | Kind::Folded => "Factory".to_owned(),
                 Kind::Note => "Note".to_owned(),
                 // A new agent must not take an old sender's words for the
-                // administrator's either.
-                Kind::Sender => format!(
-                    "Sender {}, a program and not the administrator",
-                    l.from.as_deref().unwrap_or("unnamed")
-                ),
+                // administrator's either, so every line of them stays
+                // quoted under the sender's label.
+                Kind::Sender => {
+                    s.push_str(&format!(
+                        "\nSender {}, a program and not the administrator, wrote:\n{}",
+                        l.from.as_deref().unwrap_or("unnamed"),
+                        crate::pacer::quote_sender(&l.text)
+                    ));
+                    continue;
+                }
                 // What it was reading says nothing it needs.
                 Kind::Working => continue,
             };
