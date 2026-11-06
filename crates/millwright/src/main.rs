@@ -40,8 +40,10 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            MW_SSH_KEY) onto a new branch takeover/issue-<n> off the default
            branch, in a new worktree beside the checkout, runs the test files
            the failing lines name and scripts/verify.sh --changed with a
-           clean HOME, and prints the worktree, the branch, the verdict and
-           the pull request's text. It pushes nothing and opens nothing.
+           clean HOME, each within MW_TAKEOVER_CHECK_SECONDS (1800 unset; a
+           check past it fails), and prints the worktree, the branch, the
+           verdict and the pull request's text. It pushes nothing and opens
+           nothing.
            --ci-red-on names a runner CI is red on: it reads no CI itself.
   exit: 0 applied, the checks pass and the failure is outside the change,
         1 applied but a check failed or could not run (the worktree stays),
@@ -181,6 +183,7 @@ fn parse(args: &[String]) -> Result<Verb, String> {
             repo,
             issue,
             red_on,
+            check_bound: takeover::CHECK_BOUND,
         })
     } else if verb == "held" {
         Verb::Held(OneIssue { repo, issue })
@@ -442,6 +445,18 @@ fn titles_verb(f: &Factory) -> ExitCode {
 }
 
 fn takeover_verb(req: &Request) -> ExitCode {
+    let bound = std::env::var("MW_TAKEOVER_CHECK_SECONDS").ok();
+    let check_bound = match takeover::check_bound(bound.as_deref().filter(|v| !v.is_empty())) {
+        Ok(b) => b,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(takeover::SETTINGS);
+        }
+    };
+    let req = &Request {
+        check_bound,
+        ..req.clone()
+    };
     let ssh = match Ssh::from_env() {
         Ok(s) => s,
         Err(why) => {
