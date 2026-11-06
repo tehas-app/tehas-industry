@@ -361,6 +361,10 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
     ]
 }
 
+/// The cleaner's timer. tehas's cleaner (`tehasbot clean`) runs every hour
+/// and keeps the state store's daily backup.
+pub const CLEAN_TIMER: &str = "tehas-clean.timer";
+
 /// The share of the machine's memory tehas.slice may use: its
 /// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
 pub const SLICE_SHARE: u64 = 75;
@@ -1480,6 +1484,16 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
              | cut -d' ' -f1 | xargs -r systemctl --user start",
         ],
     );
+    // The cleaner makes the state store's daily backup (tehas `store
+    // upkeep`), and install.sh installs its timer without enabling it, as
+    // tehas setup does. Enabled here, the start below runs it.
+    let enable_cleaner = as_user(
+        m,
+        ids,
+        &home,
+        "enable the cleaner's timer",
+        &["systemctl", "--user", "enable", CLEAN_TIMER],
+    );
     // tehas never starts the router, and it is what serves the Protolab and
     // the previews (tehas host/docs/edge.md). Their timers say it is wanted.
     // A router that runs is left alone unless its address changed.
@@ -1550,6 +1564,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     ..user("install.sh", &["./install.sh"])
                 },
             ]);
+            finish.push(enable_cleaner.clone());
             finish.push(start_units.clone());
             finish.push(start_router.clone());
             finish.push(user("install.sh --check", &["./install.sh", "--check"]));
@@ -1571,6 +1586,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
                     root(&["rm", "-f", "--", &app_key_for_setup(m.user)]),
                 ));
             }
+            finish.push(enable_cleaner);
             finish.push(start_units);
             finish.push(start_router);
             let check = as_user(
