@@ -450,3 +450,67 @@ fn a_read_of_a_skill_file_is_named_from_the_skills_folder() {
         None,
     );
 }
+
+#[test]
+fn the_fixture_tool_call_pairs_start_and_end() {
+    let starts: Vec<_> = FIXTURE
+        .lines()
+        .filter_map(foreman::rpc::tool_call)
+        .collect();
+    let ends: Vec<_> = FIXTURE
+        .lines()
+        .filter_map(foreman::rpc::tool_result)
+        .collect();
+    assert_eq!(
+        starts,
+        vec![(
+            "call_6755cf6422d94b81937c6527".to_string(),
+            "echo hello-from-shell".to_string()
+        )]
+    );
+    assert_eq!(
+        ends,
+        vec![(
+            "call_6755cf6422d94b81937c6527".to_string(),
+            "bash".to_string(),
+            17
+        )]
+    );
+}
+
+#[test]
+fn a_tool_head_is_the_first_line_or_the_path_cut_to_the_cap() {
+    use foreman::rpc::tool_call;
+    use foreman::shift::HEAD_MAX;
+    let bash = r#"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"gh issue list\n--limit 5"}}"#;
+    assert_eq!(tool_call(bash), Some(("a".into(), "gh issue list".into())));
+    let read = r#"{"type":"tool_execution_start","toolCallId":"b","toolName":"read","args":{"path":"/s/parks.md"}}"#;
+    assert_eq!(tool_call(read), Some(("b".into(), "/s/parks.md".into())));
+    let other = r#"{"type":"tool_execution_start","toolCallId":"c","toolName":"grep","args":{"pattern":"x"}}"#;
+    assert_eq!(
+        tool_call(other),
+        Some(("c".into(), r#"{"pattern":"x"}"#.into()))
+    );
+    let long = format!(
+        r#"{{"type":"tool_execution_start","toolCallId":"d","toolName":"bash","args":{{"command":"{}"}}}}"#,
+        "\u{e4}".repeat(HEAD_MAX + 3)
+    );
+    let (_, head) = tool_call(&long).unwrap();
+    assert_eq!(head, "\u{e4}".repeat(HEAD_MAX));
+}
+
+#[test]
+fn a_tool_result_counts_the_text_of_every_part() {
+    use foreman::rpc::tool_result;
+    let end = r#"{"type":"tool_execution_end","toolCallId":"a","toolName":"read","result":{"content":[{"type":"text","text":"abc"},{"type":"image","data":"zzzz"},{"type":"text","text":"ä"}]}}"#;
+    assert_eq!(tool_result(end), Some(("a".into(), "read".into(), 5)));
+    // Not an end, or an end with no id to pair it by.
+    assert_eq!(
+        tool_result(r#"{"type":"tool_execution_update","toolCallId":"a"}"#),
+        None
+    );
+    assert_eq!(
+        tool_result(r#"{"type":"tool_execution_end","result":"TAIL"}"#),
+        None
+    );
+}

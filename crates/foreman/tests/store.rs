@@ -291,6 +291,8 @@ fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
         minutes: 40,
         peak: 56000,
         start_size: None,
+        first_size: None,
+        first_tools: Vec::new(),
     };
     store.close_shift(first, &end, 2500).unwrap();
     let db = rusqlite::Connection::open(d.db()).unwrap();

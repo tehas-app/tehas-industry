@@ -312,7 +312,9 @@ Each planned change appends one JSON record to
 
 ```json
 {"ended": 1793281522, "minutes": 480, "why": "hours", "peak": 54210,
- "start_size": 19450, "handover": "...", "skills": "0123...cdef"}
+ "start_size": 19450, "first_size": 15200,
+ "first_tools": [{"tool": "bash", "head": "factory status --json", "bytes": 41000}],
+ "handover": "...", "skills": "0123...cdef"}
 ```
 
 `skills` is the commit in `~/.pi/agent/skills/COMMIT` when this pi started, or
@@ -332,6 +334,15 @@ and the memory. It is `null` if no pass ran. A rising `start_size` over the
 weeks means something persistent is growing. It is a file to read for now, not
 shown on the page. A failure to write it goes to stderr and changes nothing
 else.
+
+`first_size` is the reading when the new agent's first prompt settles, before
+any pass: what the handover and the last lines cost. It is `null` when the agent
+got no first prompt. `start_size` less `first_size` is what the first pass read.
+`first_tools` names the largest tool results from the agent's start until its
+first pass settled (the whole shift if none did), largest first, at most five:
+pi's tool name, the start of the command or the path read (80 characters at
+most), and the bytes of text that reached the context. Together they say what
+to cut from the first pass.
 
 This one file replaces a directory of handovers and a limit on it. The handover
 is small, and it is in the transcript anyway.
