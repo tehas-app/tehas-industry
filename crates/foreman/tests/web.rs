@@ -25,6 +25,8 @@ const CHAT: &str = "chat.example.org";
 /// A sender's key for `FACTORY`, and one of a sender for another factory.
 const KEY: &str = "key-of-work-session";
 const ELSEWHERE_KEY: &str = "key-of-elsewhere";
+/// A second sender to the same factory.
+const SCRIPT_KEY: &str = "key-of-release-script";
 
 struct Dir(PathBuf);
 
@@ -109,6 +111,11 @@ async fn server() -> Server {
         Sender {
             name: "work-session".into(),
             key: KEY.into(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        },
+        Sender {
+            name: "release-script".into(),
+            key: SCRIPT_KEY.into(),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         },
         Sender {
@@ -223,6 +230,29 @@ impl Server {
         let body = json!({ "text": text }).to_string();
         let resp = tx
             .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// `GET /api/<factory>/messages/<id>` with `key`, and no sign-in.
+    async fn answer(&self, key: Option<&str>, id: &str) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/{FACTORY}/messages/{id}"))
+            .header("host", CHAT);
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::new())).unwrap())
             .await
             .unwrap();
         let status = resp.status().as_u16();
@@ -1419,6 +1449,7 @@ async fn a_good_message_is_202_with_its_id_a_sender_line_and_a_sender_input() {
     assert_eq!(
         s.session.got(),
         vec![Input::Sender {
+            id,
             name: "work-session".into(),
             text: "hold #12 for the release".into(),
         }]
@@ -1469,11 +1500,60 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
         },
         Arc::new(Gh::new(1, 1, String::new())),
     )));
-    assert_eq!(s.message(Some(KEY), None, "hold #12").await.0, 202);
+    let (status, body) = s.message(Some(KEY), None, "hold #12").await;
+    assert_eq!(status, 202);
     assert_eq!(s.message(None, None, "hold #12").await.0, 401);
+    // Its answer is read the same way.
+    let id = body["id"].as_i64().unwrap().to_string();
+    assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
+    assert_eq!(s.answer(None, &id).await.0, 401);
     // Every other route still needs the sign-in.
     let (status, _) = s.say("w1", "hello").await;
     assert_eq!(status, 401);
     assert_eq!(sent(&s).len(), 1);
     assert!(!s.session.got().iter().any(|i| matches!(i, Input::Admin(_))));
+}
+
+#[tokio::test]
+async fn a_message_is_waiting_until_its_turn_ends_and_then_answered() {
+    let s = server().await;
+    let (_, body) = s.message(Some(KEY), None, "is #12 held?").await;
+    let id = body["id"].as_i64().unwrap();
+    let (status, got) = s.answer(Some(KEY), &id.to_string()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got, json!({"state": "waiting"}));
+    // What the session keeps as the turn ends.
+    s.store
+        .set_answer(FACTORY, id, "Yes, until the release.")
+        .unwrap();
+    let (status, got) = s.answer(Some(KEY), &id.to_string()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(
+        got,
+        json!({"state": "answered", "answer": "Yes, until the release."})
+    );
+}
+
+#[tokio::test]
+async fn a_sender_reads_only_its_own_messages() {
+    let s = server().await;
+    let (_, body) = s.message(Some(KEY), None, "is #12 held?").await;
+    let id = body["id"].as_i64().unwrap();
+    s.store.set_answer(FACTORY, id, "Yes.").unwrap();
+    let id = id.to_string();
+    // Another sender's id is 404, as an id that is not there.
+    let (status, got) = s.answer(Some(SCRIPT_KEY), &id).await;
+    assert_eq!(status, 404, "{got}");
+    assert_eq!(s.answer(Some(SCRIPT_KEY), "999999").await.0, 404);
+    assert_eq!(s.answer(Some(KEY), "999999").await.0, 404);
+    assert_eq!(s.answer(Some(KEY), "twelve").await.0, 404);
+    // A line that is no sender's message is 404 too.
+    assert_eq!(s.say("w1", "the administrator").await.0, 200);
+    let admin = s.store.last_seq(FACTORY).unwrap().to_string();
+    assert_eq!(s.answer(Some(KEY), &admin).await.0, 404);
+    // No key, or a key for another factory, as when posting.
+    assert_eq!(s.answer(None, &id).await.0, 401);
+    assert_eq!(s.answer(Some("key-of-work-sessio"), &id).await.0, 401);
+    assert_eq!(s.answer(Some(ELSEWHERE_KEY), &id).await.0, 403);
+    assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
 }
