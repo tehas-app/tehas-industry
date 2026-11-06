@@ -8,7 +8,7 @@
 #                          health <pass|warn|fail|stale> [why]
 #                          free <n>            slots that could start a run
 #                          queued <n>          approved work that could start
-#                          stopped <issue> <ISO time of the stop>
+#                          stopped <issue> <ISO time of the stop> [refused]
 #                          disk <mount> <free> <total> <floor>  in bytes
 #                          disk unknown        the disk could not be read
 #   decisions [n]        its scheduler's last n decisions (start, skip, wait)

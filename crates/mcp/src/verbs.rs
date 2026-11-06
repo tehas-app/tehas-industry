@@ -1,12 +1,20 @@
 //! The skill's adapter verbs, shaped from MCP answers into what its SSH path
 //! prints, so the scripts above the adapter read one form either way.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 /// The `factory status --sweep` lines (skills/millwright/scripts/factory)
-/// from a `factory_status` answer and a `factory_issues` answer for the
-/// stage `stopped`.
-pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
+/// from a `factory_status` answer, a `factory_issues` answer for the stage
+/// `stopped`, and the newest work run of each stopped issue where it was
+/// read (`factory_sessions`). A stop whose newest run was a refused start
+/// carries the word `refused`.
+pub fn sweep(
+    status: &Value,
+    stopped: &Value,
+    newest: &BTreeMap<u64, Value>,
+) -> Result<Vec<String>, String> {
     let health = status["status"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -50,9 +58,32 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
             continue;
         };
         let at = issue["updatedAt"].as_str().unwrap_or("-");
-        lines.push(format!("stopped {n} {at}"));
+        if newest.get(&n).is_some_and(|run| refused(run, n)) {
+            lines.push(format!("stopped {n} {at} refused"));
+        } else {
+            lines.push(format!("stopped {n} {at}"));
+        }
     }
     Ok(lines)
+}
+
+/// The issue numbers of a `factory_issues` answer for the stage `stopped`.
+pub fn stopped_issues(stopped: &Value) -> Vec<u64> {
+    stopped["stopped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["number"].as_u64())
+        .collect()
+}
+
+/// Whether a `factory_sessions` run of issue `n` is a start the factory
+/// refused before any step ran. Its cause is only in the park comment, and
+/// both retry boxes would rerun the same refusal.
+pub fn refused(run: &Value, n: u64) -> bool {
+    run["issue"].as_u64() == Some(n)
+        && run["outcome"].as_str() == Some("refused")
+        && run["failedStep"].as_str().is_none_or(str::is_empty)
 }
 
 /// A count of a `factory_status` answer, such as `queue.building`, which
