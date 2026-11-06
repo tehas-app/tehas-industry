@@ -1,0 +1,639 @@
+//! The wizard's file, withdraw and change routes (spec
+//! `2026-11-06-ticket-wizard.md`), against a fake GitHub that records every
+//! call with the token it came with.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use foreman::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+use foreman::pacer::Input;
+use foreman::pages::Known;
+use foreman::store::Store;
+use foreman::web::{App, Sink};
+use foreman::wizard_api::{SHAPED, may_close, reason_of};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+
+const FACTORY: &str = "acme-web";
+const REPO: &str = "acme/acme-web";
+const LANDING: &str = "industry.example.org";
+const KEY: &str = "wizard-key-not-real";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const PERSON_TOKEN: &str = "gho_secret";
+
+// --- the fake GitHub ----------------------------------------------------------
+
+/// (method, path, authorization, body)
+type Call = (String, String, String, Value);
+type Calls = Arc<Mutex<Vec<Call>>>;
+
+struct Gh {
+    repo_status: u16,
+    repo: Value,
+    issue: Value,
+    timeline: Vec<Value>,
+    next: u64,
+}
+
+fn public_repo(triage: bool) -> Value {
+    json!({"private": false, "has_issues": true, "archived": false,
+           "permissions": {"pull": true, "triage": triage, "push": triage}})
+}
+
+fn issue(author: &str, labels: &[&str]) -> Value {
+    json!({"number": 7, "state": "open", "title": "Old title",
+           "body": format!("{SHAPED}\n\nOld text"),
+           "user": {"login": author},
+           "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+}
+
+fn labeled(name: &str) -> Value {
+    json!({"event": "labeled", "label": {"name": name}})
+}
+
+struct Fake {
+    url: String,
+    state: Arc<Mutex<Gh>>,
+    /// (method, path, authorization, body)
+    calls: Calls,
+}
+
+impl Fake {
+    fn set(&self, f: impl FnOnce(&mut Gh)) {
+        f(&mut self.state.lock().unwrap());
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The calls that write.
+    fn writes(&self) -> Vec<Call> {
+        self.calls()
+            .into_iter()
+            .filter(|(m, ..)| m != "GET")
+            .collect()
+    }
+}
+
+fn reply(status: u16, v: Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .body(Full::new(Bytes::from(v.to_string())))
+        .unwrap()
+}
+
+fn fake() -> Fake {
+    let state = Arc::new(Mutex::new(Gh {
+        repo_status: 200,
+        repo: public_repo(false),
+        issue: issue("janit", &[]),
+        timeline: Vec::new(),
+        next: 41,
+    }));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (st, ca) = (Arc::clone(&state), Arc::clone(&calls));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (st, ca) = (Arc::clone(&st), Arc::clone(&ca));
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: Request<Incoming>| {
+                        let (st, ca) = (Arc::clone(&st), Arc::clone(&ca));
+                        async move { Ok::<_, Infallible>(github(&st, &ca, req).await) }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    });
+    Fake { url, state, calls }
+}
+
+async fn github(
+    st: &Mutex<Gh>,
+    calls: &Mutex<Vec<Call>>,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let method = req.method().to_string();
+    let path = req.uri().path_and_query().unwrap().as_str().to_owned();
+    let auth = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = req.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    calls
+        .lock()
+        .unwrap()
+        .push((method.clone(), path.clone(), auth.clone(), body));
+    if auth != format!("Bearer {PERSON_TOKEN}") {
+        return reply(401, json!({"message": "Bad credentials"}));
+    }
+    let mut g = st.lock().unwrap();
+    let base = format!("/repos/{REPO}");
+    let Some(rest) = path.strip_prefix(&base) else {
+        return reply(404, json!({}));
+    };
+    match (method.as_str(), rest) {
+        ("GET", "") => reply(g.repo_status, g.repo.clone()),
+        ("GET", "/issues/7") => reply(200, g.issue.clone()),
+        ("GET", r) if r.starts_with("/issues/7/timeline") => {
+            let items = if r.ends_with("page=1") {
+                g.timeline.clone()
+            } else {
+                Vec::new()
+            };
+            reply(200, Value::Array(items))
+        }
+        ("POST", "/issues") => {
+            g.next += 1;
+            let n = g.next;
+            reply(
+                201,
+                json!({"number": n, "html_url": format!("https://github.example/{REPO}/issues/{n}")}),
+            )
+        }
+        ("POST", "/issues/7/comments") => reply(201, json!({"id": 1})),
+        ("PATCH", "/issues/7") => reply(200, json!({"number": 7})),
+        _ => reply(404, json!({})),
+    }
+}
+
+// --- the foreman under test -----------------------------------------------------
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct Quiet;
+
+impl Sink for Quiet {
+    fn input(&self, _: Input) {}
+}
+
+struct Rig {
+    _dir: Dir,
+    addr: SocketAddr,
+    gh: Fake,
+    session: String,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+async fn rig() -> Rig {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "wizard-api-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let dir = Dir(d.clone());
+    let gh = fake();
+    let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(8);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
+    let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
+    let ghc = Arc::new(foreman::github::Gh::new(1, 2, String::new()).with_api(&gh.url));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        ghc,
+    ));
+    app.sign_in_with(Arc::clone(&auth));
+    app.wizard_with(
+        WizardAccess::new("http://wizard.tehas".into(), KEY.into())
+            .with_factories([FACTORY.to_string()]),
+    );
+    app.set_known(Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), REPO.to_string())]),
+        endpoints: Vec::new(),
+    });
+    let code = auth
+        .frame_code(
+            &Person::new("janit".into(), PERSON_TOKEN.into()),
+            &challenge(VERIFIER),
+            now(),
+        )
+        .unwrap();
+    let session = auth.frame_take(&code, VERIFIER, now()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(app.serve(listener));
+    Rig {
+        _dir: dir,
+        addr,
+        gh,
+        session,
+    }
+}
+
+impl Rig {
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", LANDING)
+            .header("x-industry-wizard", KEY)
+            .header("x-industry-session", &self.session)
+            .body(Full::new(Bytes::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            )))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn file(&self, draft: &str) -> (u16, Value) {
+        self.call(
+            "POST",
+            "/wizard/file",
+            Some(json!({"factory": FACTORY, "draft": draft,
+                        "title": "Show tokens per panel", "body": "The panel should say."})),
+        )
+        .await
+    }
+
+    async fn withdraw(&self) -> (u16, Value) {
+        self.call(
+            "POST",
+            "/wizard/withdraw",
+            Some(json!({"factory": FACTORY, "number": 7, "reason": "filed twice"})),
+        )
+        .await
+    }
+
+    async fn change(&self) -> (u16, Value) {
+        self.call(
+            "POST",
+            "/wizard/change",
+            Some(json!({"factory": FACTORY, "number": 7,
+                        "title": "New title", "body": "New text"})),
+        )
+        .await
+    }
+
+    async fn who(&self, extra: &str) -> Value {
+        let (status, v) = self
+            .call(
+                "GET",
+                &format!("/wizard/who?factory={FACTORY}{extra}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{v}");
+        v
+    }
+}
+
+// --- filing -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn filing_twice_makes_one_issue() {
+    let r = rig().await;
+    let (s1, first) = r.file("draft-1").await;
+    let (s2, second) = r.file("draft-1").await;
+    assert_eq!((s1, s2), (200, 200), "{first} {second}");
+    assert_eq!(first, second);
+    assert_eq!(first["number"], 42);
+    assert_eq!(
+        first["url"],
+        "https://github.example/acme/acme-web/issues/42"
+    );
+    let posts =
+        r.gh.writes()
+            .into_iter()
+            .filter(|(_, p, ..)| p.ends_with("/issues"))
+            .count();
+    assert_eq!(posts, 1);
+    // Another draft is another issue.
+    let (_, other) = r.file("draft-2").await;
+    assert_eq!(other["number"], 43);
+}
+
+#[tokio::test]
+async fn filing_writes_as_the_person() {
+    let r = rig().await;
+    r.file("d").await;
+    let w = r.gh.writes();
+    assert_eq!(w.len(), 1);
+    let (method, path, auth, body) = &w[0];
+    assert_eq!(
+        (method.as_str(), path.as_str()),
+        ("POST", "/repos/acme/acme-web/issues")
+    );
+    assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
+    assert!(
+        body["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Shaped with the ticket wizard.\n\nThe panel")
+    );
+    assert_eq!(body["title"], "Show tokens per panel");
+    // Every call, reads included, was the person's.
+    for (_, _, auth, _) in r.gh.calls() {
+        assert_eq!(auth, format!("Bearer {PERSON_TOKEN}"));
+    }
+}
+
+#[tokio::test]
+async fn filing_applies_no_label() {
+    let r = rig().await;
+    r.file("d").await;
+    let w = r.gh.writes();
+    assert_eq!(w.len(), 1, "{w:?}");
+    let mut keys: Vec<&String> = w[0].3.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["body", "title"]);
+    assert!(r.gh.calls().iter().all(|(_, p, ..)| !p.contains("label")));
+}
+
+#[tokio::test]
+async fn a_bad_draft_or_title_files_nothing() {
+    let r = rig().await;
+    let (s, _) = r.file("../x").await;
+    assert_eq!(s, 400);
+    let (s, _) = r
+        .call(
+            "POST",
+            "/wizard/file",
+            Some(json!({"factory": FACTORY, "draft": "d", "title": "  ", "body": "b"})),
+        )
+        .await;
+    assert_eq!(s, 400);
+    let (s, _) = r
+        .call(
+            "POST",
+            "/wizard/file",
+            Some(json!({"factory": "other", "draft": "d", "title": "t", "body": "b"})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert!(r.gh.writes().is_empty());
+}
+
+// --- who ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn who_says_what_the_person_may_do_and_keeps_it_five_minutes() {
+    let r = rig().await;
+    let v = r.who("").await;
+    assert_eq!(
+        v,
+        json!({"login": "janit", "can_read": true, "can_file": true, "visibility": "public"})
+    );
+    r.who("").await;
+    let repo_reads =
+        r.gh.calls()
+            .iter()
+            .filter(|(_, p, ..)| p == "/repos/acme/acme-web")
+            .count();
+    assert_eq!(repo_reads, 1);
+}
+
+#[tokio::test]
+async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
+    let r = rig().await;
+    r.gh.set(|g| g.repo_status = 404);
+    let v = r.who("").await;
+    assert_eq!(
+        v,
+        json!({"login": "janit", "can_read": false, "can_file": false, "visibility": "private"})
+    );
+    let (s, _) = r.file("d").await;
+    assert_eq!(s, 403);
+    assert!(r.gh.writes().is_empty());
+}
+
+#[tokio::test]
+async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.repo = json!({"private": true, "has_issues": true, "permissions": {"pull": true}});
+        g.issue = issue("janit", &["tehas:ready"]);
+    });
+    let v = r.who("&number=7").await;
+    assert_eq!(v["visibility"], "private");
+    assert_eq!(v["number"], 7);
+    assert_eq!(
+        (v["may_withdraw"].clone(), v["may_change"].clone()),
+        (json!(true), json!(true))
+    );
+    r.gh.set(|g| g.issue = issue("janit", &["tehas:running"]));
+    let v = r.who("&number=7").await;
+    assert_eq!(
+        (v["may_withdraw"].clone(), v["may_change"].clone()),
+        (json!(false), json!(false))
+    );
+}
+
+// --- withdraw -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn withdraw_while_planning_runs_is_409() {
+    let r = rig().await;
+    r.gh.set(|g| g.issue = issue("janit", &["tehas:planning"]));
+    let (s, _) = r.withdraw().await;
+    assert_eq!(s, 409);
+    assert!(r.gh.writes().is_empty());
+}
+
+#[tokio::test]
+async fn withdraw_between_planning_turns_is_allowed() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.issue = issue("janit", &["tehas:question"]);
+        // Planning ran, and stopped on a question.
+        g.timeline = vec![labeled("tehas:planning")];
+    });
+    let (s, v) = r.withdraw().await;
+    assert_eq!(s, 200, "{v}");
+}
+
+#[tokio::test]
+async fn a_held_ticket_may_be_withdrawn() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
+            "body": queue::ticket::hold_comment("janit", "later", &[])})];
+    });
+    let (s, _) = r.withdraw().await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn withdraw_after_a_cycle_started_is_409() {
+    let r = rig().await;
+    // The cycle ran and the label is gone.
+    r.gh.set(|g| g.timeline = vec![labeled("tehas:running")]);
+    assert_eq!(r.withdraw().await.0, 409);
+    // A pull request links the issue.
+    r.gh.set(|g| {
+        g.timeline = vec![json!({"event": "cross-referenced",
+            "source": {"issue": {"number": 9, "pull_request": {"url": "x"}}}})];
+    });
+    assert_eq!(r.withdraw().await.0, 409);
+    // A mention by an issue is not a pull request.
+    r.gh.set(|g| {
+        g.timeline = vec![json!({"event": "cross-referenced",
+            "source": {"issue": {"number": 9}}})];
+    });
+    assert_eq!(r.withdraw().await.0, 200);
+}
+
+#[tokio::test]
+async fn withdraw_comments_then_closes_not_planned() {
+    let r = rig().await;
+    let (s, v) = r.withdraw().await;
+    assert_eq!(s, 200, "{v}");
+    let w = r.gh.writes();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(
+        (w[0].0.as_str(), w[0].1.as_str()),
+        ("POST", "/repos/acme/acme-web/issues/7/comments")
+    );
+    assert_eq!(w[0].3, json!({"body": "Withdrawn by janit: filed twice"}));
+    assert_eq!(
+        (w[1].0.as_str(), w[1].1.as_str()),
+        ("PATCH", "/repos/acme/acme-web/issues/7")
+    );
+    assert_eq!(
+        w[1].3,
+        json!({"state": "closed", "state_reason": "not_planned"})
+    );
+    for (_, _, auth, _) in &w {
+        assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
+    }
+}
+
+#[tokio::test]
+async fn a_stranger_may_not_withdraw_or_change() {
+    let r = rig().await;
+    r.gh.set(|g| g.issue = issue("someone-else", &[]));
+    assert_eq!(r.withdraw().await.0, 403);
+    assert_eq!(r.change().await.0, 403);
+    let v = r.who("&number=7").await;
+    assert_eq!(
+        (v["may_withdraw"].clone(), v["may_change"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(r.gh.writes().is_empty());
+}
+
+#[tokio::test]
+async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.issue = issue("someone-else", &[]);
+        g.repo = public_repo(true);
+    });
+    assert_eq!(r.withdraw().await.0, 200);
+}
+
+#[tokio::test]
+async fn a_closed_issue_is_409() {
+    let r = rig().await;
+    r.gh.set(|g| g.issue["state"] = json!("closed"));
+    assert_eq!(r.withdraw().await.0, 409);
+    assert_eq!(r.change().await.0, 409);
+}
+
+// --- change -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn change_while_a_cycle_runs_is_409() {
+    let r = rig().await;
+    for label in ["tehas:running", "tehas:planning", "tehas:refreshing"] {
+        r.gh.set(|g| g.issue = issue("janit", &[label]));
+        assert_eq!(r.change().await.0, 409, "{label}");
+    }
+    assert!(r.gh.writes().is_empty());
+}
+
+#[tokio::test]
+async fn change_edits_as_the_person_and_leaves_a_note() {
+    let r = rig().await;
+    let (s, v) = r.change().await;
+    assert_eq!(s, 200, "{v}");
+    let w = r.gh.writes();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(w[0].0, "PATCH");
+    assert_eq!(w[0].3["title"], "New title");
+    // The wizard's line stays on a body it shaped.
+    assert_eq!(w[0].3["body"], format!("{SHAPED}\n\nNew text"));
+    assert_eq!(
+        w[1].3,
+        json!({"body": "Changed by janit: the title and the text."})
+    );
+    for (_, _, auth, _) in &w {
+        assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
+    }
+}
+
+// --- the pure parts -------------------------------------------------------------------
+
+#[test]
+fn the_author_or_triage_may_close() {
+    assert!(may_close(true, false));
+    assert!(may_close(false, true));
+    assert!(!may_close(false, false));
+}
+
+#[test]
+fn a_reason_is_one_short_line() {
+    assert_eq!(reason_of("  two\nlines\t here ").unwrap(), "two lines here");
+    assert_eq!(reason_of("").unwrap(), "no reason given");
+    assert!(reason_of(&"x".repeat(301)).is_err());
+}

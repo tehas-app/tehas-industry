@@ -29,7 +29,7 @@
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -488,6 +488,11 @@ impl Auth {
         Some(f.person.clone())
     }
 
+    /// GitHub, for the calls made as a signed-in person.
+    pub fn gh(&self) -> &Gh {
+        &self.gh
+    }
+
     /// A landing session for `person` without GitHub's web flow: for a test.
     pub fn session_for(&self, person: Person, now: i64) -> Result<String, String> {
         self.open(person, None, now)
@@ -659,11 +664,29 @@ pub struct WizardAccess {
     /// `[wizard] url`.
     pub origin: String,
     key: String,
+    /// The factories whose dashboard shows the wizard. None given, none
+    /// served: a factory not named here is not filed to.
+    on: BTreeSet<String>,
 }
 
 impl WizardAccess {
     pub fn new(origin: String, key: String) -> WizardAccess {
-        WizardAccess { origin, key }
+        WizardAccess {
+            origin,
+            key,
+            on: BTreeSet::new(),
+        }
+    }
+
+    /// The same access for these factories.
+    pub fn with_factories(mut self, on: impl IntoIterator<Item = String>) -> WizardAccess {
+        self.on = on.into_iter().collect();
+        self
+    }
+
+    /// Whether the wizard is on for `factory`.
+    pub fn serves(&self, factory: &str) -> bool {
+        self.on.contains(factory)
     }
 
     /// Whether an `X-Industry-Wizard` header holds the wizard's key.

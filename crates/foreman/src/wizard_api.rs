@@ -1,0 +1,640 @@
+//! What the ticket wizard's service asks foreman to do on a person's behalf
+//! (spec `2026-11-06-ticket-wizard.md`, "Walking back", "Nothing reaches
+//! GitHub before the press" and "Private repositories"): who they are to a
+//! repository, file an issue, withdraw it, change it.
+//!
+//! Every call to GitHub is made with the person's own token, so GitHub shows
+//! the work as theirs. foreman keeps no ticket state yet, so the state is
+//! read from the issue's labels, its comments and its timeline each time it
+//! matters. No token is put in a URL, a log line or a reply.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
+
+use hyper::Method;
+use queue::ticket::{self, Ticket};
+use serde_json::{Value, json};
+
+use crate::auth::{Person, WizardAccess};
+use crate::github::{Gh, split_repo};
+use crate::store::Store;
+
+/// The line a filed issue's body starts with.
+pub const SHAPED: &str = "Shaped with the ticket wizard.";
+/// How long what GitHub said of a person and a repository is kept, in seconds.
+const KEEP: i64 = 5 * 60;
+const TITLE_MAX: usize = 256;
+const BODY_MAX: usize = 60_000;
+/// Timeline pages read for one issue, a hundred events each.
+const TIMELINE_PAGES: usize = 10;
+/// Labels that say a cycle has run on the issue. `tehas:planning` is not one:
+/// a ticket may be withdrawn between planning turns.
+const CYCLE_LABELS: [&str; 4] = [
+    "tehas:running",
+    "tehas:refreshing",
+    "tehas:awaiting-merge",
+    "tehas:shipped",
+];
+
+/// An answer: a status and a JSON body.
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Value,
+}
+
+fn ok(body: Value) -> Reply {
+    Reply { status: 200, body }
+}
+
+fn fail(status: u16, why: &str) -> Reply {
+    Reply {
+        status,
+        body: json!({ "error": why }),
+    }
+}
+
+/// What a person may do with a repository, as GitHub told it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Standing {
+    can_read: bool,
+    can_file: bool,
+    private: bool,
+    /// Triage permission or above: may close issues that are not theirs.
+    triage: bool,
+}
+
+/// What foreman keeps between requests.
+#[derive(Default)]
+pub struct Kept {
+    who: Mutex<HashMap<(String, String), (i64, Standing)>>,
+    /// Held from reading the filed draft to writing it, so two calls with
+    /// one draft file one issue.
+    filing: tokio::sync::Mutex<()>,
+}
+
+/// What a request is served with.
+pub struct Env<'a> {
+    pub kept: &'a Kept,
+    pub gh: &'a Gh,
+    pub store: &'a Store,
+    /// Each factory's repository, `owner/name`.
+    pub repos: &'a BTreeMap<String, String>,
+    pub access: &'a WizardAccess,
+    pub now: i64,
+}
+
+/// Whether the person may close the issue: they filed it, or GitHub lets
+/// them triage. Pure, so the rule has its own test.
+pub fn may_close(is_author: bool, triage: bool) -> bool {
+    is_author || triage
+}
+
+/// A reason in one line, or the plain sentence that says why not.
+pub fn reason_of(raw: &str) -> Result<String, String> {
+    let one: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > ticket::REASON_MAX {
+        return Err(format!(
+            "the reason is longer than {} characters",
+            ticket::REASON_MAX
+        ));
+    }
+    Ok(if one.is_empty() {
+        "no reason given".to_owned()
+    } else {
+        one
+    })
+}
+
+/// A draft id is a name: letters, digits, `-` and `_`.
+fn is_draft(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The query's value of `name`, plain: a factory name or a number.
+fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+/// The answer to a wizard route past the key and the session, none when the
+/// route is not one of these.
+pub async fn serve(
+    env: &Env<'_>,
+    method: &Method,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    person: &Person,
+) -> Option<Reply> {
+    Some(match (method, path) {
+        (&Method::GET, "/wizard/who") => who(env, query, person).await,
+        (&Method::POST, "/wizard/file") => match parse(body) {
+            Ok(v) => file(env, &v, person).await,
+            Err(r) => r,
+        },
+        (&Method::POST, "/wizard/withdraw") => match parse(body) {
+            Ok(v) => withdraw(env, &v, person).await,
+            Err(r) => r,
+        },
+        (&Method::POST, "/wizard/change") => match parse(body) {
+            Ok(v) => change(env, &v, person).await,
+            Err(r) => r,
+        },
+        _ => return None,
+    })
+}
+
+fn parse(body: &[u8]) -> Result<Value, Reply> {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| fail(400, "the body is not a JSON object"))
+}
+
+/// The repository of a factory the wizard is on for.
+fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
+    if !env.access.serves(factory) {
+        return Err(fail(404, "the wizard is not on for that factory"));
+    }
+    env.repos
+        .get(factory)
+        .map(String::as_str)
+        .filter(|r| split_repo(r).is_ok())
+        .ok_or_else(|| fail(404, "the wizard is not on for that factory"))
+}
+
+/// What GitHub's answer `status` means to the person, in a plain sentence.
+fn refused(status: u16, what: &str) -> Reply {
+    match status {
+        401 => fail(401, "GitHub does not accept your sign-in. Sign in again."),
+        403 => fail(403, &format!("GitHub does not let you {what}")),
+        404 => fail(404, &format!("GitHub cannot find what you asked to {what}")),
+        410 => fail(409, "issues are turned off on the repository"),
+        422 => fail(422, &format!("GitHub would not {what}")),
+        _ => fail(
+            502,
+            &format!("GitHub answered {status} when asked to {what}"),
+        ),
+    }
+}
+
+/// What GitHub says the person may do with the repository, kept five minutes.
+async fn standing(
+    env: &Env<'_>,
+    person: &Person,
+    factory: &str,
+    repo: &str,
+) -> Result<Standing, Reply> {
+    let key = (factory.to_owned(), person.login.to_ascii_lowercase());
+    if let Some((at, s)) = env
+        .kept
+        .who
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        && env.now - at < KEEP
+    {
+        return Ok(s.clone());
+    }
+    let (status, v) = env
+        .gh
+        .as_person(Method::GET, &format!("/repos/{repo}"), person.token(), None)
+        .await
+        .map_err(|e| fail(502, &e))?;
+    let s = match status {
+        200 => {
+            let can = |p: &str| v["permissions"][p].as_bool() == Some(true);
+            let can_read = true;
+            Standing {
+                can_read,
+                can_file: v["has_issues"].as_bool() != Some(false)
+                    && v["archived"].as_bool() != Some(true),
+                private: v["private"].as_bool() != Some(false),
+                triage: can("triage") || can("push") || can("maintain") || can("admin"),
+            }
+        }
+        // GitHub hides a repository from a person who may not read it, so a
+        // repository they cannot see is a private one.
+        404 => Standing {
+            can_read: false,
+            can_file: false,
+            private: true,
+            triage: false,
+        },
+        s => return Err(refused(s, "read the repository")),
+    };
+    env.kept
+        .who
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (env.now, s.clone()));
+    Ok(s)
+}
+
+/// What the wizard needs of an issue to decide.
+struct Seen {
+    open: bool,
+    author: String,
+    title: String,
+    body: String,
+    ticket: Ticket,
+    has_pr: bool,
+    cycle_started: bool,
+}
+
+/// Reads the issue and its timeline, and builds the ticket's state.
+async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen, Reply> {
+    let (status, issue) = env
+        .gh
+        .as_person(
+            Method::GET,
+            &format!("/repos/{repo}/issues/{n}"),
+            person.token(),
+            None,
+        )
+        .await
+        .map_err(|e| fail(502, &e))?;
+    if status != 200 {
+        return Err(refused(status, "read the issue"));
+    }
+    if issue.get("pull_request").is_some() {
+        return Err(fail(404, "that is a pull request, not an issue"));
+    }
+    let mut events: Vec<Value> = Vec::new();
+    for page in 1..=TIMELINE_PAGES {
+        let (status, v) = env
+            .gh
+            .as_person(
+                Method::GET,
+                &format!("/repos/{repo}/issues/{n}/timeline?per_page=100&page={page}"),
+                person.token(),
+                None,
+            )
+            .await
+            .map_err(|e| fail(502, &e))?;
+        if status != 200 {
+            return Err(refused(status, "read the issue's history"));
+        }
+        let Some(items) = v.as_array() else {
+            return Err(fail(502, "GitHub's history of the issue could not be read"));
+        };
+        let last = items.len() < 100;
+        events.extend(items.iter().cloned());
+        if last {
+            break;
+        }
+        if page == TIMELINE_PAGES {
+            // Fail closed: a history that long is not read to its end, so
+            // nothing is said of it.
+            return Err(fail(502, "the issue's history is too long to read"));
+        }
+    }
+    let mut comments: Vec<(u64, String, String)> = Vec::new();
+    let mut ready_at = None;
+    let mut cycle_started = false;
+    let mut has_pr = false;
+    for (i, e) in events.iter().enumerate() {
+        let at = i as u64;
+        match e["event"].as_str() {
+            Some("commented") => {
+                let by = e["user"]["login"]
+                    .as_str()
+                    .or_else(|| e["actor"]["login"].as_str())
+                    .unwrap_or("");
+                comments.push((
+                    at,
+                    by.to_owned(),
+                    e["body"].as_str().unwrap_or("").to_owned(),
+                ));
+            }
+            Some("labeled") => {
+                let name = e["label"]["name"].as_str().unwrap_or("");
+                if name == "tehas:ready" {
+                    ready_at = Some(at);
+                }
+                if CYCLE_LABELS.contains(&name) {
+                    cycle_started = true;
+                }
+            }
+            Some("cross-referenced") if e["source"]["issue"]["pull_request"].is_object() => {
+                has_pr = true;
+            }
+            Some("connected") => has_pr = true,
+            _ => {}
+        }
+    }
+    let labels: BTreeSet<&str> = issue["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["name"].as_str())
+        .collect();
+    let refs: Vec<(u64, &str, &str)> = comments
+        .iter()
+        .map(|(at, by, body)| (*at, by.as_str(), body.as_str()))
+        .collect();
+    let hold = ticket::hold_live(&refs, ready_at);
+    let now = ticket::read(&labels, &[], hold.as_ref());
+    // A cycle label on the issue now counts, whatever the timeline held.
+    let cycle_started = cycle_started || CYCLE_LABELS.iter().any(|l| labels.contains(l));
+    Ok(Seen {
+        open: issue["state"].as_str() == Some("open"),
+        author: issue["user"]["login"].as_str().unwrap_or("").to_owned(),
+        title: issue["title"].as_str().unwrap_or("").to_owned(),
+        body: issue["body"].as_str().unwrap_or("").to_owned(),
+        ticket: now,
+        has_pr,
+        cycle_started,
+    })
+}
+
+impl Seen {
+    fn closable_by(&self, person: &Person, s: &Standing) -> bool {
+        may_close(self.author.eq_ignore_ascii_case(&person.login), s.triage)
+    }
+
+    fn may_withdraw(&self, person: &Person, s: &Standing) -> bool {
+        self.open
+            && self.closable_by(person, s)
+            && ticket::may_withdraw(&self.ticket, self.has_pr, self.cycle_started)
+    }
+
+    fn may_change(&self, person: &Person, s: &Standing) -> bool {
+        self.open && self.closable_by(person, s) && ticket::may_change(&self.ticket)
+    }
+}
+
+fn number_of(v: &Value) -> Result<u64, Reply> {
+    v["number"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| fail(400, "the body needs the issue's number"))
+}
+
+fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
+    v[name].as_str()
+}
+
+async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
+    let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
+        return ok(json!({ "login": person.login }));
+    };
+    let repo = match repo_of(env, factory) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let s = match standing(env, person, factory, repo).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let mut out = json!({
+        "login": person.login,
+        "can_read": s.can_read,
+        "can_file": s.can_file,
+        "visibility": if s.private { "private" } else { "public" },
+    });
+    if let Some(n) = param(query, "number") {
+        let Some(n) = n.parse::<u64>().ok().filter(|n| *n > 0) else {
+            return fail(400, "the number is not an issue's number");
+        };
+        let (w, c) = if s.can_read {
+            match seen(env, person, repo, n).await {
+                Ok(t) => (t.may_withdraw(person, &s), t.may_change(person, &s)),
+                Err(r) => return r,
+            }
+        } else {
+            (false, false)
+        };
+        out["number"] = json!(n);
+        out["may_withdraw"] = json!(w);
+        out["may_change"] = json!(c);
+    }
+    ok(out)
+}
+
+async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+    let (Some(factory), Some(draft), Some(title), Some(body)) = (
+        text(v, "factory"),
+        text(v, "draft"),
+        text(v, "title"),
+        text(v, "body"),
+    ) else {
+        return fail(400, "the body needs a factory, a draft, a title and a body");
+    };
+    if !is_draft(draft) {
+        return fail(400, "the draft is not a draft id");
+    }
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > TITLE_MAX || title.contains('\n') {
+        return fail(400, "the title must be one line of 1 to 256 characters");
+    }
+    if body.len() > BODY_MAX {
+        return fail(400, "the body is too long");
+    }
+    let repo = match repo_of(env, factory) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let s = match standing(env, person, factory, repo).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !s.can_file {
+        return fail(403, &format!("you cannot open issues on {repo}"));
+    }
+    let _filing = env.kept.filing.lock().await;
+    match env.store.filed(factory, draft) {
+        Ok(Some(first)) => return ok(first),
+        Ok(None) => {}
+        Err(e) => return fail(500, &e),
+    }
+    // No label: how a ticket gets one is the ticket page's business.
+    let issue = json!({ "title": title, "body": format!("{SHAPED}\n\n{}", body.trim_start()) });
+    let (status, made) = match env
+        .gh
+        .as_person(
+            Method::POST,
+            &format!("/repos/{repo}/issues"),
+            person.token(),
+            Some(issue),
+        )
+        .await
+    {
+        Ok(a) => a,
+        Err(e) => return fail(502, &e),
+    };
+    if status != 201 {
+        return refused(status, "open the issue");
+    }
+    let (Some(number), Some(url)) = (made["number"].as_u64(), made["html_url"].as_str()) else {
+        return fail(502, "GitHub's answer to the new issue could not be read");
+    };
+    let first = json!({ "number": number, "url": url });
+    if let Err(e) = env.store.set_filed(factory, draft, &first) {
+        // The issue exists: say so, and say the retry is not covered.
+        eprintln!("industry-foreman: wizard: filed #{number} but not kept: {e}");
+    }
+    ok(first)
+}
+
+/// The issue named in `v`, its state and what the person may do with it.
+async fn target(
+    env: &Env<'_>,
+    v: &Value,
+    person: &Person,
+) -> Result<(String, u64, Seen, Standing), Reply> {
+    let Some(factory) = text(v, "factory") else {
+        return Err(fail(400, "the body needs a factory"));
+    };
+    let n = number_of(v)?;
+    let repo = repo_of(env, factory)?.to_owned();
+    let s = standing(env, person, factory, &repo).await?;
+    if !s.can_read {
+        return Err(fail(403, &format!("you cannot read {repo}")));
+    }
+    let t = seen(env, person, &repo, n).await?;
+    Ok((repo, n, t, s))
+}
+
+async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+    let reason = match reason_of(text(v, "reason").unwrap_or("")) {
+        Ok(r) => r,
+        Err(e) => return fail(400, &e),
+    };
+    let (repo, n, t, s) = match target(env, v, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "only the person who filed it, or someone who may close issues, can withdraw it",
+        );
+    }
+    if !t.open {
+        return fail(409, "the issue is already closed");
+    }
+    if !ticket::may_withdraw(&t.ticket, t.has_pr, t.cycle_started) {
+        return fail(
+            409,
+            "it is being worked on, so it cannot be withdrawn. Hold it or ask in the chat.",
+        );
+    }
+    let comment = json!({ "body": format!("Withdrawn by {}: {reason}", person.login) });
+    match env
+        .gh
+        .as_person(
+            Method::POST,
+            &format!("/repos/{repo}/issues/{n}/comments"),
+            person.token(),
+            Some(comment),
+        )
+        .await
+    {
+        Ok((201, _)) => {}
+        Ok((status, _)) => return refused(status, "comment on the issue"),
+        Err(e) => return fail(502, &e),
+    }
+    match env
+        .gh
+        .as_person(
+            Method::PATCH,
+            &format!("/repos/{repo}/issues/{n}"),
+            person.token(),
+            Some(json!({ "state": "closed", "state_reason": "not_planned" })),
+        )
+        .await
+    {
+        Ok((200, _)) => ok(json!({ "number": n, "closed": true })),
+        Ok((status, _)) => refused(status, "close the issue"),
+        Err(e) => fail(502, &e),
+    }
+}
+
+async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+    let (Some(title), Some(body)) = (text(v, "title"), text(v, "body")) else {
+        return fail(400, "the body needs a title and a body");
+    };
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > TITLE_MAX || title.contains('\n') {
+        return fail(400, "the title must be one line of 1 to 256 characters");
+    }
+    if body.len() > BODY_MAX {
+        return fail(400, "the body is too long");
+    }
+    let (repo, n, t, s) = match target(env, v, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "only the person who filed it, or someone who may close issues, can change it",
+        );
+    }
+    if !t.open {
+        return fail(409, "the issue is closed");
+    }
+    if !ticket::may_change(&t.ticket) {
+        return fail(
+            409,
+            "a cycle, a planning turn or a refresh runs on it. Change it when that stops.",
+        );
+    }
+    // An issue the wizard shaped keeps saying so.
+    let body = if t.body.starts_with(SHAPED) && !body.starts_with(SHAPED) {
+        format!("{SHAPED}\n\n{}", body.trim_start())
+    } else {
+        body.to_owned()
+    };
+    match env
+        .gh
+        .as_person(
+            Method::PATCH,
+            &format!("/repos/{repo}/issues/{n}"),
+            person.token(),
+            Some(json!({ "title": title, "body": body })),
+        )
+        .await
+    {
+        Ok((200, _)) => {}
+        Ok((status, _)) => return refused(status, "change the issue"),
+        Err(e) => return fail(502, &e),
+    }
+    // GitHub keeps a body's edit history but shows no line for it in the
+    // issue, so the logbook gets a comment.
+    let what = match (t.title == title, t.body == body) {
+        (false, false) => "the title and the text",
+        (false, true) => "the title",
+        (true, false) => "the text",
+        (true, true) => "nothing",
+    };
+    let note = json!({ "body": format!("Changed by {}: {what}.", person.login) });
+    match env
+        .gh
+        .as_person(
+            Method::POST,
+            &format!("/repos/{repo}/issues/{n}/comments"),
+            person.token(),
+            Some(note),
+        )
+        .await
+    {
+        Ok((201, _)) => ok(json!({ "number": n, "changed": true })),
+        Ok(_) | Err(_) => fail(
+            502,
+            "the change is saved, but the note of it in the logbook could not be written",
+        ),
+    }
+}

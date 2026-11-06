@@ -38,6 +38,7 @@ use crate::presence::{Act, Presence};
 use crate::session::Session;
 use crate::store::Store;
 use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::wizard_api;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -148,6 +149,8 @@ pub struct App {
     /// The ticket wizard's access, once `serve` sets it. Without it there is
     /// no frame page and every `/wizard/` route is 401.
     wizard: OnceLock<auth::WizardAccess>,
+    /// What the wizard's calls keep between requests.
+    wizard_kept: wizard_api::Kept,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -425,6 +428,7 @@ impl App {
             achievements: Mutex::new(Achievements::default()),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
+            wizard_kept: wizard_api::Kept::default(),
         })
     }
 
@@ -524,11 +528,30 @@ impl App {
         let Some(person) = session.and_then(|s| auth.frame_person(s, now())) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        match (method, path) {
-            (&Method::GET, "/wizard/who") => {
-                json_answer(StatusCode::OK, &json!({ "login": person.login }))
+        let query = req.uri().query().unwrap_or("").to_owned();
+        let body = if method == Method::POST {
+            match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
             }
-            _ => not_found(),
+        } else {
+            Bytes::new()
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.wizard_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: w,
+            now: now(),
+        };
+        match wizard_api::serve(&env, method, path, &query, &body, &person).await {
+            Some(r) => json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            ),
+            None => not_found(),
         }
     }
 
