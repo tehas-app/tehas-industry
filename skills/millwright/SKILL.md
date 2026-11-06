@@ -153,6 +153,7 @@ around it.
 | `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
 | `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the foreman shows as a row with a button per option |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
+| `scripts/mw-mem hold list [all]` / `hold free <issue>` / `hold add <scope> <who> <lifts-when> <text>` / `hold lift <id> <who>` | The holds on the line, one record the industry's sessions share (see "Holds on the line"); `free` exits 0 when no live hold covers the issue, 2 when one does, any other exit when the record was not read |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-foreman`, which keeps `tehas:next` on what it picks |
@@ -198,9 +199,12 @@ For each factory:
    there (a `disk` reason, unrelated stops on one host), run
    `../millwright-disk/SKILL.md` before anything is unstuck: a stop on a full
    disk is not about its issue.
-2. **Read what waits on the owner.** `mw-mem ask open`. An answer that came
-   since (in chat, a comment, a merge) is recorded and acted on now. Issues
-   an open ask holds are not requeued.
+2. **Read what waits on the owner.** `mw-mem ask open` and `mw-mem hold
+   list`. An answer that came since (in chat, a comment, a merge) is
+   recorded and acted on now. Issues an open ask holds are not requeued. A
+   hold whose lift condition the pass can check itself, such as a named pull
+   request merged, is checked now and, when met, lifted with that as `who`
+   (see "Holds on the line").
 3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
    became of the issue: only a pull request `factory merges` counts in `merged`
    is `shipped`; an open one is still in review, so its case stays open. A new
@@ -389,6 +393,8 @@ Queue only what one run can finish in one pull request:
   ("Holds"). An issue in review is always reserved, listed or not: the
   adapter says how to tell. Any other exit is not 1: on 2 the hold was not
   read, so hold the ready until it reads.
+- No hold on the line covers it: `mw-mem hold free <issue>` exits 0
+  ("Holds on the line"). Any other exit holds the ready.
 
 ### Holds
 
@@ -410,6 +416,31 @@ asks `reserved is` treats 2 as it treats 0: the issue waits until its hold
 reads. Only exit 1 lets a step go on.
 Once a person's `tehas:ready` comes after the hold, the issue is treated as
 before.
+
+### Holds on the line
+
+A hold can cover more than one issue: "ready nothing until the sweep
+merges", across every factory of the industry. Such a hold is a row in the
+memory, not a message, so every session of the industry reads the same one
+and a lift reaches a session that never got the message. Its scope is `all`
+(every factory of the industry), `factory` (this one), `factory:<name>`, or
+`issues:<n>,...` of this factory. It names who set it and what lifts it.
+
+- Record a hold given in the chat or by another session at once with
+  `mw-mem hold add`, as it was given: `hold add all <who> "<pr> merged"
+  "<what it holds>"`. Honour only recorded holds, and never a hold you were
+  told of but did not record: record it first.
+- `mw-mem hold free <issue>` before every ready, the requeue of a stopped
+  issue, a first ready under `MW_FEED=1` and an epic's part too. Only exit 0
+  lets the ready go on. On 2 a hold covers it: leave it and name the hold in
+  the report. Any other exit means the record was not read, which holds as
+  well: a hold that was not read is not shown to be lifted.
+- A live hold covers labels and body edits too, not only readies. Reads,
+  asks and the report go on.
+- Lift a hold only when its condition is met or its holder says so:
+  `mw-mem hold lift <id> <who>`, with the person, or the condition itself
+  (`<pr> merged`) when the pass checked it. Each pass checks the conditions it
+  can check (step 2).
 
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too. It compares against running cycles, issues already
@@ -572,7 +603,8 @@ the epic to the owner.
 
 With `MW_GRANT=millwright` the millwright acts as its own login under the
 factory's millwright grant, not as an account the owner approves with.
-Queue only what the grant allows: a retry of an issue a person approved,
+Queue only what the grant allows, and only what `mw-mem hold free <issue>`
+frees ("Holds on the line"): a retry of an issue a person approved,
 its body unchanged since, fewer times than the factory's
 `TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
 `scripts/queue`: `industry-foreman` puts `tehas:next` on what it picks and
@@ -591,7 +623,8 @@ millwright, then asked of the person in the chat with the issue's link.
 With `MW_FEED=1` the grant also lets the millwright give the first ready to
 an issue a person wrote. Take those clear enough to run as they are, in the
 order `scripts/queue` prints, and ready them untouched, after the same checks
-as any other ready ("Feed the line"). Never edit the title or body of one
+as any other ready ("Feed the line"), `mw-mem hold free` among them. Never
+edit the title or body of one
 first: a text the millwright changed is not the author's, and the factory
 will not start it. One that needs shaping is shaped and handed to the owner
 with its link. The adapter's README says which issues the feed never takes,
