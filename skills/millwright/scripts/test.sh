@@ -260,12 +260,16 @@ f() { "$here/file-issue" "$@"; }
 echo "a finding" >"$tmp/body.md"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "file-issue without a backlog exits 78" 78 $?
+f comment 42 "$tmp/body.md" >/dev/null 2>&1
+check "comment without a backlog exits 78" 78 $?
 printf 'MW_COMPONENTS="comp-a=o/a comp-b=-"\nMW_BACKLOG=o/r\n' >>"$tmp/.config/millwright/f1.env"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "a backlog that is the factory's repository exits 78" 78 $?
 sed -i 's|MW_BACKLOG=o/r|MW_BACKLOG=o/a|' "$tmp/.config/millwright/f1.env"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "a backlog that is a component's repository exits 78" 78 $?
+f comment 42 "$tmp/body.md" >/dev/null 2>&1
+check "comment to a component's repository exits 78" 78 $?
 sed -i 's|MW_BACKLOG=o/a|MW_BACKLOG=o/backlog|' "$tmp/.config/millwright/f1.env"
 f new comp-x high t "$tmp/body.md" >/dev/null 2>&1
 check "an unknown component exits 64" 64 $?
@@ -275,6 +279,13 @@ printf 'token ghp_%s\n' "abcdefghijklmnopqrstuvwxyz" >"$tmp/secret.md"
 f new comp-a high t "$tmp/secret.md" >/dev/null 2>&1
 check "a body with a token exits 65" 65 $?
 check "nothing was filed so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'issue create')"
+f comment 42 "$tmp/secret.md" >/dev/null 2>&1
+check "comment with a token in the body exits 65" 65 $?
+f comment 42 "$tmp/no-such.md" >/dev/null 2>&1
+check "comment with a missing body file exits 64" 64 $?
+f comment x42 "$tmp/body.md" >/dev/null 2>&1
+check "comment on a non-number exits 64" 64 $?
+check "no comment was posted so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'comment')"
 echo 7 >"$GH_OPEN"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "an open issue with the title exits 3" 3 $?
@@ -290,6 +301,10 @@ check "new with a last word other than security exits 64" 64 $?
 f new comp-a high t3 "$tmp/body.md" security >/dev/null
 check "new with security adds the security label" 1 \
   "$(grep 'issue create' "$GH_LOG" | grep -c -- '--label untriaged --label security$')"
+: >"$GH_LOG"
+f comment 42 "$tmp/body.md" >/dev/null
+check "comment posts one comment to the backlog" "issue comment 42 --repo o/backlog --body-file $tmp/body.md" \
+  "$(cat "$GH_LOG")"
 : >"$GH_LOG"
 f search some words >/dev/null
 check "search reads the backlog and each component with a repository" "o/a o/backlog" \
