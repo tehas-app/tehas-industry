@@ -179,7 +179,13 @@ For `SKILL.md`'s "Stuck pull requests". The issue is in review: never relabel
 it, and never queue it. Taking `needs-human-attention` off is the owner's, and
 that, or the merge, is what ends the `HALT: ` title. Before you decide, read
 the pull request's checks, whether it conflicts and whether anyone reviewed it
-(`gh pr view <n> --json state,isDraft,mergeable,statusCheckRollup,reviews`).
+(`gh pr view <n> --json state,isDraft,mergeable,reviews`). Do not ask that
+read for `statusCheckRollup`: on one install it answered 403, and the whole
+read failed with it. Take the checks from `factory stuck`'s `checks=`, or from
+`gh pr checks <n>`. Checks that cannot be read are reported as unreadable,
+never as passing. This is the pull-request half of section 2, step 3, which
+trusts `grep FAILED:` over a "baseline red" verdict: the fact read beats the
+summary, and a read that failed is not a fact.
 A change whose `reviews` list is empty carries no lens round and no adversarial
 verdict, and is unreviewed whatever its check says: name it to the owner as
 unreviewed, never as ready. Where that read failed, say the review was not read
