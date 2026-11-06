@@ -30,6 +30,43 @@ session ended, and apply `tehas:plan` again for a fresh one. Ticking a box edits
 comment, which auto mode has refused: if it does, give the owner the issue's
 link and which box to tick.
 
+### Before `tehas:plan`: overlap
+
+Run `factory overlap <issue>` before applying `tehas:plan`. Exit 3 means the
+body names no path, and the planner has nothing to ground it on: hand the
+ticket to the owner to shape instead of spending a planning turn. Proof-run
+tickets, whose subject is a run or a record the operator keeps, are the usual
+case. Exit 1 is read as the README says (`factory overlap` reads every
+backticked path); exit 2 is a failed read, so run it again before planning.
+
+### A turn that exited 2
+
+A plan turn that ends with exit status 2, and neither `gate-unavailable` nor
+`draft-invalid`, drafted nothing. Before replying to run it again, check that
+the body can be grounded: it names the files it changes, and its subject is
+readable in this repository. A body that names no path fails the same way
+every turn, so a rerun spends a turn for nothing; hand it to the owner to
+shape, as for exit 3 above. #397's planning turn exited 2 twice on
+2026-11-04, and the second turn changed nothing, because its body had no
+paths to ground.
+
+### Reading a drafted plan
+
+A turn that ends 0 with a draft is not yet buildable. Before advising **File
+this plan**, read the draft's residual gap-gate findings and open points, and
+check each acceptance criterion against the default branch. Then report
+which of them are operator decisions; do not make them. A draft whose open
+point is a design choice goes to the owner, who ticks a box or replies.
+
+The one exception is a gap whose answer is a fact in this repository that
+the planner failed to look up, such as a path that moved or a test that does
+not assert what the criterion claims. That is a correction, not a decision:
+make it, and say in the pass which corrections you made. The cases of
+2026-11-05 are the model: #456's two criteria that together mandated a
+`curl` call its own ban list forbade, and #455's criterion citing a test
+that asserts no exit code, were both look-ups. Which transport a new tool
+should use, and where a key should live, are not: those stay the owner's.
+
 ### A refine turn that failed
 
 A person's `tehas:refine` runs the same planning session with the refine

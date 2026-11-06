@@ -103,7 +103,10 @@ first.
 - A finding about a component (a bug, a gap) goes to the backlog with
   `file-issue new`, never straight into a component's tracker.
 - A work item of the product goes through the planner as above, from an
-  issue that holds only what to build.
+  issue that holds only what to build. Run `factory overlap <issue>` before
+  `tehas:plan`: exit 3 means the body names no path, so the planner has
+  nothing to ground it on. Hand that ticket to the owner to shape instead of
+  spending a planning turn (`planning.md`, "Before `tehas:plan`: overlap").
 - When the owner asks for a ticket, file it where the owner says.
 - Size: one behaviour change, about one or two code files, one test file,
   one manual page. Larger is an epic of parts chained with blocks.
