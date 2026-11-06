@@ -25,8 +25,9 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::feed;
 use crate::line::{Kind, Line};
-use crate::pacer::{Action, Input, Pacer, Schedule};
+use crate::pacer::{Action, Input, PASS_PROMPT, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scrub::Scrub;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
@@ -61,6 +62,10 @@ const FIRST_REFUSED: &str =
 pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
+    /// The factory's `instance.env` in the settings clone, read again for
+    /// each pass so the pass is told the feed as it is now. `None` tells
+    /// it nothing.
+    pub instance_env: Option<PathBuf>,
     pub args: Vec<String>,
     /// pi's environment beside `KEPT_ENV`. No secret goes here or in `args`:
     /// pi's tools read both.
@@ -115,30 +120,6 @@ pub struct Reach {
     pub gh_config_dir: PathBuf,
 }
 
-/// `MW_FEED` for a factory, and where it came from: on only when its
-/// `instance.env` can be read and turns tehas's feed on. Any doubt leaves the
-/// first ready to a person.
-pub fn feed(instance_env: &Path) -> queue::line::Feed {
-    const VAR: &str = "TEHAS_MILLWRIGHT_FEED";
-    let path = instance_env.display();
-    match std::fs::read_to_string(instance_env) {
-        Err(e) => queue::line::Feed {
-            on: false,
-            from: format!("{path} does not read: {e}"),
-        },
-        Ok(text) => match settings::env_value(&text, VAR) {
-            None => queue::line::Feed {
-                on: false,
-                from: format!("{VAR} unset in {path}"),
-            },
-            Some(v) => queue::line::Feed {
-                on: v == "1",
-                from: format!("{VAR}={v:?} in {path}"),
-            },
-        },
-    }
-}
-
 /// `MW_FACTORY_LOGIN` for a factory, when its `instance.env` names its bot.
 /// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
 /// that need it stop.
@@ -166,12 +147,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
         ("MW_GRANT".to_string(), "millwright".to_string()),
         (
             "MW_FEED".to_string(),
-            if feed(&reach.instance_env).on {
-                "1"
-            } else {
-                "0"
-            }
-            .to_string(),
+            feed::mw_feed(&feed::read(&reach.instance_env)).to_string(),
         ),
         // The chat keeps the watch, so the skill's `factory follow` stops.
         ("MW_WATCHED".to_string(), "1".to_string()),
@@ -639,6 +615,10 @@ impl Keeper {
             }
             for action in actions {
                 match action {
+                    Action::Send(ToPi::Prompt(p)) if p == PASS_PROMPT => {
+                        let p = self.pass_prompt();
+                        self.send(&ToPi::Prompt(p)).await;
+                    }
                     Action::Send(m) => self.send(&m).await,
                     Action::Handover(p) => {
                         self.handing_over = true;
@@ -779,6 +759,27 @@ impl Keeper {
             .filter(|(m, answered)| !answered || unknown || self.queue.contains(m))
             .map(|(m, _)| m.clone())
             .collect()
+    }
+
+    /// The pass prompt, with the feed as the settings hold it now. The
+    /// reading goes to the transcript too, so a pass's rule can be checked.
+    fn pass_prompt(&mut self) -> String {
+        let Some(path) = self.spec.instance_env.clone() else {
+            return PASS_PROMPT.to_string();
+        };
+        let now = feed::read(&path);
+        self.record(&serde_json::json!({
+            "industry-foreman": "pass",
+            "feed": feed::mw_feed(&now),
+            "from": now.from,
+        }));
+        let started = self
+            .spec
+            .env
+            .iter()
+            .find(|(n, _)| n == "MW_FEED")
+            .map(|(_, v)| v.as_str());
+        feed::pass_prompt(PASS_PROMPT, &now, started)
     }
 
     async fn send(&mut self, m: &ToPi) {

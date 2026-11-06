@@ -495,7 +495,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             record::Setup {
                 fresh_for: i64::from(fresh_for),
                 lanes,
-                feed: session::feed(&reach.instance_env),
+                feed: foreman::feed::read(&reach.instance_env),
             },
         );
         let mut env = session::pi_env(name, &reach);
@@ -507,6 +507,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
+            instance_env: Some(reach.instance_env.clone()),
             args: session::pi_args(&s.state, &foreman.model),
             env,
             state: s.state.clone(),
