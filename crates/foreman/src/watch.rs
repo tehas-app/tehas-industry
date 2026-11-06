@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::achievements;
 use crate::activity;
+use crate::fields;
 use crate::github::{self, Gh};
 use crate::news::News;
 use crate::pacer::Input;
@@ -45,6 +46,9 @@ pub struct Watched {
     /// The accounts whose blocked marker tehas counts: its allowed
     /// labellers and the chat's login.
     pub markers: BTreeSet<String>,
+    /// Its tickets are managed by industry (`[foreman] tickets`): the queue
+    /// also keeps GitHub's own fields on them.
+    pub managed: bool,
     pub mcp: Arc<mcp::Client>,
     /// Where this factory sits in foreman's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
@@ -123,13 +127,22 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
     }
 }
 
+/// The note for a managed factory whose organisation has no Priority field
+/// of named options: the priority is left alone, not guessed.
+pub const NO_PRIORITY: &str =
+    "GitHub's Priority field is not set up for this organisation, so the queue writes no priority";
+
 /// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
 /// every move and event that asks, and every `SYNC_EVERY`. A sync that
 /// fails changes no label, and the tab says the queue is paused and why.
+/// For a managed factory, each sync that worked is followed by a pass over
+/// GitHub's own fields; one that fails is logged and leaves the queue as it
+/// is, since the labels are what tehas reads.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
     let Some(wanted) = app.sync_wanted(&f.name) else {
         return;
     };
+    let mut said = false;
     loop {
         let synced = async {
             let order = store.order(&f.name)?;
@@ -143,11 +156,24 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                 &f.markers,
             )
             .await?;
-            app.synced(&f.name, r.view, r.next, r.notes).await
+            let kept = (r.view.clone(), r.next.clone());
+            app.synced(&f.name, r.view, r.next, r.notes).await?;
+            Ok::<_, String>(kept)
         };
-        if let Err(why) = synced.await {
-            eprintln!("industry-foreman: {}: queue paused: {why}", f.name);
-            app.paused(&f.name, why);
+        match synced.await {
+            Ok((view, next)) if f.managed => match fields::keep(&gh, &f.repo, &view, &next).await {
+                Ok(r) if r.no_priority && !said => {
+                    app.note(&f.name, NO_PRIORITY);
+                    said = true;
+                }
+                Ok(_) => {}
+                Err(why) => eprintln!("industry-foreman: {}: issue fields: {why}", f.name),
+            },
+            Ok(_) => {}
+            Err(why) => {
+                eprintln!("industry-foreman: {}: queue paused: {why}", f.name);
+                app.paused(&f.name, why);
+            }
         }
         tokio::select! {
             () = wanted.notified() => {}

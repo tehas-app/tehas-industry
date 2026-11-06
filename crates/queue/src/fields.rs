@@ -3,12 +3,13 @@
 //! issue type, the Priority field and "blocked by" links.
 //!
 //! Not the assignee: GitHub takes no App's bot account as one (its
-//! assignable check answers 404 for `tehas-app-bot[bot]`), so the factory's
-//! bot cannot be assigned while it works. That waits on the owner (#430).
+//! assignable check answers 404 for `tehas-app-bot[bot]`), and the owner
+//! chose to assign nobody (#430).
 //!
-//! Pure (AGENTS.md rule 4): the caller reads the issue, the organisation's
-//! issue types and the Priority field's options, and writes the changes as
-//! the App. Labels stay tehas's; nothing here changes one.
+//! Pure (AGENTS.md rule 4): the caller (foreman's `fields`) reads the issue,
+//! the organisation's issue types and the Priority field's options, and
+//! writes the changes as the App. Labels stay tehas's; nothing here changes
+//! one.
 
 /// Where the ticket stands: what the factory, the queue and the epic say of
 /// it.
