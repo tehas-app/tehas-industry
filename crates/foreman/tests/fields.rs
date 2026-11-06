@@ -151,6 +151,28 @@ fn the_priority_is_read_from_its_own_field_only() {
     assert_eq!(f.blocked_by, [2, 9]);
 }
 
+#[test]
+fn a_person_who_clears_the_app_s_type_or_priority_is_not_overruled() {
+    let org = fields::org(&options_data(true));
+    let mut i = node(5, "fix: header");
+    i["timelineItems"] = json!({"nodes": [
+        {"__typename": "IssueTypeAddedEvent", "actor": actor("bot")},
+        {"__typename": "IssueFieldAddedEvent", "actor": actor("bot"), "issueField": {"name": "Priority"}},
+        {"__typename": "IssueTypeRemovedEvent", "actor": actor("person")},
+        {"__typename": "IssueFieldRemovedEvent", "actor": actor("person"), "issueField": {"name": "Priority"}}]});
+    let f = fields::now(&i);
+    assert_eq!(
+        (f.issue_type.as_deref(), f.priority.as_deref()),
+        (None, None)
+    );
+    assert!(f.type_by_person && f.priority_by_person, "{f:?}");
+    let plan = fields::plan(&[i], &view(), &[], &org);
+    assert!(
+        plan.is_empty(),
+        "the App wrote back a person's removal: {plan:?}"
+    );
+}
+
 // --- place ---
 
 #[test]
