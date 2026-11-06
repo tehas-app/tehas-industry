@@ -631,10 +631,11 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.9.4"
+version = "0.11.0"
 dependencies = [
  "base64",
  "chrono",
+ "concierge",
  "control",
  "decision",
  "factory-api",
@@ -798,6 +799,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "settings",
 ]
 
 [[package]]

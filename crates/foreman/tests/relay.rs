@@ -106,6 +106,35 @@ async fn the_key_is_added_here_and_the_answer_streams() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hop_headers_on_the_answer_are_not_passed_on() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        request(&mut s).await;
+        s.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\
+              proxy-connection: keep-alive\r\nkeep-alive: timeout=5\r\n\
+              x-kept: yes\r\ncontent-length: 2\r\n\r\nok",
+        )
+        .await
+        .unwrap();
+    });
+
+    let relay = relay_to(&format!("http://{at}")).await;
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(ASK.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    pi.read_to_string(&mut answer).await.unwrap();
+    let head = answer.to_lowercase();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(head.contains("x-kept: yes"), "{answer}");
+    assert!(!head.contains("proxy-connection"), "{answer}");
+    assert!(!head.contains("keep-alive"), "{answer}");
+    assert!(answer.ends_with("ok"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_that_cannot_be_reached_is_a_502_without_the_key() {
     // Bound, then closed, so nothing answers there.
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();

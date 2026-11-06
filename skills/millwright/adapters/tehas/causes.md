@@ -38,9 +38,30 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
 6. `push-refused:commit-pr` (non-fast-forward): the cycle's first push may
    have landed before it rewrote its commit. `git ls-remote` the branch; if it
    holds the work, read it and open the pull request from it (#793).
-7. `forks_refused` above 0 on the cycle's end line and runner exit 30: the
-   container hit its process limit (the baseline gate and the developer at
-   once). The issue is not at fault: requeue with a one-line note.
+7. `forks_refused` above 0 on the cycle's end line and runner exit 30, often
+   at the commit step: the container hit its process limit (the baseline gate
+   and the developer at once). The issue is not at fault. A role with zero
+   turns means a review lane did not run: read which lanes ran before calling
+   the change reviewed. What the pass does next depends on the grant:
+   - `MW_GRANT=owner`: requeue with a one-line note, once no draft of the
+     cycle is open.
+   - `MW_GRANT=millwright`: the grant cannot requeue after a park, and another
+     account may have started the run. Do not comment or label. The retry is
+     the person's tick, `Retry from a clean start`, and only once no draft of
+     the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
+     goes in the hand-off to them (README, "Grant mode").
+8. `child-timeout:adversarial` with cause `self-killed:child-bound`: the
+   adversarial reviewer hit its own bound, `PI_ENSEMBLE_ADVERSARIAL_BOUND_MS`.
+   pi-rukas reads it per call: 30 minutes by default, a value it cannot read
+   falls back to that, and one above 4 hours is clamped to 4 hours. No factory
+   sets it. The park's `override:` line names `PI_ENSEMBLE_DEVELOP_BOUND_MS`,
+   `PI_ENSEMBLE_EXPLORE_BOUND_MS` and `PI_ENSEMBLE_LENS_BOUND_MS`, and
+   `PI_ENSEMBLE_REVIEW_WALL_CLOCK_MS` is the review's wall clock: none of them
+   moves this bound. It is the owner's setting, a line in the factory's
+   `instance.env`, which tehas passes to the container as it is. Past 2 hours
+   the cycle's spawn backstop, tehas's `TEHAS_CHILD_TIMEOUT`, ends the child
+   first, so a larger bound needs that raised too. The pass names the setting
+   in its report and changes neither (`parks.md`, section 1).
 
 Never run the gate on the host in the factory's environment. If it must run
 there, use `env -i HOME=<scratch> PATH=/usr/bin:/bin bash scripts/verify.sh`

@@ -198,9 +198,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-/// The client the environment names. Anything missing stops here, before a
-/// request is made (rule 2).
-fn client() -> Result<Client, String> {
+/// The client the environment names, with the words a refusal names it by:
+/// the URL dialed and the key file's basename, never its path's directories
+/// or its key. Anything missing stops here, before a request is made (rule 2).
+fn client() -> Result<(Client, String), String> {
     let url = std::env::var("MW_MCP_URL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -216,7 +217,17 @@ fn client() -> Result<Client, String> {
     if key.is_empty() {
         return Err(format!("MW_MCP_KEY_FILE {path} is empty"));
     }
-    Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))
+    let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
+    Ok((client, dialed(&url, &path)))
+}
+
+/// How a refused request names the pair it used, so a key sent to the wrong
+/// factory shows as such: the URL and the key file's basename.
+fn dialed(url: &str, key_file: &str) -> String {
+    let base = std::path::Path::new(key_file)
+        .file_name()
+        .map_or_else(|| key_file.to_owned(), |b| b.to_string_lossy().into_owned());
+    format!("MW_MCP_URL {url}, MW_MCP_KEY_FILE {base}")
 }
 
 /// The mark of a setting that is missing or malformed, so `main` can give
@@ -243,7 +254,7 @@ fn bot_of(dir: &std::path::Path) -> Option<String> {
     ["TEHAS_BOT_LOGIN", "TEHAS_LOGIN"]
         .into_iter()
         .filter_map(|name| settings::env_value(&env, name))
-        .find(|v| settings::is_login(records::slug(v)))
+        .find(|v| settings::is_login(settings::login_slug(v)))
 }
 
 /// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
@@ -327,7 +338,7 @@ async fn main() -> ExitCode {
             }
         };
     }
-    let client = match client() {
+    let (client, pair) = match client() {
         Ok(c) => c,
         Err(why) => {
             eprintln!("industry-mcp: {why}");
@@ -336,6 +347,10 @@ async fn main() -> ExitCode {
     };
     match run(&client, command).await {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Mcp(tool, e @ McpError::Refused(_))) => {
+            eprintln!("industry-mcp: {tool}: {e} ({pair})");
+            ExitCode::from(1)
+        }
         Err(Failure::Mcp(tool, e)) => {
             eprintln!("industry-mcp: {tool}: {e}");
             ExitCode::from(match e {
@@ -370,7 +385,19 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
         Command::StatusSweep => {
             let status = call(client, "factory_status", json!({})).await?;
             let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
-            for line in verbs::sweep(&status, &stopped).map_err(Failure::Other)? {
+            // The outcome adds a word to a stop and nothing else: a key the
+            // sessions are closed to, or a read that fails, leaves the stop
+            // as it was, which a pass reads with park-evidence anyway.
+            let mut newest = std::collections::BTreeMap::new();
+            for n in verbs::stopped_issues(&stopped) {
+                let args = json!({"issue": n, "kind": "work", "limit": 1});
+                if let Ok(page) = client.call("factory_sessions", args).await
+                    && let Some(run) = page["sessions"].get(0)
+                {
+                    newest.insert(n, run.clone());
+                }
+            }
+            for line in verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)? {
                 println!("{line}");
             }
         }
@@ -436,8 +463,8 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
 /// The one SQL statement of the decisions: the comments of `projects` that
 /// carry a decision, newest first. `Index::past` is not used: it keeps only a
 /// decision that started a cycle, and the records answer for `person` and `ask`
-/// too. The author is narrowed by its fold (`records::login_fold`) and then
-/// decided in Rust with [`records::same_login`], not matched by SQL's `=`
+/// too. The author is narrowed by its fold (`settings::login_fold`) and then
+/// decided in Rust with [`settings::same_login`], not matched by SQL's `=`
 /// alone: the index holds the login GitHub returned and the settings hold what
 /// a person typed, and a record that silently vanished over a letter's case or
 /// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
@@ -636,7 +663,7 @@ impl Store {
         after: &str,
         bot: &str,
     ) -> Result<Vec<String>, String> {
-        let fold = records::login_fold(bot);
+        let fold = settings::login_fold(bot);
         let rows = self.db.prepare_and_map(
             "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
@@ -653,7 +680,7 @@ impl Store {
         )?;
         Ok(rows
             .into_iter()
-            .filter(|(_, folded)| records::same_login(folded, bot))
+            .filter(|(_, folded)| settings::same_login(folded, bot))
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
             .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
@@ -713,8 +740,8 @@ impl records::Records for Store {
             Arguments::new()
                 .with(&issue)
                 .many(&projects)
-                .text(&records::login_fold(me))
-                .text(&records::login_fold(bot))
+                .text(&settings::login_fold(me))
+                .text(&settings::login_fold(bot))
                 .with(&limit),
             |r| {
                 Ok((
@@ -736,7 +763,7 @@ impl records::Records for Store {
         for (project, issue, comment, at, body, folded, pull, state, reason, merged, labels) in rows
         {
             // The statement matched the fold; the record needs the account.
-            if !records::same_login(&folded, me) {
+            if !settings::same_login(&folded, me) {
                 continue;
             }
             // The action is the marker's own word, read from the comment.

@@ -476,6 +476,42 @@ const tests = {
     check(p.server.posts("/api/acme-web/queue").length === 0, "taking control back freed a running issue");
   },
 
+  async running_work_shows_its_tokens() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    p.stream().send("activity", { issues: { 11: { input: 1200, output: 300 } } });
+    await settle();
+    const row = p.root.querySelector('.now .work[data-n="11"] .tokens');
+    check(row, "the running row has no tokens");
+    check(row.dataset.known === "true", "known tokens drawn as unknown");
+    check(row.textContent.includes("1,500 tokens"), "the row does not show the total: " + row.textContent);
+    check(row.textContent.includes("1,200 in") && row.textContent.includes("300 out"), "the row does not split them: " + row.textContent);
+    // A new queue keeps the figure: it is the activity's, not the queue's.
+    p.stream().send("queue", q);
+    await settle();
+    check(p.root.querySelector('.now .work[data-n="11"] .tokens').textContent.includes("1,500"), "a queue event lost the tokens");
+  },
+
+  async running_work_with_no_reading_says_so() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    p.stream().send("activity", { issues: { 11: null } });
+    await settle();
+    const row = p.root.querySelector('.now .work[data-n="11"] .tokens');
+    check(row, "the running row has no tokens");
+    check(row.dataset.known === "false", "unknown tokens drawn as known");
+    check(row.textContent.includes("not counted yet"), "the row does not say it does not know: " + row.textContent);
+    check(!/\b0\b/.test(row.textContent), "the row draws a zero: " + row.textContent);
+  },
+
   async planning_is_work_going_on() {
     const p = await page();
     at(p, null);

@@ -143,6 +143,67 @@ fn status_sweep_says_stale() {
     );
 }
 
+/// A sweep whose newest work run of issue 12 is `run`.
+fn sweep_with_run(run: Value) -> fake::Fake {
+    fake::start(
+        sweep_script(status(json!({})))
+            .tool("factory_sessions", json!({"api": 1, "sessions": [run]})),
+    )
+}
+
+#[test]
+fn status_sweep_says_a_refused_start() {
+    // A start the factory refused before any step (status 78, no pull
+    // request): the cause is only in the park comment, so the stop says so.
+    let fake = sweep_with_run(json!({"id": "work-12-1", "kind": "work", "issue": 12,
+        "outcome": "refused", "seconds": 0, "ended": "2026-10-29T08:00:00Z"}));
+    let out = stdout(&run(&fake, "refused", &["status-sweep"]));
+    assert!(
+        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z refused\n"),
+        "{out}"
+    );
+    let asked: Vec<Value> = fake
+        .seen()
+        .iter()
+        .filter(|s| s.body["params"]["name"] == "factory_sessions")
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect();
+    assert_eq!(asked, [json!({"issue": 12, "kind": "work", "limit": 1})]);
+}
+
+#[test]
+fn status_sweep_leaves_other_stops_plain() {
+    for (name, last) in [
+        (
+            "parked",
+            json!({"issue": 12, "outcome": "parked", "failedStep": "develop"}),
+        ),
+        (
+            "refused-step",
+            json!({"issue": 12, "outcome": "refused", "failedStep": "review"}),
+        ),
+        ("other-issue", json!({"issue": 13, "outcome": "refused"})),
+    ] {
+        let fake = sweep_with_run(last);
+        let out = stdout(&run(&fake, name, &["status-sweep"]));
+        assert!(
+            out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
+            "{name}: {out}"
+        );
+    }
+}
+
+#[test]
+fn status_sweep_without_the_sessions_keeps_the_stop() {
+    // A key the sessions are closed to still sweeps: the stop has no word.
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let out = stdout(&run(&fake, "nosessions", &["status-sweep"]));
+    assert!(
+        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
+        "{out}"
+    );
+}
+
 #[test]
 fn status_sweep_without_a_status_fails() {
     let fake = fake::start(sweep_script(json!({"api": 1})));
@@ -326,4 +387,30 @@ fn status_sweep_without_a_building_count_reads_the_cycles() {
     let fake = fake::start(sweep_script(status(json!({"queue": {"inLine": 1}}))));
     let out = stdout(&run(&fake, "nobuilding", &["status-sweep"]));
     assert!(out.contains("\nfree 0\n"), "{out}");
+}
+
+/// A key the server refuses names the URL dialed and the key file by its
+/// basename, so a key sent to another factory shows which pair it was.
+#[test]
+fn a_refused_call_names_the_url_and_the_key_file() {
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let dir = TestDir::new("industry-mcp-verbs-refused");
+    std::fs::write(dir.join("INDUSTRY_MCP_KEY_OTHER"), "wrong\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["status-sweep"])
+        .env("MW_MCP_URL", &fake.url)
+        .env("MW_MCP_KEY_FILE", dir.join("INDUSTRY_MCP_KEY_OTHER"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "industry-mcp: factory_status: the MCP server refused the request: 401 \
+             (MW_MCP_URL {}, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER)\n",
+            fake.url
+        )
+    );
+    assert!(!err.contains(&dir.display().to_string()), "{err}");
 }

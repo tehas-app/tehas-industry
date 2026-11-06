@@ -26,13 +26,14 @@ use tokio::sync::mpsc;
 
 use crate::config::{Caller, Config};
 use crate::live::{InFlight, Open};
-use crate::records::{Record, Tokens};
+use crate::records::{Record, Tokens, Unread};
 use crate::usage::{self, Events, Usage};
 
 /// The largest request body forwarded.
 pub const BODY_MAX: usize = 64 << 20;
-/// The most of a JSON answer kept on the side to read its usage.
-const ANSWER_MAX: usize = 8 << 20;
+/// The most of a JSON answer kept on the side to read its usage. A longer
+/// answer still goes to the caller whole; its usage is recorded as unknown.
+pub const USAGE_READ_MAX: usize = 8 << 20;
 /// The status of a record whose caller hung up before any server answered,
 /// the number nginx uses for it. It goes in the record only.
 const CALLER_GONE: u16 = 499;
@@ -289,6 +290,8 @@ impl Gateway {
                 events: events.then(Events::default),
                 strip_usage: prepared.strip_usage,
                 answer: Vec::new(),
+                too_big: false,
+                broke: false,
                 usage: None,
                 finished: false,
                 record: Some(Record {
@@ -364,7 +367,7 @@ impl Drop for Waiting<'_> {
             self.prepared,
             self.issue,
             CALLER_GONE,
-            Tokens::Unknown,
+            Tokens::unknown(Unread::Gone),
             self.cluster,
         );
     }
@@ -408,22 +411,9 @@ fn issue_of(headers: &HeaderMap) -> Option<u64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-/// Headers that belong to one connection, not to the message.
-const HOP: [&str; 9] = [
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
 fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
     for (name, value) in from {
-        if name == header::HOST || HOP.contains(&name.as_str()) {
+        if name == header::HOST || settings::HOP.contains(&name.as_str()) {
             continue;
         }
         to.append(name.clone(), value.clone());
@@ -453,8 +443,13 @@ struct Metered {
     /// Some for a stream of events.
     events: Option<Events>,
     strip_usage: bool,
-    /// A JSON answer, kept up to `ANSWER_MAX`.
+    /// A JSON answer, kept up to `USAGE_READ_MAX`.
     answer: Vec<u8>,
+    /// The JSON answer passed `USAGE_READ_MAX`: `answer` is not all of it,
+    /// so it is never read for usage.
+    too_big: bool,
+    /// The server's body ended with an error.
+    broke: bool,
     usage: Option<Usage>,
     finished: bool,
     record: Option<Record>,
@@ -466,8 +461,14 @@ struct Metered {
 impl Metered {
     fn pass(&mut self, data: Bytes) -> Bytes {
         let Some(events) = &mut self.events else {
-            if self.answer.len() + data.len() <= ANSWER_MAX {
+            if self.too_big {
+                return data;
+            }
+            if self.answer.len() + data.len() <= USAGE_READ_MAX {
                 self.answer.extend_from_slice(&data);
+            } else {
+                self.too_big = true;
+                self.answer = Vec::new();
             }
             return data;
         };
@@ -498,9 +499,25 @@ impl Metered {
     fn read_answer(&mut self) {
         if self.events.is_none()
             && self.usage.is_none()
+            && !self.too_big
             && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&self.answer)
         {
             self.usage = usage::usage_of(&v);
+        }
+    }
+
+    /// Why no usage was read, for an answer that should have had it.
+    fn unread(&self) -> Unread {
+        if self.too_big {
+            Unread::TooBig
+        } else if self.broke {
+            Unread::Broken
+        } else if self.finished || self.inner.is_end_stream() {
+            // hyper stops asking once it has a JSON answer's full length, so
+            // a whole answer may never have been polled to its end.
+            Unread::NoUsage
+        } else {
+            Unread::Gone
         }
     }
 }
@@ -527,7 +544,10 @@ impl Body for Metered {
                     }
                     Err(frame) => return Poll::Ready(Some(Ok(frame))),
                 },
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
+                Poll::Ready(Some(Err(e))) => {
+                    self.broke = true;
+                    return Poll::Ready(Some(Err(e)));
+                }
                 Poll::Ready(None) => {
                     if self.finished {
                         return Poll::Ready(None);
@@ -559,7 +579,7 @@ impl Drop for Metered {
         let ok = (200..300).contains(&record.status);
         record.tokens = match self.usage {
             Some(u) => Tokens::Counted(u),
-            None if ok => Tokens::Unknown,
+            None if ok => Tokens::unknown(self.unread()),
             None => Tokens::None,
         };
         eprintln!(

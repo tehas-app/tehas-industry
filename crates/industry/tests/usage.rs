@@ -22,7 +22,7 @@ fn now() -> DateTime<Utc> {
 
 /// The tokens of a record whose usage the gateway could not read, or had
 /// nothing to count.
-const UNKNOWN: Tokens = Tokens::Unknown;
+const UNKNOWN: Tokens = Tokens::Unknown { reason: None };
 const NONE: Tokens = Tokens::None;
 
 /// One line of the gateway's records file, as the gateway writes it.
@@ -328,6 +328,28 @@ fn the_totals_are_read_from_the_file_the_gateway_writes() {
     assert!(not_a_file.contains("not a file"), "{not_a_file}");
 }
 
+/// A line the file cannot give as text stops the read. The lines after it
+/// are unknown, so the totals of the lines before it would print as complete:
+/// the read is an error naming the file and the byte, not a short count.
+#[test]
+fn a_read_that_fails_partway_is_an_error_not_complete_totals() {
+    let d = dir();
+    let path = d.join("records.jsonl");
+    let first = format!(
+        "{}\n",
+        counted("2026-10-17T13:00:00Z", "alpha", "main", "gpt", 1, 1, None)
+    );
+    let mut bytes = first.clone().into_bytes();
+    bytes.extend_from_slice(b"\xff\xfe\n");
+    bytes.extend_from_slice(first.as_bytes());
+    std::fs::write(&path, bytes).unwrap();
+
+    let e = usage::read(&path, now()).unwrap_err();
+    assert!(e.contains("records.jsonl"), "{e}");
+    assert!(e.contains(&format!("byte {}", first.len())), "{e}");
+    assert!(e.contains("incomplete"), "{e}");
+}
+
 /// Past the 64 MiB it once refused, the file is still read: it is read a
 /// line at a time and only the day's records are kept.
 #[test]
@@ -418,6 +440,38 @@ fn the_totals_are_rendered_below_the_snapshot() {
 /// to be.
 const T: i64 = 1_763_000_000;
 
+#[test]
+fn a_held_factory_shows_its_note_under_its_line() {
+    let mut snap = snapshot();
+    snap.set_holds(|name| {
+        (name == "beta").then(|| industry::hold::Hold {
+            since: "2026-11-01T10:00:00Z".to_owned(),
+            by: "tehas".to_owned(),
+            reason: Some("down for the move".to_owned()),
+            stopped: true,
+        })
+    });
+    let shown = industry::status::render(&snap, T + 5, None);
+    let lines: Vec<&str> = shown.lines().collect();
+    let beta = lines.iter().position(|l| l.contains("beta")).unwrap();
+    assert_eq!(
+        lines[beta + 1].trim(),
+        "held: stopped since 2026-11-01T10:00:00Z by tehas: down for the move"
+    );
+    assert_eq!(shown.matches("held:").count(), 1, "{shown}");
+}
+
+#[test]
+fn a_snapshot_from_before_the_note_still_reads() {
+    let mut v = serde_json::to_value(snapshot()).unwrap();
+    v["pools"][0]["factories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("hold");
+    let back: industry::status::Snapshot = serde_json::from_value(v).unwrap();
+    assert_eq!(back.pools[0].factories[0].hold, None);
+}
+
 fn snapshot() -> industry::status::Snapshot {
     industry::status::Snapshot {
         at: T,
@@ -429,6 +483,7 @@ fn snapshot() -> industry::status::Snapshot {
         }],
         liveness: Vec::new(),
         alerts: Vec::new(),
+        features: Vec::new(),
     }
 }
 
@@ -448,6 +503,7 @@ fn factory(name: &str) -> industry::status::Factory {
         blockers: Vec::new(),
         problem: None,
         limit_at: Some(T),
+        hold: None,
     }
 }
 

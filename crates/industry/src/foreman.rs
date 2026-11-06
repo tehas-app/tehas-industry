@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::backend::Output;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
@@ -211,6 +212,14 @@ const TOOLS: &str = "command -v git && command -v gh && command -v jq && command
 const ISOLATION: &str = "security.port_isolation=true";
 const ISOLATED: &str = "eth0,security.port_isolation=true";
 
+/// What a run says when the host lacks a program or skill of a release. An
+/// upgrade runs the program already on the host, and one from an older
+/// release puts only the programs that release knew in place: the second
+/// run, with the new program, brings the rest.
+pub(crate) const SHIPPED: &str = "A newer release ships it: sudo industry upgrade, \
+    then sudo industry upgrade --force --version <the same tag> when the host was on \
+    a release without it, or install again";
+
 /// Why `create` stopped: a setting or secret (78), or a failure (1).
 #[derive(Debug)]
 pub enum Stop {
@@ -272,15 +281,20 @@ pub struct Found {
     pub digest: String,
 }
 
-fn strings(a: &[&str]) -> Vec<String> {
+pub(crate) fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// `incus exec` in the container, as root.
-fn exec(args: &[&str]) -> Vec<String> {
-    let mut out = strings(&["exec", CONTAINER, "--"]);
+/// `incus exec` in `container`, as root.
+pub(crate) fn exec_in(container: &str, args: &[&str]) -> Vec<String> {
+    let mut out = strings(&["exec", container, "--"]);
     out.extend(strings(args));
     out
+}
+
+/// `incus exec` in the chat's container, as root.
+fn exec(args: &[&str]) -> Vec<String> {
+    exec_in(CONTAINER, args)
 }
 
 /// `incus exec` in the container as its user, in `cwd`, with `env`.
@@ -305,29 +319,37 @@ fn as_user(cwd: &str, env: &[&str], args: &[&str]) -> Vec<String> {
     out
 }
 
-fn incus(what: &str, args: Vec<String>) -> Step {
+pub(crate) fn incus(what: &str, args: Vec<String>) -> Step {
     Step::new(what, "incus", args)
 }
 
 /// Skipped when `args` exits 0 under incus.
-fn unless(mut step: Step, args: Vec<String>) -> Step {
+pub(crate) fn unless(mut step: Step, args: Vec<String>) -> Step {
     step.check = "incus";
     step.unless = Some(args);
     step
 }
 
-fn dir(path: &str, mode: &str) -> Step {
-    dir_of(USER, path, mode)
-}
-
-fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
+/// A directory of `user`'s in `container`.
+pub(crate) fn dir_in(container: &str, user: &str, path: &str, mode: &str) -> Step {
     unless(
         incus(
             &format!("make {path}"),
-            exec(&["install", "-d", "-m", mode, "-o", owner, "-g", owner, path]),
+            exec_in(
+                container,
+                &["install", "-d", "-m", mode, "-o", user, "-g", user, path],
+            ),
         ),
-        exec(&["test", "-d", path]),
+        exec_in(container, &["test", "-d", path]),
     )
+}
+
+fn dir(path: &str, mode: &str) -> Step {
+    dir_in(CONTAINER, USER, path, mode)
+}
+
+fn dir_of(owner: &str, path: &str, mode: &str) -> Step {
+    dir_in(CONTAINER, owner, path, mode)
 }
 
 /// Writes standard input to `$1`, owned by `$2` (`user:group`) with mode `$3`: beside it
@@ -348,18 +370,22 @@ fn host_put(name: &str, path: &str, mode: &str) -> Step {
     )
 }
 
-fn put(p: &Put) -> Step {
+/// `p` written in `container`.
+pub(crate) fn put_in(container: &str, p: &Put) -> Step {
     incus(
         &format!("write {}", p.path),
-        exec(&[
-            "sh",
-            "-c",
-            PUT_SH,
-            "put",
-            &p.path,
-            &format!("{0}:{0}", p.owner),
-            p.mode,
-        ]),
+        exec_in(
+            container,
+            &[
+                "sh",
+                "-c",
+                PUT_SH,
+                "put",
+                &p.path,
+                &format!("{0}:{0}", p.owner),
+                p.mode,
+            ],
+        ),
     )
     .input(p.text.clone())
 }
@@ -512,12 +538,97 @@ pub fn moved_steps() -> Vec<Step> {
     ]
 }
 
+fn put(p: &Put) -> Step {
+    put_in(CONTAINER, p)
+}
+
+/// `container` from `image`, port isolated, running, and booted as
+/// [`boot_step`] tells it. `limits` are its `-c` settings, `nic` more
+/// settings of its network device. No nesting: nothing in it runs a
+/// container.
+pub(crate) fn isolated_steps(
+    container: &str,
+    image: &str,
+    limits: &[&str],
+    nic: &[String],
+) -> Vec<Step> {
+    let isolation_on = format!(
+        "test \"$(incus config device get {container} eth0 security.port_isolation)\" = true"
+    );
+    let mut launch = strings(&["launch", image, container]);
+    for l in limits {
+        launch.extend(strings(&["-c", l]));
+    }
+    launch.extend(strings(&["--device", ISOLATED]));
+    // incus takes one setting to a --device.
+    for setting in nic {
+        launch.extend(strings(&["--device", &format!("eth0,{setting}")]));
+    }
+    vec![
+        unless(
+            incus(&format!("make the container {container}"), launch),
+            strings(&["info", container]),
+        ),
+        unless(
+            incus("start it", strings(&["start", container])),
+            exec_in(container, &["true"]),
+        ),
+        boot_step(container),
+        // A container made by hand, or before isolation, gets it too.
+        unless(
+            incus(
+                "give the container its own network device",
+                strings(&["config", "device", "override", container, "eth0", ISOLATION]),
+            ),
+            strings(&[
+                "config",
+                "device",
+                "get",
+                container,
+                "eth0",
+                "security.port_isolation",
+            ]),
+        ),
+        incus(
+            "isolate it from the factories",
+            strings(&["config", "device", "set", container, "eth0", ISOLATION]),
+        )
+        .unless_cmd("sh", &["-c", &isolation_on]),
+    ]
+}
+
+/// `program` from `bin`, beside itself in `container`, then renamed over
+/// itself: the service may be running it, and a rename leaves either the
+/// old program or the new one.
+pub(crate) fn push_program(container: &str, bin: &Path, program: &str) -> [Step; 2] {
+    let at = format!("/usr/local/bin/{program}");
+    let new = format!("/usr/local/bin/.{program}.new");
+    [
+        incus(
+            &format!("push {program}"),
+            vec![
+                "file".into(),
+                "push".into(),
+                bin.join(program).display().to_string(),
+                format!("{container}{new}"),
+                "--uid".into(),
+                "0".into(),
+                "--gid".into(),
+                "0".into(),
+                "--mode".into(),
+                "0755".into(),
+            ],
+        ),
+        incus(
+            &format!("put {program} in place"),
+            exec_in(container, &["mv", "-f", &new, &at]),
+        ),
+    ]
+}
+
 /// The container, its user, its directories and tools, pi and pi-rukas,
 /// and the gate's key pair.
 pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
-    let isolation_on = format!(
-        "test \"$(incus config device get {CONTAINER} eth0 security.port_isolation)\" = true"
-    );
     let pi_at = format!("test \"$(pi --version)\" = {PI_VERSION}");
     let node_at = format!("test \"$(node --version)\" = v{NODE_VERSION}");
     let (node_url, node_sha) = c.node;
@@ -561,56 +672,18 @@ pub fn container_steps(c: &ForemanMachine<'_>) -> Vec<Step> {
         "--no-install-recommends",
     ]);
     apt_install.extend(strings(&PACKAGES));
-    let mut steps = vec![
-        // No nesting: foreman runs no Docker, so pi-rukas has no sandbox
-        // image here and nothing in the container can start one.
-        unless(
-            incus(
-                "make foreman's container",
-                strings(&[
-                    "launch",
-                    c.image,
-                    CONTAINER,
-                    "-c",
-                    "limits.cpu=2",
-                    "-c",
-                    "limits.memory=4GiB",
-                    "--device",
-                    ISOLATED,
-                ]),
-            ),
-            strings(&["info", CONTAINER]),
-        ),
-        unless(
-            incus("start it", strings(&["start", CONTAINER])),
-            exec(&["true"]),
-        ),
-        boot_step(CONTAINER),
-    ];
+    // No Docker runs here, so pi-rukas has no sandbox image and nothing in
+    // the container can start one.
+    let mut steps = isolated_steps(
+        CONTAINER,
+        c.image,
+        &["limits.cpu=2", "limits.memory=4GiB"],
+        &[],
+    );
     // Before the directories and users below, which would otherwise be
     // made new beside the old ones.
     steps.extend(moved_steps());
     steps.extend([
-        // A container made by hand, or before isolation, gets it too.
-        unless(
-            incus(
-                "give the container its own network device",
-                strings(&["config", "device", "override", CONTAINER, "eth0", ISOLATION]),
-            ),
-            strings(&[
-                "config",
-                "device",
-                "get",
-                CONTAINER,
-                "eth0",
-                "security.port_isolation",
-            ]),
-        ),
-        incus(
-            "isolate it from the factories",
-            strings(&["config", "device", "set", CONTAINER, "eth0", ISOLATION]),
-        )
-        .unless_cmd("sh", &["-c", &isolation_on]),
         unless(
             incus(
                 "make foreman's user",
@@ -939,29 +1012,8 @@ pub fn foreman_steps(c: &ForemanMachine<'_>, f: &Found) -> Vec<Step> {
             ),
         ]),
     ));
-    // Beside the program, then renamed over it: foreman may be running
-    // it, and a rename leaves either the old program or the new one.
     for p in PROGRAMS {
-        let at = format!("/usr/local/bin/{p}");
-        let new = format!("/usr/local/bin/.{p}.new");
-        steps.extend([
-            incus(
-                &format!("push {p}"),
-                vec![
-                    "file".into(),
-                    "push".into(),
-                    c.bin.join(p).display().to_string(),
-                    format!("{CONTAINER}{new}"),
-                    "--uid".into(),
-                    "0".into(),
-                    "--gid".into(),
-                    "0".into(),
-                    "--mode".into(),
-                    "0755".into(),
-                ],
-            ),
-            incus(&format!("put {p} in place"), exec(&["mv", "-f", &new, &at])),
-        ]);
+        steps.extend(push_program(CONTAINER, c.bin, p));
     }
     let skills = format!("{HOME}/.pi/agent/skills");
     for s in skill_names() {
@@ -1145,7 +1197,7 @@ pub fn ed25519(line: &str) -> Option<String> {
 }
 
 /// One word a secret may be: no space, no newline, nothing unprintable.
-fn word(v: &str) -> bool {
+pub(crate) fn word(v: &str) -> bool {
     !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -1289,7 +1341,12 @@ fn puts(
             text: format!(
                 "# Written by industry foreman create. Read after millwright.env, so a\n\
                  # value here wins.\n\
-                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\nMW_GATE=gate\n"
+                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\nMW_GATE=gate\n\
+                 MW_MCP_KEY_FILE={SECRETS}/{key}\n",
+                // Each factory names its own key, so a read of it from a
+                // session the chat started for another factory, or from the
+                // sweep, which clears what the chat exported, has one.
+                key = settings::mcp_key_env(f),
             ),
         });
     }
@@ -1304,11 +1361,37 @@ fn puts(
     out
 }
 
-fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<String> {
+pub(crate) fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<String> {
     r.ask(program, args)
         .ok()
         .filter(|o| o.ok())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+}
+
+/// The digest the container has applied: `None` when it has applied
+/// nothing yet. A read that fails for any other reason stops the verb,
+/// since taking it as "nothing applied" would push every file again to a
+/// container that may well be live.
+fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
+    applied_of(r.ask("incus", &exec(&["cat", APPLIED]))).map_err(|e| {
+        Stop::Failed(format!(
+            "foreman's container did not answer what it has applied ({APPLIED}): {e}"
+        ))
+    })
+}
+
+/// [`applied`]'s answer from `cat`'s: the digest, no file, or why not.
+/// Only `cat`'s own "No such file or directory" is a missing file; `incus
+/// exec` also exits non-zero when the container is not running.
+fn applied_of(got: std::io::Result<Output>) -> Result<Option<String>, String> {
+    let o = got.map_err(|e| e.to_string())?;
+    if o.ok() {
+        Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_owned()))
+    } else if o.stderr.starts_with("cat:") && o.stderr.ends_with("No such file or directory") {
+        Ok(None)
+    } else {
+        Err(o.failure())
+    }
 }
 
 /// A path that can stand in the gate's command: absolute, with nothing that
@@ -1422,12 +1505,6 @@ pub fn create<R: Runner>(
     let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
         .map_err(Stop::Settings)?;
 
-    // An upgrade runs the program already on the host, and one from an
-    // older release puts only the programs that release knew in place: the
-    // second run, with the new program, brings the rest.
-    const SHIPPED: &str = "A release with foreman ships it: sudo industry upgrade, \
-        then sudo industry upgrade --force --version <the same tag> when the host was on \
-        a release without it, or install again";
     let bin = l.bin();
     for p in PROGRAMS {
         if !bin.join(p).is_file() {
@@ -1587,11 +1664,15 @@ pub fn create<R: Runner>(
         gate_keys: gate_keys_now,
         industry_keys: industry_keys_now,
         sudoers: sudoers_now,
-        applied: asked(r, "incus", &exec(&["cat", APPLIED])),
+        applied: applied(r)?,
         digest,
     };
-    if found.applied.as_deref() == Some(found.digest.as_str()) {
-        say("foreman's files, programs and skills: already applied");
+    match found.applied.as_deref() {
+        Some(d) if d == found.digest => {
+            say("foreman's files, programs and skills: already applied");
+        }
+        Some(_) => say("foreman's files, programs and skills: changed, applying them again"),
+        None => say("foreman's files, programs and skills: none applied yet, applying them"),
     }
     run_steps(r, &foreman_steps(&c, &found), say).map_err(Stop::Failed)?;
     Ok(())
@@ -1614,12 +1695,8 @@ fn names_again<R: Runner>(
         return Ok(());
     };
     let bridge = settings_phase::bridge(s).map_err(Stop::Settings)?;
-    let names = s
-        .foreman
-        .as_ref()
-        .map(crate::host::names::ForemanNames::from);
-    let gateway = crate::host::names::gateway_site(s);
-    crate::host::names::apply(r, l, &domain, bridge, names.as_ref(), gateway, say)
+    let sites = crate::host::names::Sites::of(s, bridge.0);
+    crate::host::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)
 }

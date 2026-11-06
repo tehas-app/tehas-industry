@@ -43,6 +43,12 @@ m case outcome "$c1" shipped 34 "merged"
 check "an outcome closes the case" 0 "$(m case open | grep -c ' 12 ')"
 m case outcome 99 shipped >/dev/null 2>&1
 check "an outcome for no case fails" 1 $?
+c9=$(m case add 14 cap-a c a)
+err=$(m case outcome "$c9" shipped owner/repo#5 "note" 2>&1 >/dev/null)
+check "an outcome with a pr as owner/repo#5 exits 64" 64 $?
+check "its message names the pr slot as wanting an integer" 1 "$(grep -c "<pr .*> wants an integer, not 'owner/repo#5'" <<<"$err")"
+m case outcome "$c9" shipped 5 "note"
+check "the same outcome with pr 5 succeeds" 0 $?
 l1=$(m lesson add factory topic-f "rule f" "why f" "$c1")
 l2=$(m lesson add industry topic-i "rule i" "why i")
 m lesson add global topic-g "rule g" "why g" >/dev/null
@@ -57,6 +63,14 @@ c2=$(m case add 13 cap-b:develop "c" "act-b")
 m case outcome "$c2" moot
 check "a bare cap recalls its cases with a step" 1 "$(m recall cap-b | grep -c 'issue 13')"
 check "a bare cap does not recall a longer cap" 0 "$(m recall cap | grep -c 'issue 1[23]')"
+# Recall by issue: every case of it on this factory, the closed one too, so a
+# pass sees a stop already recorded; case open would show only the pending.
+c3=$(m case add 12 cap-c "again" "act-c")
+out=$(m recall 12)
+check "recall of an issue lists each of its cases, pending or not" "#$c3 #$c1" \
+  "$(grep -o '^#[0-9]*' <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+check "and no case of another issue or factory" 0 "$(MW_FACTORY=f2 m recall 12 | grep -c '^#')"
+m case outcome "$c3" moot
 out=$(MW_FACTORY=f2 m recall "" rule)
 check "a sibling factory sees the industry lesson" 1 "$(grep -c topic-i <<<"$out")"
 check "a sibling factory does not see the factory lesson" 0 "$(grep -c topic-f <<<"$out")"
@@ -113,7 +127,8 @@ done
 out=$(sm lesson stale 14)
 check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
-m act 12 label "tehas:ready" && m observe eras "x"
+out=$(m act 12 label "tehas:ready") && m observe eras "x"
+check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
 check "ask add prints an id" 1 "$a1"
 check "an open ask is listed with its issue" 1 "$(m ask open | awk -F'\t' '$3 == 12 && $4 == "Rust or a reviewed bash raise?"' | wc -l | tr -d ' ')"
@@ -260,12 +275,16 @@ f() { "$here/file-issue" "$@"; }
 echo "a finding" >"$tmp/body.md"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "file-issue without a backlog exits 78" 78 $?
+f comment 42 "$tmp/body.md" >/dev/null 2>&1
+check "comment without a backlog exits 78" 78 $?
 printf 'MW_COMPONENTS="comp-a=o/a comp-b=-"\nMW_BACKLOG=o/r\n' >>"$tmp/.config/millwright/f1.env"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "a backlog that is the factory's repository exits 78" 78 $?
 sed -i 's|MW_BACKLOG=o/r|MW_BACKLOG=o/a|' "$tmp/.config/millwright/f1.env"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "a backlog that is a component's repository exits 78" 78 $?
+f comment 42 "$tmp/body.md" >/dev/null 2>&1
+check "comment to a component's repository exits 78" 78 $?
 sed -i 's|MW_BACKLOG=o/a|MW_BACKLOG=o/backlog|' "$tmp/.config/millwright/f1.env"
 f new comp-x high t "$tmp/body.md" >/dev/null 2>&1
 check "an unknown component exits 64" 64 $?
@@ -275,6 +294,13 @@ printf 'token ghp_%s\n' "abcdefghijklmnopqrstuvwxyz" >"$tmp/secret.md"
 f new comp-a high t "$tmp/secret.md" >/dev/null 2>&1
 check "a body with a token exits 65" 65 $?
 check "nothing was filed so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'issue create')"
+f comment 42 "$tmp/secret.md" >/dev/null 2>&1
+check "comment with a token in the body exits 65" 65 $?
+f comment 42 "$tmp/no-such.md" >/dev/null 2>&1
+check "comment with a missing body file exits 64" 64 $?
+f comment x42 "$tmp/body.md" >/dev/null 2>&1
+check "comment on a non-number exits 64" 64 $?
+check "no comment was posted so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'comment')"
 echo 7 >"$GH_OPEN"
 f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
 check "an open issue with the title exits 3" 3 $?
@@ -284,6 +310,16 @@ check "new files only in the backlog" "-R o/backlog" "$(grep 'issue create' "$GH
 check "new labels component, severity, source and untriaged" 1 \
   "$(grep -c -- '--label component:comp-b --label severity:critical --label from:millwright --label untriaged' "$GH_LOG")"
 check "the body names the factory" 1 "$(grep -c 'millwright of f1 (i1)' "$GH_BODY")"
+check "new without security adds no security label" 0 "$(grep -c -- '--label security' "$GH_LOG")"
+f new comp-a high t3 "$tmp/body.md" secret >/dev/null 2>&1
+check "new with a last word other than security exits 64" 64 $?
+f new comp-a high t3 "$tmp/body.md" security >/dev/null
+check "new with security adds the security label" 1 \
+  "$(grep 'issue create' "$GH_LOG" | grep -c -- '--label untriaged --label security$')"
+: >"$GH_LOG"
+f comment 42 "$tmp/body.md" >/dev/null
+check "comment posts one comment to the backlog" "issue comment 42 --repo o/backlog --body-file $tmp/body.md" \
+  "$(cat "$GH_LOG")"
 : >"$GH_LOG"
 f search some words >/dev/null
 check "search reads the backlog and each component with a repository" "o/a o/backlog" \
@@ -361,6 +397,31 @@ r add 2x >/dev/null 2>&1
 check "reserved add of a non-number exits 64" 64 $?
 sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
 check "an empty MW_RESERVED reserves nothing" "0:" "$(out=$(r list); echo "$?:$out")"
+# Where a reservation comes from, and taking one back. The shared list holds 5
+# and the range 10-12; the local file sets none.
+sed -i 's|^MW_RESERVED=.*|MW_RESERVED="5 10-12"|' "$tmp/settings/s1/millwright.env"
+check "why names the shared list while the local file sets none" \
+  "shared $tmp/settings/s1/millwright.env" "$(r why 5)"
+check "why of an issue reserved nowhere is none" "none" "$(r why 7)"
+check "why names a person's hold" "held #13 by=alice wait for the design" "$(HELD_LIST=13 r why 13)"
+HELD_RC=2 r why 7 >/dev/null 2>&1
+check "why with a hold not read exits 2, not none" 2 $?
+r add 30 >/dev/null
+check "after an add the local list is the one loaded" "local $tmp/other/s1.env" "$(r why 30)"
+check "and why says the local list for a shared number too" "local $tmp/other/s1.env" "$(r why 5)"
+check "drop takes the issue off the local list" "reserved: 5 10-12" "$(r drop 30)"
+check "so it is no longer reserved" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+check "drop writes the local file, not the shared one" 'MW_RESERVED="5 10-12"' \
+  "$(grep '^MW_RESERVED=' "$tmp/settings/s1/millwright.env")"
+r drop 11 >/dev/null 2>&1
+check "drop of a number only a range covers exits 64" 64 $?
+check "and changes nothing" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
+r drop 7 >/dev/null 2>&1
+check "drop of an issue not in the list exits 1" 1 $?
+r drop 7x >/dev/null 2>&1
+check "drop of a non-number exits 64" 64 $?
+sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
+sed -i 's|^MW_RESERVED=.*|MW_RESERVED=|' "$tmp/settings/s1/millwright.env"
 
 # Traits.
 for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
@@ -370,6 +431,14 @@ for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
 done
 sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
 check "every key of the vocabulary loads" "o/local" "$(load "$tmp/other/s1.env" | cut -d'|' -f1)"
+# A word of the vocabulary with no file loads, and factory status names it, once a
+# pass: step 0 reads nothing for it.
+check "the words with no traits file" "lang=c++ shape=fullstack tests=vitest gate=short ui=yes" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread | tr '\n' ' ' | sed 's/ $//')"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=rust lang=go"|' "$tmp/settings/s1/millwright.env"
+check "a word with a file is not named" "lang=go" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread)"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
 shapes=$(. "$here/mw-env.sh"; echo "$mw_trait_shapes")
 check "traits/README.md names every shape the loader knows" "$shapes" \
   "$(for s in $shapes; do grep -q "\`$s\`" "$here/../traits/README.md" && printf '%s ' "$s"; done | sed 's/ $//')"
@@ -479,7 +548,7 @@ check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$t
 MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
 check "the migrated memory takes a trait lesson" 0 $?
 check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
-check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
+check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x >/dev/null; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
 check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
@@ -502,7 +571,7 @@ if [ "$*" = stale ]; then
   [ -r "$STUB/$n.stale" ] && cat "$STUB/$n.stale"
   exit "${STALE_RC:-0}"
 fi
-[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || exit 1
+[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || { [ -z "${SWEEP_ERR:-}" ] || printf '%s\n' "$SWEEP_ERR" >&2; exit 1; }
 cat "$STUB/$n.sweep"
 SH
 chmod +x "$tmp/stub/factory"
@@ -519,8 +588,22 @@ check "each factory's sweep is recorded" 1 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status | grep '^f1' | cut -d' ' -f1,2,3 | sed 's/ |$//')"
 check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
+# A factory a person drained or stopped on purpose: held, with its note, and
+# nothing else, not even the stop and the warn it would have shown.
+cp "$STUB/f2.sweep" "$tmp/f2.sweep"
+swept=$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")
+printf 'health warn The factory is paused.\nfree 0\nqueued 3\nstopped 9 2099-01-01T00:00:00Z\nheld drained since 2026-11-01T10:00:00Z by tehas: down for the move\n' >"$STUB/f2.sweep"
+check "a held factory prints held and its note, and no health" \
+  "f2 held | drained since 2026-11-01T10:00:00Z by tehas: down for the move" "$(ind status | grep '^f2')"
+check "a held factory is not recorded as swept" "$swept" \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+cp "$tmp/f2.sweep" "$STUB/f2.sweep"
 rm "$STUB/f2.sweep"
 check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
+check "and the first line it wrote, without the millwright prefix" "f2 health | no status (exit 1: no status from the factory)" \
+  "$(SWEEP_ERR=$'millwright: no status from the factory\nsecond line' ind status | grep '^f2')"
+check "a refusal after another line is still a refusal" "f2 health | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
+  "$(SWEEP_ERR=$'warning: x\nindustry-mcp: factory_status: the MCP server refused the request: 403' ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
@@ -663,6 +746,7 @@ cat >"$tmp/bin/ssh" <<'SH'
 # with the factory's settings in front of it, so the stub takes it from there,
 # puts the log under the home it hands back, and lets grep decide.
 case "$*" in
+  *"tehas history"*) cat "$SSH_HISTORY" 2>/dev/null ;;
   *dispatch.log*)
     cmd=
     for a in "$@"; do case "$a" in *dispatch.log*) cmd=$a ;; esac; done
@@ -703,6 +787,23 @@ echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","closedByPullReque
 out=$(sw)
 check "the slot the refresh lane keeps is not free" "free 0" "$(grep '^free' <<<"$out")"
 check "an issue in review is not stopped" "stopped 6 U6" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+# A start the factory refused before any step: issue 6's newest work run.
+# Issue 5's newest run reached a step, and a refused planning turn is not a
+# work run, so neither says refused.
+export SSH_HISTORY=$tmp/history.json
+echo '{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"parked","step":"develop"},
+  {"kind":"work","issue":6,"status":78,"outcome":"refused"},{"kind":"plan","issue":5,"outcome":"refused"},
+  {"kind":"work","issue":5,"outcome":"refused","step":"review"}]}' >"$SSH_HISTORY"
+echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U5","timelineItems":{"nodes":[]}},
+  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
+out=$(sw)
+check "a refused start says refused" "stopped 5 U5|stopped 6 U6 refused" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+check "scripts/industry reads the issue of a refused stop" "6" "$(awk '$1 == "stopped" && $3 > "T" { print $2 }' <<<"$(grep refused <<<"$out")")"
+echo '{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"refused"},{"kind":"work","issue":6,"outcome":"parked","step":"develop"}]}' >"$SSH_HISTORY"
+check "a refusal before a later run is not the stop" "stopped 5 U5|stopped 6 U6" "$(sw | grep '^stopped' | tr '\n' '|' | sed 's/|$//')"
+: >"$SSH_HISTORY"
+check "an unreadable history leaves the stops plain" "stopped 5 U5|stopped 6 U6" "$(sw | grep '^stopped' | tr '\n' '|' | sed 's/|$//')"
+rm -f "$SSH_HISTORY"
 # The log of the cases above again, so that the byte below is the only one in
 # the log the two cases now read.
 printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \
@@ -806,8 +907,18 @@ check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
+[ -z "${MCP_ENV_LOG:-}" ] || echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$MCP_ENV_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
+  call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  status-sweep)
+    [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
+    # The refusal as industry-mcp writes it, and a factory's answer.
+    if [ -n "${MCP_REFUSE:-}" ]; then
+      echo "industry-mcp: factory_status: the MCP server refused the request: $MCP_REFUSE (MW_MCP_URL $MW_MCP_URL, MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/})" >&2
+      exit 1
+    fi
+    if [ -n "${MCP_SWEEP:-}" ]; then printf '%s\n' "$MCP_SWEEP"; else echo "mcp $*"; fi ;;
   *) echo "mcp $*" ;;
 esac
 SH
@@ -842,6 +953,76 @@ mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
 check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+# The chat exports its own factory's MCP pair, and a session loads the others
+# with it still set. Each read goes to the loaded factory's URL with that
+# factory's own key file, taken from beside the inherited one, or stops with
+# 78: the inherited pair is never sent.
+mkdir -p "$tmp/secrets"
+echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
+echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+export MCP_ENV_LOG=$tmp/mcp-env.log
+inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair: status dials this factory with its own key" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+# The pair the chat exports for the factory it was started for is that
+# factory's own, and is used as it is.
+: >"$MCP_ENV_LOG"
+MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_M1" mf status >/dev/null 2>&1
+check "this factory's own inherited pair is used" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+# A URL of one factory and a key file of another stop at the load, before the
+# request: the server would answer with the caller's name attached.
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+: >"$MCP_ENV_LOG"
+out=$(mf status 2>&1)
+check "a key file of another factory exits 78" 78 $?
+check "and names the URL's factory and the key file's basename only" \
+  "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+mf status >/dev/null 2>&1
+check "a <factory>.mcp-key of another factory exits 78" 78 $?
+# A pair that agrees is sent, so the refusal cannot fire on a correct one.
+for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
+  m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  : >"$MCP_ENV_LOG"
+  mf status >/dev/null 2>&1
+  check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
+done
+# The sweep through the adapter itself, with the chat's environment: another
+# factory's pair exported, which the sweep clears for each factory. A read
+# that gives no status says why in the sweep's own line.
+mkdir -p "$tmp/sweep-mcp"
+w1() { printf '%s\n' MW_INDUSTRY=i9 MW_FACTORY=w1 MW_REPO=o/r MW_ADAPTER=tehas MW_REACH=mcp "$@" >"$tmp/sweep-mcp/w1.env"; }
+sweep() {
+  MW_FACTORY='' MW_CONFIG_DIR=$tmp/sweep-mcp MW_FACTORY_CMD=$here/factory \
+    MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" "$here/industry" status i9 2>/dev/null
+}
+w1 MW_MCP_URL=http://w1
+check "a sweep the adapter stops for a missing setting says which" \
+  "w1 health | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
+echo key-w1 >"$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+w1 MW_MCP_URL=http://w1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+out=$(MCP_REFUSE=401 sweep)
+check "a sweep the server refuses: health with the reason" \
+  "w1 health | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
+check "and not no status" 0 "$(grep -c 'no status' <<<"$out")"
+check "a refused factory is not recorded as swept" 0 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
+out=$(MCP_SWEEP=$'health pass\nfree 1\nqueued 2' sweep)
+check "a sweep of a factory that answers is as before" "w1 ok | free 1, queued 2" "${out%%;*}"
+check "and is recorded as swept" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
+unset MCP_ENV_LOG
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 # The disk goes through the gate: the probe is on the machine, and the read-only
 # server has no tool for it.
 for v in disk "clean --dry-run"; do
@@ -872,18 +1053,65 @@ check "mcp reach: an argument the gate would refuse exits 64" 64 $?
 check "the sweep adds the disk, one line a file system, at the default floor" \
   "mcp status-sweep|disk / 1000 9000 32212254720|disk /srv 2000 9000 32212254720" \
   "$(mf status --sweep | tr '\n' '|' | sed 's/|$//')"
+# The hold note comes from the gate, beside the sweep, and a factory that
+# answers nothing else is still held.
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$GATE_LOG"
+case "$*" in
+  *'factory hold'*) printf 'held stopped since 2026-11-01T10:00:00Z by tehas: down for the move\n' ;;
+  *'factory disk'*) printf 'fs /srv 2000 9000 /srv\n' ;;
+esac
+SH
+: >"$GATE_LOG"
+check "the sweep adds the gate's hold note" \
+  "mcp status-sweep|held stopped since 2026-11-01T10:00:00Z by tehas: down for the move|disk /srv 2000 9000 32212254720" \
+  "$(mf status --sweep | tr '\n' '|' | sed 's/|$//')"
+check "the note is asked for this factory" "gate factory hold m1" "$(head -1 "$GATE_LOG")"
+out=$(MCP_SWEEP_RC=1 mf status --sweep)
+check "a held factory that answers nothing else exits 0" 0 $?
+check "and says only that it is held" "held stopped since 2026-11-01T10:00:00Z by tehas: down for the move" "$out"
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *'factory hold'*) echo 'not held' ;;
+esac
+SH
+MCP_SWEEP_RC=1 mf status --sweep >/dev/null
+check "a factory not held that does not answer keeps its exit" 1 $?
+check "and a note of not held adds no line" 0 "$(mf status --sweep | grep -c '^held')"
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 exit 255
 SH
 check "a gate that does not answer is an unknown disk" "disk unknown" "$(mf status --sweep | tail -1)"
+check "and no hold" 0 "$(mf status --sweep | grep -c '^held')"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
-for v in decisions "park-evidence 12" eras; do
+: >"$MCP_LOG"
+check "mcp reach: decisions asks factory_decisions for the SSH path's 15" \
+  'mcp call factory_decisions {"limit":15}' "$(mf decisions 2>&1)"
+check "mcp reach: decisions takes its number" 'mcp call factory_decisions {"limit":40}' "$(mf decisions 40 2>&1)"
+check "mcp reach: park-evidence asks factory_park for the issue" \
+  'mcp call factory_park {"issue":12}' "$(mf park-evidence 12 2>&1)"
+for v in "decisions 201" "decisions x" "park-evidence" "park-evidence 0"; do
   # shellcheck disable=SC2086  # the verb and its argument
-  err=$(mf $v 2>&1 >/dev/null)
-  check "mcp reach: $v exits 69" 69 $?
+  mf $v >/dev/null 2>&1
+  check "mcp reach: $v exits 64" 64 $?
+done
+check "and nothing else was asked" 3 "$(wc -l <"$MCP_LOG")"
+# A tehas that does not serve the tool: industry-mcp exits 69, and the verb says
+# which tool it waits for.
+for v in decisions "park-evidence 12"; do
+  # shellcheck disable=SC2086  # the verb and its argument
+  err=$(MCP_CALL_RC=69 mf $v 2>&1 >/dev/null)
+  check "mcp reach: $v on a tehas without the tool exits 69" 69 $?
   check "and says what tehas lacks" 1 "$(grep -c 'not available over MCP until tehas has factory_' <<<"$err")"
 done
+MCP_CALL_RC=1 mf decisions >/dev/null 2>&1
+check "mcp reach: a decisions read that fails is 1, not 69" 1 $?
+err=$(mf eras 2>&1 >/dev/null)
+check "mcp reach: eras exits 69" 69 $?
+check "and says what tehas lacks" 1 "$(grep -c 'not available over MCP until tehas has factory_' <<<"$err")"
 mf follow >/dev/null 2>&1
 check "mcp reach: follow exits 69 until tehas has factory_events" 69 $?
 MCP_LOG_BEFORE=$(wc -l <"$MCP_LOG")
@@ -910,8 +1138,10 @@ check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
 chmod +x "$tmp/bin/industry-foreman"
-check "queue hands its arguments to industry-foreman, with the factory" "chat queue m1 move 12 1" \
-  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
+check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
+check "queue with no move is the read, with the factory alone" "chat queue m1" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
@@ -943,6 +1173,25 @@ echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes"
 check "sub-issues come before the body's list" "#12" "$(ch 10 | grep -o '^#1[0-9]*' | grep -v '#10' | tr '\n' ' ' | sed 's/ $//')"
 ch x >/dev/null 2>&1
 check "chain of a non-number exits 64" 64 $?
+# A refused read is not an epic with no parts: exit 2 and one line why.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "HTTP 401: Bad credentials" >&2' 'echo "second line" >&2' 'exit 1' >"$tmp/bin/gh"
+out=$(ch 10 2>"$tmp/chain.err")
+check "chain with GitHub refusing exits 2" 2 $?
+check "and prints nothing on stdout" "" "$out"
+check "and says which factory, which read and why, on one line" \
+  "millwright: t1: chain #10: GitHub not read (epic): HTTP 401: Bad credentials" "$(cat "$tmp/chain.err")"
+printf '%s\n' '{"data":{"repository":{"issue":{"title":"E","body":"- #11","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+cat >"$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+n=$(($(cat "$CHAIN_N" 2>/dev/null || echo 0) + 1)); echo "$n" >"$CHAIN_N"
+[ "$n" -eq 1 ] || { echo "HTTP 502" >&2; exit 1; }
+cat "$CHAIN_DIR/chain.$n"
+SH
+ch 10 >/dev/null 2>"$tmp/chain.err"
+check "a later read refused exits 2 too, naming it" "2 parts" "$? $(grep -o 'parts' "$tmp/chain.err")"
+echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+out=$(ch 10 2>&1)
+check "an epic with no parts read whole exits 0" "0 no parts found" "$? $(tail -1 <<<"$out")"
 # The tehas adapter's overlap, against a stub industry-millwright that
 # records its arguments and exits with $MWB_RC; its logic has Rust tests.
 cat >"$tmp/bin/industry-millwright" <<'SH'
@@ -999,7 +1248,7 @@ to >/dev/null 2>&1
 check "takeover of no issue exits 64" 64 $?
 check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
 check "takeover is in the usage" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -c 'takeover <issue>')"
-check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | tail -n 1 | grep -c 'no tool yet')"
+check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | tail -n 1 | grep -c 'which exits 0')"
 grep -v '^MW_SSH_HOST=' "$tmp/other/t1.env" >"$tmp/other/t2.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t2.env "$here/factory" takeover 12 >/dev/null 2>&1
 check "takeover without MW_SSH_HOST exits 78" 78 $?
@@ -1052,6 +1301,8 @@ API_RC=1 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles 
 check "tehas api unread: an empty input" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin=' "$(cat "$MWB_LOG")"
 MWB_RC=3 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
 check "titles keeps its exit code" 3 $?
+MWB_RC=2 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stuck >/dev/null 2>&1 </dev/null
+check "stuck keeps the not-read exit, never 0" 2 $?
 grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t3.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t3.env "$here/factory" stuck >/dev/null 2>&1
 check "stuck without MW_FACTORY_LOGIN exits 78" 78 $?
@@ -1163,5 +1414,18 @@ check "another salt gives another pick (or the same by chance, never the name)" 
 pick=$(MW_PSEUDONYMS=$tmp/probe.tsv ps "Clash Source")
 printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.tsv"
 check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
+
+# The queue takes no argument (the read) or one move as JSON; anything else
+# is a wrong call, stopped before settings or industry-foreman are looked at,
+# with both forms named.
+q() { MW_FACTORY=f1 "$here/queue" "$@"; }
+err=$(q next 2>&1 >/dev/null)
+check "queue next is not a move: 64" 64 $?
+check "and the usage names the read form" 1 "$(grep -c '^usage: queue  ' <<<"$err")"
+check "and the move's shape" 1 "$(grep -c '{"kind":"loose","issue":9,"at":0}' <<<"$err")"
+check "and says the argument was taken as a move" 1 "$(grep -c "takes a move as JSON, not 'next'" <<<"$err")"
+q '{}' '{}' >/dev/null 2>&1
+check "two arguments: 64" 64 $?
+check "queue --help prints the usage and exits 0" "1" "$("$here/queue" --help | grep -c '^usage: queue  ')"
 
 exit "$fails"

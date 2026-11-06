@@ -11,8 +11,10 @@
 #                  has pruned; default ~/.config/millwright/$MW_FACTORY.eras
 # With mcp it reads the factory's read-only MCP server through industry-mcp,
 # which needs MW_MCP_URL and MW_MCP_KEY_FILE. MW_FOLLOW_EVERY, optional, is
-# the seconds between follow's polls (15 unset). The verbs the server has no
-# tool for exit 69. chain and overlap read only GitHub, either way; overlap
+# the seconds between follow's polls (15 unset). decisions and park-evidence
+# print the answer of factory_decisions and factory_park. The verbs the
+# server has no tool for exit 69, as does one of those two on a tehas that
+# does not serve it yet. chain and overlap read only GitHub, either way; overlap
 # runs industry-millwright, which reads it as gh is logged in. takeover runs
 # it too, with the ssh settings above. disk and clean run on the machine, so
 # over MCP they go through industry's gate, MW_GATE, the SSH host `industry
@@ -31,10 +33,13 @@
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
-# factory's MCP server has no tool for yet, 78 a setting missing. overlap
-# has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
-# no paths, 78 no industry-millwright. takeover has its own, in
-# scripts/factory's usage, and so have stuck and titles.
+# factory's MCP server has no tool for yet, 78 a setting missing. A verb
+# whose empty answer means "nothing found" exits 2 when GitHub was not read,
+# with one line on stderr naming the factory or its repository, the read and
+# why: chain, overlap, stuck, titles, stale and merges. overlap also has 1 an
+# overlap and 3 the issue names no paths, 78 no industry-millwright.
+# takeover has its own, in scripts/factory's usage, and so have stuck and
+# titles.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then
@@ -85,7 +90,23 @@ if [ "$reach" = mcp ]; then
   case "$1" in
     status)
       if [ "${2:-}" = --sweep ]; then
-        industry-mcp status-sweep || exit
+        # A factory a person drained or stopped through industry carries a
+        # hold note. It is asked first, so a stopped factory, which answers
+        # nothing else, still says it is held. A gate that cannot read the
+        # note, or an older one without the verb, is no note: the pass then
+        # looks at the factory, the safe side.
+        held=""
+        if [ -n "${MW_GATE:-}" ]; then
+          held=$(ssh "$MW_GATE" "factory hold $MW_FACTORY" 2>/dev/null | grep -m1 '^held ')
+        fi
+        sweep=$(industry-mcp status-sweep)
+        rc=$?
+        [ -z "$sweep" ] || printf '%s\n' "$sweep"
+        [ -z "$held" ] || printf '%s\n' "$held"
+        if [ "$rc" -ne 0 ]; then
+          [ -n "$held" ] && exit 0
+          exit "$rc"
+        fi
         [ -n "${MW_GATE:-}" ] || exit 0
         line=$(ssh "$MW_GATE" "factory disk $MW_FACTORY" | disk_lines)
         printf '%s\n' "${line:-disk unknown}"
@@ -123,8 +144,27 @@ if [ "$reach" = mcp ]; then
         sleep "$((10#$every))"
       done
       ;;
-    decisions) no_mcp decisions factory_decisions ;;
-    park-evidence) no_mcp park-evidence factory_park ;;
+    decisions)
+      # The tool's own answer, newest last, as status gives factory_status.
+      # Its limit is 1 to 200; the SSH path's default of 15 holds here too.
+      n=${2:-15}
+      num "$n"
+      [ "$n" -le 200 ] || { echo "millwright: decisions reads at most 200, not $n" >&2; exit 64; }
+      industry-mcp call factory_decisions "{\"limit\":$n}"
+      rc=$?
+      [ "$rc" -eq 69 ] && no_mcp decisions factory_decisions
+      exit "$rc"
+      ;;
+    park-evidence)
+      # The last stopped run as the park marker and its result log give it:
+      # the step, the cap, the cause and the failing check lines. The branch
+      # and the kept worktree are not served; the report says so.
+      num "${2:-}"
+      industry-mcp call factory_park "{\"issue\":$2}"
+      rc=$?
+      [ "$rc" -eq 69 ] && no_mcp park-evidence factory_park
+      exit "$rc"
+      ;;
     takeover) no_mcp takeover tehas-app/tehas#1131 ;;
     eras) no_mcp eras "factory_sessions with the agent image" ;;
     disk | clean)
@@ -184,7 +224,7 @@ case "$1" in
     # A stop is the newest time the stop label went on. An issue an open
     # pull request closes is in review, not stopped.
     # shellcheck disable=SC2016
-    gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
+    stops=$(gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
       query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on Issue {
         number updatedAt
         closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
@@ -193,7 +233,17 @@ case "$1" in
       jq -r '.data.search.nodes[] | select((.closedByPullRequestsReferences.totalCount // 0) == 0) | . as $i
         | ([.timelineItems.nodes[] | select(.label.name == "needs-human-attention") | .createdAt]
           | last) // $i.updatedAt
-        | "stopped \($i.number) \(.)"' || exit 1
+        | "stopped \($i.number) \(.)"') || exit 1
+    if [ -n "$stops" ]; then
+      # A stop whose newest work run was a start the factory refused before
+      # any step says `refused`: its cause is only in the park comment. The
+      # word is all the history adds, so a history that cannot be read leaves
+      # the stops as they are.
+      refused=$(on_host 'tehas/bin/tehas history --json' 2>/dev/null |
+        jq -r 'reduce (.cycles[] | select(.kind == "work")) as $c ({}; .["\($c.issue)"] = $c)
+          | .[] | select(.outcome == "refused" and (.step // "") == "") | .issue' 2>/dev/null)
+      awk -v r=" ${refused//$'\n'/ } " '{ print $0 (index(r, " " $2 " ") ? " refused" : "") }' <<<"$stops"
+    fi
     line=$(probe brief | disk_lines)
     printf '%s\n' "${line:-disk unknown}"
     # Whether the line is blocked on merges, so a pass learns it from the
@@ -275,16 +325,38 @@ case "$1" in
     # last tehas:blocked marker in its comments, as the dispatcher reads them.
     num "${2:-}"
     n=$2 owner=${MW_REPO%%/*} name=${MW_REPO##*/}
+    # A read GitHub refuses says so on one line and exits 2: an epic with no
+    # parts is also an answer, and the two must not look alike.
+    gq() { # what, gh api graphql args...
+      local what=$1 out err why=
+      shift
+      err=$(mktemp) || exit 1
+      if ! out=$(gh api graphql "$@" 2>"$err"); then
+        why=$(head -n 1 "$err")
+        why=${why:-gh failed}
+      elif ! jq -e .data >/dev/null 2>&1 <<<"$out"; then
+        why="the answer has no data"
+      fi
+      rm -f "$err"
+      if [ -n "$why" ]; then
+        echo "millwright: $MW_FACTORY: chain #$n: GitHub not read ($what): $why" >&2
+        exit 2
+      fi
+      printf '%s\n' "$out"
+    }
     # shellcheck disable=SC2016  # GraphQL variables, not the shell's
     q='query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) {
       title body subIssues(first: 50) { nodes { number } } comments(last: 100) { nodes { body } } } } }'
-    epic=$(gh api graphql -F o="$owner" -F r="$name" -F n="$n" -f query="$q") || exit 1
+    epic=$(gq epic -F o="$owner" -F r="$name" -F n="$n" -f query="$q") || exit
     parts=$(jq -r '.data.repository.issue as $e
       | ([$e.subIssues.nodes[].number] | map(tostring)) as $sub
       | ([$e.comments.nodes[].body | capture("tehas:blocked by=(?<b>[0-9,]+)").b] | last // "" | split(",") | map(select(. != ""))) as $mark
       | ([$e.body | split("\n")[] | select(test("^\\s*([-*] |[0-9]+\\. )")) | scan("#([0-9]+)")[0]]) as $list
       | if ($sub | length) > 0 then $sub elif ($mark | length) > 0 then $mark else $list end
-      | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end) | .[]' <<<"$epic") || exit 1
+      | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end) | .[]' <<<"$epic") || {
+      echo "millwright: $MW_FACTORY: chain #$n: GitHub not read (epic): the answer has no issue" >&2
+      exit 2
+    }
     echo "#$n epic: $(jq -r '.data.repository.issue.title' <<<"$epic")"
     [ -n "$parts" ] || { echo "no parts found"; exit 0; }
     # shellcheck disable=SC2016  # GraphQL variables, not the shell's
@@ -295,7 +367,7 @@ case "$1" in
         closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } } }"
     done
     q+=' } }'
-    info=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q") || exit 1
+    info=$(gq parts -F o="$owner" -F r="$name" -f query="$q") || exit
     # Each part's blockers, then their states in one more read.
     blockers=$(jq -r '.data.repository[] | select(.state == "OPEN")
       | select([.labels.nodes[].name] | index("tehas:blocked"))
@@ -307,8 +379,8 @@ case "$1" in
       q='query($o: String!, $r: String!) { repository(owner: $o, name: $r) {'
       for b in $blockers; do q+=" b$b: issueOrPullRequest(number: $b) { ... on Issue { number state } ... on PullRequest { number state } }"; done
       q+=' } }'
-      states=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q" |
-        jq -c '[.data.repository[] | select(. != null) | {key: (.number | tostring), value: .state}] | from_entries') || exit 1
+      states=$(gq blockers -F o="$owner" -F r="$name" -f query="$q") || exit
+      states=$(jq -c '[.data.repository[] | select(. != null) | {key: (.number | tostring), value: .state}] | from_entries' <<<"$states") || exit 1
     fi
     for p in $parts; do
       jq -r --arg p "$p" --argjson st "$states" '.data.repository["p" + $p] as $i

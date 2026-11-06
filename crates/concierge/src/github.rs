@@ -36,6 +36,28 @@ const WAIT_SECS: i64 = 60;
 /// The anonymous allowance renews within the hour, so a later time is wrong.
 const WAIT_MAX_SECS: i64 = 3600;
 
+/// What is kept back from tool reads each hour for `factories` factories: the
+/// gate's six rounds of each, and four for filings. A stranger's questions
+/// must not be able to spend what closes the concierge when it is gone.
+pub fn gate_reserve(factories: usize) -> i64 {
+    i64::try_from(factories)
+        .unwrap_or(i64::MAX / 6)
+        .saturating_mul(6)
+        .saturating_add(4)
+}
+
+/// Who a request to GitHub is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// The gate. It always asks: a wait of this service's own must not turn
+    /// into not knowing.
+    Gate,
+    Read,
+    /// A read from GitHub's other allowance, 10 searches a minute, whose
+    /// figures say nothing of the 60 calls an hour.
+    Search,
+}
+
 /// The words of a search, or None. What can remain is letters, digits and
 /// single spaces, so no qualifier the model wrote survives. A slash parts two
 /// words. Anything else just goes.
@@ -82,18 +104,23 @@ fn clock() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// When to ask again after a 403 or a 429.
+fn number(headers: &HeaderMap, name: &str) -> Option<i64> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+}
+
+/// When GitHub says its allowance renews, if it says.
+fn renewal(headers: &HeaderMap, now: i64) -> Option<i64> {
+    number(headers, "x-ratelimit-reset")
+        .or_else(|| number(headers, "retry-after").map(|secs| now.saturating_add(secs)))
+        .map(|until| until.min(now + WAIT_MAX_SECS))
+}
+
+/// When to ask again after a refusal, or with the reserve reached.
 fn wait_until(headers: &HeaderMap, now: i64) -> i64 {
-    let number = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<i64>().ok())
-    };
-    let until = number("x-ratelimit-reset")
-        .or_else(|| number("retry-after").map(|secs| now.saturating_add(secs)))
-        .unwrap_or(now + WAIT_SECS);
-    until.min(now + WAIT_MAX_SECS)
+    renewal(headers, now).unwrap_or(now + WAIT_SECS)
 }
 
 /// `http://` to this machine: the only plain address a token may go to.
@@ -120,8 +147,13 @@ fn is_loopback(base: &str) -> bool {
 pub struct Anonymous {
     http: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
     base: String,
-    /// GitHub is asked nothing before this time.
+    /// Tool reads ask GitHub nothing before this time.
     wait: Mutex<i64>,
+    /// What tool reads leave of the allowance.
+    reserve: i64,
+    /// When the allowance renews, if the gate's last question was refused and
+    /// GitHub said.
+    renews: Mutex<Option<i64>>,
 }
 
 impl Default for Anonymous {
@@ -146,7 +178,19 @@ impl Anonymous {
             http: Client::builder(TokioExecutor::new()).build(https),
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
+            reserve: gate_reserve(1),
+            renews: Mutex::new(None),
         }
+    }
+
+    /// The same, keeping the gate's reserve for `factories` factories.
+    pub fn reserving(mut self, factories: usize) -> Anonymous {
+        self.reserve = gate_reserve(factories);
+        self
+    }
+
+    pub fn renews(&self) -> Option<i64> {
+        *self.renews.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn waiting(&self) -> bool {
@@ -158,11 +202,17 @@ impl Anonymous {
         *wait = (*wait).max(until);
     }
 
-    /// One GET: its status and body. An error when GitHub is being left
-    /// alone, or gave no whole answer. The error is this service's own words.
-    async fn get(&self, target: &str, bearer: Option<&str>) -> Result<(u16, Bytes), String> {
-        // The allowance wait is the anonymous one; a token has its own.
-        if bearer.is_none() && self.waiting() {
+    /// One GET: its status and body. An error when tool reads are being held
+    /// back, or GitHub gave no whole answer. The error is this service's own
+    /// words. With a bearer the call neither honours nor sets the anonymous
+    /// wait and reserve: a token has its own allowance.
+    async fn get(
+        &self,
+        target: &str,
+        ask: Ask,
+        bearer: Option<&str>,
+    ) -> Result<(u16, Bytes), String> {
+        if bearer.is_none() && ask != Ask::Gate && self.waiting() {
             return Err("GitHub's allowance has run out for now".to_owned());
         }
         let mut req = Request::builder()
@@ -187,8 +237,18 @@ impl Anonymous {
                 .await
                 .map_err(|_| "GitHub could not be reached".to_owned())?;
             let status = res.status().as_u16();
-            if bearer.is_none() && matches!(status, 403 | 429) {
-                self.wait_for(wait_until(res.headers(), clock()));
+            if bearer.is_none() {
+                let headers = res.headers();
+                let at_reserve = ask != Ask::Search
+                    && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
+                let refused = matches!(status, 403 | 429);
+                if refused || at_reserve {
+                    self.wait_for(wait_until(headers, clock()));
+                }
+                if ask == Ask::Gate {
+                    let renews = refused.then(|| renewal(headers, clock())).flatten();
+                    *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
+                }
             }
             let bytes = Limited::new(res.into_body(), ANSWER_MAX)
                 .collect()
@@ -201,8 +261,8 @@ impl Anonymous {
         .map_err(|_| "GitHub did not answer in time".to_owned())?
     }
 
-    async fn read(&self, target: &str, bearer: Option<&str>) -> Result<Value, String> {
-        match self.get(target, bearer).await? {
+    async fn read(&self, target: &str, ask: Ask, bearer: Option<&str>) -> Result<Value, String> {
+        match self.get(target, ask, bearer).await? {
             (200, bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| "GitHub's answer did not read".to_owned()),
             _ => Err("GitHub did not give this".to_owned()),
@@ -212,7 +272,7 @@ impl Anonymous {
     /// What a stranger sees of `repo`. Unknown unless GitHub said plainly, and
     /// a repository that is not plainly public is treated as private.
     pub async fn visibility(&self, repo: &str) -> Seen {
-        let Ok((status, bytes)) = self.get(&format!("/repos/{repo}"), None).await else {
+        let Ok((status, bytes)) = self.get(&format!("/repos/{repo}"), Ask::Gate, None).await else {
             return Seen::Unknown;
         };
         match status {
@@ -246,7 +306,7 @@ impl Anonymous {
         bearer: Option<&str>,
     ) -> Result<Value, String> {
         let (status, bytes) = self
-            .get(&format!("/repos/{repo}/issues/{n}"), bearer)
+            .get(&format!("/repos/{repo}/issues/{n}"), Ask::Read, bearer)
             .await?;
         if matches!(status, 404 | 410) {
             return Ok(json!({"number": n, "exists": false, "note": "no such issue"}));
@@ -289,6 +349,7 @@ impl Anonymous {
         let list = self
             .read(
                 &format!("/repos/{repo}/issues/{n}/comments?per_page={per}&page={page}"),
+                Ask::Read,
                 bearer,
             )
             .await?;
@@ -323,6 +384,7 @@ impl Anonymous {
         let found = self
             .read(
                 &format!("/search/issues?q={query}&per_page={SEARCH_RESULTS}"),
+                Ask::Search,
                 bearer,
             )
             .await?;

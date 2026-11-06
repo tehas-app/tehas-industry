@@ -8,6 +8,9 @@
 #   case add <issue> <signal> <cause> <action> [evidence]
 #                                           a run that needed you; prints its id
 #   case outcome <id> <shipped|parked-again|abandoned|moot> [pr] [note]
+#                                           id: the case's number; pr: the
+#                                           pull request's number (5, not
+#                                           owner/repo#5)
 #   case open                               cases still waiting for an outcome
 #   lesson add <scope> <topic> <rule> <why> [case-id]
 #                                           scope: global, industry, factory
@@ -23,9 +26,12 @@
 #   recall [signal] [words]                 lessons in scope (factory, trait,
 #                                           industry, global), then past
 #                                           cases and how each action ended
+#   recall <issue>                          every case of the issue on this
+#                                           factory, pending ones too
 #   act <issue> <verb> <detail>             log a change you made (label,
 #                                           body, block, comment, ...), one
-#                                           short line; not checks or notes
+#                                           short line; not checks or notes;
+#                                           prints the row it recorded
 #   ask add <issue> <question> [options]    a decision only the owner can make,
 #                                           which holds the issue; prints its id.
 #                                           options is the choices separated by
@@ -99,6 +105,11 @@ mkdir -p "$(dirname "$db")" || exit 1
 
 q() { printf "'%s'" "${1//\'/\'\'}"; }
 num() { case "${1:-}" in '' | *[!0-9]*) echo "millwright: not a number: ${1:-}" >&2; exit 64 ;; esac; }
+# num for a command with more than one number: the message names the slot, so
+# a person can fix the call without reading this script.
+slot() { # <command> <slot> <value>
+  case "${3:-}" in '' | *[!0-9]*) echo "millwright: $1: <$2> wants an integer, not '${3:-}'" >&2; exit 64 ;; esac
+}
 # The window of the stale read, in whole hours. Same range as mw_load's, so a
 # malformed one stops the memory too and not only the sweep: an ask read with
 # no window to it would say everything waits, which is the one thing the sweep
@@ -113,7 +124,7 @@ hours() {
   fi
 }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,84p' "$0" >&2; exit 64; }
+usage() { sed -n '6,88p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -355,10 +366,10 @@ case "${1:-}" in
         ;;
       outcome)
         [ $# -ge 4 ] || usage
-        num "$3"
+        slot "case outcome" id "$3"
         case "$4" in shipped | parked-again | abandoned | moot) ;; *) usage ;; esac
         pr=NULL
-        if [ -n "${5:-}" ]; then num "$5"; pr=$5; fi
+        if [ -n "${5:-}" ]; then slot "case outcome" "pr (the pull request's number, as 5)" "$5"; pr=$5; fi
         sql "UPDATE cases SET outcome = $(q "$4"), outcome_at = $now, pr = $pr,
           note = $(q "${6:-}") WHERE id = $3;
           SELECT changes();" | grep -qx 1 || { echo "millwright: no case $3" >&2; exit 1; }
@@ -442,6 +453,15 @@ case "${1:-}" in
     esac
     ;;
   recall)
+    # An issue number in place of a signal: every case of that issue on this
+    # factory, pending ones too, so a pass sees whether a stop is recorded
+    # before it adds a row for it.
+    if [[ ${2:-} =~ ^[1-9][0-9]{0,8}$ ]] && [ $# -eq 2 ]; then
+      echo "== cases of issue $2 on this factory, newest first"
+      sql -separator ' | ' "SELECT '#' || id, at, signal, outcome, cause, action
+        FROM cases WHERE industry = $I AND factory = $F AND issue = $2 ORDER BY id DESC LIMIT 30"
+      exit 0
+    fi
     signal=${2:-}
     words=${3:-}
     # A bare cap also matches the cases stored with a step: verify-failed
@@ -694,8 +714,9 @@ case "${1:-}" in
   act)
     [ $# -ge 4 ] || usage
     num "$2"
-    sql "INSERT INTO actions (at, industry, factory, issue, verb, detail, skills)
-      VALUES ($now, $I, $F, $2, $(q "$3"), $(q "$4"), $(q "$(skills_commit)"))"
+    sql -separator ' ' "INSERT INTO actions (at, industry, factory, issue, verb, detail, skills)
+      VALUES ($now, $I, $F, $2, $(q "$3"), $(q "$4"), $(q "$(skills_commit)"));
+      SELECT 'acted', at, '#' || issue, verb, detail FROM actions WHERE rowid = last_insert_rowid()"
     ;;
   observe)
     [ $# -ge 3 ] || usage

@@ -79,6 +79,10 @@ A factory's settings come from two places. Run every script with
    - `MW_STALE_HOURS`, optional: how long a ticket or an ask goes untouched
      before it counts as abandoned, whole hours from 1 to 720. `12` when
      unset; any other value stops every script with 78.
+   - `MW_TAKEOVER_CHECK_SECONDS`, optional: how long each check of
+     `factory takeover` may run, whole seconds from 1 to 14400. `1800` when
+     unset; any other value stops the takeover with 78. A check past it is
+     killed with all it started and fails, and the worktree stays.
    - `MW_MILLWRIGHT_LOGIN`, optional: the millwright's own login, `<name>`
      or `<slug>[bot]`. Its touches do not keep a ticket from going stale.
      The chat sets it from the factory's `TEHAS_MILLWRIGHT_LOGIN`. Unset,
@@ -141,7 +145,7 @@ around it.
 
 | Command | What it gives |
 | --- | --- |
-| `scripts/industry status [industry]` | One line per factory of the industry: `park`, `idle`, `health`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
+| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
@@ -149,23 +153,24 @@ around it.
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory disk [--full]` | Free and total per file system; with `--full`, where the space went (`millwright-disk`) |
 | `scripts/factory clean [--dry-run]` | One run of the factory's own cleaner, or what it would take |
-| `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head |
-| `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read, 3 when the issue names no paths |
+| `scripts/factory chain <epic>` | An epic's parts in order: done, in review, running, parked, waiting (on what), can start, not queued; and the chain's head; exits 2 when GitHub was not read, with the read and why on stderr: report the epic as "could not read", never as having no parts |
+| `scripts/factory overlap <issue>` | Each running cycle, ready issue and open pull request whose paths meet the paths the issue names in backticks, with the shared paths; exits 0 with none, 1 with one, 2 when GitHub was not read (report "could not read", never "no overlap"), 3 when the issue names no paths |
 | `scripts/factory takeover <issue>` | From a checkout of the repository, moves a stopped run's work to a new branch in a new worktree, runs the checks, and prints the verdict and the pull request's text; pushes nothing; SSH reach only (see "Unstick a stopped run") |
-| `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, when it stopped and for how long (see "Stuck pull requests") |
+| `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, its checks (`checks=ok`, `failing`, `pending`, `none` or `unreadable`: a read GitHub refused is never a pass), when it stopped and for how long (see "Stuck pull requests"); nothing on exit 0 means none is stuck, while exit 2 means GitHub was not read: report the factory as "could not read", never as clean |
 | `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
 | `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
 | `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the foreman shows as a row with a button per option |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/mw-mem hold list [all]` / `hold free <issue>` / `hold add <scope> <who> <lifts-when> <text>` / `hold lift <id> <who>` | The holds on the line, one record the industry's sessions share (see "Holds on the line"); `free` exits 0 when no live hold covers the issue, 2 when one does, any other exit when the record was not read |
-| `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
+| `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests"); exits 2 when GitHub was not read and 3 when the factory's features were not read: report "could not read", not "nothing to write" |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
-| `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-foreman`, which keeps `tehas:next` on what it picks |
-| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
+| `scripts/queue` / `queue '<move json>'` | Grant mode: the queue's order through `industry-foreman`, which keeps `tehas:next` on what it picks. Bare, it reads: one line of JSON whose `next` is what the queue picks next, in order; `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With one argument, a move as JSON such as `{"kind":"loose","issue":9,"at":0}`, it changes the order and reads it again; `scripts/queue --help` lists every move. Any other argument (`queue next`, `queue priority`) exits 64 with that usage |
+| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` / `reserved drop <issue>` / `reserved why <issue>` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand, and `drop` takes one back off them (never a person's hold); `why` says where a reservation comes from: the local list, the shared one, or a hold |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
-| `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
+| `scripts/file-issue new <component> <severity> <title> <body-file> [security]` | Files one finding in the backlog, labelled for triage; prints its URL. `security` adds that label |
+| `scripts/file-issue comment <backlog-issue> <body-file>` | Comments on one backlog issue, nowhere else; refuses a body that holds a token |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
 | `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`) |
 | `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
@@ -182,16 +187,28 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health`, `disk` (a file system under the floor), `stale` (a ticket or an
+`health` (a health warning; `refused:` and the server's answer when the
+factory's server turned the read away; `no status (exit <n>: <why>)` with
+the first line the read wrote on standard error when nothing answered),
+`disk` (a file system under the floor), `stale` (a ticket or an
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
 sweep, but for step 5, which the sweep does not see: run that for each.
+
+A factory a person drained or stopped through industry on purpose prints
+only `<factory> held | <note>`: since when, by whom and why. Leave it alone:
+no pass, no probe, no ready, and do not ask anyone to restart it. Name it
+once in the report with its note, and not again while the note stays the
+same. The note goes when `industry factory undrain` runs; a `start` alone
+keeps it, as the drain still holds. The note comes through industry's gate
+(`MW_GATE`), so without the gate a held factory still looks down.
 
 For each factory:
 
 0. **Know the factory.** Read `millwright.md` in the folder the local
    file's `MW_SETTINGS_DIR` names, when there is one, and the
    `traits/<key>-<value>.md` files that exist for its `MW_TRAITS`.
+   `factory status` names on standard error the words that have none.
 1. **Read.** `factory status`, `factory decisions` and `factory disk`. Note
    free slots, queued work that can start, running runs, stopped runs, any
    health warning, and free space against the floor. If the factory is down
@@ -335,6 +352,12 @@ change while waiting on an answer they did not need.
      asks in the shape the page reads (the chat's own rules say it), or the
      wait is seen only as prose nobody presses. When the owner answers,
      `mw-mem ask answer <id> "<answer>"` and act on it.
+     Before naming an open ask to the owner again, re-read it against the
+     page it is about: the issue, the pull request, the park. When its
+     source has moved (a new head, a new park, a merged blocker, a changed
+     body), the old ask is answered by events: answer it with what moved
+     (`ask answer <id> "moot: <what moved>"`) and add a corrected one, never
+     the same question again.
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
    and `mw-mem act` for each change you made, one short line each (see
    "Actions as data" in `references/learning.md`). A lesson that held again gets
@@ -376,9 +399,15 @@ is left to do.
      what that says is the millwright's, within what "Feed the line" says of
      drafts. Where `parks.md` has a row for it, that row comes first; with no
      cap (`cap=-`) or a cause none of it covers, use `millwright-diagnose`.
+   - A draft with no cap whose cycle has ended (tehas: status `running` or
+     `handoff`, a `HALT: ` title) is a stalled draft, not a stopped run: do
+     what the adapter's row for it says, never a retry while it is open, and
+     name it once in the report with its link and what it needs.
    - What only the owner can do stays stuck and goes in the report. Record the
-     question with `mw-mem ask add` the first time. Record the case as in
-     "Unstick a stopped run".
+     question with `mw-mem ask add` the first time. On a later pass, re-read
+     the pull request before the ask is named again, as "Unstick a stopped
+     run" step 4 says: a moved source gets a corrected ask, not a repeat.
+     Record the case as in "Unstick a stopped run".
 
 A `left` line names a pull request whose state was not read: its title stays
 as it is. Say so in the report if it stays that way.
@@ -389,6 +418,9 @@ Queue only what one run can finish in one pull request:
 
 - It says what to build, where, and how to tell it is done
   (`millwright-shape`). If not, shape it first, or leave it.
+- Every module the work must read or extend is in a deliverable's paths
+  (`adapters/tehas/writing-issues.md`), or the run stops on "declared fence
+  violated". An unstick of that stop names the exact path to add.
 - It does not wait for open work. If it does, block it, do not count it.
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
@@ -447,9 +479,13 @@ and a lift reaches a session that never got the message. Its scope is `all`
   can check (step 2).
 
 Run `factory overlap <issue>` before every ready, the requeue of a
-stopped issue too. It compares against running cycles, issues already
+stopped issue too, and before naming an issue to the owner as waiting on
+their tick: a ready they give on an overlapping issue parks as surely as
+one you give. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the backticked paths
-in its body, so a body that names the files it changes is checked. On
+in its body, so a body that names the files it changes is checked. For an
+issue a planning turn wrote, the paths are in the plan's Deliverables, not
+only the body's prose: read them there and compare those too. On
 exit 3 it names none and nothing was compared: compare by hand, or add
 the paths to the body and run it again. That line is a no-op, not a pass: it
 prints whenever no backticked span reads as a path, which covers a body that
@@ -613,8 +649,12 @@ its body unchanged since, fewer times than the factory's
 `TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
 `scripts/queue`: `industry-foreman` puts `tehas:next` on what it picks and
 takes it off every other issue, so never set or remove `tehas:next` by
-hand. `tehas:blocked` is still set by hand, with its `by=` marker, when an
-issue must wait for another; the queue reads it and does not start the
+hand. A state `scripts/queue` prints (`Running`, `Reserved`,
+`NeedsApproval`) is the queue's own reading, not evidence of who holds a
+ticket: before you say a person or a session holds one, or that it waits
+on an approval, confirm it from the issue's labels and its label events
+(who added or removed which, and when). `tehas:blocked` is still set by
+hand, with its `by=` marker, when an issue must wait for another; the queue reads it and does not start the
 issue before its blockers close. Guidance for a requeue goes only in the
 grant's change marker, and only where the adapter's README says the factory
 will start on it; a factory may hold a requeue after a park on any body it
@@ -689,6 +729,8 @@ not be read, say that instead, and that nothing was queued because of it.
 
 A bug or gap outside the issue at hand goes to the private backlog with
 `file-issue`, never to a component's tracker. How: `millwright-diagnose`.
+A security finding carries the `security` label from the moment it is filed:
+pass `security` as the last word of `file-issue new`.
 
 ## Watching between passes
 
@@ -725,7 +767,10 @@ while the URL is wrong.
   a filed issue or a named ask to the owner, never a silent park.
 - Never edit an issue while a run owns it. Never relabel an issue in review.
 - Never stop, pause or resume runs or the factory unless the owner said so
-  for this job.
+  for this job. A drain and an undrain (`factory drain` and `factory
+  undrain` through industry's gate) are a pause and a resume: only when the
+  owner asked for that one in this job. A pause that clears itself, such as
+  a drain with an end, is no licence, and neither is an earlier job's ask.
 - Never run a product's tests in a factory host's own environment. A test that
   writes settings will write the live ones.
 - Never merge, approve, or push to a run's branch.
