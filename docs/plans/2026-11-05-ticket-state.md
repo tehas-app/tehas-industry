@@ -239,12 +239,13 @@ once the parts it waits on have merged: never stacked.
   own pull request. No assignee, by the owner's choice (GitHub takes no App bot
   as an assignee, see #430).
 
-- [ ] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
-  `a_missing_priority_field_changes_nothing`; `an_epic_s_order_becomes_blocked_by`.
+- [x] Tests: `feat_is_feature_fix_is_bug_the_rest_task`; `a_type_set_by_hand_is_kept`;
+  `a_missing_priority_field_changes_nothing`; `an_epic_s_order_becomes_blocked_by`
+  (#439); foreman's read and write in `crates/foreman/tests/fields.rs`.
 - [x] First step, before code: check that GitHub takes the App's bot account
   as an assignee. It does not (404 for `tehas-app-bot[bot]`, 2026-11-05);
   commented on #430 for the owner.
-- [ ] Implement, `scripts/verify.sh`, commit.
+- [x] Implement, `scripts/verify.sh`, commit.
 
 ### Part 8: milestones
 
@@ -263,15 +264,17 @@ once the parts it waits on have merged: never stacked.
   version give the same name), `pub fn next_version(latest: &str, major: bool) -> String`,
   `pub fn bump(files: &[(String, String)], pattern: &str, version: &str) -> Result<Vec<(String, String)>, String>`.
 
-- [ ] The Milestones view is served by foreman and plugged into the factory's
-  dashboard as the concierge is: the current and next milestone side by
-  side, open epics in neither, progress, "Pull in", "Make it a major"
-  (with a confirmation naming the version), "Release a patch", "Release the
-  minor".
-- [ ] Tests: `the_lists_hold_200_each_without_repeats`;
+- [x] The Milestones view is served by foreman: the current and next
+  milestone side by side, open epics in neither, progress, "Pull in", "Make
+  it a major" (with a confirmation naming the version), "Release a patch",
+  "Release the minor". It is not framed in the factory's dashboard: no page
+  of foreman may be framed (owner, 2026-11-05, #447), so it is
+  `/factory/<f>/milestones` on the landing site, linked from the factory's
+  page.
+- [x] Tests: `the_lists_hold_200_each_without_repeats`;
   `no_word_repeats_within_50`; `the_same_history_gives_the_same_name`;
   `a_patch_keeps_the_minor_s_name`; `a_major_only_on_a_persons_press`;
   `there_is_always_a_current_and_a_next`; `a_closed_bug_joins_the_current_milestone`;
   `a_release_press_opens_a_bump_pull_request_as_the_person`;
   `the_tag_follows_a_merge_after_a_restart`; `a_factory_without_release_settings_shows_no_buttons`.
-- [ ] Implement, `scripts/verify.sh`, commit.
+- [x] Implement, `scripts/verify.sh`, commit.
