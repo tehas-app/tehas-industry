@@ -1261,3 +1261,224 @@ fn gh_config_refuses_a_token_that_could_break_the_file() {
     assert!(github::write_gh_config(&d, "").is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
+
+#[tokio::test]
+async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!((base.branch.as_str(), base.sha.as_str()), ("main", "base"));
+    assert_eq!(
+        base.files[0].1,
+        "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4)
+    );
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let pr = gh
+        .open_bump(fake_github::USER_TOKEN, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let by = |what: &str| -> Vec<String> {
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with(what))
+            .map(|(_, who, _)| who.clone())
+            .collect()
+    };
+    assert_eq!(by("GET /repos/acme/acme-web/contents/"), ["app"]);
+    for write in [
+        "POST /repos/acme/acme-web/git/trees",
+        "POST /repos/acme/acme-web/git/commits",
+        "POST /repos/acme/acme-web/git/refs",
+        "POST /repos/acme/acme-web/pulls",
+    ] {
+        assert_eq!(by(write), ["user"], "{write}");
+    }
+    let pull = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/pulls"))
+        .unwrap();
+    assert_eq!(pull.2["head"], "release-v0.9.3");
+    assert_eq!(pull.2["base"], "main");
+    let tree = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/git/trees"))
+        .unwrap();
+    assert_eq!(tree.2["base_tree"], "tree0");
+    assert_eq!(tree.2["tree"][0]["content"], "version = \"0.9.3\"\n");
+}
+
+#[tokio::test]
+async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "version = \"0.9.2\"\n".into(),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let token = fake_github::USER_TOKEN;
+    gh.open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    // The pull request is closed unmerged; GitHub keeps its branch. The
+    // second press moves the branch to its own commit and opens a new one.
+    let pr = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let moved: Vec<_> = r
+        .iter()
+        .filter(|(req, _, _)| req.starts_with("PATCH "))
+        .collect();
+    assert_eq!(moved.len(), 1, "{r:?}");
+    assert_eq!(
+        moved[0].0,
+        "PATCH /repos/acme/acme-web/git/refs/heads/release-v0.9.3"
+    );
+    assert_eq!(moved[0].1, "user");
+    assert_eq!(moved[0].2, json!({"sha": "commit1", "force": true}));
+    let pulls = r
+        .iter()
+        .filter(|(req, _, _)| req.ends_with("/pulls"))
+        .count();
+    assert_eq!(pulls, 2);
+    // A branch an open pull request still uses is not moved.
+    fake.with(|s| fake_github::Script {
+        open_heads: vec!["release-v0.9.3".into()],
+        ..s
+    });
+    let e = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap_err();
+    assert!(e.contains("open pull request #77"), "{e}");
+    let r = fake.release();
+    assert_eq!(
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
+    use foreman::milestones::{Bump, Forge};
+    let token = fake_github::USER_TOKEN;
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    // Each head is not industry's bump: another title, a merge, and a parent
+    // the default branch does not hold. The last one is industry's own, on a
+    // parent the default branch has since moved past, and is moved.
+    let heads = [
+        (
+            json!({"message": "my own work", "parents": [{"sha": "base"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "base"}, {"sha": "old"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "elsewhere"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3\n", "parents": [{"sha": "old"}]}),
+            true,
+        ),
+    ];
+    for (head, moved) in heads {
+        let fake = fake_github::start(fake_github::Script {
+            file: "version = \"0.9.2\"\n".into(),
+            ..Default::default()
+        });
+        let gh = gh(&fake);
+        let base = gh
+            .base("acme/acme-web", &["Cargo.toml".to_owned()])
+            .await
+            .unwrap();
+        gh.open_bump(token, "acme/acme-web", &base, &bump)
+            .await
+            .unwrap();
+        fake.with(|s| fake_github::Script {
+            branch_commit: Some(head.clone()),
+            ..s
+        });
+        let got = gh.open_bump(token, "acme/acme-web", &base, &bump).await;
+        let patches = fake
+            .release()
+            .iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count();
+        if moved {
+            assert_eq!(got, Ok(77), "{head}");
+            assert_eq!(patches, 1, "{head}");
+        } else {
+            let e = got.unwrap_err();
+            assert!(
+                e.contains("not a version bump industry made"),
+                "{head}: {e}"
+            );
+            assert_eq!(patches, 0, "{head}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
+    use foreman::milestones::Forge;
+    let fake = fake_github::start(fake_github::Script::default());
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let r = fake.release();
+    assert_eq!(r[0].1, "app");
+    assert_eq!(r[0].2, json!({"ref": "refs/tags/v0.9.3", "sha": "merge"}));
+    // After a restart the tag may be there already: on the same commit it is
+    // fine, on another it is said.
+    fake.with(|s| fake_github::Script {
+        tag_on: Some("merge".into()),
+        ..s
+    });
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let e = gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "other")
+        .await
+        .unwrap_err();
+    assert!(e.contains("another commit"), "{e}");
+}

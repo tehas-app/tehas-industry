@@ -47,6 +47,17 @@ pub struct Script {
     pub closed_fresh_cursor: Option<String>,
     /// How many fresh cursors this script has handed out, so no two are alike.
     pub fresh_issued: Arc<AtomicUsize>,
+    /// The text of every file the contents API is asked for.
+    pub file: String,
+    /// The commit a tag already points at: a new one of the same name is
+    /// refused with 422, as GitHub refuses it.
+    pub tag_on: Option<String>,
+    /// The branches an open pull request uses.
+    pub open_heads: Vec<String>,
+    /// The commit a branch that is there already points at, as GitHub gives
+    /// it: a person's own branch of the bump's name. None: the bump commit
+    /// last made, as industry made it.
+    pub branch_commit: Option<Value>,
     /// The `data` of the answer to the issue options query (types and issue
     /// fields).
     pub options: Value,
@@ -66,6 +77,10 @@ impl Default for Script {
             next: Vec::new(),
             closed_fresh_cursor: None,
             fresh_issued: Arc::new(AtomicUsize::new(0)),
+            file: String::new(),
+            tag_on: None,
+            open_heads: Vec::new(),
+            branch_commit: None,
             options: json!({"repository": {"issueTypes": {"nodes": []}, "owner": {}}}),
             fields: Vec::new(),
             refuse_mutation: None,
@@ -84,6 +99,13 @@ pub struct Record {
     pub graphql: Vec<Value>,
     /// Every GraphQL request body of the closed issues query.
     pub closed: Vec<Value>,
+    /// The releases' requests: method and path, the token it came with
+    /// ("app" or "user"), and its body.
+    pub release: Vec<(String, String, Value)>,
+    /// The branches made, which GitHub keeps after a pull request closes.
+    pub branches: Vec<String>,
+    /// The body of the last commit made through the git data API.
+    pub commit: Option<Value>,
     /// Every GraphQL mutation's variables, as (the mutation's field, variables).
     pub mutations: Vec<(String, Value)>,
 }
@@ -119,6 +141,10 @@ impl Fake {
 
     pub fn requests(&self) -> Vec<String> {
         self.record.lock().unwrap().requests.clone()
+    }
+
+    pub fn release(&self) -> Vec<(String, String, Value)> {
+        self.record.lock().unwrap().release.clone()
     }
 
     pub fn graphql(&self) -> Vec<Value> {
@@ -258,6 +284,9 @@ async fn answer(
         }
         return reply(200, json!({"login": LOGIN}));
     }
+    if let Some(r) = release(script, record, &method, &path, &auth, &body) {
+        return r;
+    }
     if auth != format!("Bearer {TOKEN}") {
         return reply(401, json!({"message": "Bad credentials"}));
     }
@@ -369,6 +398,134 @@ async fn answer(
         return reply(200, json!([]));
     }
     reply(404, json!({"message": "Not Found"}))
+}
+
+/// A release's requests: the repository, its default branch, a file, and the
+/// git and pull request writes a bump makes, and the tag. Either token is
+/// taken, and the record says which came.
+fn release(
+    script: &Script,
+    record: &Mutex<Record>,
+    method: &Method,
+    path: &str,
+    auth: &str,
+    body: &Value,
+) -> Option<Response<Full<Bytes>>> {
+    use base64::Engine as _;
+    let rest = path.strip_prefix("/repos/acme/acme-web")?;
+    let who = if auth == format!("Bearer {TOKEN}") {
+        "app"
+    } else if auth == format!("Bearer {USER_TOKEN}") {
+        "user"
+    } else {
+        return Some(reply(401, json!({"message": "Bad credentials"})));
+    };
+    let get = method == Method::GET;
+    let post = method == Method::POST;
+    let answer = match rest {
+        "" if get => reply(200, json!({"default_branch": "main"})),
+        "/git/ref/heads/main" if get => reply(200, json!({"object": {"sha": "base"}})),
+        p if get && p.starts_with("/contents/") && p.ends_with("?ref=base") => {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&script.file);
+            // GitHub wraps the content at 60 characters.
+            let wrapped: Vec<String> = b64
+                .as_bytes()
+                .chunks(60)
+                .map(|c| String::from_utf8_lossy(c).into_owned())
+                .collect();
+            reply(
+                200,
+                json!({"content": wrapped.join("\n"), "encoding": "base64"}),
+            )
+        }
+        "/git/commits/base" if get => reply(200, json!({"tree": {"sha": "tree0"}})),
+        "/git/trees" if post => reply(201, json!({"sha": "tree1"})),
+        "/git/commits" if post => {
+            record.lock().unwrap().commit = Some(body.clone());
+            reply(201, json!({"sha": "commit1"}))
+        }
+        p if get && p.starts_with("/git/ref/heads/") => {
+            let r = format!("refs/{}", &p["/git/ref/".len()..]);
+            if record.lock().unwrap().branches.contains(&r) {
+                reply(200, json!({"object": {"sha": "commit1"}}))
+            } else {
+                reply(404, json!({"message": "Not Found"}))
+            }
+        }
+        "/git/commits/commit1" if get => {
+            let made = record.lock().unwrap().commit.clone().unwrap_or_default();
+            let commit = script.branch_commit.clone().unwrap_or_else(|| {
+                let parents: Vec<Value> = made["parents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| json!({"sha": p}))
+                    .collect();
+                json!({"message": made["message"], "parents": parents})
+            });
+            reply(200, commit)
+        }
+        // The default branch is at `base`, after `old`.
+        p if get && p.starts_with("/compare/main...") => {
+            let status = match &p["/compare/main...".len()..] {
+                "base" => "identical",
+                "old" => "behind",
+                _ => "diverged",
+            };
+            reply(200, json!({"status": status}))
+        }
+        "/git/refs" if post => match (&script.tag_on, body["ref"].as_str()) {
+            (Some(_), Some(r)) if r.starts_with("refs/tags/") => {
+                reply(422, json!({"message": "Reference already exists"}))
+            }
+            (_, Some(r)) if r.starts_with("refs/heads/") => {
+                let mut rec = record.lock().unwrap();
+                if rec.branches.iter().any(|b| b == r) {
+                    reply(422, json!({"message": "Reference already exists"}))
+                } else {
+                    rec.branches.push(r.to_owned());
+                    reply(201, json!({"ref": r}))
+                }
+            }
+            _ => reply(201, json!({"ref": body["ref"]})),
+        },
+        p if method == Method::PATCH && p.starts_with("/git/refs/heads/") => {
+            let r = format!("refs/{}", &p["/git/refs/".len()..]);
+            if record.lock().unwrap().branches.contains(&r) {
+                reply(200, json!({"ref": r}))
+            } else {
+                reply(422, json!({"message": "Reference does not exist"}))
+            }
+        }
+        p if get && p.starts_with("/pulls?") => {
+            let head = p
+                .split(['?', '&'])
+                .find_map(|kv| kv.strip_prefix("head=acme:"))
+                .unwrap_or("");
+            let open = p.contains("state=open") && script.open_heads.iter().any(|h| h == head);
+            reply(
+                200,
+                if open {
+                    json!([{"number": 77}])
+                } else {
+                    json!([])
+                },
+            )
+        }
+        p if get && p.starts_with("/git/ref/tags/") => match &script.tag_on {
+            Some(sha) => reply(200, json!({"object": {"sha": sha}})),
+            None => reply(404, json!({"message": "Not Found"})),
+        },
+        "/pulls" if post => reply(201, json!({"number": 77})),
+        _ => return None,
+    };
+    record
+        .lock()
+        .unwrap()
+        .release
+        .push((format!("{method} {path}"), who.to_owned(), body.clone()));
+    Some(answer)
 }
 
 /// The page of the closed issues answer a request asks for. Two modes, and the

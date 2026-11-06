@@ -3547,3 +3547,67 @@ fn a_factory_foreman_table_takes_only_tickets() {
     );
     refused(&repo, "factory.toml");
 }
+
+// --- Milestones: `[release]` (spec 2026-11-05-ticket-state.md) ---------------
+
+#[test]
+fn a_factory_without_release_settings_has_none() {
+    let repo = foreman_repo();
+    assert_eq!(repo.load().unwrap().factories["acme-web"].release, None);
+}
+
+#[test]
+fn a_factory_names_its_release_files_and_pattern() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[release]\nfiles = [\"Cargo.toml\", \"web/package.json\"]\npattern = 'version = \"{{version}}\"'\n"
+        ),
+    );
+    assert_eq!(
+        repo.load().unwrap().factories["acme-web"].release,
+        Some(settings::Release {
+            files: vec!["Cargo.toml".to_owned(), "web/package.json".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_bad_release_setting_stops_loading() {
+    for (release, why) in [
+        (
+            "files = []\npattern = '{version}'",
+            "release files must name 1 to 20 files",
+        ),
+        (
+            "files = [\"../x\"]\npattern = '{version}'",
+            "release file \"../x\" is not a relative path",
+        ),
+        (
+            "files = [\"/etc/x\"]\npattern = '{version}'",
+            "release file \"/etc/x\" is not a relative path",
+        ),
+        (
+            "files = [\"a\", \"a\"]\npattern = '{version}'",
+            "release file \"a\" is named twice",
+        ),
+        (
+            "files = [\"a\"]\npattern = 'version'",
+            "release pattern \"version\" must be one line",
+        ),
+        (
+            "files = [\"a\"]\npattern = '{version}{version}'",
+            "must be one line",
+        ),
+        ("files = [\"a\"]", "missing field `pattern`"),
+    ] {
+        let repo = foreman_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[release]\n{release}\n"),
+        );
+        refused(&repo, why);
+    }
+}
