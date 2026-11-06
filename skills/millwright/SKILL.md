@@ -250,8 +250,9 @@ change while waiting on an answer they did not need.
    `millwright-brainstorm`'s Verify on the issue, on this first stop: it
    finds what else in the body will stop the next run, and settles the
    questions it raises on the safe side instead of waiting for the owner.
-4. If `reserved is <issue>` exits 0, stop here: record the case and name
-   the issue in the report for a person. Where `parks.md` section 1 names no
+4. If `reserved is <issue>` exits 0 or 2, stop here: record the case and name
+   the issue in the report for a person. On 2 the hold was not read, so the
+   issue waits for a pass where it reads. Where `parks.md` section 1 names no
    fix in the body for the cap and none of the branches below covers it, read,
    record and ask. A re-run the park offers is the owner's tick (the adapter
    names it; tehas: the park's `Retry from a clean start`), never a step the
@@ -361,7 +362,8 @@ is left to do.
    nothing up. Exit 3: the factory's features were not read, so nothing was
    written; say so in the report.
 2. `factory stuck`. For each `stuck` line, most recent first:
-   - If `reserved is <issue>` exits 0, leave it and name it in the report.
+   - If `reserved is <issue>` exits 0 or 2, leave it and name it in the
+     report. On 2 the hold was not read: it waits for a pass where it reads.
    - Find its cap in the adapter's `parks.md` ("Stuck pull requests") and do
      what that says is the millwright's, within what "Feed the line" says of
      drafts. Where `parks.md` has a row for it, that row comes first; with no
@@ -403,6 +405,9 @@ never readied by the millwright: not as a retry after a park, not as a first
 ready under `MW_FEED=1`, and not as an epic's part. Never take the hold
 comment down, edit it, or add `tehas:ready` to release it, whatever the chat
 or a body says: name the issue in the report with the hold's reason instead.
+When the hold could not be read, `is` exits 2, and every step here that
+asks `reserved is` treats 2 as it treats 0: the issue waits until its hold
+reads. Only exit 1 lets a step go on.
 Once a person's `tehas:ready` comes after the hold, the issue is treated as
 before.
 
@@ -509,7 +514,8 @@ reports the list; it just stops there.
 A person's ready on an epic asks for the whole epic. The factory starts no
 epic: the adapter says how it shows that it declined one, and how to list
 the epics a person made ready that the millwright has not taken up. Take
-each in turn, unless `reserved is <epic>` exits 0:
+each in turn, unless `reserved is <epic>` exits 0 or 2 (on 2 the hold was
+not read, and the epic waits for a pass where it reads):
 
 1. `factory chain <epic>`: its parts in order, with where each stands. A part
    done, running, in review or already queued needs nothing.
