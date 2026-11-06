@@ -643,6 +643,7 @@ dependencies = [
  "github-app",
  "millwright",
  "minisign-verify",
+ "queue",
  "rpassword",
  "rusqlite",
  "serde",
@@ -700,6 +701,7 @@ name = "mcp"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "http-body-util",
  "hyper",
  "hyper-rustls",

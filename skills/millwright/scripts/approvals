@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# One approval digest a pass for the configured factory: the first issues
+# that wait for the owner's approval, in the order the queue would start
+# them, each with its link. industry-millwright holds the rule and keeps its
+# own record of what it listed, beside the memory, so an issue whose body
+# changed since it was listed is not asked for approval again unread.
+#
+# Usage: MW_FACTORY=<name> approvals
+#   approve #<n> <url> <title>   ask the owner for tehas:ready
+#   changed #<n> <url> <title>   listed before, body edited since: read it
+#                                again, not asked for approval this time
+#   waiting <n> shown <k>        how many wait in all, how many listed
+# Exit: industry-millwright's: 0 read, 2 GitHub not read, 3 the queue not
+# read, 78 the record does not read; 64 any argument; 78 settings missing or
+# industry-foreman or industry-millwright not on PATH.
+set -uo pipefail
+[ $# -eq 0 ] || { sed -n '8,15p' "$0" >&2; exit 64; }
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+for p in industry-foreman industry-millwright; do
+  command -v "$p" >/dev/null || { echo "millwright: approvals needs $p on PATH" >&2; exit 78; }
+done
+db=${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
+record="$(dirname "$db")/approvals/$MW_INDUSTRY/$MW_FACTORY"
+industry-foreman queue "$MW_FACTORY" |
+  industry-millwright approvals --repo "$MW_REPO" --record "$record"

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::process;
 
-use foreman::config::{factory_config, loopback, reserved, secret};
+use foreman::config::{factory_config, loopback, reserved, secret, sender_keys};
 
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
@@ -108,5 +108,28 @@ fn secrets_are_private_and_not_empty() {
     std::fs::write(&f, "\n").unwrap();
     assert!(secret(&f).is_err());
     assert!(secret(&d.join("missing")).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
+    let d = std::env::temp_dir().join(format!("chat-senders-{}", process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let names = ["work-session".to_owned()];
+    let f = d.join("INDUSTRY_FOREMAN_SENDER_WORK_SESSION");
+
+    let e = sender_keys(&d, &names).unwrap_err().join("\n");
+    assert!(e.contains("work-session"), "{e}");
+    assert!(e.contains("INDUSTRY_FOREMAN_SENDER_WORK_SESSION"), "{e}");
+
+    std::fs::write(&f, "sender-key-value\n").unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let e = sender_keys(&d, &names).unwrap_err().join("\n");
+    assert!(e.contains("600"), "{e}");
+    assert!(!e.contains("sender-key-value"), "{e}");
+
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let keys = sender_keys(&d, &names).unwrap();
+    assert_eq!(keys["work-session"], "sender-key-value");
     let _ = std::fs::remove_dir_all(&d);
 }

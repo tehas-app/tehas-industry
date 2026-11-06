@@ -2,7 +2,7 @@
 //! factory's part of the settings, and the secrets as files. Anything
 //! missing or malformed is refused here (AGENTS rule 2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -141,4 +141,29 @@ pub fn secret(path: &Path) -> Result<String, String> {
         return Err(format!("{at}: empty"));
     }
     Ok(value.to_owned())
+}
+
+/// Each sender's key from `secrets`, by the sender's name. A sender with
+/// no file, or with a file anyone but its owner can read, stops the start
+/// as a missing setting does (AGENTS rule 2). Each problem names the file,
+/// never what is in it.
+pub fn sender_keys<'a>(
+    secrets: &Path,
+    senders: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeMap<String, String>, Vec<String>> {
+    let mut keys = BTreeMap::new();
+    let mut problems = Vec::new();
+    for name in senders {
+        match secret(&secrets.join(settings::sender_key_env(name))) {
+            Ok(k) => {
+                keys.insert(name.clone(), k);
+            }
+            Err(e) => problems.push(format!("foreman sender {name:?}: {e}")),
+        }
+    }
+    if problems.is_empty() {
+        Ok(keys)
+    } else {
+        Err(problems)
+    }
 }

@@ -78,6 +78,16 @@ pub struct Spec {
     /// The secrets to keep out of the transcript, the stored lines, the
     /// shift records and the handover.
     pub scrub: Scrub,
+    /// Told of each pass that settles, for the line's record.
+    pub passed: Option<mpsc::UnboundedSender<Passed>>,
+}
+
+/// A millwright pass that settled, and the shift it ran in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Passed {
+    pub factory: String,
+    pub at: i64,
+    pub shift: Option<queue::line::Shift>,
 }
 
 /// pi's arguments: RPC mode, the system prompt from `<state>/system.md`,
@@ -110,15 +120,6 @@ pub struct Reach {
     pub gh_config_dir: PathBuf,
 }
 
-/// `MW_FEED` for a factory: 1 only when its `instance.env` can be read and
-/// turns tehas's feed on. Any doubt leaves the first ready to a person.
-fn feed(instance_env: &Path) -> &'static str {
-    let on = std::fs::read_to_string(instance_env).is_ok_and(|text| {
-        settings::env_value(&text, "TEHAS_MILLWRIGHT_FEED").as_deref() == Some("1")
-    });
-    if on { "1" } else { "0" }
-}
-
 /// `MW_FACTORY_LOGIN` for a factory, when its `instance.env` names its bot.
 /// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
 /// that need it stop.
@@ -144,7 +145,10 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
-        ("MW_FEED".to_string(), feed(&reach.instance_env).to_string()),
+        (
+            "MW_FEED".to_string(),
+            feed::mw_feed(&feed::read(&reach.instance_env)).to_string(),
+        ),
         // The chat keeps the watch, so the skill's `factory follow` stops.
         ("MW_WATCHED".to_string(), "1".to_string()),
         ("MW_MCP_URL".to_string(), reach.mcp_url.clone()),
@@ -597,7 +601,17 @@ impl Keeper {
             let actions = self.pacer.on(i);
             // A refused prompt settles, but no pass ran.
             if self.pacer.take_pass_end() && !self.turn_refused {
-                self.beat.pass = Some(now());
+                let at = now();
+                self.beat.pass = Some(at);
+                if let Some(tx) = &self.spec.passed {
+                    // The record is kept elsewhere; a gone keeper of it
+                    // stops no pass.
+                    let _ = tx.send(Passed {
+                        factory: self.spec.factory.clone(),
+                        at,
+                        shift: self.pacer.shift_now(),
+                    });
+                }
             }
             for action in actions {
                 match action {
@@ -756,7 +770,7 @@ impl Keeper {
         let now = feed::read(&path);
         self.record(&serde_json::json!({
             "industry-foreman": "pass",
-            "feed": now.mw_feed(),
+            "feed": feed::mw_feed(&now),
             "from": now.from,
         }));
         let started = self

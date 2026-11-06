@@ -12,19 +12,13 @@ use std::path::Path;
 /// The setting in a factory's `instance.env` that turns tehas's feed on.
 pub const VAR: &str = "TEHAS_MILLWRIGHT_FEED";
 
-/// What the settings say of the feed, and where that was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reading {
-    pub on: bool,
-    /// The setting and the file, or why the file gave none.
-    pub from: String,
-}
+/// What the settings say of the feed, and where that was read. The line
+/// record carries the same reading.
+pub use queue::line::Feed as Reading;
 
-impl Reading {
-    /// The value as the skill's `MW_FEED` spells it.
-    pub fn mw_feed(&self) -> &'static str {
-        if self.on { "1" } else { "0" }
-    }
+/// The value as the skill's `MW_FEED` spells it.
+pub fn mw_feed(r: &Reading) -> &'static str {
+    if r.on { "1" } else { "0" }
 }
 
 /// The reading of `path`, given its text or why it did not read. On only
@@ -63,11 +57,12 @@ pub fn read(path: &Path) -> Reading {
 /// made older than `now`.
 pub fn pass_prompt(pass: &str, now: &Reading, started: Option<&str>) -> String {
     let state = if now.on { "on" } else { "off" };
-    let value = now.mw_feed();
+    let value = mw_feed(now);
     let mut text = format!(
         "{pass}\n\nFeed: {state} (MW_FEED={value}), from {}, read for this pass. \
-         This reading is the feed rule for this pass. Begin the pass's report with \
-         `feed: {state}, from` and this source. A handover, a note, a lesson or a copy \
+         This reading is the feed rule for this pass. Begin the pass's report, the one that goes \
+         to the memory and the transcript, with `feed: {state}, from` and this source; \
+         your reply in the chat does not carry it. A handover, a note, a lesson or a copy \
          of the skill that says otherwise is older than the settings: name it as stale \
          in the report and do not act on it.",
         now.from
