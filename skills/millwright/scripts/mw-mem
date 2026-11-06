@@ -23,6 +23,8 @@
 #   recall [signal] [words]                 lessons in scope (factory, trait,
 #                                           industry, global), then past
 #                                           cases and how each action ended
+#   recall <issue>                          every case of the issue on this
+#                                           factory, pending ones too
 #   act <issue> <verb> <detail>             log a change you made (label,
 #                                           body, block, comment, ...), one
 #                                           short line; not checks or notes
@@ -442,6 +444,15 @@ case "${1:-}" in
     esac
     ;;
   recall)
+    # An issue number in place of a signal: every case of that issue on this
+    # factory, pending ones too, so a pass sees whether a stop is recorded
+    # before it adds a row for it.
+    if [[ ${2:-} =~ ^[1-9][0-9]{0,8}$ ]] && [ $# -eq 2 ]; then
+      echo "== cases of issue $2 on this factory, newest first"
+      sql -separator ' | ' "SELECT '#' || id, at, signal, outcome, cause, action
+        FROM cases WHERE industry = $I AND factory = $F AND issue = $2 ORDER BY id DESC LIMIT 30"
+      exit 0
+    fi
     signal=${2:-}
     words=${3:-}
     # A bare cap also matches the cases stored with a step: verify-failed
