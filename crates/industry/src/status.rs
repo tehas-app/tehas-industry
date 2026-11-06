@@ -32,6 +32,12 @@ pub struct Snapshot {
     /// chat.
     #[serde(default)]
     pub alerts: Vec<liveness::Alert>,
+    /// The optional parts the settings switch on, as
+    /// [`Settings::features`] names them. Default, so a snapshot written
+    /// before this existed still reads; empty then says nothing, not that
+    /// everything is off.
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +138,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         pools,
         liveness: Vec::new(),
         alerts: Vec::new(),
+        features: settings.features().into_iter().map(str::to_owned).collect(),
     }
 }
 
@@ -226,6 +233,9 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 p.why.as_deref().unwrap_or("")
             ));
         }
+    }
+    if !s.features.is_empty() {
+        out.push(format!("features: {}", s.features.join(", ")));
     }
     if let Some(totals) = usage {
         out.push(String::new());

@@ -396,6 +396,31 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
     out
 }
 
+/// The optional parts industry runs, as the last `industry status --json`
+/// names them under `features`. Nothing at all when it names none: a status
+/// from a loop older than the list carries none, and that does not mean
+/// everything is off. A factory's own features are its tehas's, not these.
+pub fn features(status: Option<&Value>) -> String {
+    let names: Vec<&str> = status
+        .and_then(|s| s["features"].as_array())
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "<section class=\"panel features\" id=\"features\"><div class=\"panel-head\">\
+         <h2>Features</h2><span>Switched on in industry.toml</span></div>\n<ul class=\"pad\">",
+    );
+    for n in names {
+        let _ = write!(out, "<li><code>{}</code></li>", escape(n));
+    }
+    out.push_str("</ul></section>\n");
+    out
+}
+
 /// A menu item for each section of `body` that has an id, named by its
 /// first heading, in the order they are drawn.
 pub fn tabs(body: &str) -> String {
@@ -434,7 +459,8 @@ pub fn tabs(body: &str) -> String {
 /// The page opens with how long ago industry last turned, then the pools
 /// with their factories, then foreman's liveness, then the panels of `opts`,
 /// each drawn already: the
-/// tokens, millwright's activity and the achievements. The endpoints come last.
+/// tokens, millwright's activity and the achievements. The endpoints and the
+/// features industry runs come last.
 pub struct Landing {
     /// When the page is drawn, in seconds since the epoch.
     pub now: i64,
@@ -477,6 +503,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
     body.push_str(&opts.activity);
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
+    body.push_str(&features(status));
     // The name, without the port the links keep.
     let title = opts.domain.as_deref().map_or_else(
         || "Industry".to_owned(),
