@@ -161,6 +161,12 @@ to file it yourself**, and **Copy**. The second is a link to GitHub's new-issue
 page with the text filled in. Asking for changes is done in the chat, which
 gives a new card.
 
+A page that loses the service tries again, every 5 seconds for a minute and
+then every 30 seconds for an hour. After the first minute it stops saying that
+the concierge is thinking, as it cannot know, and the box works again. A message
+the service takes starts these tries again, so an outage right after it goes the
+same way. A reload is never needed to get back.
+
 Replies come in the visitor's language. Filed text is in English unless the
 visitor asks otherwise *(my call)*. The voice is the chat's: warm, polite,
 calm, short, never funny.
@@ -258,14 +264,14 @@ The full proposal, with field limits, is in the proposal draft.
   MCP key, the gate's SSH key and a pi with bash. A hole in the concierge must
   find none of them.
 
-**What is shared with `crates/chat`, and what is not.**
+**What is shared with `crates/foreman`, and what is not.**
 
 | Part | Decision |
 | --- | --- |
 | `crates/mcp` client | Used as it is, with one new method to read the tool list |
 | `github-app` | Used for the App's JWT, in the filing part only |
 | `settings` | Extended |
-| `crates/chat/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
+| `crates/foreman/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
 | `rpc`, `session`, `pacer`, `presence`, `queue`, `watch` | Not used. They are pi's and the administrator's |
 | `web`, `store` | Not shared. Their shape is different: no shared tabs, no control, no queue, a secret per visitor. A generic crate over both would be more code than either |
 
@@ -470,10 +476,12 @@ sets a cookie or a CORS header.
 | `GET /assets/<file>` | Script, style, fonts | 200 |
 | `GET /health` | For the proxy | 200 `ok`, with no data |
 | `POST /f/<project>/messages` | `{"text": "..."}`. Without a secret, this opens a conversation | 202 `{"seq": n}`, and `{"secret": "..."}` when it opened one. 409 while a turn runs. 403 closed or read only. 429 with `{"refused": "<word>", "text": "<note>"}` |
-| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. Waits up to 25 s for one | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
+| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. While this chat has a turn running, waits up to 25 s for one. With none, or past the bounds on waits, answers at once | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
 | `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed. 429 as above. 502 GitHub refused |
 
-A body over 8 KiB is 413. Every error's body is the service's own words.
+A body over 8 KiB is 413. Every error's body is the service's own words. A
+store that fails answers 500, never 401: 401 and 404 say the chat is gone, and
+the page then forgets its only key to it.
 
 A line is `{"seq", "at", "kind", "text"}`, `kind` being `visitor`, `concierge`,
 `note` or `draft`. A draft line also has `{"id", "title", "body", "link", "file"}`:
@@ -525,16 +533,33 @@ own tests.
 
 Every factory starts closed. The gate is checked at start and every 10 minutes,
 and condition 1 again just before a filing. A 404 or `"private": true` closes at
-once. An answer that cannot be read
+once, and a close found before a filing reaches the log and `stats` at once too. An answer that cannot be read
 leaves the last state for 30 minutes and then closes (rule 2). While closed, the
 page still loads and says the chat is not available, and every API call answers
 403 with the Closed words, reading a conversation's lines included. `concierge create`
 checks 1 too and refuses before it touches anything.
 
+The page hides its box only when a message or a read says closed. A press is
+told closed on a doubt too, while the chat stays open, so after one the page
+says the draft could not be filed and asks with a read. A closed page reads
+every 15 seconds for an hour, with or without a secret, and opens when the
+answer is no longer closed. So a restart, which closes every factory until its
+first round, costs a page a few seconds and no reload.
+
 Reading GitHub with no credential also means the first version of the service
 holds **no GitHub token at all**. Its anonymous allowance is 60 calls an hour
 and 10 searches a minute, from one address, which is small and is enough for a
 start. Past it the tool says it cannot read just now.
+
+The gate has a reserve of that allowance: 6 calls an hour for each factory
+served, plus 4. Tool reads stop once GitHub's `x-ratelimit-remaining` is at or
+below it, with the same words, so a visitor's lookups cannot close every
+factory by leaving the gate nothing to ask with. The gate ignores the service's
+own wait and always asks. If GitHub then refuses, that answer cannot be read.
+While a factory is closed for want of an answer and GitHub has said when its
+allowance renews, the next round comes just after that time, at least a minute
+on and at most the usual 10 minutes. Time alone opens nothing: only a whole good
+answer does.
 
 ## Visitors
 
@@ -690,11 +715,25 @@ says so, in the words below.
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
+| Reads waiting | 4 per address, 8 per factory, one per conversation, only with a turn running. Past that a read answers at once | constant |
+
+Every wait belongs to a running turn and a turn has a seat, so the 10 seats
+bound the waits of all factories together. An old secret holds nothing, and
+`/health` and the page always find a connection. The bounds keep one address
+or one factory from taking those waits. A read past them is not refused: the
+page reads again 2 seconds later. Reads that do not wait have no rate here.
+They hold nothing, and a flood of them is the proxy's to stop. A wait knows its
+address in memory, for as long as it lasts, and stores none.
 
 Order of the checks on a message, first refusal wins: gate, read only, a turn
 running, length, address rate, conversations (new ones only), conversation
 messages, conversation tokens, factory tokens. Refused messages are not stored
 and cost no model call.
+
+A stop or a restart cuts the turns that are running. The next start ends each
+one as a turn that gives up ends: the Rest note, the message taken back and what
+was spent still counted. A chat whose last line is a visitor's or a card has
+such a turn, because every turn that ends has a reply or a note last.
 
 The words, one sentence each, shown as a note:
 
@@ -800,7 +839,7 @@ A real factory's issues and a real gateway have not been measured.
 | The internet (SSRF) | Hand the service a URL | No tool fetches a URL. The hosts are fixed, and `number` is an integer |
 | Other people | Ping or back-link spam | The neutral pass |
 | The visitor's own trust | A hostile issue tells the model to send visitors to a phishing page | URLs are not made links. The prompt says issue text is data. The notice says it can be wrong. This one is reduced, not closed |
-| Availability | Connections, bodies, slow reads | The limits table, and the proxy in front |
+| Availability | Connections, bodies, slow reads, reads that wait | The limits table, and the proxy in front |
 
 ## Prompt injection
 
@@ -959,7 +998,7 @@ first exposure to the internet happens with nothing to steal that can write.
 ## Left to the builder
 
 - The system prompt's words, within this spec. It starts from the voice section
-  of `crates/chat/src/system.md`, and from tehas's "how to write an issue".
+  of `crates/foreman/src/system.md`, and from tehas's "how to write an issue".
 - How the page waits for a reply: a long poll of up to 25 seconds on `lines` is
   the default. A fetch-read stream is fine.
 - The page's layout, in the chat's look, at 360 px wide and in a panel 420 px wide.
