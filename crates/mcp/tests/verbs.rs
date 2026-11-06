@@ -389,6 +389,139 @@ fn status_sweep_without_a_building_count_reads_the_cycles() {
     assert!(out.contains("\nfree 0\n"), "{out}");
 }
 
+/// A health page as `tehasbot health` writes it, written `age` seconds ago.
+fn health_page(age: i64) -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = chrono::DateTime::from_timestamp(i64::try_from(now).unwrap() - age, 0)
+        .unwrap()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    json!({
+        "status": "pass", "time": at, "output": "Working on #7.",
+        "checks": {
+            "queue": {"paused": false, "inLine": 2, "building": 1, "review": 1, "stopped": 1},
+            "cycles": [{"issue": 7, "running": true, "status": "running", "step": "develop"}],
+            "demand": {"waiting": 3},
+            "limit": {"state": "none"},
+            "pause": null,
+        },
+    })
+}
+
+fn refused(status: u16, health: Option<(u16, Value)>) -> Script {
+    Script {
+        status: Some(status),
+        health,
+        ..Script::default()
+    }
+}
+
+#[test]
+fn a_refused_sweep_reads_the_health_page() {
+    let fake = fake::start(refused(401, Some((200, health_page(30)))));
+    let out = stdout(&run(&fake, "refused-sweep", &["status-sweep"]));
+    assert_eq!(
+        out,
+        "source health-page (mcp refused: 401)\nhealth pass Working on #7.\nfree 0\nwaiting 3\nqueued 2\n"
+    );
+    // The page is asked with no key: it is the factory's public file.
+    let page: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.body["get"] == "/health")
+        .collect();
+    assert_eq!(page.len(), 1);
+    assert!(!page[0].headers.contains_key("authorization"), "{page:?}");
+}
+
+#[test]
+fn a_proxy_with_no_server_behind_it_is_a_refusal_too() {
+    let fake = fake::start(refused(502, Some((200, health_page(30)))));
+    let out = stdout(&run(&fake, "bad-gateway", &["status-sweep"]));
+    assert!(
+        out.starts_with("source health-page (mcp refused: 502)\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_failing_factory_s_page_is_still_read() {
+    // The docs server answers 503 on fail, with the same page.
+    let mut page = health_page(30);
+    page["status"] = json!("fail");
+    page["output"] = json!("The last cycle failed.");
+    let fake = fake::start(refused(403, Some((503, page))));
+    let out = stdout(&run(&fake, "fail-page", &["status-sweep"]));
+    assert!(
+        out.contains("\nhealth fail The last cycle failed.\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_old_health_page_is_stale() {
+    let fake = fake::start(refused(401, Some((200, health_page(3600)))));
+    let out = stdout(&run(&fake, "old-page", &["status-sweep"]));
+    assert!(out.contains("\nhealth stale\nfree 0\n"), "{out}");
+}
+
+#[test]
+fn a_paused_page_has_no_free_slot() {
+    let mut page = health_page(30);
+    page["checks"]["queue"]["building"] = json!(0);
+    page["checks"]["cycles"] = json!([]);
+    page["checks"]["pause"] = json!({"flag": null, "label": true, "lifted": false});
+    let fake = fake::start(refused(401, Some((200, page))));
+    let out = stdout(&run(&fake, "paused-page", &["status-sweep"]));
+    assert!(out.contains("\nfree 0\n"), "{out}");
+}
+
+#[test]
+fn a_refusal_with_no_health_page_exits_77() {
+    for (name, health) in [("no-page", None), ("not-json", Some((200, json!("text"))))] {
+        let fake = fake::start(refused(401, health));
+        let out = run(&fake, name, &["status-sweep"]);
+        assert_eq!(out.status.code(), Some(77), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("refused the request: 401"), "{err}");
+        assert!(err.contains("health:"), "{err}");
+    }
+}
+
+#[test]
+fn a_refused_call_exits_77() {
+    // `call` reads no health page: the tool's answer is not on it.
+    let fake = fake::start(refused(401, Some((200, health_page(30)))));
+    let out = run(&fake, "refused-call", &["call", "factory_status"]);
+    assert_eq!(out.status.code(), Some(77), "{out:?}");
+    assert!(fake.seen().iter().all(|s| s.body["get"].is_null()));
+}
+
+#[test]
+fn a_failed_read_is_still_1() {
+    let fake = fake::start(refused(500, Some((200, health_page(30)))));
+    let out = run(&fake, "server-error", &["status-sweep"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn status_prints_factory_status_or_the_page_after_a_refusal() {
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let out = stdout(&run(&fake, "status-ok", &["status"]));
+    let got: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(got["status"], "warn");
+    let page = health_page(30);
+    let fake = fake::start(refused(401, Some((200, page.clone()))));
+    let out = stdout(&run(&fake, "status-refused", &["status"]));
+    let (first, rest) = out.split_once('\n').unwrap();
+    assert_eq!(first, "source health-page (mcp refused: 401)");
+    assert_eq!(serde_json::from_str::<Value>(rest.trim()).unwrap(), page);
+}
+
 /// A key the server refuses names the URL dialed and the key file by its
 /// basename, so a key sent to another factory shows which pair it was.
 #[test]
@@ -397,12 +530,12 @@ fn a_refused_call_names_the_url_and_the_key_file() {
     let dir = TestDir::new("industry-mcp-verbs-refused");
     std::fs::write(dir.join("INDUSTRY_MCP_KEY_OTHER"), "wrong\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
-        .args(["status-sweep"])
+        .args(["call", "factory_status"])
         .env("MW_MCP_URL", &fake.url)
         .env("MW_MCP_KEY_FILE", dir.join("INDUSTRY_MCP_KEY_OTHER"))
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(77), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(
         err,
