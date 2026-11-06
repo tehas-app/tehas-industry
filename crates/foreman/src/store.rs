@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS ticket_chat (
     logged TEXT
 );
 CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);
+CREATE TABLE IF NOT EXISTS answers (
+    factory TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    answer TEXT NOT NULL,
+    PRIMARY KEY (factory, id)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -277,6 +283,41 @@ impl Store {
         )
         .map_err(sqlerr)?;
         Ok(db.last_insert_rowid())
+    }
+
+    /// The line of `factory` numbered `seq`, if it has one.
+    pub fn line(&self, factory: &str, seq: i64) -> Result<Option<Line>, String> {
+        let got = self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1 AND seq = ?2",
+            params![factory, seq],
+        )?;
+        Ok(got.into_iter().next().map(|(_, l)| l))
+    }
+
+    /// Keeps `answer` as the reply to the sender's message whose line is
+    /// `id`. The first answer stays: a message is answered by the turn that
+    /// took it.
+    pub fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT OR IGNORE INTO answers (factory, id, answer) VALUES (?1, ?2, ?3)",
+                params![factory, id, answer],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// The reply to the sender's message whose line is `id`, once a turn
+    /// answered it.
+    pub fn answer(&self, factory: &str, id: i64) -> Result<Option<String>, String> {
+        self.db()
+            .query_row(
+                "SELECT answer FROM answers WHERE factory = ?1 AND id = ?2",
+                params![factory, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)
     }
 
     /// Up to `limit` lines of `factory` after sequence number `after`, oldest

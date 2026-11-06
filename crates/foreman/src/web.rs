@@ -607,8 +607,11 @@ impl App {
         // checks that key itself (`post_message`), so it stands outside the
         // sign-in on purpose, and it reaches nothing else.
         if site == Site::Chat
-            && method == Method::POST
-            && matches!(parts.as_slice(), ["api", _, "messages"])
+            && match parts.as_slice() {
+                ["api", _, "messages"] => method == Method::POST,
+                ["api", _, "messages", _] => method == Method::GET,
+                _ => false,
+            }
         {
             return None;
         }
@@ -1216,6 +1219,7 @@ impl App {
                 let f = (*f).to_owned();
                 self.post_message(&f, req).await
             }
+            (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.tabs.get(*f) else {
                     return Ok(not_found());
@@ -2241,10 +2245,57 @@ impl App {
             );
         };
         tab.sink.input(Input::Sender {
+            id,
             name: sender.name.clone(),
             text,
         });
         json_answer(StatusCode::ACCEPTED, &json!({"id": id}))
+    }
+
+    /// The answer to a sender's own message (spec
+    /// `2026-11-01-chat-messages.md`, "The answer"). Another sender's id, or
+    /// any line that is not a sender's message, is 404, as an id that is not
+    /// there: a sender learns nothing of what others sent.
+    fn message_answer(&self, f: &str, id: &str, req: &Request<Incoming>) -> Response<Out> {
+        let Some(sender) = self.sender_of(req) else {
+            return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
+        };
+        if !sender.factories.contains(f) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "this sender may not message this factory",
+            );
+        }
+        if !self.tabs.contains_key(f) {
+            return not_found();
+        }
+        let Ok(id) = id.parse::<i64>() else {
+            return not_found();
+        };
+        let line = match self.store.line(f, id) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed");
+            }
+        };
+        let own = line.is_some_and(|l| {
+            l.kind == Kind::Sender && l.from.as_deref() == Some(sender.name.as_str())
+        });
+        if !own {
+            return not_found();
+        }
+        match self.store.answer(f, id) {
+            Ok(Some(answer)) => json_answer(
+                StatusCode::OK,
+                &json!({"state": "answered", "answer": answer}),
+            ),
+            Ok(None) => json_answer(StatusCode::OK, &json!({"state": "waiting"})),
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: {e}");
+                error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
+            }
+        }
     }
 
     /// The sender whose key `req` carries. Every key is compared, in
