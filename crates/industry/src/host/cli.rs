@@ -27,6 +27,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry settings check --repo DIR
+       industry version
 
   init            set this host up, or bring it up to date: Incus, the
                   industry user, the settings checkout, the secrets, the
@@ -51,6 +52,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
+  version         the release this program is, as vX.Y.Z
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, foreman create as root with
   millwright's, and concierge create as industry with the shared secrets";
@@ -634,6 +636,10 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         // Foreman's name before the rename, for one release.
         "chat" => return foreman(rest),
         "concierge" => return concierge(rest),
+        "version" if rest.is_empty() => {
+            println!("{}", release::tag());
+            Some(ExitCode::SUCCESS)
+        }
         _ => return None,
     };
     // A command of the host's with arguments it does not take.
