@@ -7,6 +7,9 @@
 //! said yes to exactly those bytes. Nothing here reads a clock: `now` is
 //! always a parameter.
 //!
+//! The rollout itself runs on the host as one transient unit per industry,
+//! started from the laptop and left running when the laptop goes away.
+//!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
 //! `industry`.
@@ -19,6 +22,7 @@ pub mod plan;
 pub mod releases;
 pub mod run;
 pub mod ticket;
+pub mod unit;
 
 /// Seconds since the epoch, as the laptop's clock gives them.
 pub type Seconds = i64;
