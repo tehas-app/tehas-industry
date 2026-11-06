@@ -1158,6 +1158,71 @@ async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
 }
 
 #[tokio::test]
+async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "version = \"0.9.2\"\n".into(),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let token = fake_github::USER_TOKEN;
+    gh.open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    // The pull request is closed unmerged; GitHub keeps its branch. The
+    // second press moves the branch to its own commit and opens a new one.
+    let pr = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let moved: Vec<_> = r
+        .iter()
+        .filter(|(req, _, _)| req.starts_with("PATCH "))
+        .collect();
+    assert_eq!(moved.len(), 1, "{r:?}");
+    assert_eq!(
+        moved[0].0,
+        "PATCH /repos/acme/acme-web/git/refs/heads/release-v0.9.3"
+    );
+    assert_eq!(moved[0].1, "user");
+    assert_eq!(moved[0].2, json!({"sha": "commit1", "force": true}));
+    let pulls = r
+        .iter()
+        .filter(|(req, _, _)| req.ends_with("/pulls"))
+        .count();
+    assert_eq!(pulls, 2);
+    // A branch an open pull request still uses is not moved.
+    fake.with(|s| fake_github::Script {
+        open_heads: vec!["release-v0.9.3".into()],
+        ..s
+    });
+    let e = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap_err();
+    assert!(e.contains("open pull request #77"), "{e}");
+    let r = fake.release();
+    assert_eq!(
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
     use foreman::milestones::Forge;
     let fake = fake_github::start(fake_github::Script::default());

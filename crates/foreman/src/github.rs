@@ -1201,15 +1201,51 @@ impl crate::milestones::Forge for Gh {
             )
             .await?;
         let new_commit = parse(&made, "commit", |v| v["sha"].as_str().map(str::to_owned))?;
-        self.call(
-            token,
-            Method::POST,
-            &format!("/repos/{repo}/git/refs"),
-            Some(json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit})),
-            &[201],
-            "the bump's branch",
-        )
-        .await?;
+        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let made = json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit});
+        match self.ask(Method::POST, &url, token, Some(made)).await?.0 {
+            201 => {}
+            // The branch is there: GitHub keeps the branch of a pull request
+            // closed unmerged, so a press of the same version again finds it.
+            // It is moved to the bump unless an open pull request uses it.
+            422 => {
+                let (owner, _) = split_repo(repo)?;
+                let branch = path_part(&bump.branch);
+                let open = self
+                    .call(
+                        token,
+                        Method::GET,
+                        &format!("/repos/{repo}/pulls?state=open&head={owner}:{branch}"),
+                        None,
+                        &[200],
+                        "the bump branch's pull requests",
+                    )
+                    .await?;
+                let using = parse(&open, "list of pull requests", |v| {
+                    v.as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|p| p["number"].as_u64())
+                            .collect::<Vec<_>>()
+                    })
+                })?;
+                if let Some(n) = using.first() {
+                    return Err(format!(
+                        "the branch {} is in open pull request #{n}: merge or close it first",
+                        bump.branch
+                    ));
+                }
+                self.call(
+                    token,
+                    Method::PATCH,
+                    &format!("/repos/{repo}/git/refs/heads/{branch}"),
+                    Some(json!({"sha": new_commit, "force": true})),
+                    &[200],
+                    "the move of the bump's branch",
+                )
+                .await?;
+            }
+            s => return Err(format!("GitHub answered {s} to the bump's branch")),
+        }
         let pr = self
             .call(
                 token,

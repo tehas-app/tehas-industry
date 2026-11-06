@@ -125,7 +125,9 @@ pub trait Forge: Sync {
         paths: &[String],
     ) -> impl Future<Output = Result<Base, String>> + Send;
     /// Opens `bump` on a branch from `base` as the person, and gives the pull
-    /// request's number.
+    /// request's number. A branch of the same name left by a pull request
+    /// closed unmerged is moved to the bump; one an open pull request uses is
+    /// refused.
     fn open_bump(
         &self,
         token: &str,
@@ -183,9 +185,20 @@ pub struct Releases {
     /// When industry first kept this factory's milestones: closed issues
     /// before it are left where they are.
     pub since: Option<i64>,
+    /// When the last pass that read the closed issues started. The next read
+    /// starts there, less [`READ_MARGIN`], and not at `since`: GitHub's
+    /// `since` is a time of last change, so a read from the first pass would
+    /// grow with every issue closed after it, placed ones included, until it
+    /// is more pages than a read takes.
+    #[serde(default)]
+    pub read_from: Option<i64>,
     pub pending: Option<Pending>,
     pub done: Vec<Done>,
 }
+
+/// How far before the last read the next one starts, in seconds: room for
+/// a clock that is not GitHub's and for a change GitHub records late.
+pub const READ_MARGIN: i64 = 3600;
 
 /// The most releases the store remembers.
 const DONE_MAX: usize = 50;
@@ -461,12 +474,17 @@ pub async fn keep<F: Forge>(
         }
         all = forge.milestones(repo).await?;
         if let (Some(current), _) = current_and_next(&all, latest) {
-            let closed = forge.closed(repo, since).await?;
+            let from = kept
+                .read_from
+                .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
+            let closed = forge.closed(repo, from).await?;
             for n in ms::joins(&closed, since) {
                 forge
                     .set_milestone(As::App, repo, n, current.number)
                     .await?;
             }
+            kept.read_from = Some(now);
+            store.set_releases(&setup.factory, &kept)?;
         }
     }
     let epics = forge.epics(repo).await?;
