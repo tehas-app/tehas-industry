@@ -79,8 +79,18 @@ write them.
 | --- | --- |
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
-| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes |
+| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
+
+`sudo industry init --units-only` writes the units from this program and
+the current settings, and has systemd read them when one changed. Each pull
+runs it, so a factory added to or removed from `[millwright] factories`
+changes millwright's credential lines within five minutes. Settings that
+do not load write nothing and fail the pull's run. `industry doctor`
+reports a millwright unit whose lines differ from the settings, and a last
+millwright run that failed while its timer is still active. `init` and
+`upgrade` say a failed last run but do not fail on it: that run came before
+them, and systemd keeps its result until the timer starts the next one.
 
 `journalctl -u industry-loop` and the like show what each did.
 `industry status --state /var/lib/industry/state/loop` shows what the loop
@@ -692,6 +702,32 @@ url = "http://industry.tehas"
 
 It is an origin, and its first label must be `industry`. `foreman create`
 restarts foreman when it changes, after pulling the settings into its clone.
+
+### Milestones
+
+A factory whose tickets industry manages (`[foreman] tickets = "managed"`) gets
+a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
+page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). Foreman keeps
+a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
+and puts closed bugs and chores in the current one. A person pulls epics in,
+makes the next one a major, and presses for a release, which opens a
+version-bump pull request as them. Once a person merges it, foreman tags the
+merge commit as the App.
+
+The release buttons need a `[release]` in the factory's `factory.toml`: the
+files that carry the version, and the one line in each that holds it.
+
+```toml
+[release]
+files = ["Cargo.toml"]
+pattern = 'version = "{version}"'
+```
+
+Each file must have exactly one line that is the pattern with a version in
+place of `{version}`, or the press is refused and nothing is opened. foreman's
+App needs "Issues: write", "Pull requests: write" and "Contents: write" on the
+repository: the bump's branch is made as the person, through the App, and the
+tag as the App.
 
 ### Local work through the gateway
 

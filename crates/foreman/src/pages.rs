@@ -14,6 +14,8 @@ const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
+const TICKET_HTML: &str = include_str!("../assets/ticket.html");
+const MILESTONES_HTML: &str = include_str!("../assets/milestones.html");
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -45,6 +47,17 @@ pub fn chat(login: Option<&str>) -> String {
         .replace("{{foot}}", &foot())
 }
 
+/// The ticket page of `factory`'s issue `issue`. Its script draws the chat
+/// and the logbook from the page's JSON; `login` is who is signed in.
+pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
+    TICKET_HTML
+        .replace("{{factory}}", &escape(factory))
+        .replace("{{issue}}", &issue.to_string())
+        .replace("{{login}}", &escape(login.unwrap_or("")))
+        .replace("{{who}}", &who(login))
+        .replace("{{foot}}", &foot())
+}
+
 /// Who is signed in, for the top bar, before the Sign out button.
 fn who(login: Option<&str>) -> String {
     match login {
@@ -69,6 +82,15 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/chat.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/chat.js"),
+        ),
+        "/ticket.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/ticket.js"),
+        ),
+        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
+        "/milestones.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/milestones.js"),
         ),
         "/landing.js" => (
             "text/javascript; charset=utf-8",
@@ -207,10 +229,40 @@ fn allowance(f: &Value) -> String {
         ),
         _ => "<span class=\"quiet\">not decided yet</span>".to_owned(),
     };
+    if f["stuck"].as_bool() == Some(true) {
+        return format!("{decided} {}", stuck(f));
+    }
     match number(f, "held") {
         Some(held) if held > 0 => format!("{decided} (held {held} s)"),
         _ => decided,
     }
+}
+
+/// A stuck factory: room, issues in line, and nothing started. Not held,
+/// whatever its held clock kept. Its blockers when its tehas says them, and
+/// where to find them when it does not.
+fn stuck(f: &Value) -> String {
+    let secs = number(f, "stuck_for").unwrap_or(0);
+    let blockers: Vec<&str> = f["blockers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let list = if blockers.is_empty() {
+        "<span class=\"quiet\">its tehas does not say what each issue waits on: \
+         <code>tehas dispatch --dry-run</code> does</span>"
+            .to_owned()
+    } else {
+        let items: String = blockers
+            .iter()
+            .map(|b| format!("<li>{}</li>", escape(b)))
+            .collect();
+        format!("<ul class=\"blockers\">{items}</ul>")
+    };
+    format!(
+        "<span class=\"problem\">stuck {secs} s: room and issues in line, nothing started</span>{list}"
+    )
 }
 
 fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
@@ -284,12 +336,28 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// One factory's page: its name and `usage`, the token panel, drawn already
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
-pub fn factory(name: &str, usage: &str, achievements: &str) -> String {
+pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) -> String {
+    let link = if milestones {
+        format!(
+            "<p class=\"lede\"><a href=\"/factory/{}/milestones\">Milestones</a></p>",
+            escape(name)
+        )
+    } else {
+        String::new()
+    };
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
         .replace("{{foot}}", &foot())
-        .replace("{{body}}", &format!("{usage}{achievements}"))
+        .replace("{{body}}", &format!("{link}{usage}{achievements}"))
+}
+
+/// A managed factory's Milestones view. Its script draws it from
+/// `milestones.json`.
+pub fn milestones(name: &str) -> String {
+    MILESTONES_HTML
+        .replace("{{name}}", &escape(name))
+        .replace("{{foot}}", &foot())
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its

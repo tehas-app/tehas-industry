@@ -147,6 +147,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 
@@ -225,6 +226,7 @@ name = "decision"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -342,6 +344,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "concierge",
  "factory-api",
  "github-app",
  "http-body-util",
@@ -425,6 +428,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "toml",
 ]
@@ -704,6 +708,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "tower-service",
 ]

@@ -348,7 +348,178 @@ pub fn machine_steps(m: &Machine<'_>) -> Vec<Step> {
             "isolate it from the other machines",
             &["config", "device", "set", m.name, "eth0", ISOLATION],
         ),
+        // systemd works out tehas.slice's MemoryMax=75% when it loads the
+        // unit, so a machine given more memory while it runs keeps the old
+        // ceiling until a reload. A reload stops nothing.
+        Step::incus(
+            "let systemd see the machine's size",
+            &m.root(&["systemctl", "daemon-reload"])
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        ),
     ]
+}
+
+/// The share of the machine's memory tehas.slice may use: its
+/// `MemoryMax=75%` (tehas `host/slice/tehas.slice`).
+pub const SLICE_SHARE: u64 = 75;
+
+const GIB: u64 = 1 << 30;
+
+/// Bytes of an Incus memory value: a number with an optional unit, as
+/// `limits.memory` takes it. None for anything else, a percentage among
+/// them.
+pub fn memory_bytes(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let split = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    let number: u64 = number.parse().ok()?;
+    let scale: u64 = match unit {
+        "" | "B" => 1,
+        "kB" => 1000,
+        "MB" => 1000u64.pow(2),
+        "GB" => 1000u64.pow(3),
+        "TB" => 1000u64.pow(4),
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => return None,
+    };
+    number.checked_mul(scale)
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / GIB as f64)
+}
+
+/// Whether tehas.slice's `MemoryMax`, as `systemctl show -p MemoryMax
+/// --value` answers it, is [`SLICE_SHARE`] of `memory_gib`. systemd rounds
+/// to its pages, so within a hundredth counts. A slice with no ceiling, or
+/// an answer that is not a number, is a mismatch too: the check fails
+/// closed.
+pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
+    let want = u64::from(memory_gib) * GIB / 100 * SLICE_SHARE;
+    let have = memory_max.trim();
+    let Ok(bytes) = have.parse::<u64>() else {
+        return Err(format!(
+            "tehas.slice's MemoryMax is {have:?}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            gib(want)
+        ));
+    };
+    if bytes.abs_diff(want) > want / 100 {
+        return Err(format!(
+            "tehas.slice's MemoryMax is {}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({}): \
+             systemd in the machine does not see its size",
+            gib(bytes),
+            gib(want)
+        ));
+    }
+    Ok(())
+}
+
+/// The command that answers tehas.slice's `MemoryMax` in the machine.
+pub fn slice_memory_max(m: &Machine<'_>) -> Vec<String> {
+    m.root(&[
+        "systemctl",
+        "show",
+        "tehas.slice",
+        "-p",
+        "MemoryMax",
+        "--value",
+    ])
+}
+
+/// Ask the machine for its slice and check it, see [`slice_check`].
+pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
+    let out = runner
+        .ask("incus", &slice_memory_max(m))
+        .map_err(|e| format!("read tehas.slice: {e}"))?;
+    if !out.ok() {
+        return Err(format!("read tehas.slice: {}", out.failure()));
+    }
+    slice_check(&String::from_utf8_lossy(&out.stdout), m.memory_gib)
+}
+
+/// One `limits.*` key of the machine, as `incus config get` answers it.
+fn limit<R: Runner>(runner: &R, m: &Machine<'_>, key: &str) -> Result<String, String> {
+    let args = ["config", "get", m.name, key].map(str::to_owned);
+    let out = runner
+        .ask("incus", &args)
+        .map_err(|e| format!("read {key} of {}: {e}", m.name))?;
+    if !out.ok() {
+        return Err(format!("read {key} of {}: {}", m.name, out.failure()));
+    }
+    Ok(first_line(&out.stdout))
+}
+
+/// How a machine's limits differ from its size: a line for each key that
+/// does, naming what the machine has and what the size wants.
+pub fn limits_off<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
+    let cpu = limit(runner, m, "limits.cpu")?;
+    let memory = limit(runner, m, "limits.memory")?;
+    let mut off = Vec::new();
+    if cpu != m.cpus.to_string() {
+        off.push(format!("limits.cpu is {cpu:?}, its size has {}", m.cpus));
+    }
+    if memory_bytes(&memory) != Some(u64::from(m.memory_gib) * GIB) {
+        off.push(format!(
+            "limits.memory is {memory:?}, its size has {}GiB",
+            m.memory_gib
+        ));
+    }
+    Ok(off)
+}
+
+/// Bring a machine that is there to its size: `limits.cpu` and
+/// `limits.memory`, which Incus applies to a running machine at once. A
+/// machine not made yet is left to the launch, which gives it the size.
+///
+/// Less memory under a running machine can kill a cycle's processes, so a
+/// running machine is only ever given more (AGENTS.md rule 3); a smaller
+/// size waits for the machine to be stopped. A limit that cannot be read
+/// stops the create (rule 2).
+pub fn resize<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let there = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        runner.ask("incus", &args).is_ok_and(|o| o.ok())
+    };
+    if !there(&["info", m.name]) {
+        return Ok(());
+    }
+    let off = limits_off(runner, m)?;
+    if off.is_empty() {
+        say("the machine is at its size");
+        return Ok(());
+    }
+    let memory = limit(runner, m, "limits.memory")?;
+    let shrinks = memory_bytes(&memory).is_none_or(|have| have > u64::from(m.memory_gib) * GIB);
+    if shrinks && there(&["exec", m.name, "--", "true"]) {
+        return Err(format!(
+            "limits.memory of {name} is {memory:?} and its size has {gib}GiB: less memory under a \
+             running machine can kill its cycles. Drain it (industry factory drain {name}), stop it \
+             (industry factory stop {name}), then create it again",
+            name = m.name,
+            gib = m.memory_gib,
+        ));
+    }
+    let cpu = format!("limits.cpu={}", m.cpus);
+    let memory = format!("limits.memory={}GiB", m.memory_gib);
+    run_steps(
+        runner,
+        &[Step::incus(
+            &format!("give the machine its size ({})", off.join("; ")),
+            &["config", "set", m.name, &cpu, &memory],
+        )],
+        say,
+    )
 }
 
 /// How long a container gets to boot. A boot takes seconds, so this is long
@@ -1402,13 +1573,24 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             }
             finish.push(start_units);
             finish.push(start_router);
-            finish.push(as_user(
+            let check = as_user(
                 m,
                 ids,
                 &current,
                 "install.sh --check",
                 &["./install.sh", "--check"],
-            ));
+            );
+            // tehas setup on a machine that has a tehas, and tehas update,
+            // leave the tools at the pins of the tree before: a release that
+            // moves host/versions.env names `./bootstrap.sh user` as its
+            // adopter action, and the check fails on Dependencies until it
+            // runs. It runs only when the check does not pass, so a machine
+            // at its pins is not rebuilt.
+            finish.push(Step {
+                unless: Some(check.args.clone()),
+                ..as_user(m, ids, &current, LEVEL_TOOLS, &["./bootstrap.sh", "user"])
+            });
+            finish.push(check);
         }
     }
     if src.mcp {
@@ -1439,6 +1621,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         finish,
     }
 }
+
+/// The step of a release's install that brings the tools level with the
+/// pins of the tree it installed, when `install.sh --check` does not pass.
+pub const LEVEL_TOOLS: &str = "bring the tools level with the release (bootstrap.sh user)";
 
 /// What of `~/.config/tehas` a create replaces: the instance, the tokens,
 /// the line naming the instance and the app's key, each as tehas reads it.
@@ -1626,6 +1812,10 @@ fn apply<R: Runner>(
         );
     }
     run_steps(runner, &forget_steps(m, ids, &kept), say)?;
+    // Before the timers start: a slice behind the size gives each cycle
+    // less memory than its gate needs.
+    say("check tehas.slice against the size");
+    check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
 }
 
@@ -1818,6 +2008,40 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
          TEHAS_MCP=1\nTEHAS_MCP_KEYS={key}\n"
     ));
     Ok(out)
+}
+
+/// The first tehas release that reads [`INDUSTRY_VERSION`]: from it on, the
+/// factory's health and footer name the industry that runs it.
+pub const READS_INDUSTRY_VERSION: &str = "v0.25.0";
+
+/// The name in the factory's `~/.config/tehas/env` that tells it which
+/// industry runs it.
+pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
+
+/// Whether a factory at `tag` reads [`INDUSTRY_VERSION`]. A tag that is no
+/// release, such as a branch of a checkout, is taken as one that does not:
+/// the name is then left out, and the factory works as before.
+pub fn reads_industry_version(tag: &str) -> bool {
+    tag == READS_INDUSTRY_VERSION || crate::lifecycle::newer(tag, READS_INDUSTRY_VERSION)
+}
+
+/// `tokens` with industry's `version` for a factory at `tag`: a line of the
+/// secrets that sets [`INDUSTRY_VERSION`] is left out, and industry's own is
+/// added when the factory's tehas reads it. An older tehas is given nothing
+/// new in its settings.
+pub fn with_industry_version(tokens: &str, tag: &str, version: &str) -> String {
+    let mut out: String = tokens
+        .lines()
+        .filter(|l| sets(l) != Some(INDUSTRY_VERSION))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if reads_industry_version(tag) {
+        out.push_str(&format!(
+            "# Set by industry: the industry that runs this factory.\n\
+             {INDUSTRY_VERSION}=v{version}\n"
+        ));
+    }
+    out
 }
 
 /// The bot's token in the factory's tokens, for the release download.
@@ -2031,6 +2255,7 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name)?;
     }
+    let tokens = with_industry_version(&tokens, &f.tag, crate::host::release::version());
     let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,
@@ -2104,6 +2329,7 @@ pub fn install<R: Runner>(
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
+            resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
@@ -2171,6 +2397,7 @@ pub fn install<R: Runner>(
                     say,
                 )?;
             }
+            resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             if installed {
                 say(&format!("tehas {} is installed", f.tag));

@@ -26,6 +26,10 @@
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
 //! max_wait = 86400       # seconds; optional, this is the default
+//! stuck_after = 1800     # seconds, a whole number of 30 s loop turns;
+//!                        # optional, this is the default. A factory with
+//!                        # room and issues in line that starts nothing for
+//!                        # longer is reported stuck
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
 //!                        # industry's models, foreman, millwright and the
@@ -108,7 +112,10 @@
 //!
 //! A factory's `factory.toml` may hold `[foreman]` with `tickets` and
 //! `wizard` only, to set them for that factory (specs
-//! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`).
+//! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`), and
+//! `[release]`, the files that carry its version and the line in each that
+//! holds it (see [`Release`]). Without `[release]` foreman shows no release
+//! buttons.
 //!
 //! The ticket wizard's part is optional, and needed once the wizard is on for
 //! any factory. It needs `[foreman]`, which holds the sign-ins it uses, and
@@ -193,7 +200,7 @@
 
 pub mod envfile;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -202,6 +209,14 @@ use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
 pub const MAX_WAIT_DEFAULT: i64 = 86_400;
+
+/// How long a factory may have room and issues in line and start nothing
+/// before it is reported stuck, when the pool sets none: sixty loop turns.
+pub const STUCK_AFTER_DEFAULT: i64 = 1_800;
+
+/// The loop's turn, which `stuck_after` is counted in: a threshold between
+/// two turns is one the loop cannot cross on a turn.
+const TURN: i64 = 30;
 
 /// What a factory or a pool may spend on industry's models before industry
 /// stops starting its cycles (spec, "Limits, later"). `None` everywhere is
@@ -836,6 +851,7 @@ pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
 pub struct Pool {
     pub ceiling: u32,
     pub max_wait: i64,
+    pub stuck_after: i64,
     /// What the pool may spend; [`Budget::is_none`] when it sets none.
     pub budget: Budget,
 }
@@ -845,6 +861,7 @@ impl Pool {
         decision::Pool {
             ceiling: self.ceiling,
             max_wait: self.max_wait,
+            stuck_after: self.stuck_after,
         }
     }
 }
@@ -874,6 +891,81 @@ pub struct Factory {
     pub tickets: Option<Tickets>,
     /// Its own `[foreman] wizard`, which wins over industry's.
     pub wizard: Option<bool>,
+    /// How its releases are made, when it says (spec
+    /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
+    pub release: Option<Release>,
+}
+
+/// A factory's `[release]`: the files that carry the project's version, and
+/// the one line in each that holds it.
+///
+/// ```toml
+/// [release]
+/// files = ["Cargo.toml"]
+/// pattern = 'version = "{version}"'
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// Paths in the repository, relative, without `..`.
+    pub files: Vec<String>,
+    /// One line, with `{version}` once where the version stands.
+    pub pattern: String,
+}
+
+/// The most files a release changes.
+pub const RELEASE_FILES_MAX: usize = 20;
+/// The longest release pattern.
+const RELEASE_PATTERN_MAX: usize = 200;
+
+/// A path in a repository a release may write: relative, of plain parts, no
+/// `.` or `..`, at most 200 bytes.
+pub fn is_repo_path(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 200
+        && p.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+fn release_of(at: &str, file: Option<ReleaseFile>, problems: &mut Vec<String>) -> Option<Release> {
+    let file = file?;
+    let mut ok = true;
+    if file.files.is_empty() || file.files.len() > RELEASE_FILES_MAX {
+        problems.push(format!(
+            "{at}: release files must name 1 to {RELEASE_FILES_MAX} files"
+        ));
+        ok = false;
+    }
+    for f in file.files.iter().filter(|f| !is_repo_path(f)) {
+        problems.push(format!(
+            "{at}: release file {f:?} is not a relative path in the repository"
+        ));
+        ok = false;
+    }
+    let mut seen = BTreeSet::new();
+    for f in file.files.iter().filter(|f| !seen.insert(f.as_str())) {
+        problems.push(format!("{at}: release file {f:?} is named twice"));
+        ok = false;
+    }
+    let p = &file.pattern;
+    if p.matches("{version}").count() != 1
+        || p.len() > RELEASE_PATTERN_MAX
+        || p.chars().any(char::is_control)
+    {
+        problems.push(format!(
+            "{at}: release pattern {p:?} must be one line of at most {RELEASE_PATTERN_MAX} bytes with {{version}} once"
+        ));
+        ok = false;
+    }
+    ok.then_some(Release {
+        files: file.files,
+        pattern: file.pattern,
+    })
 }
 
 /// What a factory's `[machine]` adds to the image.
@@ -1067,6 +1159,7 @@ pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 struct PoolFile {
     ceiling: u32,
     max_wait: Option<i64>,
+    stuck_after: Option<i64>,
     #[serde(default)]
     servers: Vec<Server>,
     budget: Option<BudgetFile>,
@@ -1084,6 +1177,15 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     foreman: Option<FactoryForemanFile>,
+    release: Option<ReleaseFile>,
+}
+
+/// A factory's `[release]` as written; [`release_of`] checks it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseFile {
+    files: Vec<String>,
+    pattern: String,
 }
 
 /// A factory's `[foreman]`: only what a factory may set apart from industry.
@@ -2032,6 +2134,12 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                 "industry.toml: pool {name}: max_wait must be at least 1 second"
             ));
         }
+        let stuck_after = p.stuck_after.unwrap_or(STUCK_AFTER_DEFAULT);
+        if stuck_after < TURN || stuck_after % TURN != 0 {
+            problems.push(format!(
+                "industry.toml: pool {name}: stuck_after must be a whole number of {TURN} s loop turns"
+            ));
+        }
         for server in &p.servers {
             problems.extend(server_problems(&name, server));
         }
@@ -2046,6 +2154,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             Pool {
                 ceiling: p.ceiling,
                 max_wait,
+                stuck_after,
                 budget,
             },
         );
@@ -2448,6 +2557,7 @@ fn factory(
         file.foreman.as_ref().and_then(|f| f.tickets.as_deref()),
         &mut problems,
     );
+    let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -2462,6 +2572,7 @@ fn factory(
         budget,
         tickets,
         wizard: file.foreman.as_ref().and_then(|f| f.wizard),
+        release,
     })
 }
 

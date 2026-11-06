@@ -8,6 +8,7 @@ use std::time::Duration;
 use foreman::achievements;
 use foreman::github::{self, Gh};
 use foreman::line::Kind;
+use queue::ticket::Ticket;
 use queue::{Order, Pin, State};
 use serde_json::{Value, json};
 
@@ -543,7 +544,7 @@ async fn closed_issues_are_read_page_by_page() {
         closed: closed_pages(),
         ..Default::default()
     });
-    // The same instant eight days back, as `closedSince` takes it.
+    // The same instant eight days back, as `since` takes it.
     let now = 1_793_683_200;
     let got = gh(&fake)
         .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
@@ -562,6 +563,14 @@ async fn closed_issues_are_read_page_by_page() {
     );
     assert_eq!(asked[0]["variables"]["after"], Value::Null);
     assert_eq!(asked[1]["variables"]["after"], "c1");
+    // GitHub orders issues by update and filters them by update time: it has
+    // no close to order or filter by, and a query that names one fails.
+    let line = asked[0]["query"].as_str().unwrap();
+    assert!(line.contains("field: UPDATED_AT"), "{line}");
+    assert!(line.contains("since:"), "{line}");
+    assert!(line.contains("$since: DateTime!"), "{line}");
+    assert!(!line.contains("CLOSED_AT"), "{line}");
+    assert!(!line.contains("closedSince"), "{line}");
     // What a card reads is there: the state reason, the close, and the lines
     // of the pulls that closed the issue.
     assert_eq!(got[1]["stateReason"], "COMPLETED");
@@ -583,6 +592,62 @@ async fn closed_issues_are_read_page_by_page() {
         2,
         "both pages were the closed read"
     );
+}
+
+/// One page of the closed issues answer holding `nodes`, the last page.
+fn closed_page_of(nodes: Value) -> Value {
+    json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": "c1"},
+        "nodes": nodes,
+    }}}})
+}
+
+/// A closed issue as the closed issues query answers it, closed at `closed_at`.
+fn closed_node(number: u64, closed_at: Value) -> Value {
+    json!({"__typename": "Issue", "number": number, "title": "An issue",
+        "state": "CLOSED", "body": "", "closedAt": closed_at,
+        "stateReason": "COMPLETED", "labels": {"nodes": []},
+        "subIssues": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []}})
+}
+
+#[tokio::test]
+async fn closed_issues_keep_only_the_closes_in_the_window() {
+    // Both were updated in the window, which is what the query asks: #40 was
+    // closed in it, #41 closed before it and only commented on since.
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![closed_page_of(json!([
+            closed_node(40, json!("2026-11-02T09:00:00Z")),
+            closed_node(41, json!("2026-10-20T09:00:00Z")),
+        ]))],
+        ..Default::default()
+    });
+    // 1793683200 is 2026-11-03T05:20:00Z; the window opens 2026-10-26T05:20:00Z.
+    let now = 1_793_683_200;
+    let got = gh(&fake)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![40]);
+}
+
+#[tokio::test]
+async fn closed_issues_with_no_close_time_are_dropped() {
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![closed_page_of(json!([
+            closed_node(50, Value::Null),
+            closed_node(51, json!("2026-11-02T09:00:00Z")),
+        ]))],
+        ..Default::default()
+    });
+    let now = 1_793_683_200;
+    let got = gh(&fake)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![51]);
 }
 
 #[tokio::test]
@@ -776,6 +841,143 @@ async fn removing_a_label_that_is_gone_is_done() {
 
 // --- sync ---
 
+/// The fake's answers for the ticket state: label events with who and when,
+/// a hold comment, and a `tehas:next` set by the App on #5 and by a person on
+/// #8.
+fn ticket_pages() -> Vec<Value> {
+    serde_json::from_str(include_str!("fixtures/ticket-pages.json")).unwrap()
+}
+
+fn ticket_issue(n: u64) -> Value {
+    ticket_pages()[0]["data"]["repository"]["issues"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["number"] == n)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn label_events_say_who_and_when() {
+    let events = github::label_events(&ticket_issue(7));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].label, "tehas:ready");
+    assert!(events[0].added);
+    assert_eq!(events[0].actor.as_deref(), Some("acme-owner"));
+    assert_eq!(events[0].at, 1_793_865_600, "2026-11-05T08:00:00Z");
+    assert!(!events[1].added);
+}
+
+#[test]
+fn a_hold_comment_is_read_until_ready_comes_after_it() {
+    let issue = ticket_issue(7);
+    let events = github::label_events(&issue);
+    let (hold, posted) = github::hold_of(&issue, &events).unwrap();
+    assert_eq!(hold.by, "acme-owner");
+    assert_eq!(hold.reason, "waits for the design review");
+    assert_eq!(posted, 1_793_876_400, "2026-11-05T11:00:00Z");
+
+    let mut released = issue.clone();
+    released["timelineItems"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"__typename": "LabeledEvent", "createdAt": "2026-11-05T12:00:00Z",
+            "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}),
+        );
+    let events = github::label_events(&released);
+    assert_eq!(github::hold_of(&released, &events), None);
+}
+
+#[test]
+fn a_hold_comment_edited_by_someone_else_holds_nothing() {
+    let mut issue = ticket_issue(7);
+    issue["comments"]["nodes"][0]["editor"] = json!({"login": "someone-else"});
+    assert_eq!(github::hold_of(&issue, &github::label_events(&issue)), None);
+}
+
+#[test]
+fn ticket_reads_give_each_open_issue_its_state() {
+    let issues: Vec<Value> = ticket_pages()[0]["data"]["repository"]["issues"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let view = github::view(&issues, &none(), &markers());
+    let reads = github::ticket_reads(&issues, &view);
+    let state = |n: u64| &reads.iter().find(|r| r.issue == n).unwrap().ticket;
+    assert_eq!(reads.len(), 4);
+    assert_eq!(state(2), &Ticket::Queued);
+    assert!(matches!(state(7), Ticket::Held(_)), "{:?}", state(7));
+}
+
+#[tokio::test]
+async fn the_issues_query_asks_for_label_events_and_comment_times() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: ticket_pages(),
+        ..Default::default()
+    });
+    gh(&gh_fake).issues(REPO).await.unwrap();
+    let query = gh_fake.graphql()[0]["query"].as_str().unwrap().to_owned();
+    assert!(query.contains("LABELED_EVENT, UNLABELED_EVENT"), "{query}");
+    assert!(query.contains("actor { login } label { name }"), "{query}");
+    assert!(
+        query.contains("comments(last: 100) { nodes { createdAt"),
+        "{query}"
+    );
+}
+
+async fn ticket_sync(managed: Option<&str>) -> (github::SyncReport, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: ticket_pages(),
+        next: vec![5, 8],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed,
+        },
+    )
+    .await
+    .unwrap();
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_hand_set_next_is_a_pin_and_is_not_removed() {
+    let (report, writes) = ticket_sync(Some("acme-foreman[bot]")).await;
+    // #8's tehas:next was set by a person: it goes to the top and stays. #5's
+    // was the App's, so the queue takes it off as before.
+    assert_eq!(writes, vec![("remove".to_owned(), 5)]);
+    assert_eq!(report.next, vec![8]);
+    assert_eq!(report.tickets.len(), 4);
+}
+
+#[tokio::test]
+async fn under_labels_a_hand_set_next_comes_off_as_before() {
+    let (report, writes) = ticket_sync(None).await;
+    assert_eq!(
+        writes,
+        vec![
+            ("add".to_owned(), 2),
+            ("remove".to_owned(), 5),
+            ("remove".to_owned(), 8)
+        ]
+    );
+    assert_eq!(report.next, vec![2]);
+    assert!(report.tickets.is_empty());
+}
+
 fn order_two_first() -> Order {
     Order {
         priority: vec![Pin::Issue(2)],
@@ -801,9 +1003,12 @@ async fn unreadable_status_changes_no_labels() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await;
     assert!(got.is_err(), "{got:?}");
@@ -826,9 +1031,12 @@ async fn status_of_another_repo_changes_no_labels() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap_err();
@@ -851,9 +1059,12 @@ async fn sync_marks_what_pick_chose() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -883,9 +1094,12 @@ async fn sync_notes_removed_label() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -913,9 +1127,12 @@ async fn sync_with_nothing_to_start_says_so() {
         &mcp,
         REPO,
         &order_two_first(),
-        1,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 1,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -943,9 +1160,12 @@ async fn sync_takes_next_off_running_and_reserved_without_a_note() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -973,9 +1193,12 @@ async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
         &mcp,
         REPO,
         &order_two_first(),
-        3,
-        &set(&[2, 5]),
-        &markers(),
+        &github::Rules {
+            lanes: 3,
+            reserved: &set(&[2, 5]),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -1005,9 +1228,12 @@ async fn sync_says_an_epic_does_not_start_itself() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -1037,9 +1263,12 @@ async fn sync_already_in_step_writes_nothing() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -1095,4 +1324,279 @@ fn gh_config_refuses_a_token_that_could_break_the_file() {
     assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
     assert!(github::write_gh_config(&d, "").is_err());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
+
+#[tokio::test]
+async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!((base.branch.as_str(), base.sha.as_str()), ("main", "base"));
+    assert_eq!(
+        base.files[0].1,
+        "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4)
+    );
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let pr = gh
+        .open_bump(fake_github::USER_TOKEN, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let by = |what: &str| -> Vec<String> {
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with(what))
+            .map(|(_, who, _)| who.clone())
+            .collect()
+    };
+    assert_eq!(by("GET /repos/acme/acme-web/contents/"), ["app"]);
+    for write in [
+        "POST /repos/acme/acme-web/git/trees",
+        "POST /repos/acme/acme-web/git/commits",
+        "POST /repos/acme/acme-web/git/refs",
+        "POST /repos/acme/acme-web/pulls",
+    ] {
+        assert_eq!(by(write), ["user"], "{write}");
+    }
+    let pull = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/pulls"))
+        .unwrap();
+    assert_eq!(pull.2["head"], "release-v0.9.3");
+    assert_eq!(pull.2["base"], "main");
+    let tree = r
+        .iter()
+        .find(|(req, _, _)| req.ends_with("/git/trees"))
+        .unwrap();
+    assert_eq!(tree.2["base_tree"], "tree0");
+    assert_eq!(tree.2["tree"][0]["content"], "version = \"0.9.3\"\n");
+}
+
+#[tokio::test]
+async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
+    use foreman::milestones::{Bump, Forge};
+    let fake = fake_github::start(fake_github::Script {
+        file: "version = \"0.9.2\"\n".into(),
+        ..Default::default()
+    });
+    let gh = gh(&fake);
+    let base = gh
+        .base("acme/acme-web", &["Cargo.toml".to_owned()])
+        .await
+        .unwrap();
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    let token = fake_github::USER_TOKEN;
+    gh.open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    // The pull request is closed unmerged; GitHub keeps its branch. The
+    // second press moves the branch to its own commit and opens a new one.
+    let pr = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap();
+    assert_eq!(pr, 77);
+    let r = fake.release();
+    let moved: Vec<_> = r
+        .iter()
+        .filter(|(req, _, _)| req.starts_with("PATCH "))
+        .collect();
+    assert_eq!(moved.len(), 1, "{r:?}");
+    assert_eq!(
+        moved[0].0,
+        "PATCH /repos/acme/acme-web/git/refs/heads/release-v0.9.3"
+    );
+    assert_eq!(moved[0].1, "user");
+    assert_eq!(moved[0].2, json!({"sha": "commit1", "force": true}));
+    let pulls = r
+        .iter()
+        .filter(|(req, _, _)| req.ends_with("/pulls"))
+        .count();
+    assert_eq!(pulls, 2);
+    // A branch an open pull request still uses is not moved.
+    fake.with(|s| fake_github::Script {
+        open_heads: vec!["release-v0.9.3".into()],
+        ..s
+    });
+    let e = gh
+        .open_bump(token, "acme/acme-web", &base, &bump)
+        .await
+        .unwrap_err();
+    assert!(e.contains("open pull request #77"), "{e}");
+    let r = fake.release();
+    assert_eq!(
+        r.iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
+    use foreman::milestones::{Bump, Forge};
+    let token = fake_github::USER_TOKEN;
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    // Each head is not industry's bump: another title, a merge, and a parent
+    // the default branch does not hold. The last one is industry's own, on a
+    // parent the default branch has since moved past, and is moved.
+    let heads = [
+        (
+            json!({"message": "my own work", "parents": [{"sha": "base"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "base"}, {"sha": "old"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "elsewhere"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3\n", "parents": [{"sha": "old"}]}),
+            true,
+        ),
+    ];
+    for (head, moved) in heads {
+        let fake = fake_github::start(fake_github::Script {
+            file: "version = \"0.9.2\"\n".into(),
+            ..Default::default()
+        });
+        let gh = gh(&fake);
+        let base = gh
+            .base("acme/acme-web", &["Cargo.toml".to_owned()])
+            .await
+            .unwrap();
+        gh.open_bump(token, "acme/acme-web", &base, &bump)
+            .await
+            .unwrap();
+        fake.with(|s| fake_github::Script {
+            branch_commit: Some(head.clone()),
+            ..s
+        });
+        let got = gh.open_bump(token, "acme/acme-web", &base, &bump).await;
+        let patches = fake
+            .release()
+            .iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count();
+        if moved {
+            assert_eq!(got, Ok(77), "{head}");
+            assert_eq!(patches, 1, "{head}");
+        } else {
+            let e = got.unwrap_err();
+            assert!(
+                e.contains("not a version bump industry made"),
+                "{head}: {e}"
+            );
+            assert_eq!(patches, 0, "{head}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
+    use foreman::milestones::Forge;
+    let fake = fake_github::start(fake_github::Script::default());
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let r = fake.release();
+    assert_eq!(r[0].1, "app");
+    assert_eq!(r[0].2, json!({"ref": "refs/tags/v0.9.3", "sha": "merge"}));
+    // After a restart the tag may be there already: on the same commit it is
+    // fine, on another it is said.
+    fake.with(|s| fake_github::Script {
+        tag_on: Some("merge".into()),
+        ..s
+    });
+    gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "merge")
+        .await
+        .unwrap();
+    let e = gh(&fake)
+        .tag("acme/acme-web", "v0.9.3", "other")
+        .await
+        .unwrap_err();
+    assert!(e.contains("another commit"), "{e}");
+}
+
+/// `sync` over the usual issues with `status` as the factory's answer, and
+/// the writes it made to GitHub.
+async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await;
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_malformed_building_count_changes_no_labels() {
+    // Read as 0, a damaged count would free every lane.
+    for bad in [json!(2.5), json!(-1), json!("x")] {
+        let mut status = status_running_one();
+        status["queue"]["building"] = bad.clone();
+        status["cycles"] = json!([]);
+        let (report, writes) = sync_with(status).await;
+        let err = report.err().unwrap_or_else(|| panic!("{bad} was taken"));
+        assert!(err.contains("queue.building"), "{bad}: {err}");
+        assert!(writes.is_empty(), "{bad}: {writes:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_absent_building_count_reads_the_cycles() {
+    let (want, _) = sync_with(status_running_one()).await;
+    let mut status = status_running_one();
+    status["queue"].as_object_mut().unwrap().remove("building");
+    let (got, _) = sync_with(status.clone()).await;
+    assert_eq!(got.unwrap().next, want.unwrap().next);
+    // Without the running cycle too, both lanes are free: the cycle counted.
+    status["cycles"] = json!([]);
+    let (idle, _) = sync_with(status).await;
+    let (busy, _) = sync_with(status_running_one()).await;
+    assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }

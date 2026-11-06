@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # The issues this factory's millwright must leave alone: owner-only work,
 # epics, issues held for another session. MW_RESERVED in the settings, numbers
-# and ranges a-b, space separated; empty for none. An issue in review is
-# reserved too, but the adapter tells that, not this list.
+# and ranges a-b, space separated; empty for none. An issue a person holds on
+# GitHub (a hold comment, no tehas:ready after it) is reserved too, read by
+# industry-millwright. An issue in review is reserved as well, but the adapter
+# tells that, not this list.
 #
 # Usage: MW_FACTORY=<name> reserved <verb> [args]
 #   list        the reserved numbers, one a line
-#   is <n>      exit 0 when issue n is reserved, 1 when not
+#   is <n>      exit 0 when issue n is reserved or held, 1 when neither
 #   add <n>...  reserve more issues (another session builds them by hand, the
 #               owner holds them): written to the local settings file, which
 #               wins over the shared one, so the shared list stays as it is
-# Exit: 0 done or reserved; 1 not reserved; 64 bad usage; 78 settings missing
-#   or malformed, or MW_RESERVED not set at all.
+# Exit: 0 done, reserved or held; 1 neither; 2 the hold could not be read
+#   from GitHub; 64 bad usage; 78 settings missing or malformed, MW_RESERVED
+#   not set at all, or (is) industry-millwright not on PATH.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-usage() { sed -n '7,12p' "$0" >&2; exit 64; }
+usage() { sed -n '9,14p' "$0" >&2; exit 64; }
 
 # Unset is not "none reserved": a factory whose list was never written must
 # not have its owner's issues queued.
@@ -36,7 +39,17 @@ case "${1:-}" in
     # Not a pipe: grep -q stops reading early, and pipefail would then report
     # the writer's broken pipe as "not reserved".
     all=$(mw_reserved_expand)
-    grep -qx "$2" <<<"$all"
+    grep -qx "$2" <<<"$all" && exit 0
+    # Not listed: a person may hold it on GitHub, which stands without the
+    # settings or industry. Anything but "not held" keeps it reserved for
+    # the caller that checks for 1 (rule 2).
+    command -v industry-millwright >/dev/null || { echo "millwright: reserved is needs industry-millwright on PATH" >&2; exit 78; }
+    held=$(industry-millwright held --repo "$MW_REPO" "$2")
+    case $? in
+      0) echo "millwright: $held" >&2; exit 0 ;;
+      1) exit 1 ;;
+      *) echo "millwright: the hold of #$2 was not read" >&2; exit 2 ;;
+    esac
     ;;
   add)
     [ $# -ge 2 ] || usage

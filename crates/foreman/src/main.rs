@@ -33,7 +33,7 @@ use tokio::sync::broadcast;
 
 const USAGE: &str =
     "usage: industry-foreman serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
-                              [--github-api URL] [--github-web URL]
+                              [--relay URL] [--github-api URL] [--github-web URL]
        industry-foreman queue <factory> [<move json>]
        industry-foreman relay --listen ADDRESS --gateway URL --key-file FILE
   serve   run a millwright per factory of [foreman], and the web server
@@ -49,6 +49,8 @@ const USAGE: &str =
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
+          --relay    the relay's URL on this machine, for the assistant in
+                     the ticket chats; without it the chats answer nothing
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
           --github-web  GitHub's sign-in root (https://github.com), for a
@@ -75,6 +77,7 @@ struct Serve {
     secrets: PathBuf,
     pi: PathBuf,
     gate: String,
+    relay: Option<String>,
     github_api: Option<String>,
     github_web: Option<String>,
 }
@@ -101,7 +104,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate"
+                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate" | "--relay"
                     | "--github-api" | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
@@ -124,12 +127,20 @@ fn parse(args: &[String]) -> Result<Command, String> {
             {
                 return Err(format!("--github-api {api:?} is not an http or https URL"));
             }
+            if let Some(relay) = flags.get("--relay")
+                && !relay_url(relay)
+            {
+                return Err(format!(
+                    "--relay {relay:?} is not an http URL of a loopback address and port"
+                ));
+            }
             Ok(Command::Serve(Serve {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
+                relay: flags.get("--relay").map(|r| (*r).to_owned()),
                 github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
                 github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
             }))
@@ -201,6 +212,15 @@ async fn main() -> ExitCode {
 }
 
 // --- relay -------------------------------------------------------------------
+
+/// Whether `url` names the relay as foreman reaches it: plain http to a
+/// loopback address and port, with nothing after. The relay listens on
+/// loopback only, so anything else is not it.
+fn relay_url(url: &str) -> bool {
+    url.strip_prefix("http://")
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+        .is_some_and(|a| a.ip().is_loopback())
+}
 
 async fn relay_command(a: RelayArgs) -> ExitCode {
     let checked = relay::listen_addr(&a.listen).and_then(|at| {
@@ -312,6 +332,7 @@ struct ReadyFactory {
     /// The name the gate's `factory history <p>` is asked for, checked in
     /// `ready` where it is read.
     project: String,
+    tickets: settings::Tickets,
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -325,6 +346,8 @@ struct Ready {
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
+    /// The factories whose tickets industry manages, for their milestones.
+    milestones: Vec<foreman::milestones::Setup>,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -397,6 +420,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         endpoints: settings::endpoints(&settings),
     };
     let mut factories = Vec::new();
+    let mut milestones = Vec::new();
     for name in &foreman.factories {
         let Some(f) = settings.factories.get(name) else {
             problems.push(format!("factories/{name}: missing"));
@@ -430,6 +454,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             }
         };
         known.repos.insert(name.clone(), c.repo.clone());
+        if settings.tickets(name) == settings::Tickets::Managed {
+            milestones.push(foreman::milestones::Setup {
+                factory: name.clone(),
+                repo: c.repo.clone(),
+                release: f.release.clone(),
+            });
+        }
         let mcp_key_name = settings::mcp_key_env(name);
         let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
             continue;
@@ -461,6 +492,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             schedule,
             mcp_key,
             project,
+            tickets: settings.tickets(name),
         });
     }
     if !problems.is_empty() {
@@ -497,6 +529,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         origin: foreman.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
+        milestones,
         oauth,
         wizard,
         gh,
@@ -559,6 +592,7 @@ async fn serve(s: Serve) -> ExitCode {
             schedule,
             mcp_key,
             project,
+            tickets,
         } = ready;
         let session: Arc<dyn Sink> = Arc::new(Session::start(
             spec,
@@ -583,6 +617,8 @@ async fn serve(s: Serve) -> ExitCode {
                 lanes: c.lanes,
                 reserved: c.reserved,
                 markers: c.markers,
+                tickets,
+                login: r.foreman.login.clone(),
                 mcp,
                 index,
                 of,
@@ -595,7 +631,41 @@ async fn serve(s: Serve) -> ExitCode {
     if let Some(w) = r.wizard {
         app.wizard_with(w);
     }
+    app.keep_tickets(
+        watched
+            .iter()
+            .map(|(w, _)| foreman::ticket_chat::Setup {
+                factory: w.name.clone(),
+                repo: w.repo.clone(),
+                tickets: w.tickets,
+                markers: w.markers.clone(),
+            })
+            .collect(),
+        Arc::clone(&gh) as Arc<dyn foreman::ticket_chat::Issues>,
+    );
+    if let Some(relay) = &s.relay {
+        let ask = foreman::assistant::through_relay(relay, &r.foreman.pool, &r.foreman.model);
+        app.keep_assistant(
+            Arc::new(ask),
+            watched
+                .iter()
+                .map(|(w, _)| {
+                    let runs: Arc<dyn foreman::assistant::Runs> = Arc::clone(&w.mcp) as _;
+                    (w.name.clone(), runs)
+                })
+                .collect(),
+        );
+    }
     app.set_known(r.known);
+    app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
+    for setup in r.milestones {
+        tokio::spawn(watch::keep_milestones(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&gh),
+            setup,
+        ));
+    }
     for (w, session) in watched {
         tokio::spawn(watch::watch(
             Arc::clone(&app),

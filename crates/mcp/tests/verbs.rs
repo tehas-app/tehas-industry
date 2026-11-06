@@ -3,26 +3,31 @@
 
 mod fake;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Command, Output};
 
 use fake::{KEY, Script};
 use serde_json::{Value, json};
+use testing::TestDir;
 
-fn key_file(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("industry-mcp-verbs-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("key");
-    std::fs::write(&path, format!("{KEY}\n")).unwrap();
-    path
+/// A directory holding the key file `key`.
+fn key_dir(name: &str) -> TestDir {
+    let dir = TestDir::new(&format!("industry-mcp-verbs-{name}"));
+    std::fs::write(dir.join("key"), format!("{KEY}\n")).unwrap();
+    dir
 }
 
 fn run(fake: &fake::Fake, name: &str, args: &[&str]) -> Output {
+    run_in(fake, &key_dir(name), args)
+}
+
+/// The command with the key file of `dir`, so a test can keep other files
+/// beside it.
+fn run_in(fake: &fake::Fake, dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
         .args(args)
         .env("MW_MCP_URL", &fake.url)
-        .env("MW_MCP_KEY_FILE", key_file(name))
+        .env("MW_MCP_KEY_FILE", dir.join("key"))
         .output()
         .unwrap()
 }
@@ -261,11 +266,12 @@ fn events_print_lines_and_keep_the_cursor() {
             {"cursor": "c-3", "kind": "park", "issue": 12},
         ], "next": "c-3"}),
     ));
-    let mark = key_file("events").with_file_name("mark");
+    let dir = key_dir("events");
+    let mark = dir.join("mark");
     std::fs::write(&mark, "c-1\n").unwrap();
-    let out = stdout(&run(
+    let out = stdout(&run_in(
         &fake,
-        "events",
+        &dir,
         &["events", "--mark", mark.to_str().unwrap()],
     ));
     assert_eq!(out.lines().count(), 2, "{out}");
@@ -277,4 +283,47 @@ fn events_print_lines_and_keep_the_cursor() {
         .map(|s| s.body["params"]["arguments"].clone())
         .collect();
     assert_eq!(asked, [json!({"after": "c-1"})]);
+}
+
+#[test]
+fn count_reads_a_number_or_a_list_and_refuses_the_rest() {
+    use mcp::verbs::count;
+    assert_eq!(count(&json!(null), "f"), Ok(None));
+    assert_eq!(count(&json!(3), "f"), Ok(Some(3)));
+    assert_eq!(count(&json!([1, 2]), "f"), Ok(Some(2)));
+    for bad in [json!(2.5), json!(-1), json!("x"), json!(true), json!({})] {
+        let err = count(&bad, "queue.building").unwrap_err();
+        assert!(err.contains("queue.building"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn status_sweep_refuses_a_malformed_count() {
+    for (name, field, bad) in [
+        ("float", "building", json!(2.5)),
+        ("negative", "building", json!(-1)),
+        ("string", "building", json!("x")),
+        ("inline", "inLine", json!("x")),
+    ] {
+        let fake = fake::start(sweep_script(status(json!({
+            "queue": {"inLine": 0, "building": 0, field: bad},
+            "cycles": [],
+        }))));
+        let out = run(&fake, name, &["status-sweep"]);
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&format!("queue.{field}")), "{name}: {err}");
+    }
+    let fake = fake::start(sweep_script(status(json!({"demand": {"waiting": -1}}))));
+    let out = run(&fake, "waiting", &["status-sweep"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("demand.waiting"));
+}
+
+#[test]
+fn status_sweep_without_a_building_count_reads_the_cycles() {
+    let fake = fake::start(sweep_script(status(json!({"queue": {"inLine": 1}}))));
+    let out = stdout(&run(&fake, "nobuilding", &["status-sweep"]));
+    assert!(out.contains("\nfree 0\n"), "{out}");
 }

@@ -12,7 +12,9 @@ use foreman::scrub::Scrub;
 use foreman::store::Store;
 use foreman::watch::{self, Gate, NO_WATCH, Watched};
 use foreman::web::{App, Sink};
+use queue::ticket::{Source, Ticket};
 use serde_json::{Value, json};
+use settings::Tickets;
 use tokio::sync::broadcast;
 
 #[path = "fake_github/mod.rs"]
@@ -25,6 +27,9 @@ mod fake_mcp;
 const FAKE_PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 const FACTORY: &str = "acme-web";
+/// Foreman's App login as the settings name it; GitHub's events name it
+/// `acme-foreman`.
+const APP_LOGIN: &str = "acme-foreman[bot]";
 
 struct Dir(PathBuf);
 
@@ -84,10 +89,7 @@ impl Setup {
 /// says the read failed and when, rather than showing nothing.
 #[tokio::test]
 async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
-    let s = setup_with(
-        fake_mcp::Script::default(),
-        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
-    );
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
     watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched, &Scrub::default()).await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
@@ -142,6 +144,8 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         lanes: 1,
         reserved: Default::default(),
         markers: Default::default(),
+        tickets: Tickets::Labels,
+        login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
@@ -170,6 +174,27 @@ impl Setup {
             sink,
         ))
     }
+}
+
+/// The closed issues fixture with each close moved into the last few days.
+/// The read keeps only the closes in its window, and a pass reads its window
+/// off the real clock, so the fixture's fixed dates would age out of it.
+fn closed_pages_this_week() -> Vec<Value> {
+    let mut pages: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap();
+    let now = chrono::Utc::now();
+    let mut hours = 0;
+    for page in &mut pages {
+        let nodes = page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        for node in nodes {
+            hours += 6;
+            let at = now - chrono::Duration::hours(hours);
+            node["closedAt"] = json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        }
+    }
+    pages
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
@@ -395,13 +420,8 @@ fn gate_running(script: &str) -> Gate {
 /// shell, and a shell would take `{"a":1,"b":2}` apart as brace expansion
 /// before it reached foreman.
 async fn pass_of(s: &Setup, answer: &str) -> Result<(), String> {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "foreman-history-{}-{}-{}.json",
-        process::id(),
-        std::thread::current().name().unwrap_or("t"),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
+    let dir = testing::TestDir::new("foreman-history");
+    let path = dir.join("answer.json");
     std::fs::write(&path, answer).expect("the answer is written");
     let gate = gate_running(&format!("cat {}", shell_quote(&path.display().to_string())));
     // The read of a pass, so what a test asserts is what the pass keeps.
@@ -571,10 +591,7 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
 async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
-    let s = setup_with(
-        fake_mcp::Script::default(),
-        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
-    );
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
@@ -798,4 +815,148 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
         1,
         "the lines of the pass before are kept"
     );
+}
+
+// --- ticket state ---
+
+/// A watch of one factory whose queue is synced against the fake GitHub's
+/// `ticket-pages.json`, its tickets kept as `tickets` says, with the store
+/// at `db` so a test can open a second one.
+fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
+    let d = dir();
+    let path = db.unwrap_or_else(|| d.0.join("chat.db"));
+    let store = Arc::new(Store::open(&path).unwrap());
+    let (notify, _) = broadcast::channel(64);
+    let session = Arc::new(Double::default());
+    let sink: Arc<dyn Sink> = session.clone();
+    let app = App::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
+    let fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        "factory_status",
+        json!({"status": "pass", "repo": "acme/acme-web", "cycles": [{"issue": 6, "running": true}]}),
+    ));
+    let github = fake_github::start(fake_github::Script {
+        pages: serde_json::from_str(include_str!("fixtures/ticket-pages.json")).unwrap(),
+        next: vec![5, 8],
+        ..Default::default()
+    });
+    let gh = Arc::new(Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&github.url));
+    let watched = Arc::new(Watched {
+        name: FACTORY.into(),
+        repo: "acme/acme-web".into(),
+        project: FACTORY.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: Default::default(),
+        tickets,
+        login: APP_LOGIN.into(),
+        mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        index: 0,
+        of: 1,
+    });
+    Setup {
+        _dir: d,
+        store,
+        app,
+        session,
+        watched,
+        gh,
+        _fake: fake,
+        github: Some(github),
+    }
+}
+
+async fn queue_pass(s: &Setup) {
+    watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_labels_factory_gets_no_rows() {
+    let s = setup_queue(Tickets::Labels, None);
+    queue_pass(&s).await;
+    for n in [2, 5, 7, 8] {
+        assert_eq!(s.store.ticket(FACTORY, n).unwrap(), None, "#{n}");
+    }
+    assert!(s.store.tickets(FACTORY).unwrap().is_empty());
+    // The queue still ran: a person's tehas:next comes off under labels.
+    let writes = s.github.as_ref().unwrap().writes();
+    assert!(writes.contains(&("remove".to_owned(), 8)), "{writes:?}");
+}
+
+#[tokio::test]
+async fn a_sync_records_who_set_a_label() {
+    let s = setup_queue(Tickets::Managed, None);
+    queue_pass(&s).await;
+    let (state, history) = s.store.ticket(FACTORY, 2).unwrap().unwrap();
+    assert_eq!(state, Ticket::Queued);
+    assert_eq!(history.len(), 1, "{history:?}");
+    let row = &history[0];
+    assert_eq!(row.source, Source::Person("acme-owner".into()));
+    assert_eq!(row.what, "acme-owner assigned this to be worked on");
+    assert_eq!(row.before, "Not assigned");
+    assert_eq!(row.after, "Assigned to be worked on");
+    assert_eq!(row.at, 1_793_872_800, "2026-11-05T10:00:00Z");
+
+    // A second sync of the same events adds no row.
+    queue_pass(&s).await;
+    let (_, again) = s.store.ticket(FACTORY, 2).unwrap().unwrap();
+    assert_eq!(again, history);
+}
+
+#[tokio::test]
+async fn the_app_s_own_next_is_the_queue_s() {
+    let s = setup_queue(Tickets::Managed, None);
+    queue_pass(&s).await;
+    let (_, history) = s.store.ticket(FACTORY, 5).unwrap().unwrap();
+    let next = history
+        .iter()
+        .find(|r| r.what == "this is next in the queue")
+        .unwrap_or_else(|| panic!("{history:?}"));
+    assert_eq!(next.source, Source::App);
+    // The App's label is the queue's to take off; a person's #8 is left.
+    let writes = s.github.as_ref().unwrap().writes();
+    assert_eq!(writes, vec![("remove".to_owned(), 5)]);
+}
+
+#[tokio::test]
+async fn a_lost_store_is_rebuilt_from_github() {
+    let s = setup_queue(Tickets::Managed, None);
+    queue_pass(&s).await;
+    let first = s.store.tickets(FACTORY).unwrap();
+
+    // A new store, as after the old one was lost: one sync rebuilds it.
+    let lost = dir();
+    let again = setup_queue(Tickets::Managed, Some(lost.0.join("chat.db")));
+    queue_pass(&again).await;
+    let rebuilt = again.store.tickets(FACTORY).unwrap();
+    assert_eq!(rebuilt, first);
+
+    let (state, history) = again.store.ticket(FACTORY, 7).unwrap().unwrap();
+    let Ticket::Held(hold) = &state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(hold.by, "acme-owner");
+    assert_eq!(hold.reason, "waits for the design review");
+    assert_eq!(again.store.hold(FACTORY, 7).unwrap().as_ref(), Some(hold));
+    let last = history.last().unwrap();
+    assert_eq!(last.what, "acme-owner held this");
+    assert_eq!(last.before, "Assigned to be worked on");
+    assert_eq!(last.source, Source::Person("acme-owner".into()));
+}
+
+#[tokio::test]
+async fn a_kept_ticket_that_is_no_longer_open_is_done() {
+    let s = setup_queue(Tickets::Managed, None);
+    s.store
+        .set_ticket(FACTORY, 40, &Ticket::Queued, None, &[], 1)
+        .unwrap();
+    queue_pass(&s).await;
+    let (state, history) = s.store.ticket(FACTORY, 40).unwrap().unwrap();
+    assert_eq!(state, Ticket::Done);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].what, "this was closed");
+    // Once done, a later sync adds nothing.
+    queue_pass(&s).await;
+    assert_eq!(s.store.ticket(FACTORY, 40).unwrap().unwrap().1.len(), 1);
 }

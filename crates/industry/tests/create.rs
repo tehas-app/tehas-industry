@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Boot, From, Ids, InstancePush, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup,
-    Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
+    Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
+    Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
-    release_files, release_steps, restore_steps, run_steps, tokens, upgrade_files, with_mcp,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
+    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, slice_check,
+    tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -261,8 +262,24 @@ impl Fake {
     }
 
     fn lookup(&self, line: &str) -> io::Result<Output> {
+        // The machine is at its size, 4 CPUs and 8 GiB, and its systemd
+        // sees it, unless a test answers otherwise.
+        let sized = [
+            ("ask: incus config get acme-web limits.cpu", "4\n"),
+            ("ask: incus config get acme-web limits.memory", "8GiB\n"),
+            (
+                "ask: incus exec acme-web -- systemctl show tehas.slice",
+                "6442450944\n",
+            ),
+        ];
+        let stdout = sized
+            .iter()
+            .find(|(starts, _)| line.starts_with(starts))
+            .map(|(_, out)| out.as_bytes().to_vec())
+            .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
             status: Some(0),
+            stdout,
             ..Output::default()
         }))
     }
@@ -427,6 +444,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
+        release: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -498,6 +516,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
+        release: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -743,9 +762,10 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "tehas setup",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            LEVEL_TOOLS,
             "install.sh --check",
         ],
-        "no checkout, no bootstrap: the installer did that"
+        "no checkout; bootstrap.sh user only when the check does not pass"
     );
     let setup_step = steps.iter().find(|s| s.what == "tehas setup").unwrap();
     assert_eq!(
@@ -904,6 +924,7 @@ impl Dirs {
                 settings::Pool {
                     ceiling: 2,
                     max_wait: 86_400,
+                    stuck_after: settings::STUCK_AFTER_DEFAULT,
                     budget: settings::Budget::default(),
                 },
             )]),
@@ -928,6 +949,7 @@ impl Dirs {
                     budget: settings::Budget::default(),
                     tickets: None,
                     wizard: None,
+                    release: None,
                 },
             )]),
             gateway: None,
@@ -1736,6 +1758,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "remove the app key setup was given",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            LEVEL_TOOLS,
             "install.sh --check",
         ]
     );
@@ -2898,4 +2921,273 @@ fn a_question_that_timed_out_counts_as_no_answer() {
         assert!(e.contains("acme-web"), "{e}");
         assert!(e.contains("no answer"), "{e}");
     }
+}
+
+#[test]
+fn incus_memory_values_are_read_as_bytes() {
+    assert_eq!(memory_bytes("8GiB"), Some(8 << 30));
+    assert_eq!(memory_bytes("8192MiB"), Some(8 << 30));
+    assert_eq!(memory_bytes("2GB"), Some(2_000_000_000));
+    assert_eq!(memory_bytes("1024"), Some(1024));
+    assert_eq!(memory_bytes(" 24GiB\n"), Some(24 << 30));
+    for unknown in ["", "50%", "GiB", "8 GiB", "8XiB"] {
+        assert_eq!(memory_bytes(unknown), None, "{unknown:?}");
+    }
+}
+
+#[test]
+fn the_slice_is_three_quarters_of_the_size() {
+    // 75% of 8 GiB, and of 24 GiB, as systemd answers them.
+    slice_check("6442450944\n", 8).unwrap();
+    slice_check("19327352832", 24).unwrap();
+    // systemd rounds to its pages.
+    slice_check("6442446848", 8).unwrap();
+    // A slice loaded at 16 GiB on a machine given 24: 12 GiB, not 18.
+    let e = slice_check("12884901888", 24).unwrap_err();
+    assert!(
+        e.contains("12.0 GiB") && e.contains("18.0 GiB") && e.contains("24 GiB"),
+        "{e}"
+    );
+    // No ceiling, or no answer, fails closed.
+    for odd in ["infinity", "", "[not set]"] {
+        assert!(slice_check(odd, 8).is_err(), "{odd:?}");
+    }
+}
+
+#[test]
+fn every_create_lets_systemd_see_the_size() {
+    let steps = machine_steps(&machine());
+    let reload = steps.last().unwrap();
+    assert_eq!(args(reload), "exec acme-web -- systemctl daemon-reload");
+    assert!(reload.unless.is_none(), "applied on every run");
+}
+
+/// A machine that is there and runs, with the user made.
+fn made_machine() -> Fake {
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    fake
+}
+
+#[test]
+fn a_running_machine_below_its_size_is_given_it_and_systemd_reloaded() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.cpu", 0, "2\n");
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "4GiB\n");
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let at = |start: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} in {calls:#?}"))
+    };
+    let set = at("incus config set acme-web limits.cpu=4 limits.memory=8GiB");
+    let reload = at("incus exec acme-web -- systemctl daemon-reload");
+    let slice = at("ask: incus exec acme-web -- systemctl show tehas.slice -p MemoryMax --value");
+    let timers = calls
+        .iter()
+        .position(|c| c.contains("start the enabled") || c.contains("list-unit-files"))
+        .unwrap();
+    assert!(
+        set < reload && reload < slice && slice < timers,
+        "{calls:#?}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
+}
+
+#[test]
+fn a_machine_at_its_size_is_left_as_it_is() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set")),
+        "nothing to set"
+    );
+    assert!(said.iter().any(|l| l == "the machine is at its size"));
+}
+
+#[test]
+fn a_running_machine_is_never_given_less_memory() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("16GiB") && e.contains("industry factory drain acme-web"),
+        "{e}"
+    );
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set") || c.contains("tehas setup")),
+        "stopped before the machine was touched"
+    );
+}
+
+#[test]
+fn a_stopped_machine_is_given_a_smaller_size_before_it_starts() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer("ask: incus config get acme-web limits.memory", 0, "16GiB\n");
+    fake.answer("ask: incus exec acme-web -- true", 1, "");
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let set = calls
+        .iter()
+        .position(|c| c.starts_with("incus config set acme-web limits.cpu=4 limits.memory=8GiB"))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c == "incus start acme-web")
+        .unwrap();
+    assert!(set < start, "{calls:#?}");
+}
+
+#[test]
+fn a_limit_that_cannot_be_read_stops_the_create() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer_err(
+        "ask: incus config get acme-web limits.cpu",
+        1,
+        "no such key",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("limits.cpu") && e.contains("no such key"), "{e}");
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("incus config set"))
+    );
+}
+
+#[test]
+fn a_slice_behind_the_size_stops_the_create_before_the_timers_start() {
+    let d = Dirs::new();
+    let fake = made_machine();
+    fake.answer(
+        "ask: incus exec acme-web -- systemctl show tehas.slice",
+        0,
+        "4294967296\n",
+    );
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("tehas.slice") && e.contains("4.0 GiB"), "{e}");
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("list-unit-files") || c.contains("install.sh --check")),
+        "no timer started on a slice behind the size"
+    );
+}
+
+const RELEASE_CHECK: &str = "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+     --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+
+#[test]
+fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let check = format!(
+        "ask: incus exec acme-web {RELEASE_CHECK} --env {PATH} -- runuser -u tehas -- \
+         ./install.sh --check"
+    );
+    fake.answer(&check, 1, "");
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let at = |end: &str| {
+        calls
+            .iter()
+            .rposition(|c| c.starts_with("incus exec acme-web") && c.ends_with(end))
+            .unwrap_or_else(|| panic!("{end} not in {calls:#?}"))
+    };
+    let bootstrap = at("-- runuser -u tehas -- ./bootstrap.sh user");
+    assert!(
+        calls[bootstrap].contains(RELEASE_CHECK),
+        "the new tree's: {}",
+        calls[bootstrap]
+    );
+    let setup = calls
+        .iter()
+        .position(|c| c.contains("/bin/tehas setup --repo acme/web"))
+        .unwrap();
+    assert!(setup < bootstrap);
+    assert!(bootstrap < at("./install.sh --check"));
+    assert!(said.iter().any(|l| l == LEVEL_TOOLS), "{said:?}");
+}
+
+#[test]
+fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("bootstrap.sh")),
+        "{:#?}",
+        fake.calls()
+    );
+    assert!(
+        said.contains(&format!("{LEVEL_TOOLS}: already done")),
+        "{said:?}"
+    );
+}
+
+// --- Industry's version in the factory's tokens ------------------------------
+
+#[test]
+fn a_factory_on_a_tehas_that_reads_it_is_given_industrys_version() {
+    use industry::create::{reads_industry_version, with_industry_version};
+    for tag in ["v0.25.0", "v0.25.1", "v1.0.0"] {
+        assert!(reads_industry_version(tag), "{tag}");
+        assert_eq!(
+            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
+            "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
+             TEHAS_INDUSTRY_VERSION=v0.9.4\n",
+            "industry's line alone, whatever the secrets set"
+        );
+    }
+}
+
+#[test]
+fn a_factory_on_an_older_or_untagged_tehas_is_not_given_the_name() {
+    use industry::create::{reads_industry_version, with_industry_version};
+    for tag in ["v0.24.7", "v0.25.0-rc.1", "v0.8.0", "main", "feature/x"] {
+        assert!(!reads_industry_version(tag), "{tag}");
+        assert_eq!(
+            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
+            "GH_TOKEN=gh\n",
+            "{tag}: a tehas that does not read the name is not given it"
+        );
+    }
+}
+
+#[test]
+fn create_hands_the_factory_industrys_version_only_when_its_tehas_reads_it() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains("TEHAS_INDUSTRY_VERSION"), "{env}");
+
+    let mut s = d.release();
+    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.0".to_owned();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!(
+            "TEHAS_INDUSTRY_VERSION=v{}\n",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{env}"
+    );
 }

@@ -20,7 +20,7 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
             _ => format!("health {health}"),
         }
     }];
-    let in_line = count(&status["queue"]["inLine"]);
+    let in_line = count(&status["queue"]["inLine"], "queue.inLine")?.unwrap_or(0);
     // The server does not say how many slots the factory has or how many
     // are free. Nothing starts while it is paused, stale or without a
     // limit it can use. With nothing building, a slot is free: inLine
@@ -34,7 +34,7 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
             status["limit"]["state"].as_str(),
             Some("expired" | "unreadable")
         );
-    let building = count(&status["queue"]["building"]) > 0
+    let building = count(&status["queue"]["building"], "queue.building")?.unwrap_or(0) > 0
         || status["cycles"]
             .as_array()
             .into_iter()
@@ -42,7 +42,8 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
             .any(|c| c["running"].as_bool() == Some(true));
     let free = u64::from(!blocked && (in_line == 0 || !building));
     lines.push(format!("free {free}"));
-    lines.push(format!("waiting {}", count(&status["demand"]["waiting"])));
+    let waiting = count(&status["demand"]["waiting"], "demand.waiting")?.unwrap_or(0);
+    lines.push(format!("waiting {waiting}"));
     lines.push(format!("queued {in_line}"));
     for issue in stopped["stopped"].as_array().into_iter().flatten() {
         let Some(n) = issue["number"].as_u64() else {
@@ -54,12 +55,21 @@ pub fn sweep(status: &Value, stopped: &Value) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// A count the server gives as a number, or as a list of what it counts.
-fn count(v: &Value) -> u64 {
+/// A count of a `factory_status` answer, such as `queue.building`, which
+/// the server gives as a whole number or as a list of what it counts.
+/// `None` when the answer leaves it out. Anything else is an error naming
+/// `field`: a damaged count read as 0 would show a busy factory as idle.
+pub fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
     match v {
-        Value::Number(n) => n.as_u64().unwrap_or(0),
-        Value::Array(a) => a.len() as u64,
-        _ => 0,
+        Value::Null => Ok(None),
+        Value::Number(n) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("factory_status: {field} is {n}, not a whole number")),
+        Value::Array(a) => Ok(Some(a.len() as u64)),
+        other => Err(format!(
+            "factory_status: {field} is {other}, not a number or a list"
+        )),
     }
 }
 

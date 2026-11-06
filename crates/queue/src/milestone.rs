@@ -171,3 +171,135 @@ fn fnv(s: &str) -> u64 {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
 }
+
+/// The version and name a milestone's title holds, as [`title`] writes it:
+/// "0.9 Ripeä Ilves". The words come back in the lists' own case. A title of
+/// any other shape is not one of industry's milestones.
+pub fn parse_title(title: &str) -> Option<(Version, Name)> {
+    let mut words = title.split(' ');
+    let (major, minor) = words.next()?.split_once('.')?;
+    if major.starts_with('v') {
+        return None;
+    }
+    let version = Version::parse(&format!("{major}.{minor}.0"))?;
+    let adjective = words.next()?.to_lowercase();
+    let animal = words.next()?.to_lowercase();
+    if words.next().is_some() {
+        return None;
+    }
+    let known = adjectives().contains(&adjective.as_str()) && animals().contains(&animal.as_str());
+    known.then_some((version, Name { adjective, animal }))
+}
+
+/// The names of the milestones before `version`, oldest first: what
+/// [`next_name`] takes as the history.
+pub fn history(titles: &[String], version: Version) -> Vec<Name> {
+    let mut named: Vec<(Version, Name)> = titles
+        .iter()
+        .filter_map(|t| parse_title(t))
+        .filter(|(v, _)| *v < version.milestone())
+        .collect();
+    named.sort_by_key(|(v, _)| *v);
+    named.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The project's latest release: the highest version among its tags. Tags
+/// of any other shape are not releases.
+pub fn latest(tags: &[String]) -> Option<Version> {
+    tags.iter().filter_map(|t| Version::parse(t)).max()
+}
+
+/// The open milestones to close once `latest` is out: every one before the
+/// current milestone, which the release left behind.
+pub fn to_close(open: &[Version], latest: Version) -> Vec<Version> {
+    let current = latest.milestone();
+    open.iter().copied().filter(|v| *v < current).collect()
+}
+
+/// A closed issue, as the milestones read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Closed {
+    pub number: u64,
+    pub title: String,
+    /// GitHub's issue type, when it has one.
+    pub issue_type: Option<String>,
+    /// Closed as completed, not as not planned.
+    pub completed: bool,
+    pub is_epic: bool,
+    /// A milestone already holds it.
+    pub in_milestone: bool,
+    /// When it closed, seconds since the epoch.
+    pub closed_at: i64,
+}
+
+/// The closed issues that join the current milestone on their own: a Bug or
+/// a Task, closed as completed after `since`, that no milestone holds. An
+/// issue without a type is read by its title, as the fields read it
+/// (`crate::fields::type_of`). Features and epics wait for a person.
+pub fn joins(closed: &[Closed], since: i64) -> Vec<u64> {
+    closed
+        .iter()
+        .filter(|c| c.completed && !c.is_epic && !c.in_milestone && c.closed_at >= since)
+        .filter(|c| {
+            let kind = c
+                .issue_type
+                .as_deref()
+                .unwrap_or_else(|| crate::fields::type_of(&c.title, false, &[]));
+            kind == "Bug" || kind == "Task"
+        })
+        .map(|c| c.number)
+        .collect()
+}
+
+/// The mark in a release setting's pattern that stands for the version.
+pub const MARK: &str = "{version}";
+
+/// `files`, (path, text), with the version in each set to `version`. In each
+/// file exactly one line must be `pattern` with a version `X.Y.Z` in place
+/// of [`MARK`]; a file with none or with more is refused, by its path, and
+/// nothing is changed (AGENTS.md rule 2). Lines keep their endings.
+pub fn bump(
+    files: &[(String, String)],
+    pattern: &str,
+    version: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if Version::parse(version).is_none() || version.starts_with('v') {
+        return Err(format!("{version:?} is not a version X.Y.Z"));
+    }
+    let Some((before, after)) = pattern.split_once(MARK) else {
+        return Err(format!("the pattern {pattern:?} has no {MARK}"));
+    };
+    if after.contains(MARK) || pattern.contains('\n') {
+        return Err(format!(
+            "the pattern {pattern:?} is not one line with one {MARK}"
+        ));
+    }
+    let matches = |line: &str| -> bool {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        line.strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .is_some_and(|v| Version::parse(v).is_some() && !v.starts_with('v'))
+    };
+    let mut out = Vec::with_capacity(files.len());
+    for (path, text) in files {
+        let found = text.split_inclusive('\n').filter(|l| matches(l)).count();
+        if found != 1 {
+            return Err(format!(
+                "{path}: {found} lines match the release pattern, not one"
+            ));
+        }
+        let changed: String = text
+            .split_inclusive('\n')
+            .map(|l| {
+                if !matches(l) {
+                    return l.to_owned();
+                }
+                let end = &l[l.trim_end_matches(['\r', '\n']).len()..];
+                format!("{before}{version}{after}{end}")
+            })
+            .collect();
+        out.push((path.clone(), changed));
+    }
+    Ok(out)
+}
