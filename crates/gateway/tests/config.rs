@@ -158,6 +158,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
+            wizard: None,
         }
     };
     let web = factory("acme-web");
@@ -198,6 +199,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         foreman: None,
         notes: Vec::new(),
         concierge: None,
+        wizard: None,
         mcp: None,
         archive: None,
         developers: Default::default(),
@@ -330,6 +332,7 @@ fn chat_alone_is_a_gateway_caller() {
         pool: "main".into(),
         url: None,
         tickets: settings::Tickets::Labels,
+        wizard: false,
     });
     let key = "k".repeat(40);
     let env = |var: &str| match var {
