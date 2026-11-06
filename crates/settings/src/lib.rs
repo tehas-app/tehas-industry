@@ -26,6 +26,10 @@
 //! [pool.main]
 //! ceiling = 4            # the most cycles running at once in the pool
 //! max_wait = 86400       # seconds; optional, this is the default
+//! stuck_after = 1800     # seconds, a whole number of 30 s loop turns;
+//!                        # optional, this is the default. A factory with
+//!                        # room and issues in line that starts nothing for
+//!                        # longer is reported stuck
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
 //!                        # industry's models, foreman, millwright and the
@@ -181,6 +185,14 @@ use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
 pub const MAX_WAIT_DEFAULT: i64 = 86_400;
+
+/// How long a factory may have room and issues in line and start nothing
+/// before it is reported stuck, when the pool sets none: sixty loop turns.
+pub const STUCK_AFTER_DEFAULT: i64 = 1_800;
+
+/// The loop's turn, which `stuck_after` is counted in: a threshold between
+/// two turns is one the loop cannot cross on a turn.
+const TURN: i64 = 30;
 
 /// What a factory or a pool may spend on industry's models before industry
 /// stops starting its cycles (spec, "Limits, later"). `None` everywhere is
@@ -756,6 +768,7 @@ pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
 pub struct Pool {
     pub ceiling: u32,
     pub max_wait: i64,
+    pub stuck_after: i64,
     /// What the pool may spend; [`Budget::is_none`] when it sets none.
     pub budget: Budget,
 }
@@ -765,6 +778,7 @@ impl Pool {
         decision::Pool {
             ceiling: self.ceiling,
             max_wait: self.max_wait,
+            stuck_after: self.stuck_after,
         }
     }
 }
@@ -1037,6 +1051,7 @@ pub const IMAGE_DEFAULT: &str = "images:ubuntu/26.04";
 struct PoolFile {
     ceiling: u32,
     max_wait: Option<i64>,
+    stuck_after: Option<i64>,
     #[serde(default)]
     servers: Vec<Server>,
     budget: Option<BudgetFile>,
@@ -2010,6 +2025,12 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                 "industry.toml: pool {name}: max_wait must be at least 1 second"
             ));
         }
+        let stuck_after = p.stuck_after.unwrap_or(STUCK_AFTER_DEFAULT);
+        if stuck_after < TURN || stuck_after % TURN != 0 {
+            problems.push(format!(
+                "industry.toml: pool {name}: stuck_after must be a whole number of {TURN} s loop turns"
+            ));
+        }
         for server in &p.servers {
             problems.extend(server_problems(&name, server));
         }
@@ -2024,6 +2045,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             Pool {
                 ceiling: p.ceiling,
                 max_wait,
+                stuck_after,
                 budget,
             },
         );
