@@ -8,13 +8,16 @@
 //! always a parameter.
 //!
 //! Then the rollout's frame on the host: the lock one rollout of an
-//! industry holds for its whole run, and the steps it runs under it.
+//! industry holds for its whole run, and the steps it runs under it. And the
+//! way out of it by hand: an unlock voids the ticket so a live rollout stops
+//! between steps, and clears what a run that died left, never killing one.
 //!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
 //! `industry`.
 
 pub mod approval;
+pub mod control;
 pub mod hex;
 pub mod keys;
 pub mod layout;
@@ -24,6 +27,7 @@ pub mod releases;
 pub mod rollout;
 pub mod run;
 pub mod ticket;
+pub mod unlock;
 
 /// Seconds since the epoch, as the laptop's clock gives them.
 pub type Seconds = i64;

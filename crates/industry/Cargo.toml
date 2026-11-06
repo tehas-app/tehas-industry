@@ -12,6 +12,9 @@ millwright = { path = "../millwright" }
 control = { path = "../control" }
 decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }
+# `industry fleet`: the host side of industry-fleet's unlock and status.
+# fleet does not depend back on this crate.
+fleet = { path = "../fleet" }
 gateway = { path = "../gateway" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
