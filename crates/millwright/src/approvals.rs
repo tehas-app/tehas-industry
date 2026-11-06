@@ -86,7 +86,11 @@ impl Digest {
                 format!("{word} #{} {} {}", r.number, r.url, one_line(&r.title))
             })
             .collect();
-        out.push(format!("waiting {} shown {}", self.waiting, self.rows.len()));
+        out.push(format!(
+            "waiting {} shown {}",
+            self.waiting,
+            self.rows.len()
+        ));
         out
     }
 
@@ -218,9 +222,7 @@ pub fn waiting(answer: &Value, numbers: &[u64]) -> Result<Vec<Waiting>, String> 
                 .collect();
             let edited = match &i["lastEditedAt"] {
                 Value::Null => NEVER_EDITED.to_owned(),
-                Value::String(s) if !s.is_empty() && !s.contains(char::is_whitespace) => {
-                    s.clone()
-                }
+                Value::String(s) if !s.is_empty() && !s.contains(char::is_whitespace) => s.clone(),
                 _ => return Err(format!("issue {n}: lastEditedAt does not read")),
             };
             Ok(Waiting {

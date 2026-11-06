@@ -30,10 +30,17 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
 fn priority_then_epics_then_loose_and_only_what_needs_approval() {
     let v = view(
         vec![
-            (1, vec![(11, NeedsApproval), (12, CanStart), (13, NeedsApproval)]),
+            (
+                1,
+                vec![(11, NeedsApproval), (12, CanStart), (13, NeedsApproval)],
+            ),
             (2, vec![(21, NeedsApproval), (22, Running)]),
         ],
-        vec![(30, NeedsApproval), (31, Waits(vec![30])), (32, NeedsApproval)],
+        vec![
+            (30, NeedsApproval),
+            (31, Waits(vec![30])),
+            (32, NeedsApproval),
+        ],
     );
     let o = Order {
         priority: vec![Pin::Issue(32), Pin::Epic(2)],
@@ -45,7 +52,10 @@ fn priority_then_epics_then_loose_and_only_what_needs_approval() {
 
 #[test]
 fn an_issue_named_twice_is_listed_once_and_one_not_in_the_view_not_at_all() {
-    let v = view(vec![(1, vec![(11, NeedsApproval)])], vec![(30, NeedsApproval)]);
+    let v = view(
+        vec![(1, vec![(11, NeedsApproval)])],
+        vec![(30, NeedsApproval)],
+    );
     let o = Order {
         priority: vec![Pin::Issue(11), Pin::Issue(99), Pin::Epic(1)],
         epics: vec![1],
