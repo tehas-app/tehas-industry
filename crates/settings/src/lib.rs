@@ -184,6 +184,7 @@
 //! values to `tehas setup` on a command line.
 
 pub mod envfile;
+pub mod release_parse;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
