@@ -1109,6 +1109,54 @@ fn a_missing_secret_is_78_before_any_step() {
     }
 }
 
+/// A `[foreman.senders]` entry for acme-web, added to a world's settings.
+fn with_sender(w: &World) {
+    let toml = w.repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n");
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[test]
+fn a_sender_without_its_key_is_78_before_any_step() {
+    let w = full_world();
+    with_sender(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("INDUSTRY_FOREMAN_SENDER_WORK_SESSION"), "{e}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+#[test]
+fn a_senders_key_travels_on_stdin_to_foremans_secrets() {
+    let key = "sender-key-0123456789abcdef";
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_FOREMAN_SENDER_WORK_SESSION", key.to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_sender(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let file = "/var/lib/industry-foreman/secrets/INDUSTRY_FOREMAN_SENDER_WORK_SESSION";
+    assert_eq!(f.input_of(file).unwrap().trim(), key);
+    let push = f.ran().into_iter().find(|l| l.contains(file)).unwrap();
+    assert!(
+        push.ends_with(&format!("put {file} millwright:millwright 0600")),
+        "{push}"
+    );
+    for l in f.every_line() {
+        assert!(!l.contains(key), "a sender's key on a command line: {l}");
+    }
+}
+
 #[test]
 fn a_bad_app_key_is_78() {
     let mut s = all_secrets();

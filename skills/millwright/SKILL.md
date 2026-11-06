@@ -145,7 +145,7 @@ around it.
 
 | Command | What it gives |
 | --- | --- |
-| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
+| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `unreadable`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
@@ -165,6 +165,7 @@ around it.
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests"); exits 2 when GitHub was not read and 3 when the factory's features were not read: report "could not read", not "nothing to write" |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue` / `queue '<move json>'` | Grant mode: the queue's order through `industry-foreman`, which keeps `tehas:next` on what it picks. Bare, it reads: one line of JSON whose `next` is what the queue picks next, in order; `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With one argument, a move as JSON such as `{"kind":"loose","issue":9,"at":0}`, it changes the order and reads it again; `scripts/queue --help` lists every move. Any other argument (`queue next`, `queue priority`) exits 64 with that usage |
+| `scripts/approvals` | The pass's approval digest (see "One approval digest a pass"): the first 5 issues that wait for a person's approval, in the order the queue would start them, as `approve #<n> <url> <title>`, or `changed #<n> ...` for one listed before whose body was edited since; then `waiting <n> shown <k>`. An issue closed or already carrying `tehas:ready` or `tehas:refine` is left out. Exit 2 when GitHub was not read and 3 when the queue was not: send no digest that pass, and say why |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` / `reserved drop <issue>` / `reserved why <issue>` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand, and `drop` takes one back off them (never a person's hold); `why` says where a reservation comes from: the local list, the shared one, or a hold |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
@@ -187,9 +188,10 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health` (a health warning; `refused:` and the server's answer when the
-factory's server turned the read away; `no status (exit <n>: <why>)` with
-the first line the read wrote on standard error when nothing answered),
+`health`, `unreadable` (no status read; see "When the factory is down":
+`refused:` and the server's answer when the factory's server turned the read
+away, else `no status (exit <n>: <why>)` with the first line the read wrote
+on standard error),
 `disk` (a file system under the floor), `stale` (a ticket or an
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
@@ -246,7 +248,9 @@ For each factory:
 8. **Feed the line** (below) when queued startable work is below free slots
    plus one, after `factory merges` says the line is not waiting on merges
    ("Stop feeding when the line waits on merges").
-9. **Report** (below).
+9. **Approval digest.** `scripts/approvals`, once, as "One approval digest
+   a pass" says, below.
+10. **Report** (below), with the digest in it.
 
 An idle factory is a stop of its own. "Nothing can start" is a claim to check
 each pass: an open ask holds only the issue it names, never the line, and a
@@ -598,7 +602,9 @@ On a stuck report, in that factory's pass:
    (the dispatcher's `wait`, `skip` and `hold` lines) does.
 2. Clear what the grant lets you: a blocker that has closed, a stale block,
    a part that can be queued in its place ("Feed the line").
-3. For each blocker left, the step only a person can take, as one ask per
+3. A blocker that is the owner's approval goes in the pass's approval
+   digest ("One approval digest a pass"), not in an ask. For each other
+   blocker left, the step only a person can take, as one ask per
    issue: `mw-mem ask add <issue> "<blocker and the one step the person has to take>"`,
    with the issue's link in the report. Once per blocker: an open ask for
    the issue already says it, so do not add a second. Then one report line
@@ -662,7 +668,8 @@ already ran. A change to the body ends the person's approval, so the
 requeue is the person's. That, and anything else
 that starts work (a new or reshaped issue's first approval, a planning
 session, a refine again after one that failed), is prepared by the
-millwright, then asked of the person in the chat with the issue's link.
+millwright, then asked of the person in the chat with the issue's link. A
+first approval is asked in the pass's approval digest, never on its own.
 
 With `MW_FEED=1` the grant also lets the millwright give the first ready to
 an issue a person wrote. Take those clear enough to run as they are, in the
@@ -690,6 +697,34 @@ same pass: the open epics' parts, true backlog items, the factory's
 improvement proposals, bug tickets. When there is nothing left to shape
 either, the idle time goes to an audit (`../millwright-audit/SKILL.md`),
 which files work for later.
+
+### One approval digest a pass
+
+What waits for a person's `tehas:ready` is asked once a pass for each
+factory, in one message, not one ask an issue: a stream of single asks with
+no order is what left 184 issues waiting on 2026-11-04 (#405, #407).
+
+1. Run `scripts/approvals` once, after the pass has fed and shaped what it
+   can. It lists at most 5 issues in the order the queue would start them,
+   so the owner's first approval is the one that starts first.
+2. Send its rows as one block under `What waits:`, one row an issue in the
+   report's row shape, with its link and one line of why it waits (a first
+   start under `MW_FEED=0`, a requeue after a body change, a refine again),
+   and `choices:` with nothing after it: the owner approves on GitHub, so
+   there is nothing to press. Then one line: `<waiting> wait for approval,
+   <shown> shown, in queue order`.
+3. An `approve` row is asked for approval. A `changed` row is not: its body
+   changed since a digest listed it, so the approval it would give covers a
+   text nobody has read. Read it again this pass, say in its row what
+   changed, and shape it if it needs it; the next digest asks for it.
+4. Record no `mw-mem ask` for these rows. The digest is asked again each
+   pass from the queue as it is, so an issue the owner approved leaves it on
+   its own, and an open ask would only say the same thing twice.
+
+The millwright never applies `tehas:ready` for the owner because of a
+digest: an approval is still a person's label. Where `scripts/approvals`
+exits non-zero, send no digest that pass and say in the report what was
+not read.
 
 ### Report
 
@@ -760,6 +795,15 @@ A failed connection to a factory's MCP URL is not a factory that is down.
 Name the URL and the error, with any credential in the URL left out, and say
 only that this URL did not answer: the host and the factory can both be up
 while the URL is wrong.
+
+A refused read is not a factory that is down either. A 401, 403 or 502 from
+`/mcp` while `/health` answers 200 is a broken read path: the key, its scope
+or the proxy in front of the server. The adapter's sweep then reads the
+health page and says so on a first line, `source health-page (mcp refused:
+<status>)`; `industry status` marks that factory `stops not read`, and a
+factory with no status at all `unreadable`, and exits 1 when it read none.
+Read the stops from GitHub, and say in the report what was not read and why.
+Do not take a quiet sweep for an industry with nothing to do.
 
 ## Hard rules
 

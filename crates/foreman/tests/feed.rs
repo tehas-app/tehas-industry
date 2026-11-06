@@ -60,6 +60,10 @@ fn the_pass_prompt_begins_with_the_pass_and_states_the_feed() {
         "{p}"
     );
     assert!(p.contains("`feed: on, from`"), "{p}");
+    assert!(
+        p.contains("your reply in the chat does not carry it"),
+        "{p}"
+    );
     assert!(p.contains("name it as stale"), "{p}");
     assert!(!p.contains("in your environment"), "{p}");
 }

@@ -7,6 +7,7 @@
 //! [`facts::read`] says what millwright may decide on an issue, and
 //! [`check::check`] holds the model's answer to that.
 
+pub mod approvals;
 pub mod bounded;
 pub mod check;
 pub mod comment;
