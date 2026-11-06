@@ -11,8 +11,10 @@
 #                  has pruned; default ~/.config/millwright/$MW_FACTORY.eras
 # With mcp it reads the factory's read-only MCP server through industry-mcp,
 # which needs MW_MCP_URL and MW_MCP_KEY_FILE. MW_FOLLOW_EVERY, optional, is
-# the seconds between follow's polls (15 unset). The verbs the server has no
-# tool for exit 69. chain and overlap read only GitHub, either way; overlap
+# the seconds between follow's polls (15 unset). decisions and park-evidence
+# print the answer of factory_decisions and factory_park. The verbs the
+# server has no tool for exit 69, as does one of those two on a tehas that
+# does not serve it yet. chain and overlap read only GitHub, either way; overlap
 # runs industry-millwright, which reads it as gh is logged in. takeover runs
 # it too, with the ssh settings above. disk and clean run on the machine, so
 # over MCP they go through industry's gate, MW_GATE, the SSH host `industry
@@ -123,8 +125,27 @@ if [ "$reach" = mcp ]; then
         sleep "$((10#$every))"
       done
       ;;
-    decisions) no_mcp decisions factory_decisions ;;
-    park-evidence) no_mcp park-evidence factory_park ;;
+    decisions)
+      # The tool's own answer, newest last, as status gives factory_status.
+      # Its limit is 1 to 200; the SSH path's default of 15 holds here too.
+      n=${2:-15}
+      num "$n"
+      [ "$n" -le 200 ] || { echo "millwright: decisions reads at most 200, not $n" >&2; exit 64; }
+      industry-mcp call factory_decisions "{\"limit\":$n}"
+      rc=$?
+      [ "$rc" -eq 69 ] && no_mcp decisions factory_decisions
+      exit "$rc"
+      ;;
+    park-evidence)
+      # The last stopped run as the park marker and its result log give it:
+      # the step, the cap, the cause and the failing check lines. The branch
+      # and the kept worktree are not served; the report says so.
+      num "${2:-}"
+      industry-mcp call factory_park "{\"issue\":$2}"
+      rc=$?
+      [ "$rc" -eq 69 ] && no_mcp park-evidence factory_park
+      exit "$rc"
+      ;;
     takeover) no_mcp takeover tehas-app/tehas#1131 ;;
     eras) no_mcp eras "factory_sessions with the agent image" ;;
     disk | clean)

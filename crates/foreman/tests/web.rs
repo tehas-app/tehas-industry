@@ -851,6 +851,31 @@ async fn queue_route_says_paused_and_why() {
 }
 
 #[tokio::test]
+async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
+    let s = server().await;
+    let get = || async {
+        let (status, body) = s
+            .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+            .await;
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let q = get().await;
+    let at = q["generatedAt"]
+        .as_str()
+        .expect("a time once GitHub was read");
+    assert!(at.ends_with('Z') && at.len() == 20, "{at}");
+    let age = q["age"].as_i64().expect("an age in seconds");
+    assert!((0..60).contains(&age), "{age}");
+    s.app.paused(FACTORY, "GitHub did not answer".into());
+    let after = get().await;
+    assert_eq!(
+        after["generatedAt"], q["generatedAt"],
+        "a failed sync read nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_move_asks_for_a_sync() {
     let s = server().await;
     let wanted = s.app.sync_wanted(FACTORY).unwrap();

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use chrono::DateTime;
 use queue::pull::{self, Mark};
+use serde_json::Value;
 
 /// The feature `tehas api --json` lists on a release that keeps the prefixes.
 pub const FEATURE: &str = "pr-title";
@@ -27,6 +28,8 @@ pub struct Pull {
     pub draft: bool,
     /// The head branch.
     pub head: String,
+    /// The head commit, whose checks [`Checks`] reads.
+    pub head_sha: String,
     /// The author as REST names it: `<slug>[bot]` for an app.
     pub author: String,
     pub labels: Vec<String>,
@@ -176,10 +179,88 @@ pub fn ago(since: &str, now: i64) -> Option<String> {
     })
 }
 
+/// What a pull request's checks say. A read that was refused or cut short is
+/// [`Checks::Unreadable`], never a pass: on one install GitHub answered a
+/// check read with 403, and the line then looked like a green one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checks {
+    /// Every check finished and none failed.
+    Ok,
+    /// A check failed, timed out, was cancelled or waits on an action.
+    Failing,
+    /// A check has not finished.
+    Pending,
+    /// The head has no check run and no status.
+    None,
+    Unreadable,
+}
+
+impl Checks {
+    pub fn word(self) -> &'static str {
+        match self {
+            Checks::Ok => "ok",
+            Checks::Failing => "failing",
+            Checks::Pending => "pending",
+            Checks::None => "none",
+            Checks::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// The checks of a head from REST's two answers: its check runs
+/// (`commits/<sha>/check-runs`) and its combined status (`commits/<sha>/status`).
+/// A failure seen is a failure even in a list that was cut short; anything else
+/// in one is unreadable, as is an answer without the fields it should have.
+pub fn checks_of(runs: &Value, status: &Value) -> Checks {
+    let (Some(list), Some(total)) = (runs["check_runs"].as_array(), runs["total_count"].as_u64())
+    else {
+        return Checks::Unreadable;
+    };
+    let (Some(state), Some(statuses)) = (status["state"].as_str(), status["total_count"].as_u64())
+    else {
+        return Checks::Unreadable;
+    };
+    let mut seen = Vec::new();
+    for run in list {
+        seen.push(match (run["status"].as_str(), run["conclusion"].as_str()) {
+            (Some("completed"), Some("success" | "neutral" | "skipped")) => Checks::Ok,
+            (Some("completed"), Some(_)) => Checks::Failing,
+            (Some(_), _) => Checks::Pending,
+            (None, _) => Checks::Unreadable,
+        });
+    }
+    // With no status at all GitHub says `pending`: that is no status, not one
+    // that waits.
+    if statuses > 0 {
+        seen.push(match state {
+            "success" => Checks::Ok,
+            "failure" | "error" => Checks::Failing,
+            "pending" => Checks::Pending,
+            _ => Checks::Unreadable,
+        });
+    }
+    if seen.contains(&Checks::Failing) {
+        Checks::Failing
+    } else if total != list.len() as u64 || seen.contains(&Checks::Unreadable) {
+        Checks::Unreadable
+    } else if seen.contains(&Checks::Pending) {
+        Checks::Pending
+    } else if seen.is_empty() {
+        Checks::None
+    } else {
+        Checks::Ok
+    }
+}
+
 /// The factory's pull requests stopped by the rule, one line each, and one
 /// for each whose state cannot be read. The cap and the time are what GitHub
-/// says, or `-`.
-pub fn stuck(pulls: &[Pull], login: &str, now: i64) -> Vec<String> {
+/// says, or `-`. `checks` is asked only for a stuck one.
+pub fn stuck(
+    pulls: &[Pull],
+    login: &str,
+    now: i64,
+    checks: impl Fn(&Pull) -> Checks,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for p in pulls.iter().filter(|p| p.is_factorys(login)) {
         let issue = match p.linked() {
@@ -200,11 +281,12 @@ pub fn stuck(pulls: &[Pull], login: &str, now: i64) -> Vec<String> {
             .find_map(|n| cap_of(&n.body, issue.number));
         let since = issue.stopped.as_deref();
         lines.push(format!(
-            "stuck #{} issue={} cap={} draft={} since={} for={} {}",
+            "stuck #{} issue={} cap={} draft={} checks={} since={} for={} {}",
             p.number,
             issue.number,
             cap.as_deref().unwrap_or("-"),
             if p.draft { "yes" } else { "no" },
+            checks(p).word(),
             since.unwrap_or("-"),
             since.and_then(|s| ago(s, now)).as_deref().unwrap_or("-"),
             p.title,
