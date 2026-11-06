@@ -1140,7 +1140,7 @@ fn the_unit_runs_serve_as_millwright() {
         serve.contains(
             "ExecStart=/usr/local/bin/industry-foreman serve --repo /var/lib/industry-foreman/settings \
              --state /var/lib/industry-foreman --secrets /var/lib/industry-foreman/secrets \
-             --pi /usr/local/bin/pi --gate gate\n"
+             --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810\n"
         ),
         "{serve}"
     );

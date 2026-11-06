@@ -4,7 +4,8 @@
 # create writes. It stops with 78
 # on a missing or malformed setting and is started again, so a fix that
 # arrives with the settings pull is picked up. pi reaches the models through
-# the relay, which holds the gateway key.
+# the relay, which holds the gateway key, and so does the assistant in the
+# ticket chat.
 [Unit]
 Description=industry-foreman: a millwright per factory, the chat and the landing page
 After=network-online.target industry-foreman-relay.service
@@ -12,7 +13,7 @@ Wants=network-online.target industry-foreman-relay.service
 
 [Service]
 User=millwright
-ExecStart=/usr/local/bin/industry-foreman serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --pi /usr/local/bin/pi --gate gate
+ExecStart=/usr/local/bin/industry-foreman serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@
 Restart=always
 RestartSec=30
 

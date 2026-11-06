@@ -54,6 +54,12 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+Industry reports a factory stuck from `waiting`, `room` and the newest
+start, since `tehas status --json` says neither which issues the dispatcher
+holds nor why. Its stuck report therefore carries no blocker list from a
+tehas release that does not add one: `factory decisions` is where the `wait`,
+`skip` and `hold` lines are, each with its issue and reason.
+
 The sweep ends with three `merges` lines from the same read as `factory
 merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
 They are an addition, not one of the shared lines every adapter must answer:
@@ -207,6 +213,36 @@ a stop takes one of three paths:
   approval, so the grant cannot start it: make the change, then hand the
   issue to the owner the same way.
 
+## A person's refine
+
+`tehas:refine` from an account in `TEHAS_ALLOWED_LABELERS` asks for a
+refining session: a planning session that files the request as one issue a
+cycle can finish (tehas `host/docs/operating.md`, "Refining a request"). It
+is always actionable (owner decision, 2026-11-01): the newest `tehas:ready`
+or `tehas:refine` from an allowed account is the approval, and an edit to
+the body since ends it, as for `tehas:ready`. While the label is on, the
+session is asked for or running: the issue is busy, leave it alone.
+
+A refine that failed or parked (a planning turn with exit 2, a handoff
+with `needs-human-attention`) is the millwright's to pick up. The
+millwright binary reads it as approved and offers only `person` and `ask`:
+its `tehas:ready` would build the unrefined request, and under
+`MW_GRANT=millwright` its `tehas:refine` starts nothing outside an epic
+made ready. So what it may do on a refine is:
+
+- read why the session stopped (the bot's last comments, `planning.md`);
+- ask the owner one named question when a choice holds it (the request
+  reads two ways, a part is the owner's to decide);
+- hand it to the owner in the chat with its link and the one step to take:
+  apply `tehas:refine` again (a planner failure, exit 40), change the
+  request first (`draft-invalid`, a body the planner cannot ground), or
+  change a people-only file (`triage.md`, "Where each verdict goes");
+- once the session filed, read the filed issue and apply `tehas:ready` as
+  for any filed part, within the grant.
+
+Never leave a failed refine parked with no word: every pick-up ends in a
+filed issue or a named ask.
+
 ## Epics made ready
 
 An epic is an issue with open sub-issues. The dispatcher never starts one:
@@ -247,7 +283,7 @@ apply (`tehas:plan` or `tehas:ready`).
 | --- | --- |
 | run | cycle |
 | stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
-| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS` |
+| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS`; `tehas:refine` from such an account approves too, for a refining session |
 | in review | an open PR from `feature/issue-<n>-*` that closes the issue |
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
@@ -259,7 +295,8 @@ apply (`tehas:plan` or `tehas:ready`).
 - **A cycle sees only the issue title and body.** Comments never reach it,
   save the millwright grant's marked comment (see "Grant mode").
 - **The label approves the body as it is at labelling time.** Edit the body,
-  then label. The dispatcher reads label events and checks who applied the
+  then label. A person's `tehas:refine` approves the same way (see "A
+  person's refine"). The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
   `tehas:ready` first, then add it.
 - Test for a label with `any(.labels[].name; . == "tehas:running")`, never

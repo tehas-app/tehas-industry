@@ -229,10 +229,40 @@ fn allowance(f: &Value) -> String {
         ),
         _ => "<span class=\"quiet\">not decided yet</span>".to_owned(),
     };
+    if f["stuck"].as_bool() == Some(true) {
+        return format!("{decided} {}", stuck(f));
+    }
     match number(f, "held") {
         Some(held) if held > 0 => format!("{decided} (held {held} s)"),
         _ => decided,
     }
+}
+
+/// A stuck factory: room, issues in line, and nothing started. Not held,
+/// whatever its held clock kept. Its blockers when its tehas says them, and
+/// where to find them when it does not.
+fn stuck(f: &Value) -> String {
+    let secs = number(f, "stuck_for").unwrap_or(0);
+    let blockers: Vec<&str> = f["blockers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let list = if blockers.is_empty() {
+        "<span class=\"quiet\">its tehas does not say what each issue waits on: \
+         <code>tehas dispatch --dry-run</code> does</span>"
+            .to_owned()
+    } else {
+        let items: String = blockers
+            .iter()
+            .map(|b| format!("<li>{}</li>", escape(b)))
+            .collect();
+        format!("<ul class=\"blockers\">{items}</ul>")
+    };
+    format!(
+        "<span class=\"problem\">stuck {secs} s: room and issues in line, nothing started</span>{list}"
+    )
 }
 
 fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {

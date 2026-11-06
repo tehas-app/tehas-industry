@@ -340,13 +340,20 @@ fn epic_marked(body: &str) -> Value {
     })
 }
 
-/// The numbers both readers give: an epic's parts, and a hold's open
-/// blockers (all are open here).
+/// What both readers give: an epic's parts, and a hold's open blockers
+/// (all are open here). The dispatcher counts a comment as a hold only when
+/// it holds a wrapped marker, so a bare `body` is read for the hold inside
+/// a wrapped comment of its own: the same list, read by the same rules.
 fn both(body: &str) -> (Vec<u64>, State) {
     let open: BTreeSet<u64> = (1..=100).collect();
+    let hold = if body.contains("<!-- tehas:blocked") {
+        body.to_string()
+    } else {
+        format!("<!-- {body} -->")
+    };
     (
         github::parts(&epic_marked(body)),
-        github::state(&held(body), &none(), &open, &markers()),
+        github::state(&held(&hold), &none(), &open, &markers()),
     )
 }
 
@@ -361,14 +368,30 @@ fn bare_and_wrapped_markers_read_the_same_through_both_readers() {
     }
 }
 
+#[test]
+fn a_comment_with_only_a_bare_marker_does_not_hold() {
+    // The dispatcher counts only comments with `<!-- tehas:blocked`. A newer
+    // bare marker on a closed #2 does not replace the older wrapped one on
+    // the open #5: tehas still holds on #5, and so does industry.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "tehas:blocked by=2"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5]), &markers()),
+        State::Waits(vec![5])
+    );
+}
+
 /// Refused by both readers: the epic takes no parts from it, and the hold
 /// neither names numbers nor says it waits on nothing.
 fn refused(body: &str) {
-    assert_eq!(
-        both(body),
-        (vec![], State::Unnamed(Unnamed::Unreadable)),
-        "{body}"
-    );
+    assert_eq!(both(body), (vec![], State::Unreadable), "{body}");
 }
 
 #[test]
@@ -415,8 +438,59 @@ fn an_unreadable_marker_is_not_a_wait_on_nothing() {
         &set(&[2]),
         &markers(),
     );
-    assert_eq!(unreadable, State::Unnamed(Unnamed::Unreadable));
+    assert_eq!(unreadable, State::Unreadable);
     assert_ne!(unreadable, no_marker);
+}
+
+#[test]
+fn a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read() {
+    // As the dispatcher's `blockers`: bare text in the comment is never read,
+    // a wrapped marker that does not read is skipped, and the first wrapped
+    // one that reads holds.
+    let open: BTreeSet<u64> = (1..=1000).collect();
+    for (body, on) in [
+        (
+            "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->",
+            vec![712],
+        ),
+        (
+            "Waits on 3 (tehas:blocked by=3, then more).\n<!-- tehas:blocked by=3 -->",
+            vec![3],
+        ),
+        (
+            "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->",
+            vec![6],
+        ),
+        (
+            "<!-- tehas:blocked by=2 and 3 --> fixed: <!-- tehas:blocked by=4 -->",
+            vec![4],
+        ),
+    ] {
+        assert_eq!(
+            github::state(&held(body), &none(), &open, &markers()),
+            State::Waits(on),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read() {
+    let body = "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->";
+    assert_eq!(github::parts(&epic_marked(body)), vec![712]);
+    // A wrapped marker that reads is taken before a bare one, so the epic
+    // and the hold name the same numbers.
+    let body = "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->";
+    assert_eq!(github::parts(&epic_marked(body)), vec![6]);
+}
+
+#[test]
+fn a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text() {
+    let body = "tehas:blocked by=7\n<!-- tehas:blocked by=07 -->";
+    assert_eq!(
+        github::state(&held(body), &none(), &set(&[2, 7]), &markers()),
+        State::Unreadable
+    );
 }
 
 #[test]
@@ -439,6 +513,14 @@ fn a_real_empty_wait_reads_as_it_did() {
         queue::held_back(&Pin::Issue(11), &v).as_deref(),
         Some("it waits on other issues")
     );
+    // A hold that does not read says so, not that it waits on others.
+    v.loose.get_mut(&11).unwrap().state = State::Unreadable;
+    assert_eq!(
+        queue::held_back(&Pin::Issue(11), &v).as_deref(),
+        Some(
+            "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it"
+        )
+    );
 }
 
 #[test]
@@ -451,6 +533,9 @@ fn newest_marker_that_does_not_read_holds() {
         "<!-- tehas:blocked by=2,,3 -->",
         "<!-- tehas:blocked by=2 and 3 -->",
         "<!-- tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21 -->",
+        "<!-- tehas:blocked by=#12 -->",
+        "<!-- tehas:blocked by= 12 -->",
+        "<!-- tehas:blocked -->",
     ] {
         let i = json!({
             "number": 11,
@@ -463,7 +548,7 @@ fn newest_marker_that_does_not_read_holds() {
         });
         assert_eq!(
             github::state(&i, &none(), &set(&[2]), &markers()),
-            State::Unnamed(Unnamed::Unreadable),
+            State::Unreadable,
             "{bad}"
         );
     }
@@ -551,9 +636,11 @@ fn blocked_with(body: &str, comments: Value) -> Value {
 fn a_marker_only_in_the_body_says_so() {
     // Today's commonest case: the marker went into the body, which tehas
     // does not read, so it held the issue on nothing anyone could see.
+    // Any wrapped marker counts, even one that would not read: either way
+    // it has to move into a comment.
     for body in [
         "Waits on the cart.\n\n<!-- tehas:blocked by=5 -->",
-        "tehas:blocked by=5,6",
+        "<!-- tehas:blocked by=5,6 -->",
         "<!-- tehas:blocked by=05 -->",
     ] {
         let i = blocked_with(body, json!([]));
@@ -573,12 +660,20 @@ fn a_marker_only_in_the_body_says_so() {
             "{body}"
         );
     }
-    // Prose naming the marker in the body is not one.
-    let prose = blocked_with("Use the `tehas:blocked by=` marker.", json!([]));
-    assert_eq!(
-        github::state(&prose, &none(), &set(&[5]), &markers()),
-        State::Unnamed(Unnamed::NoMarker)
-    );
+    // Prose naming the marker in the body is not one, and a bare one is no
+    // hold even in a comment, as the dispatcher reads only wrapped markers:
+    // NoMarker, whose words name the wrapped form.
+    for body in [
+        "Use the `tehas:blocked by=` marker.",
+        "tehas:blocked by=5,6",
+    ] {
+        let i = blocked_with(body, json!([]));
+        assert_eq!(
+            github::state(&i, &none(), &set(&[5, 6]), &markers()),
+            State::Unnamed(Unnamed::NoMarker),
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -1758,4 +1853,58 @@ async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
         .await
         .unwrap_err();
     assert!(e.contains("another commit"), "{e}");
+}
+
+/// `sync` over the usual issues with `status` as the factory's answer, and
+/// the writes it made to GitHub.
+async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages(),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await;
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_malformed_building_count_changes_no_labels() {
+    // Read as 0, a damaged count would free every lane.
+    for bad in [json!(2.5), json!(-1), json!("x")] {
+        let mut status = status_running_one();
+        status["queue"]["building"] = bad.clone();
+        status["cycles"] = json!([]);
+        let (report, writes) = sync_with(status).await;
+        let err = report.err().unwrap_or_else(|| panic!("{bad} was taken"));
+        assert!(err.contains("queue.building"), "{bad}: {err}");
+        assert!(writes.is_empty(), "{bad}: {writes:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_absent_building_count_reads_the_cycles() {
+    let (want, _) = sync_with(status_running_one()).await;
+    let mut status = status_running_one();
+    status["queue"].as_object_mut().unwrap().remove("building");
+    let (got, _) = sync_with(status.clone()).await;
+    assert_eq!(got.unwrap().next, want.unwrap().next);
+    // Without the running cycle too, both lanes are free: the cycle counted.
+    status["cycles"] = json!([]);
+    let (idle, _) = sync_with(status).await;
+    let (busy, _) = sync_with(status_running_one()).await;
+    assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }
