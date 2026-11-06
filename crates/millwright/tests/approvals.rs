@@ -119,7 +119,10 @@ fn a_title_is_one_line() {
     let mut i = w(1);
     i.title = "two\nlines  here".into();
     let d = digest(&[i], &[], &BTreeMap::new());
-    assert_eq!(d.lines()[0], "approve #1 https://github.com/o/r/issues/1 two lines here");
+    assert_eq!(
+        d.lines()[0],
+        "approve #1 https://github.com/o/r/issues/1 two lines here"
+    );
 }
 
 #[test]
@@ -164,7 +167,8 @@ fn github_s_answer_reads_in_queue_order_and_a_missing_issue_is_an_error() {
     assert!(!got[1].open);
     assert_eq!(got[1].labels, vec!["tehas:ready"]);
     assert!(waiting(&answer, &[4, 5]).is_err());
-    let no_labels = json!({"data": {"repository": {"i4": {"number": 4, "url": "u", "state": "OPEN"}}}});
+    let no_labels =
+        json!({"data": {"repository": {"i4": {"number": 4, "url": "u", "state": "OPEN"}}}});
     assert!(waiting(&no_labels, &[4]).is_err());
 }
 
@@ -252,7 +256,10 @@ fn the_verb_fails_closed() {
     assert!(o.stdout.is_empty());
     assert!(!dir.join("mw/record").exists());
     // The queue before the foreman's first read: exit 3.
-    let o = run(&dir, r#"{"order": {"priority": [], "epics": [], "loose": []}, "view": null}"#);
+    let o = run(
+        &dir,
+        r#"{"order": {"priority": [], "epics": [], "loose": []}, "view": null}"#,
+    );
     assert_eq!(o.status.code(), Some(3));
     let o = run(&dir, "");
     assert_eq!(o.status.code(), Some(3));
