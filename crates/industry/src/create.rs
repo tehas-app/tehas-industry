@@ -2010,6 +2010,40 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The first tehas release that reads [`INDUSTRY_VERSION`]: from it on, the
+/// factory's health and footer name the industry that runs it.
+pub const READS_INDUSTRY_VERSION: &str = "v0.25.0";
+
+/// The name in the factory's `~/.config/tehas/env` that tells it which
+/// industry runs it.
+pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
+
+/// Whether a factory at `tag` reads [`INDUSTRY_VERSION`]. A tag that is no
+/// release, such as a branch of a checkout, is taken as one that does not:
+/// the name is then left out, and the factory works as before.
+pub fn reads_industry_version(tag: &str) -> bool {
+    tag == READS_INDUSTRY_VERSION || crate::lifecycle::newer(tag, READS_INDUSTRY_VERSION)
+}
+
+/// `tokens` with industry's `version` for a factory at `tag`: a line of the
+/// secrets that sets [`INDUSTRY_VERSION`] is left out, and industry's own is
+/// added when the factory's tehas reads it. An older tehas is given nothing
+/// new in its settings.
+pub fn with_industry_version(tokens: &str, tag: &str, version: &str) -> String {
+    let mut out: String = tokens
+        .lines()
+        .filter(|l| sets(l) != Some(INDUSTRY_VERSION))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if reads_industry_version(tag) {
+        out.push_str(&format!(
+            "# Set by industry: the industry that runs this factory.\n\
+             {INDUSTRY_VERSION}=v{version}\n"
+        ));
+    }
+    out
+}
+
 /// The bot's token in the factory's tokens, for the release download.
 pub fn github_token(tokens: &str) -> Option<String> {
     value_of(tokens, "GH_TOKEN")
@@ -2221,6 +2255,7 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name)?;
     }
+    let tokens = with_industry_version(&tokens, &f.tag, crate::host::release::version());
     let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,
