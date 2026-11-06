@@ -75,13 +75,25 @@ scope, none suggests the industry or global scope.
 - `lesson add <scope> <topic> <rule> <why> [case]`: a candidate. The rule is
   an instruction ("Name the doc page in the deliverable's paths"), the why is
   the evidence in one line.
+- A lesson that holds only under one value of a setting says so with
+  `--under MW_FEED` (or `MW_GRANT`, `MW_REACH`): it records the value now,
+  and recall leaves the lesson out once the factory's value differs.
+- A lesson that names a setting (`MW_*`, `TEHAS_*`), or is `--under` one,
+  needs `--source <file>:<KEY>`, the settings file and key you read, such as
+  `instance.env:TEHAS_MILLWRIGHT_FEED`. Never infer a setting from behaviour,
+  such as who wrote a label or what a bot did: `lesson add` refuses
+  `--source observed` for such a lesson. Any other lesson may say
+  `--source observed`.
 - `lesson seen <id> [case]` each time it held. Link the case.
-- `lesson set <id> retired` when it failed or the cause is gone (a fix
-  merged, a version moved on). Do not delete: a retired lesson explains old
-  cases.
+- `lesson set <id> retired <who> <evidence>` when it failed or the cause is
+  gone (a fix merged, a version moved on). It keeps who and when on the
+  lesson and logs a `lesson-retired` act on issue 0. Do not delete: a retired
+  lesson explains old cases.
 - `lesson set <id> adopted` once it is folded into the skill.
 - `lesson stale <days>`: this factory's own lessons neither seen nor kept in
-  that many days, oldest first, at most 20.
+  that many days, and those written under a setting that has changed since;
+  and any lesson in scope that names a setting with no source. Oldest first,
+  at most 20. A row listed for its setting or its source ends with why.
 - `lesson keep <id>` when a stale lesson stays: it leaves that list until it
   ages again. Works only on this factory's lessons.
 
