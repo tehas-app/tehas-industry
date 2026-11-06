@@ -121,4 +121,10 @@ if [ "${1:-}" = follow ] && [ -n "${MW_WATCHED:-}" ]; then
   echo "factory: the chat watches this factory, and its events come to you as messages" >&2
   exit 69
 fi
+# Once a pass, in step 1: a trait the pass reads nothing for looks covered
+# otherwise.
+if [ "$*" = status ]; then
+  unread=$(mw_traits_unread | tr '\n' ' ')
+  [ -z "$unread" ] || echo "factory: no traits file for ${unread% }: nothing is read for them" >&2
+fi
 exec "$MW_ADAPTER_SH" "$@"

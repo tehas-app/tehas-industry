@@ -105,8 +105,8 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused` |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
-| `decisions` | exits 69 until tehas has `factory_decisions` |
-| `park-evidence` | exits 69 until tehas has `factory_park` |
+| `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
+| `park-evidence` | `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
@@ -115,7 +115,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
-| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3 |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3. A `differs` line is evidence only where the factory does not keep its own prefixes; where it does, the poll mends it. While a pull request that changes the title rule is open, read and write no title |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -362,6 +362,9 @@ apply (`tehas:plan` or `tehas:ready`).
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
+- `Closes #n` in a part a person wrote by hand may not have fired: GitHub
+  closes only what a merged pull request's own text links. Before you count
+  such a part done, check the issue's own state.
 
 ## Pull request titles
 

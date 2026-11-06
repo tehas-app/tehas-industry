@@ -75,7 +75,7 @@ pub fn pulls_query() -> String {
         "query($owner: String!, $name: String!) {{
   repository(owner: $owner, name: $name) {{
     pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{
-      number title isDraft headRefName author {{ __typename login }}
+      number title isDraft headRefName headRefOid author {{ __typename login }}
       labels(first: 50) {{ nodes {{ name }} }}
       closingIssuesReferences(first: 5) {{ nodes {{ number
         labels(first: 50) {{ nodes {{ name }} }}
@@ -324,6 +324,26 @@ impl Gh {
     }
 }
 
+impl Gh {
+    /// The checks of `sha` through REST, which a token with read access to
+    /// checks and statuses can answer where the GraphQL rollup may not. Any
+    /// read that fails is [`pulls::Checks::Unreadable`].
+    pub fn checks(&self, repo: &str, sha: &str) -> pulls::Checks {
+        if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return pulls::Checks::Unreadable;
+        }
+        let runs = self.json(&[
+            "api",
+            &format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+        ]);
+        let status = self.json(&["api", &format!("repos/{repo}/commits/{sha}/status")]);
+        match (runs, status) {
+            (Ok(r), Ok(s)) => pulls::checks_of(&r, &s),
+            _ => pulls::Checks::Unreadable,
+        }
+    }
+}
+
 impl Titles for Gh {
     fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
         let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
@@ -359,6 +379,7 @@ impl Titles for Gh {
                     title: opt(p, "title")?,
                     draft: p["isDraft"].as_bool() == Some(true),
                     head: s(p, "headRefName"),
+                    head_sha: s(p, "headRefOid"),
                     author: author_of(&p["author"]),
                     labels: names_of(p),
                     issues: list(&p["closingIssuesReferences"])

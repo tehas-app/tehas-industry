@@ -83,6 +83,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Synced {
     /// None until GitHub was first read.
     view: Option<View>,
+    /// When `view` was read, in Unix seconds: a failed sync leaves it, so
+    /// the queue's age says how old what it shows is.
+    read_at: Option<i64>,
     next: Vec<u64>,
     /// Why the labels are left as they are, when the last sync failed.
     paused: Option<String>,
@@ -690,6 +693,7 @@ impl App {
             self.store.set_order(factory, &order)?;
             let mut s = lock(&tab.synced);
             s.view = Some(view);
+            s.read_at = Some(now());
             s.next = next;
             s.paused = None;
         }
@@ -1923,7 +1927,10 @@ impl App {
     }
 
     /// The queue as the page draws it: the stored order in step with the
-    /// last view, the view, what the rule marks, and why it is paused.
+    /// last view, the view, what the rule marks, and why it is paused. With
+    /// them `generatedAt`, when the view was read from GitHub, and `age`, its
+    /// seconds at this answer, so a reader can tell a fresh queue from one
+    /// read minutes ago; both are null before the first read.
     fn queue_json(&self, f: &str) -> Result<Value, String> {
         let tab = self.tabs.get(f).ok_or("no such factory")?;
         let stored = self.store.order(f)?;
@@ -1932,11 +1939,17 @@ impl App {
             Some(v) => queue::reconcile(&stored, v),
             None => stored,
         };
+        let generated = s.read_at.and_then(|t| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        });
         Ok(json!({
             "order": order,
             "view": s.view,
             "next": s.next,
             "paused": s.paused,
+            "generatedAt": generated,
+            "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
         }))
     }
 
