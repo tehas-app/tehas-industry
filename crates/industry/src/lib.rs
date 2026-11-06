@@ -15,6 +15,7 @@ pub mod hold;
 pub mod host;
 pub mod journal;
 pub mod lifecycle;
+pub mod line;
 pub mod liveness;
 pub mod millwright;
 /// The factory commands, as `industry factory <op>` names them. Lives here

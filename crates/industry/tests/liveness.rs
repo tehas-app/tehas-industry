@@ -404,6 +404,7 @@ fn status_shows_what_fails_and_for_how_long() {
         liveness: parts(&state, &down),
         alerts: state.alerts.clone(),
         features: Vec::new(),
+        lines: Vec::new(),
     };
     let text = industry::status::render(&snap, T + 90, None);
     assert!(
@@ -419,4 +420,111 @@ fn status_shows_what_fails_and_for_how_long() {
     let text = industry::status::render(&snap, T + 150, None);
     assert!(text.contains("foreman: all 4 parts working"), "{text}");
     assert!(!text.contains("failing for"), "{text}");
+}
+
+fn line_record(factory: &str, at: i64) -> String {
+    serde_json::json!({
+        "factory": factory,
+        "at": at,
+        "fresh_for": 900,
+        "queue": {
+            "read_at": at - 60,
+            "slots": { "lanes": 3, "allowed": 2, "busy": 1 },
+            "counts": { "can_start": 2, "needs_approval": 71, "waits": 0, "stuck": 3, "running": 1, "reserved": 0 },
+            "oldest_approval": 16 * 86_400,
+        },
+        "shift": null,
+        "feed": { "on": false, "from": "TEHAS_MILLWRIGHT_FEED unset in factories/acme-web/instance.env" },
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn without_foreman_no_line_record_is_asked_for() {
+    let d = TestDir::new("industry-line");
+    let fake = Fake {
+        answers: Vec::new(),
+        asked: Mutex::new(Vec::new()),
+    };
+    assert!(
+        industry::line::gather(&fake, &settings(&d, false, ""))
+            .await
+            .is_empty()
+    );
+    assert!(fake.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn each_factory_s_line_record_is_read_from_foreman_s_container() {
+    let d = TestDir::new("industry-line");
+    let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
+    let fake = Fake {
+        answers: vec![(
+            "cat /var/lib/industry-foreman/line/acme-web.json",
+            out(0, &line_record("acme-web", T)),
+        )],
+        asked: Mutex::new(Vec::new()),
+    };
+    let lines = industry::line::gather(&fake, &s).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].factory, "acme-web");
+    assert_eq!(lines[0].problem, None);
+    let r = lines[0].record.as_ref().unwrap();
+    assert_eq!(r.at, T);
+    assert_eq!(r.queue.as_ref().unwrap().counts.needs_approval, 71);
+}
+
+#[tokio::test]
+async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
+    let d = TestDir::new("industry-line");
+    let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
+    let missing = Fake {
+        answers: Vec::new(),
+        asked: Mutex::new(Vec::new()),
+    };
+    let lines = industry::line::gather(&missing, &s).await;
+    assert_eq!(lines[0].record, None);
+    assert!(
+        lines[0]
+            .problem
+            .as_deref()
+            .unwrap()
+            .starts_with("no line record read"),
+        "{lines:?}"
+    );
+
+    let foreign = Fake {
+        answers: vec![("cat ", out(0, &line_record("other", T)))],
+        asked: Mutex::new(Vec::new()),
+    };
+    let lines = industry::line::gather(&foreign, &s).await;
+    assert_eq!(lines[0].record, None);
+    assert!(
+        lines[0].problem.as_deref().unwrap().contains("\"other\""),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
+    let d = TestDir::new("industry-line");
+    let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
+    let record = industry::line::read("acme-web", &line_record("acme-web", T)).unwrap();
+    let mut snap = industry::status::snapshot(&s, &industry::tick::Memory::default(), T);
+    snap.lines = vec![industry::line::Line {
+        factory: "acme-web".into(),
+        record: Some(record),
+        problem: None,
+    }];
+    let fresh = industry::status::render(&snap, T + 60, None);
+    assert!(
+        fresh.contains(
+            "line: 2 can start, 71 need approval (oldest 16 days), 0 wait, 3 stuck, 1 running; \
+             1 busy of 2 allowed; feed off; recorded 60 s ago"
+        ),
+        "{fresh}"
+    );
+    assert!(!fresh.contains("stale"), "{fresh}");
+    let stale = industry::status::render(&snap, T + 901, None);
+    assert!(stale.contains("recorded 15 min ago, stale"), "{stale}");
 }
