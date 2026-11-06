@@ -3792,3 +3792,21 @@ fn features_keep_the_order_of_the_settings() {
     let s = foreman_and_millwright_repo().load().unwrap();
     assert_eq!(s.features(), ["gateway", "millwright", "foreman"]);
 }
+
+#[test]
+fn the_hop_by_hop_headers_are_these_nine() {
+    assert_eq!(
+        settings::HOP,
+        [
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+        ]
+    );
+}

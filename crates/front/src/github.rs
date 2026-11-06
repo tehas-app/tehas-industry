@@ -17,6 +17,7 @@ use hyper_util::rt::TokioExecutor;
 use crate::access::{self, GitHub, Permission, Unreachable};
 use crate::secrets::{Bot, Secret};
 use crate::util::encode;
+use settings::is_login;
 
 const API: &str = "https://api.github.com";
 pub const AUTHORIZE: &str = "https://github.com/login/oauth/authorize";
@@ -24,13 +25,6 @@ const ACCESS_TOKEN: &str = "https://github.com/login/oauth/access_token";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ANSWER_MAX: usize = 1 << 20;
 const AGENT: &str = "tehas-industry-front";
-
-/// A GitHub login: letters, digits and single hyphens, up to 39.
-pub fn is_login(s: &str) -> bool {
-    (1..=39).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-}
 
 pub struct Api {
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
