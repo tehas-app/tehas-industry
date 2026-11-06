@@ -1,0 +1,119 @@
+<h2>The ticket wizard, state by state</h2>
+<p class="subtitle">The dock on the factory dashboard. Switch states with the buttons. Typing always works, and buttons are only shortcuts.</p>
+
+<style>
+  .sw { display:flex; gap:4px; flex-wrap:wrap; margin:8px 0; }
+  .sw button { font-size:12px; padding:4px 8px; border-radius:5px; border:1px solid var(--border,#ccc); background:transparent; cursor:pointer; color:inherit; }
+  .sw button.on { background:#2a7; color:#fff; border-color:#2a7; }
+  .dock { width:420px; max-width:100%; border:1px solid var(--border,#ccc); border-radius:10px; background:var(--bg-primary,#fff); font-size:14px; overflow:hidden; }
+  .top { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--border,#ddd); }
+  .top b { flex:1; }
+  .pill { font-size:11px; padding:2px 8px; border-radius:10px; background:var(--bg-secondary,#eee); }
+  .x { font-size:12px; padding:4px 8px; border:1px solid var(--border,#ccc); border-radius:6px; }
+  .body { padding:10px; display:flex; flex-direction:column; gap:8px; min-height:280px; }
+  .b { max-width:85%; padding:8px 10px; border-radius:12px; line-height:1.35; }
+  .bot { background:var(--bg-secondary,#eef); align-self:flex-start; }
+  .me { background:#2a7; color:#fff; align-self:flex-end; }
+  .chg { font-size:11px; opacity:.8; text-decoration:underline; display:block; text-align:right; margin-top:2px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { border:1px solid #2a7; color:#2a7; border-radius:14px; padding:4px 10px; font-size:13px; }
+  .box { margin-top:auto; border:1px solid var(--border,#ccc); border-radius:8px; padding:8px; opacity:.6; font-size:13px; }
+  .card { border:1px solid var(--border,#ccc); border-radius:8px; padding:10px; }
+  .muted { font-size:12px; opacity:.7; }
+  .modal { border:2px solid var(--border,#bbb); border-radius:10px; padding:12px; background:var(--bg-secondary,#f6f6f6); display:flex; flex-direction:column; gap:8px; }
+  .row { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
+  .btn { padding:6px 12px; border-radius:6px; border:1px solid var(--border,#ccc); font-size:13px; }
+  .btn.p { background:#2a7; color:#fff; border-color:#2a7; }
+  .btn.d { border-color:#c33; color:#c33; }
+  .file { display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border,#ddd); padding-top:8px; }
+  .st { display:none; } .st.show { display:block; }
+</style>
+
+<div class="sw">
+  <button class="on" data-go="0">Open with drafts</button>
+  <button data-go="5">"Discard all"</button>
+  <button data-go="1">Talking</button>
+  <button data-go="2">Pressed "Close"</button>
+  <button data-go="3">Review before filing</button>
+  <button data-go="4">Filed: can withdraw</button>
+</div>
+
+<div class="st show" data-s="0"><div class="dock">
+  <div class="top"><b>New ticket</b><span class="x">Close</span></div>
+  <div class="body">
+    <div class="b bot">Hi Jani. You have 3 drafts here. Carry on with one, or start a new ticket.</div>
+    <div class="card"><b>Tokens per person</b> <span class="muted">feature · yesterday</span><div class="row"><span class="btn p">Carry on</span><span class="btn d">Discard</span></div></div>
+    <div class="card"><b>Chat loses scroll place</b> <span class="muted">bug · 3 days ago</span><div class="row"><span class="btn p">Carry on</span><span class="btn d">Discard</span></div></div>
+    <div class="card"><b>(not named yet)</b> <span class="muted">feature · 2 weeks ago</span><div class="row"><span class="btn p">Carry on</span><span class="btn d">Discard</span></div></div>
+    <div class="row" style="justify-content:space-between"><span class="btn d">Discard all</span><span class="btn p">Start a new ticket</span></div>
+  </div>
+</div></div>
+
+<div class="st" data-s="5"><div class="dock">
+  <div class="top"><b>New ticket</b><span class="x">Close</span></div>
+  <div class="body">
+    <div class="modal">
+      <b>Discard all 3 drafts?</b>
+      <span class="muted">They were never filed, so nothing changes on GitHub. This can't be undone.</span>
+      <div class="row"><span class="btn">Keep them</span><span class="btn d">Discard all 3</span></div>
+    </div>
+  </div>
+</div></div>
+
+<div class="st" data-s="1"><div class="dock">
+  <div class="top"><b>New ticket</b><span class="pill">Draft saved</span><span class="x">Close</span></div>
+  <div class="body">
+    <div class="b me">Something new or better<span class="chg">change</span></div>
+    <div class="b bot">What would you like it to do?</div>
+    <div class="b me">Tokens per person, not only per factory<span class="chg">change</span></div>
+    <div class="b bot">That sounds close to the <b>Token use panel</b>. Is this a change to it?</div>
+    <div class="chips"><span class="chip">Yes, change that panel</span><span class="chip">No, something new</span></div>
+    <div class="box">Or type anything, like "actually it's a bug"…</div>
+  </div>
+</div></div>
+
+<div class="st" data-s="2"><div class="dock">
+  <div class="top"><b>New ticket</b><span class="pill">Draft saved</span><span class="x">Close</span></div>
+  <div class="body">
+    <div class="modal">
+      <b>Leave this ticket?</b>
+      <span class="muted">Nothing has been filed. Nothing goes to GitHub.</span>
+      <div class="row">
+        <span class="btn d">Throw it away</span>
+        <span class="btn">Keep it for later</span>
+        <span class="btn p">Stay</span>
+      </div>
+      <span class="muted">Kept drafts show under "Your drafts" next time you open New ticket.</span>
+    </div>
+  </div>
+</div></div>
+
+<div class="st" data-s="3"><div class="dock">
+  <div class="top"><b>New ticket</b><span class="pill">Not filed yet</span><span class="x">Close</span></div>
+  <div class="body">
+    <div class="b bot">This is exactly what would go on GitHub, public to everyone. Change anything by telling me.</div>
+    <div class="card"><b>Token use per person</b><br><span class="muted">Feature · Token use panel</span><br>Add a "By person" tab to the Token use panel that sums the tokens of each person's tickets…</div>
+    <div class="box">Tell me what to change…</div>
+    <div class="file"><span class="btn">Back to the talk</span><span class="btn p">File it on GitHub</span></div>
+  </div>
+</div></div>
+
+<div class="st" data-s="4"><div class="dock">
+  <div class="top"><b>Token use per person</b><span class="pill">Filed · not started</span><span class="x">Close</span></div>
+  <div class="body">
+    <div class="b bot">Filed as #470. Nothing is being worked on yet. You can ask for a plan when you're ready, or withdraw it.</div>
+    <div class="chips"><span class="chip">Ask for a plan</span><span class="chip">Change it</span><span class="chip" style="border-color:#c33;color:#c33">Withdraw</span></div>
+    <div class="box">Type a message…</div>
+  </div>
+</div></div>
+
+<script>
+document.querySelectorAll('.sw button').forEach(function(btn){
+  btn.addEventListener('click', function(){
+    document.querySelectorAll('.sw button').forEach(function(x){x.classList.remove('on')});
+    btn.classList.add('on');
+    var s = btn.getAttribute('data-go');
+    document.querySelectorAll('.st').forEach(function(p){ p.classList.toggle('show', p.getAttribute('data-s') === s); });
+  });
+});
+</script>
