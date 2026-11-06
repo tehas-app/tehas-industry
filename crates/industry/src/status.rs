@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use settings::Settings;
 
 use crate::hold::Hold;
+use crate::line;
 use crate::liveness;
 use crate::tick::{Memory, why_text};
 use crate::usage;
@@ -39,6 +40,10 @@ pub struct Snapshot {
     /// everything is off.
     #[serde(default)]
     pub features: Vec<String>,
+    /// Each factory of `[foreman]` with the line's record its last pass
+    /// left. Default, so a snapshot written before this existed still reads.
+    #[serde(default)]
+    pub lines: Vec<line::Line>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +151,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         liveness: Vec::new(),
         alerts: Vec::new(),
         features: settings.features().into_iter().map(str::to_owned).collect(),
+        lines: Vec::new(),
     }
 }
 
@@ -220,6 +226,9 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
             }
             if let Some(problem) = &f.problem {
                 out.push(format!("  {:width$}  {problem}", ""));
+            }
+            if let Some(l) = s.lines.iter().find(|l| l.factory == f.name) {
+                out.push(format!("  {:width$}  {}", "", line::summary(l, now)));
             }
             if f.stuck {
                 if f.blockers.is_empty() {

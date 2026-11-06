@@ -188,3 +188,75 @@ fn dir() -> Dir {
     std::fs::create_dir_all(&d).unwrap();
     Dir(d)
 }
+
+/// `--line` prints the line's records alone, one column per factory, so the
+/// table of a measurement comes from one command.
+#[test]
+fn the_line_table_comes_from_one_command() {
+    let d = dir();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let record = serde_json::json!({
+        "factory": "tehas",
+        "at": now,
+        "fresh_for": 900,
+        "queue": {
+            "read_at": now,
+            "slots": { "lanes": 3, "allowed": null, "busy": 0 },
+            "counts": { "can_start": 0, "needs_approval": 74, "waits": 0, "stuck": 11, "running": 0, "reserved": 0 },
+            "oldest_approval": null,
+        },
+        "shift": null,
+        "feed": { "on": true, "from": "TEHAS_MILLWRIGHT_FEED=\"1\" in factories/tehas/instance.env" },
+    });
+    let snapshot = serde_json::json!({
+        "at": now,
+        "pools": [],
+        "lines": [
+            { "factory": "tehas", "record": record, "problem": null },
+            { "factory": "lab", "record": null, "problem": "no line record read" },
+        ],
+    });
+    write(&d.0, "status.json", &snapshot.to_string());
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--line"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "| | tehas | lab |", "{out}");
+    assert!(
+        out.contains("| NeedsApproval | 74 | no record: no line record read |"),
+        "{out}"
+    );
+    assert!(out.contains("| Stuck | 11 |"), "{out}");
+    assert!(out.contains("| Slots allowed | not decided |"), "{out}");
+
+    // The table is the records alone: with --json it is a usage error.
+    let (code, _, _) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--line"),
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 64);
+}
+
+#[test]
+fn a_status_without_line_records_has_no_table() {
+    let d = dir();
+    write(&d.0, "status.json", SNAPSHOT);
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &d.0,
+        Path::new("--line"),
+    ]);
+    assert_eq!(code, 1, "{out}");
+    assert!(err.contains("no line records"), "{err}");
+}

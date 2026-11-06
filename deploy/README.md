@@ -140,6 +140,9 @@ checks the installer's signature, pushes the files into the machine, runs the
 installer as root (which prepares the machine and places the release), pushes
 the instance directory and the tokens, then runs `tehas setup` as the
 factory's user with the values of `instance.env` and `install.sh --check`.
+Before it starts the enabled timers and paths, it enables
+`tehas-clean.timer`, which tehas installs and leaves off. The cleaner runs
+every hour and makes the state store's daily backup in `state/backup/`.
 
 Before the push, `create` copies the factory's current instance directory,
 tokens and app key aside, as the factory's user, into
@@ -216,8 +219,9 @@ Once the state has arrived, `adopt`:
 2. runs `bootstrap.sh user`, which brings pi-rukas and the tools level with
    the clones that came over;
 3. recreates the docs server, because `live/` is a bind mount;
-4. enables the units the source had enabled. `tehas-mcp.service` is left out,
-   since `[foreman]` decides it and holds its key.
+4. enables the units the source had enabled, and `tehas-clean.timer` when
+   the source did not have it. `tehas-mcp.service` is left out, since
+   `[foreman]` decides it and holds its key.
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
 again starts every enabled timer and path, the energy and top services, and

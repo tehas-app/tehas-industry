@@ -523,12 +523,14 @@ fn cli_exits_64_for_a_bad_argument() {
 }
 
 #[test]
-fn cli_exits_1_when_refused() {
+fn cli_exits_77_when_refused() {
     let fake = fake::start(status_script());
     let dir = scratch("refused");
     let path = dir.join("key");
     std::fs::write(&path, "wrong\n").unwrap();
     let out = cli(Some(&fake.url), Some(&path), &["call", "factory_status"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    // Its own code, apart from 1: the read path is broken, the factory may
+    // well be up.
+    assert_eq!(out.status.code(), Some(77), "{out:?}");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("wrong"));
 }

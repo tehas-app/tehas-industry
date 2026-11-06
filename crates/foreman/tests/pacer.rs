@@ -1350,3 +1350,33 @@ fn a_pass_cut_off_by_a_stop_is_no_pass_end() {
     p.on(Input::TurnEnd);
     assert!(!p.take_pass_end());
 }
+
+#[test]
+fn the_shift_in_progress_is_read_for_the_line_record() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    assert_eq!(p.shift_now(), None, "no agent is up");
+    p.on(Input::Up);
+    assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
+    p.on(Input::Context(20000));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+    assert_eq!(
+        p.shift_now(),
+        Some(queue::line::Shift {
+            started: 0,
+            minutes: 31,
+            start_context: Some(20000),
+            peak: LIMIT,
+            last_end: None,
+        })
+    );
+    p.on(Input::TurnEnd);
+    assert_eq!(p.shift_now(), None, "the next agent is not up yet");
+    p.on(Input::Up);
+    p.on(Input::Tick(32 * MIN));
+    let next = p.shift_now().unwrap();
+    assert_eq!(next.started, 32 * MIN);
+    assert_eq!(next.peak, 0);
+    assert_eq!(next.last_end.as_deref(), Some("context"));
+}

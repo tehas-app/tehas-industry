@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use common::Host;
-use industry::adopt::{adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source};
+use industry::adopt::{
+    STATE_CHECK, adopt, adopt_steps, after_steps, enabled_units, read_store_schema, schema_of,
+    store_report, store_schema, valid_source,
+};
+use industry::backend::{Backend, Output};
 use industry::create::{Ids, Machine, Step};
 use testing::write_exe;
 
@@ -343,7 +347,8 @@ fn after_the_move_the_tools_docs_and_units_follow() {
     let enable = &calls[at("systemctl --user enable")];
     assert!(
         enable.ends_with(
-            "systemctl --user enable tehas-dispatch.path tehas-dispatch.timer tehas-refresh.timer"
+            "systemctl --user enable tehas-dispatch.path tehas-dispatch.timer tehas-refresh.timer \
+             tehas-clean.timer"
         ),
         "{enable}"
     );
@@ -357,6 +362,25 @@ fn after_the_move_the_tools_docs_and_units_follow() {
             && l.contains("9 rows in 2 tables")
             && l.contains("the same as the source")),
         "{said:?}"
+    );
+}
+
+#[test]
+fn the_cleaners_timer_is_enabled_once_whether_the_source_had_it_or_not() {
+    let enable = |units: &[&str]| {
+        let units: Vec<String> = units.iter().map(|u| (*u).to_owned()).collect();
+        let steps = after_steps(&machine(), IDS, TREE, &units);
+        line(steps.last().unwrap())
+    };
+    let l = enable(&["tehas-refresh.timer"]);
+    assert!(
+        l.ends_with("systemctl --user enable tehas-refresh.timer tehas-clean.timer"),
+        "{l}"
+    );
+    let l = enable(&["tehas-clean.timer", "tehas-refresh.timer"]);
+    assert!(
+        l.ends_with("systemctl --user enable tehas-clean.timer tehas-refresh.timer"),
+        "{l}"
     );
 }
 
@@ -443,4 +467,139 @@ fn the_report_holds_the_store_to_the_source() {
             .contains("schema 8")
     );
     assert!(store_report(None, "").unwrap_err().contains("no report"));
+}
+
+fn answered(status: i32, stdout: &str, stderr: &str) -> Output {
+    Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+/// A factory that answers every command with one output, or with an error
+/// when it gives none, and keeps the commands it was asked.
+struct Factory {
+    out: Option<Output>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Factory {
+    fn answering(out: Option<Output>) -> Self {
+        Factory {
+            out,
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Backend for Factory {
+    async fn run(&self, factory: &str, args: &[String]) -> std::io::Result<Output> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("tehas@{factory} {}", args.join(" ")));
+        self.out
+            .clone()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer in time"))
+    }
+}
+
+#[test]
+fn a_store_check_answer_gives_its_schema() {
+    assert_eq!(store_schema(&answered(0, STORE, "")), Ok(Some(9)));
+    assert_eq!(schema_of(STORE), Ok(9));
+    let zero = STORE.replace(r#""schema":9"#, r#""schema":0"#);
+    assert_eq!(store_schema(&answered(0, &zero, "")), Ok(Some(0)));
+}
+
+#[test]
+fn the_schema_is_the_one_the_store_report_gives() {
+    let line = store_report(None, STORE).unwrap();
+    let schema = store_schema(&answered(0, STORE, "")).unwrap().unwrap();
+    assert!(line.contains(&format!("schema {schema},")), "{line}");
+}
+
+#[test]
+fn a_negative_absent_or_unreadable_schema_is_none() {
+    let negative = STORE.replace(r#""schema":9"#, r#""schema":-1"#);
+    let absent = STORE.replace(r#""schema":9,"#, "");
+    let text = STORE.replace(r#""schema":9"#, r#""schema":"9""#);
+    let fraction = STORE.replace(r#""schema":9"#, r#""schema":9.5"#);
+    for answer in [
+        negative.as_str(),
+        absent.as_str(),
+        text.as_str(),
+        fraction.as_str(),
+        "",
+        "not json",
+        "[]",
+    ] {
+        assert_eq!(
+            store_schema(&answered(0, answer, "")),
+            Ok(None),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(
+        store_schema(&Output {
+            status: Some(0),
+            stdout: vec![0xff, 0xfe],
+            stderr: String::new(),
+        }),
+        Ok(None)
+    );
+    let why = schema_of(&negative).unwrap_err();
+    assert!(why.contains("schema -1"), "{why}");
+    let why = schema_of(&absent).unwrap_err();
+    assert!(why.contains("schema"), "{why}");
+}
+
+#[test]
+fn a_refusal_is_told_apart_from_a_malformed_schema() {
+    let refused = store_schema(&answered(1, "", "integrity check failed")).unwrap_err();
+    assert_eq!(refused, "tehas state check: exit 1: integrity check failed");
+    // The same bad answer is a refusal when the exit says so, never a schema.
+    let negative = STORE.replace(r#""schema":9"#, r#""schema":-1"#);
+    assert!(store_schema(&answered(78, &negative, "")).is_err());
+    assert_eq!(store_schema(&answered(0, &negative, "")), Ok(None));
+    let malformed = schema_of(&negative).unwrap_err();
+    assert_ne!(refused, malformed);
+    assert!(
+        !malformed.starts_with("tehas state check: exit"),
+        "{malformed}"
+    );
+}
+
+#[test]
+fn an_analytics_answer_is_no_store_schema() {
+    // `tehas analytics export` carries a schema too, of another database.
+    let analytics = r#"{"api":1,"schema":3,"from":1792022400,"to":1792800000,"runs":42}"#;
+    assert_eq!(store_schema(&answered(0, analytics, "")), Ok(None));
+    assert!(STATE_CHECK.iter().all(|a| !a.contains("analytics")));
+}
+
+#[tokio::test]
+async fn the_reader_asks_the_factory_for_its_state_check_only() {
+    let f = Factory::answering(Some(answered(0, STORE, "")));
+    assert_eq!(read_store_schema(&f, "acme-web").await, Ok(Some(9)));
+    assert_eq!(f.asked(), ["tehas@acme-web state check --json"]);
+}
+
+#[tokio::test]
+async fn a_factory_that_does_not_answer_is_an_error_not_none() {
+    let f = Factory::answering(None);
+    assert_eq!(
+        read_store_schema(&f, "acme-web").await,
+        Err("tehas state check: no answer in time".to_owned())
+    );
+    let f = Factory::answering(Some(answered(64, "", "unknown verb")));
+    assert_eq!(
+        read_store_schema(&f, "acme-web").await,
+        Err("tehas state check: exit 64: unknown verb".to_owned())
+    );
 }
