@@ -6,7 +6,7 @@ use settings::Settings;
 
 use super::layout::Layout;
 use super::units::ENABLE;
-use crate::create::Runner;
+use crate::create::{self, Runner};
 
 /// The throwaway container the check makes and removes.
 pub const PROBE: &str = "industry-check";
@@ -65,6 +65,50 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
             ));
         }
     }
+}
+
+/// Each factory machine whose limits or tehas.slice differ from its size,
+/// a line for each: what `doctor` adds to the check. A machine not made yet
+/// has nothing to differ, and a stopped one has no slice to read; both are
+/// said, not failed.
+pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<String> {
+    let settings::Backend::Incus { user, image, .. } = &s.backend;
+    let mut failed = Vec::new();
+    for (name, f) in &s.factories {
+        let Some(size) = s.sizes.get(&f.size) else {
+            failed.push(format!("{name}: no size {} in the settings", f.size));
+            continue;
+        };
+        let m = create::Machine {
+            name,
+            user,
+            image,
+            cpus: size.cpus,
+            memory_gib: size.memory_gib,
+        };
+        if !ok(r, "incus", &v(&["info", name])) {
+            say(&format!("{name}: no machine yet; its size is not checked"));
+            continue;
+        }
+        let fix = format!("sudo industry factory create {name}");
+        match create::limits_off(r, &m) {
+            Ok(off) => failed.extend(
+                off.iter()
+                    .map(|o| format!("{name}: {o} (size {}): {fix}", f.size)),
+            ),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+        if !ok(r, "incus", &v(&["exec", name, "--", "true"])) {
+            say(&format!(
+                "{name}: the machine is stopped; its slice is not checked"
+            ));
+            continue;
+        }
+        if let Err(e) = create::check_slice(r, &m) {
+            failed.push(format!("{name}: {e}: {fix}"));
+        }
+    }
+    failed
 }
 
 /// Every failure, each on a line; none when the host is well.
