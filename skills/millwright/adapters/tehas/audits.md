@@ -18,6 +18,10 @@ from there first: they are the same lenses the factory's own reviews use.
 
 ## Where findings go
 
+Search before the row: `file-issue search <words>` reads the backlog and
+both trackers, so run it before `mw-mem audit start`. A finding another lens
+or another factory's session filed is not filed again.
+
 `file-issue new pi-rukas ...` or `file-issue new tehas ...`, like any
 finding. Both trackers are public: a security finding stays in the backlog
 (`triage.md`).
