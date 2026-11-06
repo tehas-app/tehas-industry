@@ -545,6 +545,11 @@ fn factory_toml(tag: &str) -> String {
 }
 
 impl Dirs {
+    /// Where the test's `logger` writes, one line per call.
+    fn journal_path(&self) -> PathBuf {
+        self.root.join("journal")
+    }
+
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
@@ -1384,8 +1389,32 @@ async fn upgrade_without_a_tag_changes_no_settings() {
     );
 }
 
-/// Run the command itself against the settings of `d`.
+/// Run the command itself against the settings of `d`: its exit code and
+/// its error. A `logger` and an `incus` of the test's come first on the
+/// PATH, so the command writes nothing to the test machine's journal and
+/// touches no machine; what it gave `logger` is in `d.journal_path()`.
 fn command(d: &Dirs, tag: &str) -> (i32, String) {
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let scripts = [
+        (
+            "logger",
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                d.journal_path().display()
+            ),
+        ),
+        (
+            "incus",
+            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
+        ),
+    ];
+    for (name, text) in scripts {
+        let path = bin.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["factory", "upgrade", "a", "--repo"])
         .arg(&d.repo)
@@ -1393,6 +1422,7 @@ fn command(d: &Dirs, tag: &str) -> (i32, String) {
         .arg(&d.secrets)
         .arg("--tag")
         .arg(tag)
+        .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .expect("the command runs");
     (
@@ -1423,6 +1453,18 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
     assert_eq!(d.factory(), factory_toml("v0.8.0"), "nothing was written");
+    let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
+    let lines: Vec<_> = journal.lines().collect();
+    assert_eq!(lines.len(), 2, "{journal}");
+    assert!(lines[0].starts_with("-t industry-factory -- "), "{journal}");
+    assert!(
+        lines[0].ends_with(" factory upgrade a: started"),
+        "{journal}"
+    );
+    assert!(
+        lines[1].contains(" factory upgrade a: stopped: "),
+        "{journal}"
+    );
 }
 
 #[test]
