@@ -164,7 +164,7 @@ around it.
 | `scripts/mw-mem hold list [all]` / `hold free <issue>` / `hold add <scope> <who> <lifts-when> <text>` / `hold lift <id> <who>` | The holds on the line, one record the industry's sessions share (see "Holds on the line"); `free` exits 0 when no live hold covers the issue, 2 when one does, any other exit when the record was not read |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests"); exits 2 when GitHub was not read and 3 when the factory's features were not read: report "could not read", not "nothing to write" |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
-| `scripts/queue` / `queue <move json>` | Grant mode: the queue's order through `industry-foreman`, which keeps `tehas:next` on what it picks. Bare, it reads: `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With a move, it changes it |
+| `scripts/queue` / `queue '<move json>'` | Grant mode: the queue's order through `industry-foreman`, which keeps `tehas:next` on what it picks. Bare, it reads: one line of JSON whose `next` is what the queue picks next, in order; `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With one argument, a move as JSON such as `{"kind":"loose","issue":9,"at":0}`, it changes the order and reads it again; `scripts/queue --help` lists every move. Any other argument (`queue next`, `queue priority`) exits 64 with that usage |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` / `reserved drop <issue>` / `reserved why <issue>` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand, and `drop` takes one back off them (never a person's hold); `why` says where a reservation comes from: the local list, the shared one, or a hold |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
@@ -187,7 +187,10 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health`, `disk` (a file system under the floor), `stale` (a ticket or an
+`health` (a health warning; `refused:` and the server's answer when the
+factory's server turned the read away; `no status (exit <n>: <why>)` with
+the first line the read wrote on standard error when nothing answered),
+`disk` (a file system under the floor), `stale` (a ticket or an
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
 sweep, but for step 5, which the sweep does not see: run that for each.
