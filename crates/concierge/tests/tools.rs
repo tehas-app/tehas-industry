@@ -1,8 +1,5 @@
 mod facts;
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use concierge::draft::{BODY_CHARS, TITLE_CHARS};
 use concierge::limits::READ_MIN_BYTES;
 use concierge::model::Call;
@@ -10,8 +7,8 @@ use concierge::store::{self, Kind, Secret, Store};
 use concierge::tools::{self, Scope};
 use facts::FakeFacts;
 use serde_json::{Value, json};
+use testing::TestDir;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
 const NOW: i64 = 20_000 * 86_400 + 100;
 const F: &str = "acme-web";
 
@@ -19,15 +16,11 @@ struct Setup {
     limits: settings::Limits,
     store: Store,
     conversation: i64,
-    _dir: PathBuf,
+    _dir: TestDir,
 }
 
 fn setup() -> Setup {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("concierge-tools-{}-{n}", std::process::id()));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("concierge-tools");
     let store = Store::open(&dir.join("concierge.db")).unwrap();
     let address = store.address(store::day(NOW), "203.0.113.7").unwrap();
     let conversation = store
