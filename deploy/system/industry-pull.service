@@ -1,6 +1,11 @@
 # Bring the settings checkout to its merged default branch. Fast-forward
 # only: a checkout that cannot be moved is left as it is, and the loop keeps
 # reading it. The checkout's own core.sshCommand names the deploy key.
+# Then the units are written from the settings pulled, so a change to
+# [millwright] factories reaches millwright's credential lines; systemd
+# reads them only when one changed. The + runs that as root: industry
+# cannot write units. Settings that do not load write nothing and fail
+# this run.
 [Unit]
 Description=industry: pull the settings checkout
 
@@ -9,3 +14,4 @@ Type=oneshot
 User=industry
 SupplementaryGroups=incus-admin
 ExecStart=/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet
+ExecStartPost=+@BIN@/industry init --units-only
