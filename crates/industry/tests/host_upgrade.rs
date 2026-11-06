@@ -595,7 +595,11 @@ fn with_millwright(l: &Layout) {
     .unwrap();
     let env = l.settings().join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
-    std::fs::write(&env, format!("{text}TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n")).unwrap();
+    std::fs::write(
+        &env,
+        format!("{text}TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n"),
+    )
+    .unwrap();
     let factories = vec!["acme-web".to_owned()];
     industry::host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
 }
@@ -616,7 +620,8 @@ fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
     .unwrap();
     assert!(h.ran("systemctl try-restart industry-millwright.timer"));
     assert!(
-        said.iter().any(|x| x.contains("last run failed: exit-code")),
+        said.iter()
+            .any(|x| x.contains("last run failed: exit-code")),
         "{said:#?}"
     );
     let bin = l.bin().display().to_string();
