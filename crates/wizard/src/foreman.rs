@@ -44,6 +44,8 @@ pub struct Foreman {
     client: Client<HttpConnector, Full<Bytes>>,
     base: String,
     host: HeaderValue,
+    /// The landing site's origin, where the frame's pop-up signs in.
+    landing: String,
     key: Secret,
 }
 
@@ -66,8 +68,14 @@ impl Foreman {
             client: Client::builder(TokioExecutor::new()).build_http(),
             base: base.trim_end_matches('/').to_owned(),
             host,
+            landing: landing.to_owned(),
             key,
         })
+    }
+
+    /// The landing site's origin, as the config names it.
+    pub fn landing(&self) -> &str {
+        &self.landing
     }
 
     async fn call(
