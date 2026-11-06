@@ -4,8 +4,9 @@
 //! This much of it is the approval: the plan as canonical bytes, the file
 //! the laptop writes them to on the host before it asks, the per-industry
 //! key that never leaves the laptop, and the ticket that proves a person
-//! said yes to exactly those bytes. Nothing here reads a clock: `now` is
-//! always a parameter.
+//! said yes to exactly those bytes. The report reads each industry of
+//! `[fleet]` and says what a rollout would do, changing nothing. Nothing
+//! here reads a clock: `now` is always a parameter.
 //!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
@@ -16,6 +17,7 @@ pub mod hex;
 pub mod keys;
 pub mod layout;
 pub mod plan;
+pub mod report;
 pub mod run;
 pub mod ticket;
 
