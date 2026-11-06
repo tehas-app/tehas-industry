@@ -403,11 +403,37 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
     );
 }
 
+/// Whether `tool` is an executable file in a directory on PATH.
+fn on_path(tool: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            std::fs::metadata(dir.join(tool))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
+#[test]
+fn on_path_finds_a_tool_and_not_a_missing_one() {
+    assert!(on_path("sh"));
+    assert!(!on_path("no-such-tool-for-the-ask-test"));
+}
+
 /// The row the deck reads is the row the millwright's tool prints. Both
 /// sides are checked here: the script's own output, and the chat's reading of
 /// it, so neither can drift from the other with a fixture to agree with.
+///
+/// `mw-mem` needs `sqlite3`, which a factory's sandbox may not have. Only
+/// that case skips, and it says so; any other failure of the script fails.
 #[test]
 fn what_ask_open_prints_is_what_the_deck_reads() {
+    if !on_path("sqlite3") {
+        eprintln!(
+            "skipping what_ask_open_prints_is_what_the_deck_reads: sqlite3 is not on PATH, and mw-mem needs it"
+        );
+        return;
+    }
     let home = std::env::temp_dir().join(format!("chat-ask-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let conf = home.join(".config/millwright");

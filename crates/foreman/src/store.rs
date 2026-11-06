@@ -1,15 +1,19 @@
 //! What industry-foreman keeps between restarts: each factory's chat lines, the
-//! administrator's order of its queue, its events cursor, and the colours
-//! of the token panel.
+//! administrator's order of its queue, its events cursor, the colours
+//! of the token panel, and a managed factory's ticket state, holds and
+//! history.
 //!
 //! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
 //! came.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use queue::ticket::{Hold, Source, Ticket};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::line::Line;
 use crate::shift::ShiftEnd;
@@ -44,7 +48,46 @@ CREATE TABLE IF NOT EXISTS skill_reads (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (shift, path)
 );
+CREATE TABLE IF NOT EXISTS tickets (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    seen INTEGER,
+    updated INTEGER NOT NULL,
+    PRIMARY KEY (factory, issue)
+);
+CREATE TABLE IF NOT EXISTS ticket_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    before TEXT NOT NULL,
+    after TEXT NOT NULL,
+    source TEXT NOT NULL,
+    what TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ticket_history_once
+    ON ticket_history (factory, issue, at, source, what);
+CREATE TABLE IF NOT EXISTS holds (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    waited_on TEXT NOT NULL,
+    PRIMARY KEY (factory, issue)
+);
 ";
+
+/// One change of a ticket's state: when, the state before and after in the
+/// page's words, who or what made it, and what happened in plain words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRow {
+    pub at: i64,
+    pub before: String,
+    pub after: String,
+    pub source: Source,
+    pub what: String,
+}
 
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
@@ -291,6 +334,162 @@ impl Store {
         self.set(factory, WAITS, &json)
     }
 
+    /// Every kept ticket of `factory`: its state and the time of the newest
+    /// label event recorded for it.
+    pub fn tickets(&self, factory: &str) -> Result<BTreeMap<u64, (Ticket, Option<i64>)>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT issue, state, seen FROM tickets WHERE factory = ?1")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (issue, json, seen) = row.map_err(sqlerr)?;
+            let issue = u64::try_from(issue).map_err(|_| format!("store: ticket {issue}"))?;
+            out.insert(issue, (ticket_of(factory, issue, &json)?, seen));
+        }
+        Ok(out)
+    }
+
+    /// One ticket of `factory`: its state and its history, oldest first.
+    pub fn ticket(
+        &self,
+        factory: &str,
+        issue: u64,
+    ) -> Result<Option<(Ticket, Vec<HistoryRow>)>, String> {
+        let n = issue_key(issue)?;
+        let db = self.db();
+        let json: Option<String> = db
+            .query_row(
+                "SELECT state FROM tickets WHERE factory = ?1 AND issue = ?2",
+                params![factory, n],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        let Some(json) = json else {
+            return Ok(None);
+        };
+        let mut q = db
+            .prepare(
+                "SELECT at, before, after, source, what FROM ticket_history
+                 WHERE factory = ?1 AND issue = ?2 ORDER BY at, id",
+            )
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, n], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut history = Vec::new();
+        for row in rows {
+            let (at, before, after, source, what) = row.map_err(sqlerr)?;
+            let source = serde_json::from_str(&source)
+                .map_err(|e| format!("store: history of {factory} #{issue}: {e}"))?;
+            history.push(HistoryRow {
+                at,
+                before,
+                after,
+                source,
+                what,
+            });
+        }
+        Ok(Some((ticket_of(factory, issue, &json)?, history)))
+    }
+
+    /// The live hold of one ticket of `factory`, as the last sync read it.
+    pub fn hold(&self, factory: &str, issue: u64) -> Result<Option<Hold>, String> {
+        let got: Option<(String, String, String)> = self
+            .db()
+            .query_row(
+                "SELECT by, reason, waited_on FROM holds WHERE factory = ?1 AND issue = ?2",
+                params![factory, issue_key(issue)?],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        got.map(|(by, reason, waited_on)| {
+            let waited_on = serde_json::from_str(&waited_on)
+                .map_err(|e| format!("store: hold of {factory} #{issue}: {e}"))?;
+            Ok(Hold {
+                by,
+                reason,
+                waited_on,
+            })
+        })
+        .transpose()
+    }
+
+    /// Keeps one ticket's state, its hold (or none), the time of the newest
+    /// label event recorded for it, and new history rows, all at once. A row
+    /// already kept is kept once.
+    pub fn set_ticket(
+        &self,
+        factory: &str,
+        issue: u64,
+        state: &Ticket,
+        seen: Option<i64>,
+        rows: &[HistoryRow],
+        at: i64,
+    ) -> Result<(), String> {
+        let n = issue_key(issue)?;
+        let json = serde_json::to_string(state).map_err(|e| format!("store: {e}"))?;
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        tx.execute(
+            "INSERT INTO tickets (factory, issue, state, seen, updated) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (factory, issue) DO UPDATE SET
+                 state = excluded.state, seen = excluded.seen, updated = excluded.updated",
+            params![factory, n, json, seen, at],
+        )
+        .map_err(sqlerr)?;
+        match state {
+            Ticket::Held(h) => {
+                let waited_on =
+                    serde_json::to_string(&h.waited_on).map_err(|e| format!("store: {e}"))?;
+                tx.execute(
+                    "INSERT INTO holds (factory, issue, by, reason, waited_on) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (factory, issue) DO UPDATE SET
+                         by = excluded.by, reason = excluded.reason, waited_on = excluded.waited_on",
+                    params![factory, n, h.by, h.reason, waited_on],
+                )
+                .map_err(sqlerr)?;
+            }
+            _ => {
+                tx.execute(
+                    "DELETE FROM holds WHERE factory = ?1 AND issue = ?2",
+                    params![factory, n],
+                )
+                .map_err(sqlerr)?;
+            }
+        }
+        for row in rows {
+            let source = serde_json::to_string(&row.source).map_err(|e| format!("store: {e}"))?;
+            tx.execute(
+                "INSERT OR IGNORE INTO ticket_history
+                     (factory, issue, at, before, after, source, what)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![factory, n, row.at, row.before, row.after, source, row.what],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
         self.db()
             .query_row(
@@ -312,4 +511,12 @@ impl Store {
             .map(|_| ())
             .map_err(sqlerr)
     }
+}
+
+fn issue_key(issue: u64) -> Result<i64, String> {
+    i64::try_from(issue).map_err(|_| format!("store: #{issue} is out of range"))
+}
+
+fn ticket_of(factory: &str, issue: u64, json: &str) -> Result<Ticket, String> {
+    serde_json::from_str(json).map_err(|e| format!("store: ticket {factory} #{issue}: {e}"))
 }

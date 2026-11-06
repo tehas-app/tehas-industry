@@ -20,6 +20,7 @@ pub mod scrub;
 pub mod session;
 pub mod shift;
 pub mod store;
+pub mod tickets;
 pub mod usage;
 pub mod watch;
 pub mod web;
