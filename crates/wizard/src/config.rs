@@ -13,10 +13,12 @@ use settings::Wizard;
 use crate::foreman::authority;
 
 /// The variable in the secrets that holds the App's private key, as the
-/// `.pem` file.
-pub const APP_KEY: &str = "INDUSTRY_WIZARD_APP_KEY";
-/// The gateway's name for the wizard as a caller.
-pub const CALLER: &str = "wizard";
+/// `.pem` file. The App is foreman's (the millwright's), so the key is
+/// foreman's too. Its tokens are asked read-only, see [`crate::app::READ_ONLY`].
+pub const APP_KEY: &str = settings::FOREMAN_APP_KEY;
+/// The gateway caller whose key the wizard uses: millwright's, as foreman
+/// does, so the wizard's pool must be millwright's.
+pub const CALLER: &str = settings::MILLWRIGHT;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +26,9 @@ pub struct Config {
     pub wizard: Wizard,
     pub gateway_url: String,
     pub foreman: ForemanReach,
-    /// The App private repositories are read as. None: every repository is
-    /// read as a stranger reads it.
+    /// Foreman's App, `[foreman] app_id` and `installation`, which the
+    /// wizard reads repositories as. None: every repository is read as a
+    /// stranger reads it.
     pub app: Option<AppId>,
     pub factories: BTreeMap<String, Factory>,
 }

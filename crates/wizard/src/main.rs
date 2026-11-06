@@ -26,8 +26,8 @@ const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --se
           --config   its config.json
           --state    where it keeps its drafts and each factory's checkout
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: the gateway key, and INDUSTRY_WIZARD_APP_KEY
-                     when the config names an app
+                     variable: millwright's gateway key, and foreman's
+                     INDUSTRY_FOREMAN_APP_KEY when the config names an app
   The key foreman takes from the wizard is INDUSTRY_WIZARD_KEY in the
   environment.
 exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or wrong";

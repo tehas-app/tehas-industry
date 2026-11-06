@@ -2335,6 +2335,15 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             None
         }
     };
+    // The wizard uses millwright's gateway key, as foreman does.
+    if let (Some(w), Some(m)) = (&wizard, &millwright)
+        && w.pool != m.pool
+    {
+        problems.push(format!(
+            "industry.toml: wizard pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            w.pool, m.pool
+        ));
+    }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
 
