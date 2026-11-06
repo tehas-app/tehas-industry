@@ -8,6 +8,7 @@ pub mod ask;
 pub mod assistant;
 pub mod auth;
 pub mod config;
+pub mod feed;
 pub mod fields;
 pub mod github;
 pub mod line;
