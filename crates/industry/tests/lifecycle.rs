@@ -53,7 +53,18 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
-            return out(0, "", "");
+            // Machine a is at its size, 4 CPUs and 8 GiB, and its systemd
+            // sees it, unless a test answers otherwise.
+            let sized = [
+                ("incus config get a limits.cpu", "4\n"),
+                ("incus config get a limits.memory", "8GiB\n"),
+                ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
+            ];
+            let stdout = sized
+                .iter()
+                .find(|(starts, _)| line.starts_with(starts))
+                .map_or("", |(_, o)| o);
+            return out(0, stdout, "");
         };
         if queue.len() > 1 {
             queue.pop_front().unwrap()
