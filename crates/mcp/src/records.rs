@@ -170,30 +170,6 @@ impl Left {
     }
 }
 
-/// Whether two GitHub logins are one account: logins do not care for case,
-/// and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL. The records
-/// read a login a person typed in the settings against authors GitHub itself
-/// wrote into the index, so the comparison cannot be byte for byte.
-pub fn same_login(a: &str, b: &str) -> bool {
-    slug(a).eq_ignore_ascii_case(slug(b))
-}
-
-/// A login without the App's `[bot]`, which REST adds and GraphQL leaves off.
-/// Settings keep a login as `is_login` wrote it, so the suffix, if any, is
-/// what is left to take off.
-pub fn slug(login: &str) -> &str {
-    login.strip_suffix("[bot]").unwrap_or(login)
-}
-
-/// The fold of a login: lower case, without the App's `[bot]`, which is what
-/// GitHub compares and what a statement may narrow its rows to with `=`. The
-/// record still asks [`same_login`] of the row it read, so the fold only ever
-/// lets too many rows through, never one too few, and a record cannot vanish
-/// over a letter's case or a `[bot]`.
-pub fn login_fold(login: &str) -> String {
-    slug(login).to_ascii_lowercase()
-}
-
 /// Whether the caller may read `project`'s records: the settings name it as a
 /// factory millwright decides for.
 pub fn readable(allowed: &[String], project: &str) -> bool {
