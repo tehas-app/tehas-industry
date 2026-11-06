@@ -571,7 +571,7 @@ if [ "$*" = stale ]; then
   [ -r "$STUB/$n.stale" ] && cat "$STUB/$n.stale"
   exit "${STALE_RC:-0}"
 fi
-[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || exit 1
+[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || { [ -z "${SWEEP_ERR:-}" ] || printf '%s\n' "$SWEEP_ERR" >&2; exit 1; }
 cat "$STUB/$n.sweep"
 SH
 chmod +x "$tmp/stub/factory"
@@ -590,6 +590,10 @@ check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status |
 check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
 rm "$STUB/f2.sweep"
 check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
+check "and the first line it wrote, without the millwright prefix" "f2 health | no status (exit 1: no status from the factory)" \
+  "$(SWEEP_ERR=$'millwright: no status from the factory\nsecond line' ind status | grep '^f2')"
+check "a refusal after another line is still a refusal" "f2 health | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
+  "$(SWEEP_ERR=$'warning: x\nindustry-mcp: factory_status: the MCP server refused the request: 403' ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
@@ -897,6 +901,13 @@ echo "$*" >>"$MCP_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
   call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  status-sweep)
+    # The refusal as industry-mcp writes it, and a factory's answer.
+    if [ -n "${MCP_REFUSE:-}" ]; then
+      echo "industry-mcp: factory_status: the MCP server refused the request: $MCP_REFUSE (MW_MCP_URL $MW_MCP_URL, MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/})" >&2
+      exit 1
+    fi
+    if [ -n "${MCP_SWEEP:-}" ]; then printf '%s\n' "$MCP_SWEEP"; else echo "mcp $*"; fi ;;
   *) echo "mcp $*" ;;
 esac
 SH
@@ -975,6 +986,30 @@ for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
   mf status >/dev/null 2>&1
   check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
 done
+# The sweep through the adapter itself, with the chat's environment: another
+# factory's pair exported, which the sweep clears for each factory. A read
+# that gives no status says why in the sweep's own line.
+mkdir -p "$tmp/sweep-mcp"
+w1() { printf '%s\n' MW_INDUSTRY=i9 MW_FACTORY=w1 MW_REPO=o/r MW_ADAPTER=tehas MW_REACH=mcp "$@" >"$tmp/sweep-mcp/w1.env"; }
+sweep() {
+  MW_FACTORY='' MW_CONFIG_DIR=$tmp/sweep-mcp MW_FACTORY_CMD=$here/factory \
+    MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" "$here/industry" status i9 2>/dev/null
+}
+w1 MW_MCP_URL=http://w1
+check "a sweep the adapter stops for a missing setting says which" \
+  "w1 health | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
+echo key-w1 >"$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+w1 MW_MCP_URL=http://w1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+out=$(MCP_REFUSE=401 sweep)
+check "a sweep the server refuses: health with the reason" \
+  "w1 health | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
+check "and not no status" 0 "$(grep -c 'no status' <<<"$out")"
+check "a refused factory is not recorded as swept" 0 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
+out=$(MCP_SWEEP=$'health pass\nfree 1\nqueued 2' sweep)
+check "a sweep of a factory that answers is as before" "w1 ok | free 1, queued 2" "${out%%;*}"
+check "and is recorded as swept" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
 unset MCP_ENV_LOG
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 # The disk goes through the gate: the probe is on the machine, and the read-only
