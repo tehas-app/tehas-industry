@@ -216,6 +216,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         archive: None,
         fleet: None,
         developers: Default::default(),
+        apps: Default::default(),
     }
 }
 

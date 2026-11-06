@@ -955,6 +955,7 @@ impl Dirs {
             archive: None,
             fleet: None,
             developers: Default::default(),
+            apps: Default::default(),
         };
         Dirs {
             root,
