@@ -14,7 +14,8 @@ use std::time::Duration;
 use industry::backend::{Backend, Output, RUN_TIMEOUT};
 use industry::create::Runner;
 use industry::lifecycle::{
-    DRAIN_WAIT, Machine, Stop, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
+    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, machine, start,
+    stop, undrain, upgrade,
 };
 use serde_json::{Value, json};
 
@@ -189,7 +190,7 @@ async fn drain_asks_again_until_no_cycle_runs() {
         ],
     );
     let mut said = Vec::new();
-    drain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    drain(&f, "a", DRAIN_FOR, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     let mut expected = vec!["tehas@a limit --json".to_owned()];
@@ -206,6 +207,98 @@ async fn drain_asks_again_until_no_cycle_runs() {
     );
 }
 
+/// A factory whose `tehas drain --wait` takes its whole wait, as it does
+/// while a cycle runs. With the clock paused the wait passes at once.
+struct Slow<'a>(&'a Fake);
+
+impl Backend for Slow<'_> {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        if args.first().is_some_and(|a| a == "drain") {
+            tokio::time::sleep(Duration::from_secs(u64::from(DRAIN_WAIT))).await;
+        }
+        Backend::run(self.0, factory, args).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_stops_waiting_at_its_bound_and_keeps_the_drain() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12, 14])]);
+    let bound = Duration::from_secs(20 * 60);
+    let began = tokio::time::Instant::now();
+    let mut said = Vec::new();
+    let e = drain(&Slow(&f), "a", bound, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap_err();
+    assert!(e.contains("#12, #14 still running after 20m"), "{e}");
+    assert!(e.contains("the drain stays in place"), "{e}");
+    assert!(e.contains("no cycle was stopped"), "{e}");
+    assert!(tokio::time::Instant::now() - began >= bound);
+    // Every call was a drain or the limit read: nothing stopped a cycle and
+    // nothing cleared the drain.
+    assert!(f.calls().iter().all(|c| {
+        c == "tehas@a limit --json" || c == &format!("tehas@a drain --wait {DRAIN_WAIT} --json")
+    }));
+    assert_eq!(said[0], "draining; waiting for #12, #14 to finish");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_says_it_still_waits_while_the_same_cycles_run() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12])]);
+    let mut said = Vec::new();
+    drain(
+        &Slow(&f),
+        "a",
+        3 * STILL_EVERY + Duration::from_secs(10),
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        said,
+        [
+            "draining; waiting for #12 to finish",
+            "still waiting for #12 after 5m",
+            "still waiting for #12 after 10m",
+            "still waiting for #12 after 15m",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_in_the_cycles_is_said_at_once_and_restarts_the_still_line() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    // 5 s a call: 60 calls are the first 5 minutes.
+    let mut answers = vec![drain_answer(&[12, 14]); 70];
+    answers.extend(vec![drain_answer(&[12]); 70]);
+    answers.push(drain_answer(&[]));
+    f.answer("tehas@a drain", &answers);
+    let mut said = Vec::new();
+    drain(&Slow(&f), "a", DRAIN_FOR, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        said,
+        [
+            "draining; waiting for #12, #14 to finish",
+            "still waiting for #12, #14 after 5m",
+            "draining; waiting for #12 to finish",
+            "still waiting for #12 after 10m",
+            "drained: no cycle runs, and none starts until undrain",
+        ]
+    );
+}
+
 #[test]
 fn the_drain_wait_fits_the_run_timeout() {
     // At 15 s of a 20 s timeout the call was cut off before it answered
@@ -219,7 +312,7 @@ async fn a_drain_that_fails_stops() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[out(78, "", "tehas: no instance")]);
-    let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
     assert!(e.contains("exit 78"), "{e}");
 }
 
@@ -227,7 +320,7 @@ async fn a_drain_that_fails_stops() {
 async fn drain_does_not_replace_a_persons_limit() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
-    let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
     assert!(e.contains("quiet weekend"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 }
