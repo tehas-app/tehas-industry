@@ -12,6 +12,7 @@ pub mod gate;
 pub mod github_app;
 pub mod history;
 pub mod host;
+pub mod journal;
 pub mod lifecycle;
 pub mod liveness;
 pub mod millwright;
