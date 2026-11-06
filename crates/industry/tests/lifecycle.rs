@@ -845,6 +845,7 @@ fn on_an_empty_pool(d: &mut Dirs) {
         records: None,
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+        catalog: None,
     });
 }
 

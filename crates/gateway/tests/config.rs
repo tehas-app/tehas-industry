@@ -195,6 +195,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
                 }],
             )]),
             models: "{}".to_owned(),
+            catalog: None,
         }),
         millwright: None,
         foreman: None,
