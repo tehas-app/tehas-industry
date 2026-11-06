@@ -164,7 +164,7 @@ pub fn reconcile(order: &Order, view: &View) -> Order {
 
 /// Priority with what it no longer holds back taken off: an issue once it
 /// runs, is being planned or is gone, an epic once none of its parts is still to start
-/// (CanStart, Waits or NeedsApproval).
+/// (CanStart, Waits, Unreadable or NeedsApproval).
 pub fn settle(order: &Order, view: &View) -> Order {
     let keep = |p: &Pin| match *p {
         Pin::Issue(n) => view
@@ -174,7 +174,7 @@ pub fn settle(order: &Order, view: &View) -> Order {
             epic.parts.iter().any(|part| {
                 matches!(
                     part.state,
-                    State::CanStart | State::Waits(_) | State::NeedsApproval
+                    State::CanStart | State::Waits(_) | State::Unreadable | State::NeedsApproval
                 )
             })
         }),
@@ -205,6 +205,7 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Reserved) => Some("it is reserved, so it does not start".into()),
             Some(State::Stuck(pull)) => Some(format!("its pull request #{pull} is stuck")),
+            Some(State::Unreadable) => Some("its blocked marker does not read".into()),
             Some(State::Waits(on)) if on.is_empty() => Some("it waits on other issues".into()),
             Some(State::Waits(on)) => {
                 let names: Vec<String> = on.iter().map(|n| format!("#{n}")).collect();
