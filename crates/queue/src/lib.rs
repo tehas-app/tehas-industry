@@ -13,11 +13,14 @@
 //! `ticket` is a managed factory's one state per ticket and what each action
 //! on it changes (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
+//! `line` is the per-pass record of one factory's line, and its table.
+//!
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 
 mod awaiting;
 pub mod fields;
+pub mod line;
 pub mod milestone;
 mod order;
 mod pick;
