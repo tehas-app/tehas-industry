@@ -1,0 +1,226 @@
+[
+  {
+    "__typename": "Issue",
+    "number": 1,
+    "title": "Starts once a slot is free",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-11-01T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": [
+        {
+          "name": "tehas:ready"
+        }
+      ]
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 2,
+    "title": "The oldest wait for approval",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-10-19T18:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": []
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 3,
+    "title": "A newer wait for approval",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-11-02T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": []
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 4,
+    "title": "Held on no blocker anyone can name",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-11-01T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": [
+        {
+          "name": "tehas:blocked"
+        }
+      ]
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 5,
+    "title": "A run is going on",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-11-01T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": [
+        {
+          "name": "tehas:running"
+        }
+      ]
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 6,
+    "title": "Its cycle stopped in review",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-11-01T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": [
+        {
+          "name": "needs-human-attention"
+        }
+      ]
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": [
+        {
+          "number": 60,
+          "headRefName": "feature/issue-6-stopped",
+          "labels": {
+            "nodes": []
+          }
+        }
+      ]
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 7,
+    "title": "An epic",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-10-01T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": [
+        {
+          "name": "epic"
+        }
+      ]
+    },
+    "subIssues": {
+      "nodes": [
+        {
+          "number": 8
+        }
+      ]
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  },
+  {
+    "__typename": "Issue",
+    "number": 8,
+    "title": "A part of the epic, waiting for approval",
+    "state": "OPEN",
+    "body": "",
+    "createdAt": "2026-10-30T09:00:00Z",
+    "milestone": null,
+    "labels": {
+      "nodes": []
+    },
+    "subIssues": {
+      "nodes": []
+    },
+    "comments": {
+      "nodes": []
+    },
+    "timelineItems": {
+      "nodes": []
+    },
+    "closedByPullRequestsReferences": {
+      "nodes": []
+    }
+  }
+]

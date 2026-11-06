@@ -79,6 +79,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The allowance `industry status --json` gives `factory`, when it has one.
+fn allowed_of(status: &Value, factory: &str) -> Option<u32> {
+    status["pools"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p["factories"].as_array())
+        .flatten()
+        .find(|f| f["name"].as_str() == Some(factory))?["cycles"]
+        .as_u64()
+        .and_then(|c| u32::try_from(c).ok())
+}
+
 /// What the last sync of a factory's queue saw.
 #[derive(Default)]
 struct Synced {
@@ -90,6 +102,10 @@ struct Synced {
     next: Vec<u64>,
     /// Why the labels are left as they are, when the last sync failed.
     paused: Option<String>,
+    /// What the line's record takes from the last sync: each open issue's
+    /// creation, and the cycles the factory said were running.
+    created: BTreeMap<u64, i64>,
+    running: u32,
 }
 
 struct Tab {
@@ -880,6 +896,52 @@ impl App {
         }
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
         Ok(())
+    }
+
+    /// What the last sync of `factory` read beside its view, for the line's
+    /// record.
+    pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
+        if let Some(tab) = self.tabs.get(factory) {
+            let mut s = lock(&tab.synced);
+            s.created = created;
+            s.running = running;
+        }
+    }
+
+    /// The line's record of `factory` for a pass that settled at `at`, from
+    /// the last sync and the last status. `lanes` is its size's concurrency.
+    pub fn line_record(
+        &self,
+        factory: &str,
+        at: i64,
+        fresh_for: i64,
+        lanes: u32,
+        shift: Option<queue::line::Shift>,
+        feed: queue::line::Feed,
+    ) -> queue::line::Record {
+        let allowed = lock(&self.status)
+            .as_ref()
+            .and_then(|s| allowed_of(s, factory));
+        let synced = self.tabs.get(factory).map(|t| lock(&t.synced));
+        let empty = BTreeMap::new();
+        let read = synced.as_ref().and_then(|s| {
+            let view = s.view.as_ref()?;
+            let slots = queue::line::Slots {
+                lanes,
+                allowed,
+                busy: s.running,
+            };
+            Some((view, s.read_at?, slots))
+        });
+        queue::line::record(queue::line::Pass {
+            factory,
+            at,
+            fresh_for,
+            read,
+            created: synced.as_ref().map_or(&empty, |s| &s.created),
+            shift,
+            feed,
+        })
     }
 
     /// A sync of `factory` failed, so no label changed: the tab says why.

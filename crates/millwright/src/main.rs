@@ -7,11 +7,13 @@
 //! `merges` reads the factory's pull requests waiting for a person and those
 //! GitHub says it merged within some hours, for "Stop feeding when the line
 //! waits on merges". `held` reads whether a person holds an issue on GitHub,
-//! for `scripts/reserved is`.
+//! for `scripts/reserved is`. `approvals` reads the queue on standard input
+//! and GitHub, and keeps its own record file, for one approval digest a pass.
 
 use std::io::Read;
 use std::process::ExitCode;
 
+use millwright::approvals;
 use millwright::github::{Gh, GitHub};
 use millwright::hold;
 use millwright::merge;
@@ -27,6 +29,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
+       industry-millwright approvals --repo OWNER/NAME --record FILE
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -105,7 +108,22 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            no tehas:ready added after it. When it is held, one line:
              held #<n> by=<login> <reason>
   exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
-        there or a hold's time does not read, 64 bad argument";
+        there or a hold's time does not read, 64 bad argument
+  approvals  with the output of `industry-foreman queue <factory>` on
+           standard input, the digest of the issues that wait for the
+           owner's approval: the first 5 in the order the queue would start
+           them, leaving out one closed or already labelled tehas:ready or
+           tehas:refine, one a line, then the count:
+             approve #<n> <url> <title>
+             changed #<n> <url> <title>
+             waiting <n> shown <k>
+           changed: a digest listed it before and its body was edited since,
+           so it is not asked for approval this time. FILE is the verb's own
+           record of what it listed, read first and written after; a missing
+           FILE is the first digest.
+  exit: 0 read, 2 GitHub could not be read, 3 the queue on standard input
+        did not read, 64 bad argument, 78 FILE does not read or could not
+        be written";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -126,6 +144,12 @@ enum Verb {
     Titles(Factory),
     Stale(Stale),
     Merges(Merges),
+    Approvals(Approvals),
+}
+
+struct Approvals {
+    repo: String,
+    record: std::path::PathBuf,
 }
 
 struct Stale {
@@ -152,6 +176,9 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     }
     if verb == "merges" {
         return parse_merges(rest);
+    }
+    if verb == "approvals" {
+        return parse_approvals(rest);
     }
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
@@ -261,6 +288,28 @@ fn parse_merges(args: &[String]) -> Result<Verb, String> {
     Ok(Verb::Merges(Merges { repo, login, hours }))
 }
 
+fn parse_approvals(args: &[String]) -> Result<Verb, String> {
+    let (mut repo, mut record) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--repo" if repo.is_none() => repo = Some(checked_repo(&value()?)?),
+            "--record" if record.is_none() => {
+                record = Some(value()?).filter(|r| !r.is_empty());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let (Some(repo), Some(record)) = (repo, record) else {
+        return Err(USAGE.into());
+    };
+    Ok(Verb::Approvals(Approvals {
+        repo,
+        record: record.into(),
+    }))
+}
+
 fn checked_repo(r: &str) -> Result<String, String> {
     let word = |w: &str| {
         !w.is_empty()
@@ -291,6 +340,7 @@ fn main() -> ExitCode {
         Ok(Verb::Titles(f)) => titles_verb(&f),
         Ok(Verb::Stale(s)) => stale_verb(&s),
         Ok(Verb::Merges(s)) => merges_verb(&s),
+        Ok(Verb::Approvals(a)) => approvals_verb(&a),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -411,6 +461,82 @@ fn merges_verb(s: &Merges) -> ExitCode {
         }
         Err(why) => not_read(&s.repo, "merges", &why),
     }
+}
+
+/// The queue's order and view out of `industry-foreman queue`'s answer.
+fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
+    // Null before the foreman's first read of GitHub: nothing is known yet,
+    // which is not the same as nothing waiting.
+    let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
+    Ok((order, view))
+}
+
+fn approvals_verb(a: &Approvals) -> ExitCode {
+    let shown = a.record.display();
+    // A record that does not read stops the verb before it reads anything:
+    // asking without it would ask again for a body that changed (rule 2).
+    let asked = match std::fs::read_to_string(&a.record) {
+        Ok(text) => approvals::parse_record(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e.to_string()),
+    };
+    let asked = match asked {
+        Ok(r) => r,
+        Err(why) => {
+            eprintln!("industry-millwright: approvals: {shown}: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    let mut input = String::new();
+    let read = std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| e.to_string())
+        .and_then(|_| queue_of(&input));
+    let (order, view) = match read {
+        Ok(q) => q,
+        Err(why) => {
+            eprintln!("industry-millwright: approvals: the queue did not read: {why}");
+            return ExitCode::from(3);
+        }
+    };
+    let awaiting = queue::awaiting(&order, &view);
+    let (read, unread) = approvals::split(&awaiting);
+    let waiting = if read.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Gh::ambient()
+            .approvals_answer(&a.repo, read)
+            .and_then(|answer| approvals::waiting(&answer, read))
+    };
+    let waiting = match waiting {
+        Ok(w) => w,
+        Err(why) => return not_read(&a.repo, "approvals", &why),
+    };
+    let digest = approvals::digest(&waiting, unread, &asked);
+    // Written before anything is printed: a digest the record does not hold
+    // would be asked again as if new.
+    if let Err(why) = write_record(&a.record, &digest.record_text()) {
+        eprintln!("industry-millwright: approvals: {shown}: {why}");
+        return ExitCode::from(78);
+    }
+    for line in digest.lines() {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Replaces `path` whole, through a file beside it, so a reader never sees
+/// half a record.
+fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 fn titles_verb(f: &Factory) -> ExitCode {

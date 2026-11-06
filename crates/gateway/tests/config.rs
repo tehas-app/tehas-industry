@@ -339,6 +339,7 @@ fn chat_alone_is_a_gateway_caller() {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        senders: Default::default(),
     });
     let key = "k".repeat(40);
     let env = |var: &str| match var {

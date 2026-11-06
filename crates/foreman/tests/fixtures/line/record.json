@@ -1,0 +1,33 @@
+{
+  "factory": "tehas",
+  "at": 1793815200,
+  "fresh_for": 1800,
+  "queue": {
+    "read_at": 1793815080,
+    "slots": {
+      "lanes": 3,
+      "allowed": 2,
+      "busy": 1
+    },
+    "counts": {
+      "can_start": 1,
+      "needs_approval": 3,
+      "waits": 1,
+      "stuck": 1,
+      "running": 1,
+      "reserved": 0
+    },
+    "oldest_approval": 1382400
+  },
+  "shift": {
+    "started": 1793811600,
+    "minutes": 60,
+    "start_context": 50000,
+    "peak": 120000,
+    "last_end": "context"
+  },
+  "feed": {
+    "on": false,
+    "from": "TEHAS_MILLWRIGHT_FEED unset in factories/tehas/instance.env"
+  }
+}

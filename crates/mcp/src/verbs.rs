@@ -67,6 +67,54 @@ pub fn sweep(
     Ok(lines)
 }
 
+/// How old the health file may be and still be believed, as `tehas status`
+/// believes it: ten minutes.
+pub const HEALTH_STALE_SECONDS: i64 = 600;
+
+/// The sweep's lines from the factory's health page (`GET /health`, tehas
+/// `tehasbot health`), read when `/mcp` refused the request with `refused`,
+/// at `now`, seconds since the epoch. The first line says where they came
+/// from. The page names no stopped issues, only how many, so there are no
+/// `stopped` lines: a caller that tracks stops must not take their absence
+/// for none.
+pub fn health_sweep(health: &Value, now: i64, refused: u16) -> Result<Vec<String>, String> {
+    let status = status_of_health(health, now)?;
+    let mut lines = vec![format!("source health-page (mcp refused: {refused})")];
+    lines.extend(sweep(&status, &Value::Null, &BTreeMap::new())?);
+    Ok(lines)
+}
+
+/// A `factory_status` answer from the health page, with the keys `sweep`
+/// reads: the page keeps the queue, the cycles, the demand, the limit and
+/// the pause under `checks`. A page whose time is missing, unreadable or more
+/// than [`HEALTH_STALE_SECONDS`] before `now` is stale.
+pub fn status_of_health(health: &Value, now: i64) -> Result<Value, String> {
+    let state = health["status"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("health: the page has no status")?;
+    let checks = &health["checks"];
+    let stale = health["time"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_none_or(|t| now - t.timestamp() > HEALTH_STALE_SECONDS);
+    let pause = &checks["pause"];
+    let paused = checks["queue"]["paused"].as_bool() == Some(true)
+        || !pause["flag"].is_null()
+        || pause["label"].as_bool() == Some(true)
+        || pause["lifted"].as_bool() == Some(true);
+    Ok(serde_json::json!({
+        "status": state,
+        "output": health["output"],
+        "stale": stale,
+        "paused": paused,
+        "limit": checks["limit"],
+        "queue": checks["queue"],
+        "cycles": checks["cycles"],
+        "demand": checks["demand"],
+    }))
+}
+
 /// The issue numbers of a `factory_issues` answer for the stage `stopped`.
 pub fn stopped_issues(stopped: &Value) -> Vec<u64> {
     stopped["stopped"]
