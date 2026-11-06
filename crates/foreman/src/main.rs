@@ -584,6 +584,7 @@ async fn serve(s: Serve) -> ExitCode {
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
+    let mut sessions = Vec::new();
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -594,13 +595,15 @@ async fn serve(s: Serve) -> ExitCode {
             project,
             tickets,
         } = ready;
-        let session: Arc<dyn Sink> = Arc::new(Session::start(
+        let started = Arc::new(Session::start(
             spec,
             Arc::clone(&store),
             schedule,
             r.shift,
             notify.clone(),
         ));
+        sessions.push(Arc::clone(&started));
+        let session: Arc<dyn Sink> = started;
         let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {
             Ok(m) => Arc::new(m),
             Err(e) => {
@@ -687,7 +690,12 @@ async fn serve(s: Serve) -> ExitCode {
             r.scrub.clone(),
         ));
     }
-    tokio::spawn(watch::keep_status(Arc::clone(&app), gate.clone()));
+    tokio::spawn(watch::keep_status(
+        Arc::clone(&app),
+        gate.clone(),
+        s.state.clone(),
+        r.foreman.factories.clone(),
+    ));
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
     // The gate answers for one factory's settings, so the landing page's
     // token use is read of the first of [foreman] factories: the verb names
@@ -701,6 +709,42 @@ async fn serve(s: Serve) -> ExitCode {
         foreman::activity::memory_path(&home),
     ));
     eprintln!("industry-foreman: listening on {}", r.foreman.listen);
-    app.serve(listener).await;
+    tokio::select! {
+        () = app.serve(listener) => {}
+        why = stop_signal() => {
+            // systemd stops the service with SIGTERM. Each pi is stopped in
+            // order before the process ends: a pi whose reader is gone dies
+            // on a write into a closed pipe, mid-action.
+            eprintln!("industry-foreman: {why}: stopping each millwright");
+            let stopping: Vec<_> = sessions
+                .into_iter()
+                .map(|s| tokio::spawn(async move { s.shutdown().await }))
+                .collect();
+            for s in stopping {
+                let _ = s.await;
+            }
+        }
+    }
     ExitCode::SUCCESS
+}
+
+/// The first of SIGTERM and SIGINT, by name. A signal that cannot be
+/// watched never comes.
+async fn stop_signal() -> &'static str {
+    use tokio::signal::unix::{SignalKind, signal};
+    let wait = |kind| async move {
+        match signal(kind) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                eprintln!("industry-foreman: cannot watch for a signal: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        () = wait(SignalKind::terminate()) => "SIGTERM",
+        () = wait(SignalKind::interrupt()) => "SIGINT",
+    }
 }

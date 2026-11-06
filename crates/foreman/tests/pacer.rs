@@ -1092,3 +1092,47 @@ fn a_new_pi_forgets_what_was_left_unanswered() {
     );
     assert!(p.on(Input::TurnEnd).is_empty());
 }
+
+#[test]
+fn a_pass_that_settles_is_a_pass_end_once() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    assert!(p.on(Input::Up).is_empty());
+    assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
+    assert!(!p.take_pass_end(), "the pass has not settled yet");
+    assert!(p.on(Input::TurnEnd).is_empty());
+    assert!(p.take_pass_end());
+    assert!(!p.take_pass_end(), "asked once, it is taken");
+}
+
+#[test]
+fn a_pass_with_a_report_owed_ends_when_the_report_settles() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    p.on(Input::Up);
+    p.on(Input::Tick(0));
+    p.on(Input::Jobs(1));
+    p.on(Input::TurnEnd);
+    assert!(!p.take_pass_end());
+    p.on(Input::Jobs(0));
+    p.on(Input::TurnEnd);
+    assert!(p.take_pass_end());
+}
+
+#[test]
+fn only_a_pass_settling_is_a_pass_end() {
+    let mut p = idle_at(0);
+    assert!(p.take_pass_end());
+    assert_eq!(p.on(Input::Admin("hello".into())), vec![prompt("hello")]);
+    p.on(Input::TurnEnd);
+    assert!(!p.take_pass_end(), "a message's turn is not a pass");
+}
+
+#[test]
+fn a_pass_cut_off_by_a_stop_is_no_pass_end() {
+    let mut p = Pacer::new(Schedule::default(), shift());
+    p.on(Input::Up);
+    assert_eq!(p.on(Input::Tick(0)), vec![prompt(PASS)]);
+    p.on(Input::Down(10));
+    p.on(Input::Up);
+    p.on(Input::TurnEnd);
+    assert!(!p.take_pass_end());
+}
