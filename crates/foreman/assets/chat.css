@@ -213,6 +213,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing td a { color: var(--text-cool); text-decoration: none; margin-right: 12px; white-space: nowrap; }
 .landing td a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing .problem { display: block; color: var(--stage-stop); margin-top: 3px; overflow-wrap: anywhere; }
+.landing .blockers { margin: 3px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }
 .landing .quiet { color: var(--text-faint); }
 .landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }
 .landing .table-wrap { overflow-x: auto; }
