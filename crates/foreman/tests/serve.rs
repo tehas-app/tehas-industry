@@ -1013,3 +1013,50 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("Sign in with GitHub"));
 }
+
+/// systemd stops the service with SIGTERM. Foreman then closes each pi's
+/// stdin and waits for it before it ends: a pi killed, or left writing into
+/// a pipe no one reads, dies on EPIPE mid-action.
+#[tokio::test]
+async fn sigterm_stops_each_pi_in_order_and_exits_0() {
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool("factory_status", json!({"status": "pass", "cycles": []}))
+            .tool("factory_events", json!({"events": [], "next": "c1"})),
+    );
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let log = s.d.0.join("log");
+    let beat_file = s.d.0.join("state/liveness/acme-web.json");
+    for _ in 0..200 {
+        if log.join("pid-1").exists() && beat_file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log.join("pid-1").exists(), "pi did not start");
+    // The session wrote its liveness file as it started.
+    let beat: Value = serde_json::from_str(&std::fs::read_to_string(&beat_file).unwrap()).unwrap();
+    assert!(beat["started"].as_i64().is_some(), "{beat}");
+    assert_eq!(beat["pass"], Value::Null, "{beat}");
+
+    let pid = child.id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+        .await
+        .expect("industry-foreman did not end")
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert!(
+        log.join("eof-1").exists(),
+        "pi was killed, not stopped: its stdin never closed"
+    );
+}

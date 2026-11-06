@@ -11,6 +11,7 @@ pub mod config;
 pub mod fields;
 pub mod github;
 pub mod line;
+pub mod liveness;
 pub mod milestones;
 pub mod news;
 pub mod pacer;

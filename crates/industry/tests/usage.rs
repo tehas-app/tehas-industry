@@ -427,6 +427,8 @@ fn snapshot() -> industry::status::Snapshot {
             max_wait: 86400,
             factories: vec![factory("alpha"), factory("beta")],
         }],
+        liveness: Vec::new(),
+        alerts: Vec::new(),
     }
 }
 

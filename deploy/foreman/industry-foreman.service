@@ -16,6 +16,10 @@ User=millwright
 ExecStart=/usr/local/bin/industry-foreman serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@
 Restart=always
 RestartSec=30
+# SIGTERM goes to industry-foreman alone, which stops each pi in order and
+# reads what it writes meanwhile. Sent to pi too, pi writes into a pipe
+# whose reader is gone and dies on EPIPE. What is left at the end is killed.
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target

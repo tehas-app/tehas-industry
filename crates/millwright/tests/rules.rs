@@ -277,6 +277,84 @@ fn a_body_edited_since_the_approval_breaks_the_grant() {
     decide(&i);
 }
 
+/// Issue 7 as alice asked for a refine of it at :01, and the session parked.
+fn refined() -> Issue {
+    let mut i = parked();
+    i.events = vec![labeled(facts::REFINE, "alice", 1)];
+    i
+}
+
+#[test]
+fn a_person_s_refine_approves_the_issue_for_a_note_or_a_question() {
+    let f = decide(&refined());
+    assert_eq!(f.approval, facts::REFINE);
+    assert_eq!(f.actions, [Action::Person, Action::Ask]);
+    assert_eq!(f.since, t(10));
+    assert_eq!(decide(&parked()).approval, facts::READY);
+}
+
+#[test]
+fn a_refine_from_outside_the_allowed_list_approves_nothing() {
+    let mut i = refined();
+    i.events = vec![labeled(facts::REFINE, "mallory", 1)];
+    assert_eq!(skip(&i), Skip::NotApproved);
+    i.events = vec![labeled(facts::REFINE, "acme-millwright", 1)];
+    assert_eq!(skip(&i), Skip::NotApproved);
+}
+
+#[test]
+fn a_body_edited_since_the_refine_breaks_the_grant() {
+    let mut i = refined();
+    i.edited_at = Some(t(5));
+    assert_eq!(skip(&i), Skip::Changed);
+    i.edited_at = Some(t(0));
+    decide(&i);
+}
+
+#[test]
+fn a_pending_refine_is_busy() {
+    let mut i = refined();
+    i.labels.push(facts::REFINE.into());
+    assert_eq!(skip(&i), Skip::Busy(facts::REFINE.into()));
+}
+
+#[test]
+fn the_newest_approval_decides_between_ready_and_refine() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.events.push(labeled(facts::REFINE, "alice", 20));
+    let f = decide(&i);
+    assert_eq!((f.approval.as_str(), f.starts), (facts::REFINE, 0));
+    i.events.push(labeled(facts::READY, "alice", 40));
+    let f = decide(&i);
+    assert_eq!(f.approval, facts::READY);
+    assert!(f.actions.contains(&Action::Retry));
+}
+
+#[test]
+fn a_refine_stop_with_no_park_marker_asks_for_a_person_s_refine() {
+    let mut i = refined();
+    i.comments.clear();
+    let f = decide(&i);
+    assert_eq!(
+        f.script_question.as_deref(),
+        Some(facts::NO_PARK_REFINE_QUESTION)
+    );
+    let d = check::script_ask(&f).unwrap();
+    assert_eq!(d.options, facts::NO_PARK_REFINE_OPTIONS);
+}
+
+#[test]
+fn a_retry_on_a_refine_goes_to_a_person_with_the_reason() {
+    let f = decide(&refined());
+    let d = checked(
+        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
+        &f,
+    );
+    assert_eq!(d[0].action, Action::Person);
+    assert!(d[0].demoted.as_deref().unwrap().contains("tehas:refine"));
+}
+
 #[test]
 fn a_rename_counts_only_from_outside_the_allowed_list() {
     let mut i = parked();

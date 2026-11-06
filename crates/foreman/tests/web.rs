@@ -15,7 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -1428,4 +1428,77 @@ async fn a_press_without_a_sign_in_is_401() {
         )
         .await;
     assert_eq!(status, 401);
+}
+
+// --- why a held issue does not start ---
+
+/// One loose issue `n` in `state`.
+fn alone(n: u64, state: State) -> View {
+    View {
+        epics: BTreeMap::new(),
+        loose: [(
+            n,
+            Item {
+                issue: n,
+                title: "t".into(),
+                state,
+            },
+        )]
+        .into(),
+    }
+}
+
+/// The words a person acts on for each reason tehas holds an issue, and
+/// for a real wait, pinned as text: a substring would let the place to look
+/// drift out of them.
+#[test]
+fn held_back_says_why_a_held_issue_does_not_start() {
+    let says = |state: State| queue::held_back(&Pin::Issue(7), &alone(7, state));
+    for (state, want) in [
+        (
+            State::Unnamed(Unnamed::NoMarker),
+            "tehas holds it, and no comment names its blockers; the dispatcher counts a `<!-- tehas:blocked by=N -->` marker from an allowed account only",
+        ),
+        (
+            State::Unnamed(Unnamed::Edited),
+            "its blocker marker was edited by another account, so the dispatcher does not count it",
+        ),
+        (
+            State::Unreadable,
+            "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it",
+        ),
+        (
+            State::Unnamed(Unnamed::InBody),
+            "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only",
+        ),
+        (State::Waits(vec![2]), "it waits on #2"),
+        (State::Waits(vec![2, 3, 5]), "it waits on #2, #3 and #5"),
+        (State::Waits(vec![]), "it waits on other issues"),
+    ] {
+        assert_eq!(says(state.clone()).as_deref(), Some(want), "{state:?}");
+    }
+}
+
+/// The page shows each reason in the queue's own words, so the pill and the
+/// chat's note cannot say different things.
+#[test]
+fn the_page_holds_the_queues_words_for_each_reason() {
+    let js = include_str!("../assets/chat.js");
+    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
+        let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unnamed(why))).unwrap();
+        let line = format!("{why:?}: {},", serde_json::to_string(&said).unwrap());
+        assert!(js.contains(&line), "chat.js lacks {line}");
+        assert_eq!(
+            serde_json::to_value(State::Unnamed(why)).unwrap(),
+            json!({ "Unnamed": format!("{why:?}") })
+        );
+    }
+    // A marker that does not read is a state of its own, a bare string.
+    let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unreadable)).unwrap();
+    let line = format!("Unreadable: {},", serde_json::to_string(&said).unwrap());
+    assert!(js.contains(&line), "chat.js lacks {line}");
+    assert_eq!(
+        serde_json::to_value(State::Unreadable).unwrap(),
+        json!("Unreadable")
+    );
 }

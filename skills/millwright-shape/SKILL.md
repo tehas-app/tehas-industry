@@ -85,7 +85,10 @@ issues: Rust first). Split it.
    shape). The planner plans what the body says; a request beside the old
    text, or a reply, does not narrow it.
 2. Plan it with the factory's planner where the adapter has one (tehas:
-   `tehas:plan`, `planning.md`). One planning turn runs at a time.
+   `tehas:plan`, `planning.md`). One planning turn runs at a time. A
+   person's `tehas:refine` runs the same planner: a refine turn that failed
+   is handled as `planning.md` says ("A refine turn that failed"), and is
+   asked of the owner, not planned again by the millwright.
 3. Read the draft. If it is the half asked for, tick **File this plan**; if
    not, rewrite the body, not a reply. A turn that fails inside the planner
    is rerun with a reply.
