@@ -1103,6 +1103,20 @@ check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
 check "queue with no move is the read, with the factory alone" "chat queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
+printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-foreman"
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+echo "mw $* $(cat)"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+check "approvals pipes the queue to industry-millwright, with the repository and the record" \
+  "mw approvals --repo o/r --record $tmp/approvals/i1/m1 {\"order\":1}" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals")"
+"$here/approvals" extra >/dev/null 2>&1
+check "approvals takes no argument" 64 $?
+rm "$tmp/bin/industry-millwright"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
+check "approvals without industry-millwright exits 78" 78 $?
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
