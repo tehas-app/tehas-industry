@@ -686,6 +686,14 @@ start. A fed cycle rests on no person's approval, so
 once it ends the grant cannot start it again: the next cycle is the person's.
 With `MW_FEED=0` every first approval is the person's.
 
+The feed's value is the settings', as they are now. In the chat, each pass's
+prompt says it and where it was read, from the factory's `instance.env`, read
+again for that pass: that reading wins over `MW_FEED` in the environment, a
+handover, `millwright.md`, a lesson or an older copy of this skill. Begin the
+pass's report with `feed: on` or `feed: off` and that source. When one of those
+copies says otherwise, it is older than the settings: name it as stale in the
+report and do not act on it.
+
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's
 improvement proposals, bug tickets. When there is nothing left to shape
