@@ -292,6 +292,20 @@ impl Server {
         session: Option<&str>,
         body: Option<Value>,
     ) -> hyper::Response<Incoming> {
+        let here = format!("http://{CHAT}");
+        self.send_from(method, path, session, body, Some(&here))
+            .await
+    }
+
+    /// A request as a browser sends it from the page at `origin`.
+    async fn send_from(
+        &self,
+        method: &str,
+        path: &str,
+        session: Option<&str>,
+        body: Option<Value>,
+        origin: Option<&str>,
+    ) -> hyper::Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -303,6 +317,9 @@ impl Server {
             .header("host", CHAT);
         if let Some(s) = session {
             req = req.header("cookie", format!("{COOKIE}={s}"));
+        }
+        if let Some(o) = origin {
+            req = req.header("origin", o);
         }
         let body = body.map(|b| b.to_string()).unwrap_or_default();
         tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
@@ -864,6 +881,43 @@ async fn a_ticket_without_a_sign_in_is_401() {
         .await;
     assert_eq!(status, 401);
     assert!(s.fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_press_from_another_site_is_403_and_writes_nothing() {
+    let s = server().await;
+    let before = s.store.chat(MANAGED, 398, "janit").unwrap().len();
+    let order = s.store.order(MANAGED).unwrap().priority;
+    for origin in [
+        None,
+        Some("http://industry.example.org"),
+        Some("http://other.example.org"),
+        Some("null"),
+    ] {
+        for (what, body) in [
+            ("act", json!({"kind": "start"})),
+            ("act", json!({"kind": "top"})),
+            ("say", json!({"text": "hello"})),
+        ] {
+            let resp = s
+                .send_from(
+                    "POST",
+                    &format!("/api/{MANAGED}/ticket/398/{what}"),
+                    Some(&s.janit),
+                    Some(body),
+                    origin,
+                )
+                .await;
+            assert_eq!(resp.status(), 403, "{what} from {origin:?}");
+        }
+    }
+    assert!(s.fake.writes().is_empty());
+    assert_eq!(s.store.chat(MANAGED, 398, "janit").unwrap().len(), before);
+    assert_eq!(s.store.order(MANAGED).unwrap().priority, order);
+    // The same press from the chat site itself goes through.
+    let (status, _) = s.act(&s.janit, MANAGED, 398, json!({"kind": "top"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(s.fake.writes().len(), 1);
 }
 
 // The pure parts.
