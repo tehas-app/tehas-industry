@@ -140,6 +140,54 @@ check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select cou
 check "the memory holds the options column" 1 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from pragma_table_info('asks') where name = 'options'")"
 
+# Holds on the line: one industry's factories read and lift the same rows.
+hfree() { m hold free "$@" >/dev/null 2>&1; echo $?; }
+check "with no hold an issue is free" 0 "$(hfree 21)"
+h1=$(m hold add all alice "tehas#1288 merged" "the sweep runs; ready nothing")
+check "hold add prints an id" 1 "$h1"
+check "a hold on all is listed in this factory" "$h1	all	-	-	alice	tehas#1288 merged	the sweep runs; ready nothing" \
+  "$(m hold list | cut -f1,3-)"
+check "and in the industry's other factory" 1 "$(MW_FACTORY=f2 m hold list | grep -c "^$h1	")"
+check "not in another industry" 0 "$(MW_FACTORY=f3 m hold list | grep -c .)"
+check "a hold on all holds every issue" 2 "$(hfree 21)"
+check "of the other factory too" 2 "$(MW_FACTORY=f2 hfree 21)"
+check "and prints the hold" 1 "$(m hold free 21 | grep -c "alice")"
+MW_FACTORY=f3 m hold lift "$h1" bob >/dev/null 2>&1
+check "another industry cannot lift it" 1 $?
+MW_FACTORY=f2 m hold lift "$h1" "tehas#1288 merged"
+check "a lift from another factory frees this one" 0 "$(hfree 21)"
+check "a lifted hold is not listed" 0 "$(m hold list all | grep -c .)"
+check "the lift keeps who lifted it" "tehas#1288 merged" \
+  "$(sqlite3 "$MW_MEMORY" "select lifted_by from holds where id = $h1")"
+m hold lift "$h1" bob >/dev/null 2>&1
+check "a hold is lifted once" 1 $?
+h2=$(MW_FACTORY=f2 m hold add factory:f1 alice "alice says" "hand build")
+check "a hold on another factory holds it" 2 "$(hfree 21)"
+check "and not the factory that set it" 0 "$(MW_FACTORY=f2 hfree 21)"
+check "list all shows it from the other factory" 1 "$(MW_FACTORY=f2 m hold list all | grep -c "	factory	f1	")"
+m hold lift "$h2" alice
+h3=$(m hold add issues:12,34 alice "alice says" "leave these")
+check "an issue hold holds its issue" 2 "$(hfree 34)"
+check "and not a number it only contains" 0 "$(hfree 3)"
+check "nor another issue" 0 "$(hfree 21)"
+check "nor that issue in another factory" 0 "$(MW_FACTORY=f2 hfree 12)"
+check "the list names its issues" "issues	f1	12,34" "$(m hold list | cut -f3-5)"
+m hold lift "$h3" alice
+h4=$(m hold add factory alice "alice says" "this factory")
+check "factory alone is this factory" "factory	f1" "$(m hold list | cut -f3-4)"
+m hold lift "$h4" alice
+check "a mistyped factory is refused" 64 "$(m hold add factory:f9 alice x y >/dev/null 2>&1; echo $?)"
+check "an unknown scope is refused" 64 "$(m hold add some alice x y >/dev/null 2>&1; echo $?)"
+check "an issue list with a gap is refused" 64 "$(m hold add issues:1,,2 alice x y >/dev/null 2>&1; echo $?)"
+check "a hold with no lift condition is refused" 64 "$(m hold add all alice "" y >/dev/null 2>&1; echo $?)"
+check "a hold with a tab is refused" 64 "$(m hold add all alice "x	z" y >/dev/null 2>&1; echo $?)"
+check "a lift with no who is refused" 64 "$(m hold lift 1 "" >/dev/null 2>&1; echo $?)"
+check "no row was added by a refusal" 4 "$(sqlite3 "$MW_MEMORY" 'select count(*) from holds')"
+# A memory that cannot be read is not free: the hold may stand.
+cp "$MW_MEMORY" "$tmp/holds-broken.db"
+sqlite3 "$tmp/holds-broken.db" 'drop table holds; create view holds as select 1/0 as x'
+check "an unreadable hold record holds" 1 "$(MW_MEMORY=$tmp/holds-broken.db hfree 21)"
+
 # Audits: one lens each, never two of a lens at once, oldest lens first.
 check "a fresh target starts with the first lens" security "$(m audit next comp-a)"
 a1=$(m audit start comp-a security abc123)

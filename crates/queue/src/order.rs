@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Order, Pin, State, View};
+use crate::{Order, Pin, State, Unnamed, View};
 
 /// A change to the order, from a drag in the page or a request in the chat.
 /// Both go through `apply`, so they cannot disagree. `at` counts from 0;
@@ -164,7 +164,7 @@ pub fn reconcile(order: &Order, view: &View) -> Order {
 
 /// Priority with what it no longer holds back taken off: an issue once it
 /// runs, is being planned or is gone, an epic once none of its parts is still to start
-/// (CanStart, Waits, Unreadable or NeedsApproval).
+/// (CanStart, Waits, Unnamed, Unreadable or NeedsApproval).
 pub fn settle(order: &Order, view: &View) -> Order {
     let keep = |p: &Pin| match *p {
         Pin::Issue(n) => view
@@ -174,7 +174,11 @@ pub fn settle(order: &Order, view: &View) -> Order {
             epic.parts.iter().any(|part| {
                 matches!(
                     part.state,
-                    State::CanStart | State::Waits(_) | State::Unreadable | State::NeedsApproval
+                    State::CanStart
+                        | State::Waits(_)
+                        | State::Unnamed(_)
+                        | State::Unreadable
+                        | State::NeedsApproval
                 )
             })
         }),
@@ -193,6 +197,26 @@ fn name(pin: &Pin) -> String {
     }
 }
 
+/// What a person reads for an issue held on a counted marker that does not
+/// read: what to check in it.
+const UNREADABLE: &str = "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it";
+
+/// What a person reads for an issue tehas holds on no blocker it names:
+/// where to look, and what to change.
+fn unnamed(why: Unnamed) -> &'static str {
+    match why {
+        Unnamed::NoMarker => {
+            "tehas holds it, and no comment names its blockers; the dispatcher counts a `<!-- tehas:blocked by=N -->` marker from an allowed account only"
+        }
+        Unnamed::Edited => {
+            "its blocker marker was edited by another account, so the dispatcher does not count it"
+        }
+        Unnamed::InBody => {
+            "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only"
+        }
+    }
+}
+
 /// Why `pin` does not start when its turn comes, or `None` when it does.
 pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
     match *pin {
@@ -205,7 +229,8 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Reserved) => Some("it is reserved, so it does not start".into()),
             Some(State::Stuck(pull)) => Some(format!("its pull request #{pull} is stuck")),
-            Some(State::Unreadable) => Some("its blocked marker does not read".into()),
+            Some(State::Unnamed(why)) => Some(unnamed(*why).into()),
+            Some(State::Unreadable) => Some(UNREADABLE.into()),
             Some(State::Waits(on)) if on.is_empty() => Some("it waits on other issues".into()),
             Some(State::Waits(on)) => {
                 let names: Vec<String> = on.iter().map(|n| format!("#{n}")).collect();
