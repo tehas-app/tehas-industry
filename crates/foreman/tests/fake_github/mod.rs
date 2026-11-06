@@ -58,6 +58,13 @@ pub struct Script {
     /// it: a person's own branch of the bump's name. None: the bump commit
     /// last made, as industry made it.
     pub branch_commit: Option<Value>,
+    /// The `data` of the answer to the issue options query (types and issue
+    /// fields).
+    pub options: Value,
+    /// The GraphQL answers to the issue fields query, one per page.
+    pub fields: Vec<Value>,
+    /// Answer a mutation whose query holds this word with a GraphQL error.
+    pub refuse_mutation: Option<String>,
 }
 
 impl Default for Script {
@@ -74,6 +81,9 @@ impl Default for Script {
             tag_on: None,
             open_heads: Vec::new(),
             branch_commit: None,
+            options: json!({"repository": {"issueTypes": {"nodes": []}, "owner": {}}}),
+            fields: Vec::new(),
+            refuse_mutation: None,
         }
     }
 }
@@ -96,6 +106,8 @@ pub struct Record {
     pub branches: Vec<String>,
     /// The body of the last commit made through the git data API.
     pub commit: Option<Value>,
+    /// Every GraphQL mutation's variables, as (the mutation's field, variables).
+    pub mutations: Vec<(String, Value)>,
 }
 
 pub struct Fake {
@@ -137,6 +149,10 @@ impl Fake {
 
     pub fn graphql(&self) -> Vec<Value> {
         self.record.lock().unwrap().graphql.clone()
+    }
+
+    pub fn mutations(&self) -> Vec<(String, Value)> {
+        self.record.lock().unwrap().mutations.clone()
     }
 
     pub fn closed_queries(&self) -> Vec<Value> {
@@ -280,6 +296,41 @@ async fn answer(
         // production query's variables name; routing on a word of the query
         // text would let a renamed variable send the read to the queue's pages
         // and have the ceiling asserted against the wrong handler.
+        // The fields reads and writes are told apart by their query's text:
+        // each asks for a field no other query of foreman's names.
+        let query = body["query"].as_str().unwrap_or("");
+        if query.trim_start().starts_with("mutation") {
+            let field = ["updateIssueIssueType", "setIssueFieldValue", "addBlockedBy"]
+                .into_iter()
+                .find(|f| query.contains(f))
+                .unwrap_or("unknown");
+            if script
+                .refuse_mutation
+                .as_deref()
+                .is_some_and(|w| query.contains(w))
+            {
+                return reply(200, json!({"errors": [{"message": "not allowed"}]}));
+            }
+            record
+                .lock()
+                .unwrap()
+                .mutations
+                .push((field.to_owned(), body["variables"].clone()));
+            return reply(200, json!({"data": {field: {"issue": {"number": 1}}}}));
+        }
+        if query.contains("issueTypes(") {
+            return reply(200, json!({"data": script.options}));
+        }
+        if query.contains("issueFieldValues(") {
+            let page = match body["variables"]["after"].as_str() {
+                None => 0,
+                Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),
+            };
+            return match script.fields.get(page) {
+                Some(p) => reply(200, p.clone()),
+                None => reply(200, json!({"errors": [{"message": "no such page"}]})),
+            };
+        }
         let closed = body["variables"]["since"].is_string();
         if closed {
             record.lock().unwrap().closed.push(body.clone());
