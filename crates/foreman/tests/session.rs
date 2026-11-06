@@ -375,6 +375,7 @@ async fn restart_prompt_carries_recent_lines() {
 async fn a_senders_message_reaches_pi_framed_as_a_program_not_the_administrator() {
     let r = start();
     r.session.input(Input::Sender {
+        id: 1,
         name: "work-session".into(),
         text: "hold #12 for the release".into(),
     });
@@ -1923,4 +1924,70 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
     let shift = p.shift.expect("a shift is up");
     assert_eq!(shift.last_end, None);
     assert!(r.log("records-1").contains("Run one millwright pass."));
+}
+
+/// A sender's message, kept as the web route keeps it, and handed to the
+/// session.
+fn send_as_sender(r: &Running, text: &str) -> i64 {
+    let mut l = line(Kind::Sender, text);
+    l.from = Some("work-session".into());
+    let id = r.store.append(FACTORY, &l).unwrap();
+    r.session.input(Input::Sender {
+        id,
+        name: "work-session".into(),
+        text: text.into(),
+    });
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_senders_messages_batched_in_one_turn_each_get_that_turns_answer() {
+    let r = start();
+    r.pass().await;
+    // A turn that runs until the test says go, so both messages wait for it.
+    r.session.input(Input::Admin("wait-for-go".into()));
+    r.log_until("records-1", |t| t.contains("wait-for-go"))
+        .await;
+    let first = send_as_sender(&r, "is #12 held?");
+    let second = send_as_sender(&r, "is #9 held?");
+    assert_eq!(r.store.answer(FACTORY, first).unwrap(), None);
+    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    let records = r
+        .log_until("records-1", |t| t.contains("is #9 held?"))
+        .await;
+    // One prompt carried both.
+    let prompts: Vec<&str> = records
+        .lines()
+        .filter(|l| l.contains("is #12 held?"))
+        .collect();
+    assert_eq!(prompts.len(), 1, "{records}");
+    assert!(prompts[0].contains("is #9 held?"), "{records}");
+    for _ in 0..200 {
+        if r.store.answer(FACTORY, second).unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        r.store.answer(FACTORY, first).unwrap().as_deref(),
+        Some(REPLY)
+    );
+    assert_eq!(
+        r.store.answer(FACTORY, second).unwrap().as_deref(),
+        Some(REPLY)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_senders_message_answered_with_nothing_new_is_answered_empty() {
+    let r = start();
+    r.pass().await;
+    let id = send_as_sender(&r, "reply-quiet");
+    for _ in 0..200 {
+        if r.store.answer(FACTORY, id).unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(r.store.answer(FACTORY, id).unwrap().as_deref(), Some(""));
 }
