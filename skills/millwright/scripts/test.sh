@@ -893,6 +893,7 @@ check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
+[ -z "${MCP_ENV_LOG:-}" ] || echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$MCP_ENV_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
   call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
@@ -930,6 +931,52 @@ mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
 check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+# The chat exports its own factory's MCP pair, and a session loads the others
+# with it still set. Each read goes to the loaded factory's URL with that
+# factory's own key file, taken from beside the inherited one, or stops with
+# 78: the inherited pair is never sent.
+mkdir -p "$tmp/secrets"
+echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
+echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+export MCP_ENV_LOG=$tmp/mcp-env.log
+inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair: status dials this factory with its own key" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+# The pair the chat exports for the factory it was started for is that
+# factory's own, and is used as it is.
+: >"$MCP_ENV_LOG"
+MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_M1" mf status >/dev/null 2>&1
+check "this factory's own inherited pair is used" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+# A URL of one factory and a key file of another stop at the load, before the
+# request: the server would answer with the caller's name attached.
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+: >"$MCP_ENV_LOG"
+out=$(mf status 2>&1)
+check "a key file of another factory exits 78" 78 $?
+check "and names the URL's factory and the key file's basename only" \
+  "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+mf status >/dev/null 2>&1
+check "a <factory>.mcp-key of another factory exits 78" 78 $?
+# A pair that agrees is sent, so the refusal cannot fire on a correct one.
+for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
+  m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  : >"$MCP_ENV_LOG"
+  mf status >/dev/null 2>&1
+  check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
+done
+unset MCP_ENV_LOG
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 # The disk goes through the gate: the probe is on the machine, and the read-only
 # server has no tool for it.
 for v in disk "clean --dry-run"; do
