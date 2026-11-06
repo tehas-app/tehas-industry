@@ -25,6 +25,13 @@ The input at the end is one JSON object:
     have started on it since a person approved it (`starts`), the limit
     (`max`), and `outage`, true when the last park was a provider outage.
     A decision outside `actions` is turned into `person`.
+  - `approval`: the person's label the work rests on. `tehas:ready` asked
+    for a cycle. `tehas:refine` asked for a refining session, a planning
+    session that files the request as an issue a cycle can build. Its stop
+    is the session's, and only a person starts another, so decide `ask` or
+    `person`, and say in `note` what the owner should do: apply
+    `tehas:refine` again, change the request, or change a file only people
+    may change.
   - `only_person`: when set, why only a person may decide.
   - `asked_before`: questions you asked on this issue before. Do not ask
     them again.
