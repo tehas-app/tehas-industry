@@ -15,13 +15,17 @@ use crate::marker::{self, Action, Park};
 
 pub const PARKED: &str = "needs-human-attention";
 pub const READY: &str = "tehas:ready";
+/// A person's ask for a refining session: an approval too, of the request as
+/// it reads then (owner decision of 2026-11-01).
+pub const REFINE: &str = "tehas:refine";
 pub const ESCALATED: &str = "tehas:millwright-escalated";
 /// A cycle or a planning session owns the issue, or a start is asked for.
-pub const BUSY: [&str; 4] = [
+pub const BUSY: [&str; 5] = [
     "tehas:running",
     "tehas:ready",
     "tehas:plan",
     "tehas:planning",
+    "tehas:refine",
 ];
 
 /// The factory, as millwright deals with it.
@@ -87,7 +91,8 @@ pub enum Skip {
     Control,
     NotParked,
     Busy(String),
-    /// No allowed person applied `tehas:ready` to it: nobody asked for work.
+    /// No allowed person applied `tehas:ready` or `tehas:refine` to it:
+    /// nobody asked for work.
     NotApproved,
     /// The body or title changed since that approval: the factory would refuse.
     Changed,
@@ -136,6 +141,8 @@ pub struct Answer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Facts {
     pub number: u64,
+    /// The label of the person's approval: `tehas:ready` or `tehas:refine`.
+    pub approval: String,
     pub actions: Vec<Action>,
     /// Millwright's starts since the person's approval, and the limit.
     pub starts: u32,
@@ -163,6 +170,14 @@ pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycl
 pub const NO_PARK_OPTIONS: [&str; 2] = [
     "Start it again as it is: reply so, and millwright applies `tehas:ready`.",
     "A person takes it: reply so, and millwright leaves it.",
+];
+
+/// Asked instead when a person's `tehas:refine` is the approval: the stop
+/// was a planning session's, and millwright's grant starts none.
+pub const NO_PARK_REFINE_QUESTION: &str = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
+pub const NO_PARK_REFINE_OPTIONS: [&str; 2] = [
+    "Refine it again as it is: a person takes `tehas:refine` off and applies it again.",
+    "Change the request first: a person edits the body, then applies `tehas:refine`.",
 ];
 
 pub enum Read {
@@ -216,16 +231,18 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         return Read::Skip(Skip::Held);
     }
 
-    // The person's approval the grant rests on: the newest tehas:ready from
-    // an allowed labeller.
-    let approved = issue
-        .events
-        .iter()
-        .rev()
-        .find(|e| e.kind == EventKind::Labeled(READY.into()) && f.allowed.contains(&e.actor));
-    let Some(approved) = approved else {
+    // The person's approval the grant rests on: the newest tehas:ready or
+    // tehas:refine from an allowed labeller.
+    let approved = issue.events.iter().rev().find_map(|e| match &e.kind {
+        EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allowed.contains(&e.actor) => {
+            Some((e, l.as_str()))
+        }
+        _ => None,
+    });
+    let Some((approved, approval)) = approved else {
         return Read::Skip(Skip::NotApproved);
     };
+    let refine = approval == REFINE;
     // The grant needs the body the person approved: any edit since breaks it.
     // A rename counts only from outside the allowed list, as in tehas.
     let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
@@ -326,7 +343,10 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         None
     };
     let mut actions = Vec::new();
-    if only_person.is_none() {
+    // A refine's stop was a planning session's. Millwright's tehas:ready would
+    // build the unrefined request, and its tehas:refine counts for nothing
+    // under tehas's grant, so it picks the issue up with a note or a question.
+    if only_person.is_none() && !refine {
         if starts == 0 {
             actions.push(Action::Retry);
         }
@@ -344,15 +364,21 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         .filter(|m| m.action == Action::Ask)
         .filter_map(|m| comment::question_of(&m.body))
         .collect();
+    let no_park = if refine {
+        NO_PARK_REFINE_QUESTION
+    } else {
+        NO_PARK_QUESTION
+    };
     let script_question = (parks.is_empty()
         && answer.is_none()
         && !asked
             .iter()
-            .any(|q| comment::norm(q) == comment::norm(NO_PARK_QUESTION)))
-    .then(|| NO_PARK_QUESTION.to_owned());
+            .any(|q| comment::norm(q) == comment::norm(no_park)))
+    .then(|| no_park.to_owned());
 
     Read::Decide(Box::new(Facts {
         number: issue.number,
+        approval: approval.to_owned(),
         actions,
         starts,
         max: f.max_starts,
