@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
 use crate::{Secret, valid_repo};
 
@@ -24,6 +24,9 @@ pub struct Checkout {
     /// When the last refresh succeeded. Held across a refresh, so two
     /// callers do not run `git` on the same directory together.
     last: Mutex<Option<Instant>>,
+    /// Held for writing while `git` changes the tree, for reading while the
+    /// tree is read, so a reset cannot swap a file mid-read.
+    tree: RwLock<()>,
 }
 
 impl Checkout {
@@ -35,6 +38,7 @@ impl Checkout {
             remote: "https://github.com".to_owned(),
             gap: GAP,
             last: Mutex::new(None),
+            tree: RwLock::new(()),
         }
     }
 
@@ -57,6 +61,23 @@ impl Checkout {
         self
     }
 
+    /// `read::search` on the tree, while no refresh changes it.
+    pub async fn search(&self, words: &str, docs_only: bool) -> Vec<crate::read::Hit> {
+        let _tree: RwLockReadGuard<()> = self.tree.read().await;
+        crate::read::search(&self.root, words, docs_only)
+    }
+
+    /// `read::file` on the tree, while no refresh changes it.
+    pub async fn file(
+        &self,
+        path: &str,
+        from: u32,
+        lines: u32,
+    ) -> Result<String, crate::read::NotHere> {
+        let _tree: RwLockReadGuard<()> = self.tree.read().await;
+        crate::read::file(&self.root, path, from, lines)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -73,9 +94,11 @@ impl Checkout {
         if last.is_some_and(|t| t.elapsed() < self.gap) {
             return Ok(());
         }
-        let dir = private_dir()?;
-        let result = self.run(&dir, token).await;
-        let _ = std::fs::remove_dir_all(&dir);
+        // The guard removes the directory however this future ends.
+        let dir = PrivateDir::make()?;
+        let tree = self.tree.write().await;
+        let result = self.run(dir.path(), token).await;
+        drop(tree);
         result?;
         *last = Some(Instant::now());
         Ok(())
@@ -118,21 +141,35 @@ impl Checkout {
     }
 }
 
-/// A new directory only this user can enter. It must not exist yet.
-fn private_dir() -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "wizard-askpass-{}-{}-{nanos}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|_| "a private directory could not be made".to_owned())?;
-    Ok(dir)
+/// A new directory only this user can enter, removed when dropped.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn make() -> Result<PrivateDir, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "wizard-askpass-{}-{}-{nanos}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| "a private directory could not be made".to_owned())?;
+        Ok(PrivateDir(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn write_askpass(dir: &Path, token: &Secret) -> Result<PathBuf, String> {
