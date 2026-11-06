@@ -182,6 +182,10 @@ impl Session {
         let (tx, rx) = mpsc::unbounded_channel();
         let (pi_tx, pi_rx) = mpsc::unbounded_channel();
         let (stop, stop_rx) = mpsc::unbounded_channel();
+        // A restart is no fresh start: what the last process wrote still
+        // counts, or a foreman that keeps restarting would never fail.
+        let before = read_beat(&beat_path(&spec.state, &spec.factory));
+        let beat = carried(before, now());
         let keeper = Keeper {
             spec,
             store,
@@ -209,11 +213,8 @@ impl Session {
             steers: Vec::new(),
             queue: Vec::new(),
             stop_rx,
-            beat: Beat {
-                started: now(),
-                pass: None,
-                waiting: None,
-            },
+            beat,
+            waited: before.and_then(|b| b.waiting),
             beat_written: None,
             turn_refused: false,
         };
@@ -327,6 +328,10 @@ struct Keeper {
     /// What the loop's liveness check reads of this session, and what was
     /// last written of it.
     beat: Beat,
+    /// Since when a message has waited, as the last process wrote it. That
+    /// message is not among `unsettled`, so this holds until a prompt
+    /// settles, which the new pi answered with the recent lines.
+    waited: Option<i64>,
     beat_written: Option<Beat>,
     /// pi refused the prompt whose settle is being fed: no pass ran.
     turn_refused: bool,
@@ -335,15 +340,45 @@ struct Keeper {
 /// The liveness file of one factory's session, `liveness/<factory>.json`
 /// in the state directory (spec `2026-11-06-liveness.md`). The loop reads it
 /// through Incus. Each time is in seconds since the epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Beat {
-    /// When this session started: a pass's age counts from here until the
-    /// first pass ends.
+    /// When the first session since the last pass started: a pass's age
+    /// counts from here until a pass ends. A restart keeps it.
     pub started: i64,
-    /// When the last pass settled, whatever it found.
+    /// When the last pass settled, whatever it found. A restart keeps it.
     pub pass: Option<i64>,
     /// Since when an administrator's message has waited for pi's answer.
+    /// A restart keeps it.
     pub waiting: Option<i64>,
+}
+
+/// The liveness file at `path`, or `None` when it is missing or does not
+/// parse.
+pub fn read_beat(path: &Path) -> Option<Beat> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The beat a session starts with at `now`, after the one the last process
+/// left, if any: its last pass and its oldest wait carry over, and so does
+/// its start while no pass has ended since.
+pub fn carried(before: Option<Beat>, now: i64) -> Beat {
+    let Some(b) = before else {
+        return Beat {
+            started: now,
+            pass: None,
+            waiting: None,
+        };
+    };
+    Beat {
+        started: if b.pass.is_none() {
+            b.started.min(now)
+        } else {
+            now
+        },
+        pass: b.pass,
+        waiting: b.waiting,
+    }
 }
 
 /// Where the session of `factory` keeps its [`Beat`] under `state`.
@@ -402,7 +437,7 @@ impl Keeper {
     /// and reports the session as failing, which is the side to fail on.
     fn write_beat(&mut self) {
         if self.unsettled.is_empty() {
-            self.beat.waiting = None;
+            self.beat.waiting = self.waited;
         } else if self.beat.waiting.is_none() {
             self.beat.waiting = Some(now());
         }
@@ -546,6 +581,9 @@ impl Keeper {
                 let unsettled = &self.unsettled;
                 self.stopped_on.retain(|m| unsettled.contains(m));
                 self.steers.retain(|(m, _)| held.contains(m));
+                if !self.turn_refused {
+                    self.waited = None;
+                }
             }
             let actions = self.pacer.on(i);
             // A refused prompt settles, but no pass ran.
