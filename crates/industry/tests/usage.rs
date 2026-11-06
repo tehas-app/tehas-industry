@@ -328,6 +328,28 @@ fn the_totals_are_read_from_the_file_the_gateway_writes() {
     assert!(not_a_file.contains("not a file"), "{not_a_file}");
 }
 
+/// A line the file cannot give as text stops the read. The lines after it
+/// are unknown, so the totals of the lines before it would print as complete:
+/// the read is an error naming the file and the byte, not a short count.
+#[test]
+fn a_read_that_fails_partway_is_an_error_not_complete_totals() {
+    let d = dir();
+    let path = d.join("records.jsonl");
+    let first = format!(
+        "{}\n",
+        counted("2026-10-17T13:00:00Z", "alpha", "main", "gpt", 1, 1, None)
+    );
+    let mut bytes = first.clone().into_bytes();
+    bytes.extend_from_slice(b"\xff\xfe\n");
+    bytes.extend_from_slice(first.as_bytes());
+    std::fs::write(&path, bytes).unwrap();
+
+    let e = usage::read(&path, now()).unwrap_err();
+    assert!(e.contains("records.jsonl"), "{e}");
+    assert!(e.contains(&format!("byte {}", first.len())), "{e}");
+    assert!(e.contains("incomplete"), "{e}");
+}
+
 /// Past the 64 MiB it once refused, the file is still read: it is read a
 /// line at a time and only the day's records are kept.
 #[test]

@@ -8,7 +8,7 @@
 //! a total of 0 tokens means every request said how many it used.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -125,24 +125,60 @@ pub fn read(path: &Path, now: DateTime<Utc>) -> Result<Totals, String> {
         if !file.metadata().map(|m| m.is_file()).unwrap_or(true) {
             return Err(format!("{}: not a file", f.display()));
         }
-        opened.push(file);
+        opened.push((file, f.display().to_string()));
     }
     // Line numbers in `first_error` count through the files, oldest first.
-    Ok(totals_from(opened.into_iter().flat_map(lines_of), now))
+    totals_read(
+        opened
+            .into_iter()
+            .flat_map(|(file, name)| lines_of(file, name)),
+        now,
+    )
+}
+
+/// Total lines that may fail to read. The rows after a failed read are
+/// unknown, not absent, so totals of the lines before it would print as a
+/// clean count: a failed read is the caller's error, and no totals are
+/// given.
+fn totals_read(
+    lines: impl Iterator<Item = Result<String, String>>,
+    now: DateTime<Utc>,
+) -> Result<Totals, String> {
+    let mut failed = None;
+    let totals = totals_from(
+        lines.map_while(|line| line.map_err(|e| failed = Some(e)).ok()),
+        now,
+    );
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(totals),
+    }
 }
 
 /// The lines of an open records file, one at a time, so nothing holds the
-/// whole file. A line the reader cannot read ends the count: the rows after
-/// an I/O failure are unknown, not absent, and the caller has already said
-/// how big it will allow.
-fn lines_of(file: std::fs::File) -> impl Iterator<Item = String> {
+/// whole file. A line the reader cannot read is an error naming `name` and
+/// the byte it starts at, and ends the lines.
+fn lines_of(file: impl Read, name: String) -> impl Iterator<Item = Result<String, String>> {
     let mut reader = BufReader::new(file);
+    let mut at: u64 = 0;
+    let mut done = false;
     std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) => None,
-            Ok(_) => Some(line),
-            Err(_) => None,
+            Ok(n) => {
+                at += n as u64;
+                Some(Ok(line))
+            }
+            Err(e) => {
+                done = true;
+                Some(Err(format!(
+                    "{name}: byte {at}: {e}; the totals would be incomplete"
+                )))
+            }
         }
     })
 }
@@ -949,5 +985,66 @@ pub fn records_path(setting: Option<&Path>, state: Option<&Path>) -> Result<Path
             "{}: no state directory above it to hold the gateway's",
             state.display()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    /// Gives `good`, then fails every read after it.
+    struct FailsAfter(std::io::Cursor<Vec<u8>>);
+
+    impl Read for FailsAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => Err(std::io::Error::other("disk gone")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 10, 17, 13, 30, 0).unwrap()
+    }
+
+    /// One counted request of the hour of `now`, as the gateway writes it.
+    fn line() -> String {
+        let r = Record {
+            time: now() - TimeDelta::minutes(10),
+            caller: "tehas".into(),
+            project: None,
+            issue: None,
+            pool: "main".into(),
+            model: Some("m".into()),
+            status: 200,
+            stream: false,
+            tokens: Tokens::Counted(gateway::usage::Usage {
+                input: 1,
+                output: 1,
+                cached: None,
+            }),
+            ended: None,
+        };
+        format!("{}\n", serde_json::to_string(&r).unwrap())
+    }
+
+    #[test]
+    fn a_read_that_fails_after_some_lines_gives_no_totals() {
+        let good = line().repeat(2);
+        let reader = FailsAfter(std::io::Cursor::new(good.clone().into_bytes()));
+        let e = totals_read(lines_of(reader, "records.jsonl".into()), now()).unwrap_err();
+        assert!(e.contains("records.jsonl"), "{e}");
+        assert!(e.contains(&format!("byte {}", good.len())), "{e}");
+        assert!(e.contains("disk gone"), "{e}");
+    }
+
+    #[test]
+    fn a_read_that_ends_gives_its_totals() {
+        let reader = std::io::Cursor::new(line().repeat(2).into_bytes());
+        let t = totals_read(lines_of(reader, "records.jsonl".into()), now()).unwrap();
+        assert_eq!(t.unreadable, 0, "{t:?}");
+        assert_eq!(t.day_totals.iter().map(|g| g.requests).sum::<u64>(), 2);
     }
 }
