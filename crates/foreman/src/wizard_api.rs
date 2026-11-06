@@ -458,10 +458,10 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let body = format!("{SHAPED}\n\n{}", body.trim_start());
     match env.store.filed(factory, login, draft) {
         Ok(Some(row)) if row["number"].is_u64() => return ok(row),
-        Ok(Some(_)) => {
+        Ok(Some(row)) => {
             // A press began and nothing was recorded: GitHub may have made
             // the issue. Look before filing again.
-            return match found(env, person, repo, title, &body).await {
+            return match found(env, person, repo, title, &body, row["at"].as_i64()).await {
                 Ok(Some(row)) => match env.store.set_filed(factory, login, draft, &row) {
                     Ok(()) => ok(row),
                     Err(e) => fail(500, &e),
@@ -474,10 +474,12 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Err(e) => return fail(500, &e),
     }
     // Written before the call, so no failure after it can lose the press.
-    if let Err(e) = env
-        .store
-        .set_filed(factory, login, draft, &json!({ "pending": true }))
-    {
+    if let Err(e) = env.store.set_filed(
+        factory,
+        login,
+        draft,
+        &json!({ "pending": true, "at": env.now }),
+    ) {
         return fail(500, &e);
     }
     // No label: how a ticket gets one is the ticket page's business.
@@ -496,8 +498,13 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         // The answer is unknown: the row stays pending.
         Err(e) => return fail(502, &e),
     };
+    if status >= 500 {
+        // A server or proxy failure can follow the issue's creation: the row
+        // stays pending and a retry looks first.
+        return refused(status, "open the issue");
+    }
     if status != 201 {
-        // GitHub answered and made nothing.
+        // GitHub refused and made nothing.
         if let Err(e) = env.store.forget_filed(factory, login, draft) {
             return fail(500, &e);
         }
@@ -517,13 +524,15 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
 }
 
 /// The issue the person's earlier press made, if GitHub has it: their latest
-/// issues, matched on the title and the wizard's first line.
+/// issues made at or after the press (less a minute for clocks), matched on
+/// the title and the wizard's first line. A row with no time matches nothing.
 async fn found(
     env: &Env<'_>,
     person: &Person,
     repo: &str,
     title: &str,
     body: &str,
+    since: Option<i64>,
 ) -> Result<Option<Value>, Reply> {
     let path = format!(
         "/repos/{repo}/issues?creator={}&state=all&sort=created&direction=desc&per_page=30",
@@ -538,8 +547,16 @@ async fn found(
         return Err(refused(status, "look for the issue"));
     }
     let first = body.lines().next().unwrap_or("");
+    let Some(since) = since else { return Ok(None) };
+    let late = |i: &Value| {
+        i["created_at"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .is_some_and(|t| t.timestamp() >= since - 60)
+    };
     Ok(v.as_array().into_iter().flatten().find_map(|i| {
         let same = i.get("pull_request").is_none()
+            && late(i)
             && i["title"].as_str() == Some(title)
             && i["body"]
                 .as_str()
