@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ticket.js tests</title>
+<!-- Open in a browser (headless Chrome is enough), once at a phone's width
+     (390px) and once at a wide one (1280px). Each check runs the page's own
+     script against a stand-in server; the title ends as PASS or FAIL and the
+     body lists every check. Not served by industry-foreman. -->
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="chat.css">
+<link rel="stylesheet" href="ticket.css">
+<style>
+  #report { font: 13px/1.5 monospace; padding: 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="mark" href="/"><img src="favicon.svg" alt="" width="26" height="26"> tehas industry <small>acme-web</small></a>
+  <nav class="links tk-links"><span class="who">janit</span><form class="signout"><button type="button">Sign out</button></form></nav>
+</header>
+<div id="stage"></div>
+<pre id="report"></pre>
+<script src="ticket.js"></script>
+<script>
+"use strict";
+
+// A stand-in for the server: routes answer what a test set, and every
+// request is kept.
+function fakeServer(routes) {
+  const calls = [];
+  const fetch = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    calls.push({ method, url, body: opts.body });
+    const answer = routes[method + " " + url];
+    if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    const [status, body] = typeof answer === "function" ? answer() : answer;
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
+}
+
+function fakeStreams() {
+  const all = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.on = {};
+      all.push(this);
+    }
+    addEventListener(name, fn) {
+      (this.on[name] = this.on[name] || []).push(fn);
+    }
+    close() {}
+    send(name, data) {
+      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
+    }
+  }
+  return { EventSource: FakeEventSource, all };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
+const BASE = "/api/acme-web/ticket/398";
+const LONG = "A very long word: " + "x".repeat(300) + " and a long line of words that goes on and on past the edge of any phone.";
+
+function view(over) {
+  return Object.assign(
+    {
+      factory: "acme-web",
+      issue: 398,
+      title: "Ticket view page and chat with history " + LONG,
+      url: "https://github.com/acme/acme-web/issues/398",
+      you: "janit",
+      managed: true,
+      state: { says: "Assigned to be worked on", tone: "go" },
+      lock: null,
+      waits: null,
+      question: null,
+      actions: [
+        { kind: "start", text: "Start", enabled: false, why: "It is assigned already." },
+        { kind: "hold", text: "Hold", enabled: true, why: null },
+        { kind: "top", text: "To the top", enabled: true, why: null },
+        { kind: "retry", text: "Retry", enabled: false, why: "Only a stopped ticket can be tried again." },
+        { kind: "plan", text: "Plan", enabled: true, why: null },
+      ],
+      chat: [
+        { at: 1762300000, kind: "line", text: "teammate asked for a plan", logged: "https://github.com/acme/acme-web/issues/398#issuecomment-1" },
+        { id: 7, at: 1762300100, kind: "say", who: "janit", text: "Should this wait for #423? " + LONG, logged: null },
+        { id: 8, at: 1762300200, kind: "press", who: "janit", text: "janit held this: waits", logged: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
+      ],
+      logbook: [
+        { at: 1762290000, who: "janit", kind: "opened", text: "What it asks for. " + LONG, url: "https://github.com/acme/acme-web/issues/398" },
+        { at: 1762300000, who: "teammate", kind: "", text: "<img src=x onerror=window.pwned=1>", url: "https://github.com/acme/acme-web/issues/398#issuecomment-1" },
+        { at: 1762300200, who: "janit", kind: "hold", text: "janit held this: waits", url: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
+      ],
+    },
+    over || {},
+  );
+}
+
+async function page(v, routes) {
+  const stage = document.getElementById("stage");
+  stage.replaceChildren();
+  const root = document.createElement("main");
+  root.className = "tk";
+  root.dataset.factory = "acme-web";
+  root.dataset.issue = "398";
+  root.dataset.login = "janit";
+  stage.append(root);
+  const server = fakeServer(Object.assign({ ["GET " + BASE]: [200, v], ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
+  const streams = fakeStreams();
+  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource });
+  await settle();
+  return { root, server, streams, t };
+}
+
+const checks = [];
+function check(name, fn) {
+  checks.push({ name, fn });
+}
+function assert(ok, what) {
+  if (!ok) throw new Error(what);
+}
+
+check("text_is_not_html", async () => {
+  const { root } = await page(view({ title: "<img src=x onerror=window.pwned=1>" }));
+  assert(!root.querySelector("img"), "an img was made from text");
+  assert(root.querySelector(".tk-head h1").textContent.includes("<img"), "the title is not shown as text");
+  assert(!window.pwned, "markup ran");
+});
+
+check("the_logbook_has_no_box_and_no_buttons", async () => {
+  const { root } = await page(view());
+  const book = root.querySelector(".tk-logbook");
+  assert(book, "no logbook");
+  assert(book.querySelectorAll("button, textarea, input, form, select").length === 0, "the logbook has a control");
+  assert(book.querySelectorAll("li").length === 3, "not every entry is listed");
+});
+
+check("add_to_logbook_posts_the_row", async () => {
+  const { root, server } = await page(view());
+  const log = root.querySelector(".tk-log");
+  assert(log && !log.disabled, "no Add to logbook on the message");
+  log.click();
+  await settle();
+  const posts = server.posts(BASE + "/act");
+  assert(posts.length === 1, "posted " + posts.length);
+  assert(posts[0].body === JSON.stringify({ kind: "log", row: 7 }), posts[0].body);
+  const pressed = root.querySelectorAll(".tk-filed");
+  assert(pressed.length === 1 && pressed[0].textContent === "In the logbook as janit", "the logged bubble does not say so");
+});
+
+check("a_locked_ticket_offers_no_logging", async () => {
+  const locked = view({
+    lock: "A cycle runs on it. Nothing can be added to the logbook until it stops.",
+    state: { says: "Being worked on", tone: "run" },
+    actions: view().actions.map((a) => Object.assign({}, a, { enabled: false, why: "A cycle runs on it." })),
+  });
+  const { root, server } = await page(locked);
+  assert(root.querySelector(".tk-banner.lock"), "no lock line");
+  assert(root.querySelector(".tk-log").disabled, "Add to logbook is open");
+  for (const b of root.querySelectorAll(".tk-quick button")) assert(b.disabled, b.textContent + " is open");
+  root.querySelector(".tk-row textarea").value = "How is it going?";
+  root.querySelector(".tk-row button").click();
+  await settle();
+  assert(server.posts(BASE + "/say").length === 1, "talking is shut too");
+});
+
+check("the_waits_line_links_its_tickets", async () => {
+  const waits = view({ waits: { on: [423, 424], epic: 405, text: "Part 3 of epic #405. It waits on #423 and #424, and can be assigned to be worked on once they close." } });
+  const { root } = await page(waits);
+  const links = [...root.querySelectorAll(".tk-banner.waits a")].map((a) => a.getAttribute("href"));
+  assert(JSON.stringify(links) === JSON.stringify(["/acme-web/ticket/405", "/acme-web/ticket/423", "/acme-web/ticket/424"]), links.join(" "));
+});
+
+check("hold_asks_why_first", async () => {
+  const { root, server } = await page(view());
+  root.querySelector('.tk-quick button[data-kind="hold"]').click();
+  await settle();
+  assert(server.posts(BASE + "/act").length === 0, "held without a reason");
+  const input = root.querySelector(".tk-reason input");
+  input.value = "waits for the spec";
+  root.querySelector(".tk-reason").requestSubmit();
+  await settle();
+  const posts = server.posts(BASE + "/act");
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ kind: "hold", reason: "waits for the spec" }), JSON.stringify(posts));
+});
+
+check("a_refused_press_says_why", async () => {
+  const { root } = await page(view(), { ["POST " + BASE + "/act"]: [409, { error: "A cycle runs on it." }] });
+  root.querySelector('.tk-quick button[data-kind="top"]').click();
+  await settle();
+  const said = root.querySelector(".tk-said");
+  assert(said && said.textContent === "A cycle runs on it.", "the refusal is not shown");
+});
+
+check("a_question_is_answered_by_its_buttons", async () => {
+  const q = view({ question: { choices: ["Update this issue", "End this planning session"], why: null } });
+  const { root, server } = await page(q);
+  const buttons = root.querySelectorAll(".tk-choice");
+  assert(buttons.length === 2, "choices " + buttons.length);
+  buttons[0].click();
+  await settle();
+  const posts = server.posts(BASE + "/act");
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ kind: "answer", choice: "Update this issue" }), JSON.stringify(posts));
+  const barred = await page(view({ question: { choices: ["Yes"], why: "Your account is not one this factory takes work from." } }));
+  assert(barred.root.querySelector(".tk-choice").disabled, "a barred answer can be pressed");
+});
+
+check("the_stream_redraws_the_page", async () => {
+  const { root, streams } = await page(view());
+  assert(streams.all.length === 1 && streams.all[0].url === BASE + "/events", "no stream of this ticket");
+  streams.all[0].send("ticket", view({ state: { says: "Being worked on", tone: "run" } }));
+  await settle();
+  assert(root.querySelector(".tk-state").textContent === "Being worked on", "the stream did not redraw");
+});
+
+check("a_labels_factory_has_no_quick_actions", async () => {
+  const { root } = await page(view({ managed: false, actions: [] }));
+  assert(!root.querySelector(".tk-quick"), "quick actions on a labels factory");
+});
+
+check("no_sideways_scroll_at_this_width", async () => {
+  await page(view({ waits: { on: [423], epic: null, text: "It waits on #423, and can be assigned to be worked on once it closes." } }));
+  const wide = document.documentElement.scrollWidth;
+  assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
+});
+
+check("a_phone_switches_chat_and_logbook", async () => {
+  const { root } = await page(view());
+  const phone = window.matchMedia("(max-width: 900px)").matches;
+  const chat = root.querySelector(".tk-chat");
+  const book = root.querySelector(".tk-logbook");
+  if (!phone) {
+    assert(getComputedStyle(chat).display !== "none" && getComputedStyle(book).display !== "none", "wide shows both side by side");
+    assert(chat.getBoundingClientRect().top === book.getBoundingClientRect().top, "not side by side");
+    return;
+  }
+  assert(getComputedStyle(book).display === "none", "the phone shows the logbook under the chat");
+  root.querySelectorAll(".tk-switch button")[1].click();
+  await settle();
+  assert(getComputedStyle(root.querySelector(".tk-chat")).display === "none", "the switch did not hide the chat");
+  assert(getComputedStyle(root.querySelector(".tk-logbook")).display !== "none", "the switch did not show the logbook");
+});
+
+(async () => {
+  const report = document.getElementById("report");
+  let failed = 0;
+  const lines = [];
+  for (const c of checks) {
+    try {
+      await c.fn();
+      lines.push("ok    " + c.name);
+    } catch (e) {
+      failed++;
+      lines.push("FAIL  " + c.name + ": " + e.message);
+    }
+  }
+  report.textContent = lines.join("\n") + "\n" + (failed ? failed + " failed" : "all passed") + " at " + window.innerWidth + "px";
+  document.title = failed ? "FAIL" : "PASS";
+})();
+</script>
+</body>
+</html>
