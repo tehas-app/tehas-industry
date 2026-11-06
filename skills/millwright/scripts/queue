@@ -3,9 +3,29 @@
 # grant mode this is the only way to change it: industry-foreman keeps
 # tehas:next on what its queue rule picks.
 #
-# Usage: MW_FACTORY=<name> queue <industry-foreman queue arguments>
-# Exit: industry-foreman's; 78 settings missing or industry-foreman not on PATH.
+# Usage: MW_FACTORY=<name> queue               read the queue
+#        MW_FACTORY=<name> queue '<move json>'  make one move, then read it
+#        queue --help                          the forms and every move's shape
+# Exit: industry-foreman's; 64 an argument that is not a move; 78 settings
+# missing or industry-foreman not on PATH.
 set -uo pipefail
+usage='usage: queue               read the queue: one line of JSON with order,
+                            view, next (what the queue picks next, in order),
+                            paused, generatedAt and age
+       queue <move json>   make one move, then read the queue. A move is one of
+                             {"kind":"pin","pin":{"issue":9},"at":0}
+                             {"kind":"pin","pin":{"epic":1},"at":0}
+                             {"kind":"unpin","pin":{"issue":9}}
+                             {"kind":"epic","epic":1,"at":0}
+                             {"kind":"loose","issue":9,"at":0}
+                           "at" counts from 0; past the end is last'
+# Only the shape of the call is checked here; industry-foreman reads the move.
+case $# in
+  0) ;;
+  1) [ "$1" = --help ] && { echo "$usage"; exit 0; }
+     [[ $1 =~ ^[[:space:]]*\{ ]] || { echo "millwright: queue takes a move as JSON, not '$1'" >&2; echo "$usage" >&2; exit 64; } ;;
+  *) echo "$usage" >&2; exit 64 ;;
+esac
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
