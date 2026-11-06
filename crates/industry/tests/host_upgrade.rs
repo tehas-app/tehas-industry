@@ -575,3 +575,59 @@ fn a_chat_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded() {
     );
     std::fs::remove_dir_all(r).unwrap();
 }
+
+/// The example's settings with `[millwright]` over acme-web, and its unit
+/// written as `init --units-only` would.
+fn with_millwright(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace(
+            "servers = []",
+            "servers = [{ url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]",
+        );
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
+        ),
+    )
+    .unwrap();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(
+        &env,
+        format!("{text}TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n"),
+    )
+    .unwrap();
+    let factories = vec!["acme-web".to_owned()];
+    industry::host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
+}
+
+#[test]
+fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
+    let (r, l, h) = host();
+    with_millwright(&l);
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "exit-code\n",
+    );
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |x: &str| {
+        said.push(x.to_owned())
+    })
+    .unwrap();
+    assert!(h.ran("systemctl try-restart industry-millwright.timer"));
+    assert!(
+        said.iter()
+            .any(|x| x.contains("last run failed: exit-code")),
+        "{said:#?}"
+    );
+    let bin = l.bin().display().to_string();
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "no rollback"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
