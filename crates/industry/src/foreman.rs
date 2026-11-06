@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::backend::Output;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
@@ -1362,6 +1363,32 @@ pub(crate) fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
+/// The digest the container has applied: `None` when it has applied
+/// nothing yet. A read that fails for any other reason stops the verb,
+/// since taking it as "nothing applied" would push every file again to a
+/// container that may well be live.
+fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
+    applied_of(r.ask("incus", &exec(&["cat", APPLIED]))).map_err(|e| {
+        Stop::Failed(format!(
+            "foreman's container did not answer what it has applied ({APPLIED}): {e}"
+        ))
+    })
+}
+
+/// [`applied`]'s answer from `cat`'s: the digest, no file, or why not.
+/// Only `cat`'s own "No such file or directory" is a missing file; `incus
+/// exec` also exits non-zero when the container is not running.
+fn applied_of(got: std::io::Result<Output>) -> Result<Option<String>, String> {
+    let o = got.map_err(|e| e.to_string())?;
+    if o.ok() {
+        Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_owned()))
+    } else if o.stderr.starts_with("cat:") && o.stderr.ends_with("No such file or directory") {
+        Ok(None)
+    } else {
+        Err(o.failure())
+    }
+}
+
 /// A path that can stand in the gate's command: absolute, with nothing that
 /// ends sshd's `command="..."` or that sudoers reads as its own syntax.
 fn plain_path(p: &Path) -> Result<String, Stop> {
@@ -1632,11 +1659,15 @@ pub fn create<R: Runner>(
         gate_keys: gate_keys_now,
         industry_keys: industry_keys_now,
         sudoers: sudoers_now,
-        applied: asked(r, "incus", &exec(&["cat", APPLIED])),
+        applied: applied(r)?,
         digest,
     };
-    if found.applied.as_deref() == Some(found.digest.as_str()) {
-        say("foreman's files, programs and skills: already applied");
+    match found.applied.as_deref() {
+        Some(d) if d == found.digest => {
+            say("foreman's files, programs and skills: already applied");
+        }
+        Some(_) => say("foreman's files, programs and skills: changed, applying them again"),
+        None => say("foreman's files, programs and skills: none applied yet, applying them"),
     }
     run_steps(r, &foreman_steps(&c, &found), say).map_err(Stop::Failed)?;
     Ok(())
