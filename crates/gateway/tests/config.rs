@@ -214,6 +214,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         concierge: None,
         mcp: None,
         archive: None,
+        fleet: None,
         developers: Default::default(),
     }
 }
