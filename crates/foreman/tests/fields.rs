@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use foreman::fields::{self, Org};
 use foreman::github::Gh;
-use queue::{Epic, Item, State, View};
+use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
 
 mod fake_github;
@@ -195,7 +195,7 @@ fn next_is_high_approval_pending_is_outside_the_order() {
 }
 
 #[test]
-fn an_unreadable_hold_writes_what_an_empty_wait_writes() {
+fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     // A marker that does not read changes no field: it stands in the order
     // as a wait on nothing named does, not as an issue needing approval.
     let org = fields::org(&options_data(true));
@@ -206,6 +206,10 @@ fn an_unreadable_hold_writes_what_an_empty_wait_writes() {
     };
     let unreadable = plan_of(State::Unreadable);
     assert_eq!(unreadable, plan_of(State::Waits(vec![])));
+    // Nor does a hold that names no blocker, whatever the reason.
+    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
+        assert_eq!(plan_of(State::Unnamed(why)), unreadable, "{why:?}");
+    }
     assert_eq!(unreadable[0].changes.priority.as_deref(), Some("Medium"));
     let mut v = view();
     v.loose.insert(7, item(7, State::Unreadable));
