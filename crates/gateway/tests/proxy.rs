@@ -12,8 +12,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use gateway::config::Config;
 use gateway::live::{InFlight, Row};
-use gateway::proxy::Gateway;
-use gateway::records::{Record, Tokens};
+use gateway::proxy::{BODY_MAX, Gateway, USAGE_READ_MAX};
+use gateway::records::{Record, Tokens, Unread};
 use gateway::usage::Usage;
 use http_body::{Body, Frame};
 use http_body_util::combinators::BoxBody;
@@ -81,7 +81,15 @@ const BUSY_429: &str =
     r#"{"error":{"message":"no free slot for \"m\" within 20s","type":"rate_limit"}}"#;
 const BUSY_503: &str = r#"{"error":{"message":"server overloaded","type":"server_busy"}}"#;
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":5}}}"#;
+const ANSWER_NO_USAGE: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
 const CLUSTER: &str = r#"{"members":[]}"#;
+
+/// `ANSWER` with its content padded one byte past what the gateway reads for
+/// usage, the usage still in it.
+fn big_answer() -> String {
+    let pad = "x".repeat(USAGE_READ_MAX + 1);
+    ANSWER.replace(r#""content":"ok""#, &format!(r#""content":"{pad}""#))
+}
 
 /// The events of a streamed answer, as the server sends them.
 fn events(with_usage: bool) -> Vec<String> {
@@ -147,7 +155,11 @@ async fn answer(
         _ => {}
     }
     if req["stream"] != Value::Bool(true) {
-        return full(200, ANSWER, &[]);
+        return match model.as_str() {
+            "nousage" => full(200, ANSWER_NO_USAGE, &[]),
+            "big" => full(200, &big_answer(), &[]),
+            _ => full(200, ANSWER, &[]),
+        };
     }
     let asked = req["stream_options"]["include_usage"] == Value::Bool(true);
     let evs = events(asked && model != "nousage");
@@ -713,7 +725,7 @@ async fn a_stream_the_caller_hangs_up_records_the_issue_too() {
     // the caller leaving before them: 200 with usage it never gave.
     assert_eq!(
         (r.status, r.tokens, r.issue),
-        (200, Tokens::Unknown, Some(378))
+        (200, Tokens::unknown(Unread::Gone), Some(378))
     );
 }
 
@@ -735,7 +747,7 @@ async fn a_caller_that_leaves_before_the_headers_records_the_issue_too() {
     let r = gw.record().await;
     assert_eq!(
         (r.status, r.tokens, r.issue),
-        (499, Tokens::Unknown, Some(378))
+        (499, Tokens::unknown(Unread::Gone), Some(378))
     );
     gw.no_record().await;
 }
@@ -857,7 +869,7 @@ async fn an_answer_with_unknown_usage_adds_nothing_to_the_last_seconds() {
     let mut gw = gateway(&[up.addr]).await;
     let resp = chat(&gw, r#"{"model":"nousage","stream":true}"#).await;
     text(resp).await;
-    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::NoUsage));
     assert_eq!(spent(&gw), 0);
 }
 
@@ -894,7 +906,44 @@ async fn usage_that_never_comes_is_unknown_not_zero() {
     let mut gw = gateway(&[up.addr]).await;
     let resp = chat(&gw, r#"{"model":"nousage","stream":true}"#).await;
     assert_eq!(text(resp).await, events(false).concat());
-    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::NoUsage));
+}
+
+#[tokio::test]
+async fn a_json_answer_with_no_usage_says_so() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"nousage"}"#).await;
+    assert_eq!(text(resp).await, ANSWER_NO_USAGE);
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::NoUsage));
+}
+
+#[tokio::test]
+async fn a_json_answer_past_the_read_bound_passes_whole_and_is_unknown_too_big() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let resp = chat(&gw, r#"{"model":"big"}"#).await;
+    assert_eq!(resp.status(), 200);
+    let got = text(resp).await;
+    assert!(
+        got == big_answer(),
+        "the bytes unchanged, {} long",
+        got.len()
+    );
+    // The usage is in the answer, but the gateway read only part of it.
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::TooBig));
+}
+
+#[tokio::test]
+async fn a_body_past_the_bound_is_refused_with_413() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let pad = "x".repeat(BODY_MAX);
+    let resp = chat(&gw, &format!(r#"{{"model":"chat","pad":"{pad}"}}"#)).await;
+    assert_eq!(resp.status(), 413);
+    text(resp).await;
+    assert!(up.seen().is_empty());
+    gw.no_record().await;
 }
 
 #[tokio::test]
@@ -904,7 +953,9 @@ async fn a_stream_the_server_cuts_off_is_unknown() {
     let resp = chat(&gw, r#"{"model":"cut","stream":true}"#).await;
     let got = text(resp).await;
     assert_eq!(got, events(false)[..2].concat());
-    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    // The server ended its body cleanly, so to the gateway this is a whole
+    // answer without usage. One that ends with an error is `Broken`.
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::NoUsage));
 }
 
 #[tokio::test]
@@ -916,7 +967,7 @@ async fn a_caller_that_hangs_up_mid_stream_is_unknown() {
     body.frame().await.unwrap().unwrap();
     drop(body);
     up.gate.notify_one();
-    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::Gone));
 }
 
 #[tokio::test]
@@ -1305,7 +1356,7 @@ async fn a_caller_that_hangs_up_before_the_headers_is_unknown() {
     gw.in_flight(open("stall", 1)).await;
     drop(socket);
     let r = gw.record().await;
-    assert_eq!(r.tokens, Tokens::Unknown);
+    assert_eq!(r.tokens, Tokens::unknown(Unread::Gone));
     assert_eq!(r.status, 499);
     assert_eq!(r.model.as_deref(), Some("stall"));
     gw.no_record().await;
@@ -1372,7 +1423,7 @@ async fn a_server_that_breaks_off_mid_answer_ends_the_count() {
     let resp = chat(&gw, r#"{"model":"chat","stream":true}"#).await;
     assert_eq!(resp.status(), 200);
     assert!(resp.into_body().collect().await.is_err());
-    assert_eq!(gw.record().await.tokens, Tokens::Unknown);
+    assert_eq!(gw.record().await.tokens, Tokens::unknown(Unread::Broken));
     gw.in_flight(NOTHING).await;
 }
 
@@ -1493,7 +1544,7 @@ async fn records_are_written_as_lines() {
         model: None,
         status: 200,
         stream: false,
-        tokens: Tokens::Unknown,
+        tokens: Tokens::unknown(Unread::TooBig),
         ended: None,
     };
     tx.send(r.clone()).unwrap();
@@ -1519,7 +1570,7 @@ fn a_record() -> Record {
         model: None,
         status: 200,
         stream: false,
-        tokens: Tokens::Unknown,
+        tokens: Tokens::unknown(Unread::TooBig),
         ended: None,
     }
 }

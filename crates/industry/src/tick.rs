@@ -8,6 +8,7 @@
 //! decision, which stays pure.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
@@ -67,9 +68,9 @@ pub struct Memory {
     /// its own line: only the status read says a factory is down or answers
     /// again, and it keeps the factory's one standing problem.
     pub budget_said: BTreeMap<String, String>,
-    /// The factories held by their pool's budget and not their own, said
-    /// once. The allowance gives one reason for both budgets, and this says
-    /// which one to look at. It is not a problem of the factory: that is the
+    /// The factories held by their pool's budget, said once, whether or not
+    /// their own budget holds them too. The allowance gives one reason for
+    /// both budgets, and this says the pool's is one of them. It is not a problem of the factory: that is the
     /// status read's, which would clear it and say it again every turn.
     pub pool_held: BTreeSet<String>,
     /// The factories reported stuck, said once: room, issues in line and
@@ -99,10 +100,13 @@ pub struct Saved {
     pub asked: BTreeMap<String, Seconds>,
 }
 
-/// Run one turn at `now`. Returns the lines to log.
+/// Run one turn at `now`. Returns the lines to log. `state` is the loop's
+/// `--state`: with no `[gateway] records` the budgets are read from the file
+/// the gateway's unit writes, found from it as the gate finds it.
 pub async fn tick<B: Backend + Sync>(
     backend: &B,
     settings: &Settings,
+    state: Option<&Path>,
     memory: &mut Memory,
     now: Seconds,
 ) -> Vec<String> {
@@ -260,11 +264,12 @@ pub async fn tick<B: Backend + Sync>(
 
     // What each factory has spent of its budget, and what its pool has.
     // Read outside the decision, which stays pure (AGENTS.md rule 4): the
-    // totals come from the gateway's records file, whose path is
-    // `[gateway] records` in the settings. A budget set and totals that
+    // totals come from the gateway's records file: `[gateway] records`, or
+    // else the one beside the loop's state that the gateway's unit writes. A
+    // budget set and totals that
     // cannot be read count as spent: industry starts nothing it cannot pay
     // for (AGENTS.md rule 2), and the factory keeps what runs.
-    let spent = spent_totals(settings, now, &mut log, memory);
+    let spent = spent_totals(settings, state, now, &mut log, memory);
 
     // Decide each pool.
     let mut allowances: BTreeMap<String, Allowance> = BTreeMap::new();
@@ -281,7 +286,7 @@ pub async fn tick<B: Backend + Sync>(
                     None => Answer::None,
                 };
                 let own = at_budget(&f.name, AsPool::Factory, &f.budget, &spent);
-                pool_holds(&mut log, memory, &f.name, pool_name, pool_spent && !own);
+                pool_holds(&mut log, memory, &f.name, pool_name, pool_spent);
                 observe(&f.name, f.priority, answer, known, own || pool_spent)
             })
             .collect();
@@ -629,6 +634,7 @@ type SpentMap = BTreeMap<(String, AsPool), Spent>;
 /// needs no totals, and a loop keeps deciding when it has no gateway.
 fn spent_totals(
     settings: &Settings,
+    state: Option<&Path>,
     now: Seconds,
     log: &mut Vec<String>,
     memory: &mut Memory,
@@ -677,7 +683,7 @@ fn spent_totals(
 
     let records = match usage::records_path(
         settings.gateway.as_ref().and_then(|g| g.records.as_deref()),
-        None,
+        state,
     ) {
         Ok(path) => path,
         Err(e) => return failed(&wanted, &e, log, memory),

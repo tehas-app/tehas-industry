@@ -33,10 +33,13 @@
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
-# factory's MCP server has no tool for yet, 78 a setting missing. overlap
-# has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
-# no paths, 78 no industry-millwright. takeover has its own, in
-# scripts/factory's usage, and so have stuck and titles.
+# factory's MCP server has no tool for yet, 78 a setting missing. A verb
+# whose empty answer means "nothing found" exits 2 when GitHub was not read,
+# with one line on stderr naming the factory or its repository, the read and
+# why: chain, overlap, stuck, titles, stale and merges. overlap also has 1 an
+# overlap and 3 the issue names no paths, 78 no industry-millwright.
+# takeover has its own, in scripts/factory's usage, and so have stuck and
+# titles.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then
@@ -322,16 +325,38 @@ case "$1" in
     # last tehas:blocked marker in its comments, as the dispatcher reads them.
     num "${2:-}"
     n=$2 owner=${MW_REPO%%/*} name=${MW_REPO##*/}
+    # A read GitHub refuses says so on one line and exits 2: an epic with no
+    # parts is also an answer, and the two must not look alike.
+    gq() { # what, gh api graphql args...
+      local what=$1 out err why=
+      shift
+      err=$(mktemp) || exit 1
+      if ! out=$(gh api graphql "$@" 2>"$err"); then
+        why=$(head -n 1 "$err")
+        why=${why:-gh failed}
+      elif ! jq -e .data >/dev/null 2>&1 <<<"$out"; then
+        why="the answer has no data"
+      fi
+      rm -f "$err"
+      if [ -n "$why" ]; then
+        echo "millwright: $MW_FACTORY: chain #$n: GitHub not read ($what): $why" >&2
+        exit 2
+      fi
+      printf '%s\n' "$out"
+    }
     # shellcheck disable=SC2016  # GraphQL variables, not the shell's
     q='query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) {
       title body subIssues(first: 50) { nodes { number } } comments(last: 100) { nodes { body } } } } }'
-    epic=$(gh api graphql -F o="$owner" -F r="$name" -F n="$n" -f query="$q") || exit 1
+    epic=$(gq epic -F o="$owner" -F r="$name" -F n="$n" -f query="$q") || exit
     parts=$(jq -r '.data.repository.issue as $e
       | ([$e.subIssues.nodes[].number] | map(tostring)) as $sub
       | ([$e.comments.nodes[].body | capture("tehas:blocked by=(?<b>[0-9,]+)").b] | last // "" | split(",") | map(select(. != ""))) as $mark
       | ([$e.body | split("\n")[] | select(test("^\\s*([-*] |[0-9]+\\. )")) | scan("#([0-9]+)")[0]]) as $list
       | if ($sub | length) > 0 then $sub elif ($mark | length) > 0 then $mark else $list end
-      | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end) | .[]' <<<"$epic") || exit 1
+      | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end) | .[]' <<<"$epic") || {
+      echo "millwright: $MW_FACTORY: chain #$n: GitHub not read (epic): the answer has no issue" >&2
+      exit 2
+    }
     echo "#$n epic: $(jq -r '.data.repository.issue.title' <<<"$epic")"
     [ -n "$parts" ] || { echo "no parts found"; exit 0; }
     # shellcheck disable=SC2016  # GraphQL variables, not the shell's
@@ -342,7 +367,7 @@ case "$1" in
         closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } } }"
     done
     q+=' } }'
-    info=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q") || exit 1
+    info=$(gq parts -F o="$owner" -F r="$name" -f query="$q") || exit
     # Each part's blockers, then their states in one more read.
     blockers=$(jq -r '.data.repository[] | select(.state == "OPEN")
       | select([.labels.nodes[].name] | index("tehas:blocked"))
@@ -354,8 +379,8 @@ case "$1" in
       q='query($o: String!, $r: String!) { repository(owner: $o, name: $r) {'
       for b in $blockers; do q+=" b$b: issueOrPullRequest(number: $b) { ... on Issue { number state } ... on PullRequest { number state } }"; done
       q+=' } }'
-      states=$(gh api graphql -F o="$owner" -F r="$name" -f query="$q" |
-        jq -c '[.data.repository[] | select(. != null) | {key: (.number | tostring), value: .state}] | from_entries') || exit 1
+      states=$(gq blockers -F o="$owner" -F r="$name" -f query="$q") || exit
+      states=$(jq -c '[.data.repository[] | select(. != null) | {key: (.number | tostring), value: .state}] | from_entries' <<<"$states") || exit 1
     fi
     for p in $parts; do
       jq -r --arg p "$p" --argjson st "$states" '.data.repository["p" + $p] as $i
