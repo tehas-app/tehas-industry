@@ -355,20 +355,142 @@ fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
 /// Run the gate with `command` as `SSH_ORIGINAL_COMMAND`: its exit code, its
 /// output and its error.
 fn gate(command: Option<&str>, args: &[&Path]) -> (i32, String, String) {
+    gate_journal(command, args).0
+}
+
+/// A `logger` and an `incus` of the test's, first on the PATH: `logger`
+/// writes its arguments to `journal` rather than to the host's journal, and
+/// `incus` refuses everything, so a drain stops before any machine.
+fn fake_bin(d: &Dir) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = d.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let journal = d.0.join("journal");
+    let scripts = [
+        (
+            "logger",
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                journal.display()
+            ),
+        ),
+        (
+            "incus",
+            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
+        ),
+    ];
+    for (name, text) in scripts {
+        let path = bin.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (bin, journal)
+}
+
+/// `gate`, and what it wrote to the journal, one line per `logger` call.
+fn gate_journal(command: Option<&str>, args: &[&Path]) -> ((i32, String, String), String) {
+    let d = dir();
+    let (bin, journal) = fake_bin(&d);
+    let path = std::env::var("PATH").unwrap_or_default();
     let mut cmd = process::Command::new(env!("CARGO_BIN_EXE_industry"));
     cmd.arg("millwright-gate")
         .args(args)
         .env_remove("SSH_ORIGINAL_COMMAND")
+        .env("PATH", format!("{}:{path}", bin.display()))
         .env("GATE_TEST_SECRET", "s3cr3t-value");
     if let Some(c) = command {
         cmd.env("SSH_ORIGINAL_COMMAND", c);
     }
     let out = cmd.output().expect("the command runs");
+    let written = std::fs::read_to_string(&journal).unwrap_or_default();
     (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+        written,
     )
+}
+
+/// A journal line of the gate: its tag, a UTC time, then the request and
+/// its outcome.
+fn journal_line(written: &str) -> &str {
+    assert_eq!(
+        written.lines().count(),
+        1,
+        "one line per request: {written}"
+    );
+    let rest = written
+        .trim_end()
+        .strip_prefix("-t industry-millwright-gate -- ")
+        .unwrap_or_else(|| panic!("tagged, the line after --: {written}"));
+    let (at, text) = rest.split_once(' ').unwrap();
+    DateTime::parse_from_rfc3339(at).unwrap_or_else(|e| panic!("{at}: {e}"));
+    assert!(at.ends_with('Z'), "UTC: {at}");
+    text
+}
+
+#[test]
+fn a_drain_through_the_gate_leaves_its_line_in_the_journal() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    for verb in ["drain", "undrain"] {
+        let asked = format!("factory {verb} acme-web");
+        let ((code, _, err), written) = gate_journal(Some(&asked), &[Path::new("--repo"), &repo]);
+        assert_eq!(code, 1, "the test's incus refuses: {err}");
+        let text = journal_line(&written);
+        assert!(text.starts_with(&format!("{asked:?}: failed: ")), "{text}");
+        assert!(text.contains("not allowed in this test"), "{text}");
+        assert_eq!(
+            err.lines().last().unwrap(),
+            format!("industry millwright-gate: {text}"),
+            "the same line on stderr"
+        );
+    }
+}
+
+#[test]
+fn a_refused_request_leaves_its_line_in_the_journal() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let (_, written) = gate_journal(Some("factory stop acme-web"), &[Path::new("--repo"), &repo]);
+    let text = journal_line(&written);
+    assert!(text.contains("factory stop acme-web"), "{text}");
+    assert!(text.contains("refused"), "{text}");
+    assert!(!written.contains("s3cr3t-value"), "never the environment");
+}
+
+#[test]
+fn a_gate_whose_journal_fails_still_answers() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let state = d.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("status.json"), r#"{"at":1763000000,"pools":[]}"#).unwrap();
+    let bin = d.0.join("failing");
+    std::fs::create_dir_all(&bin).unwrap();
+    let logger = bin.join("logger");
+    std::fs::write(&logger, "#!/bin/sh\necho 'no journal here' >&2\nexit 1\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&logger, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .arg("millwright-gate")
+        .arg("--repo")
+        .arg(&repo)
+        .arg("--state")
+        .arg(&state)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("SSH_ORIGINAL_COMMAND", "status --json")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("the journal"), "says why: {err}");
+    assert!(err.contains("no journal here"), "{err}");
 }
 
 #[test]
