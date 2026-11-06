@@ -59,13 +59,6 @@ pub struct Item {
     pub others: Vec<u64>,
 }
 
-/// One login, as GraphQL and REST both name it: `<slug>[bot]` and `<slug>`
-/// are the same app.
-fn same(a: &str, b: &str) -> bool {
-    let bare = |l: &str| l.strip_suffix("[bot]").unwrap_or(l).to_ascii_lowercase();
-    bare(a) == bare(b)
-}
-
 fn seconds(at: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(at).ok().map(|t| t.timestamp())
 }
@@ -78,7 +71,7 @@ impl Item {
     /// The newest touch by anyone not ignored, or None when none can be
     /// known: every touch read is ignored and the timeline was cut.
     pub fn last(&self, ignore: &[String]) -> Option<&Touch> {
-        let counted = |t: &&Touch| !ignore.iter().any(|i| same(i, &t.who));
+        let counted = |t: &&Touch| !ignore.iter().any(|i| settings::same_login(i, &t.who));
         let newest = self
             .touches
             .iter()
@@ -100,7 +93,7 @@ impl Item {
         let after = seconds(&last.at)?;
         self.touches
             .iter()
-            .filter(|t| ignore.iter().any(|i| same(i, &t.who)))
+            .filter(|t| ignore.iter().any(|i| settings::same_login(i, &t.who)))
             .filter_map(|t| seconds(&t.at).map(|s| (s, t)))
             .filter(|(s, _)| *s > after)
             .max_by_key(|(s, _)| *s)
@@ -347,7 +340,7 @@ pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
         let Some(number) = pull::issue_of(&head) else {
             continue;
         };
-        if !same(p["author"]["login"].as_str().unwrap_or_default(), login) {
+        if !settings::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
             continue;
         }
         let Some(mut it) = base(p, Kind::Pull) else {
