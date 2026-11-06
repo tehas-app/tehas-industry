@@ -18,6 +18,7 @@ use crate::news::News;
 use crate::pacer::Input;
 use crate::scrub::Scrub;
 use crate::store::Store;
+use crate::tickets;
 use crate::web::{App, Sink};
 
 /// How often the factory's events are read.
@@ -46,9 +47,10 @@ pub struct Watched {
     /// The accounts whose blocked marker tehas counts: its allowed
     /// labellers and the chat's login.
     pub markers: BTreeSet<String>,
-    /// Its tickets are managed by industry (`[foreman] tickets`): the queue
-    /// also keeps GitHub's own fields on them.
-    pub managed: bool,
+    /// How its tickets are kept: by labels alone, or managed in the store.
+    pub tickets: settings::Tickets,
+    /// Foreman's App login, `<slug>[bot]`: a label it set is the queue's.
+    pub login: String,
     pub mcp: Arc<mcp::Client>,
     /// Where this factory sits in foreman's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
@@ -144,31 +146,17 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     };
     let mut said = false;
     loop {
-        let synced = async {
-            let order = store.order(&f.name)?;
-            let r = github::sync(
-                &gh,
-                &f.mcp,
-                &f.repo,
-                &order,
-                f.lanes,
-                &f.reserved,
-                &f.markers,
-            )
-            .await?;
-            let kept = (r.view.clone(), r.next.clone());
-            app.synced(&f.name, r.view, r.next, r.notes).await?;
-            Ok::<_, String>(kept)
-        };
-        match synced.await {
-            Ok((view, next)) if f.managed => match fields::keep(&gh, &f.repo, &view, &next).await {
-                Ok(r) if r.no_priority && !said => {
-                    app.note(&f.name, NO_PRIORITY);
-                    said = true;
+        match queue_pass(&app, &store, &gh, &f).await {
+            Ok((view, next)) if f.tickets == settings::Tickets::Managed => {
+                match fields::keep(&gh, &f.repo, &view, &next).await {
+                    Ok(r) if r.no_priority && !said => {
+                        app.note(&f.name, NO_PRIORITY);
+                        said = true;
+                    }
+                    Ok(_) => {}
+                    Err(why) => eprintln!("industry-foreman: {}: issue fields: {why}", f.name),
                 }
-                Ok(_) => {}
-                Err(why) => eprintln!("industry-foreman: {}: issue fields: {why}", f.name),
-            },
+            }
             Ok(_) => {}
             Err(why) => {
                 eprintln!("industry-foreman: {}: queue paused: {why}", f.name);
@@ -180,6 +168,37 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
             () = tokio::time::sleep(SYNC_EVERY) => {}
         }
     }
+}
+
+/// One sync of `f`'s queue: `tehas:next` kept on what the rule picks, and,
+/// for a factory whose tickets are managed, each ticket's state, hold and
+/// history kept in the store. A store that cannot keep the tickets is logged
+/// and does not pause the queue: the labels were already put right, and the
+/// next sync records what this one missed.
+pub async fn queue_pass(
+    app: &App,
+    store: &Store,
+    gh: &Gh,
+    f: &Watched,
+) -> Result<(queue::View, Vec<u64>), String> {
+    let order = store.order(&f.name)?;
+    let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
+    let rules = github::Rules {
+        lanes: f.lanes,
+        reserved: &f.reserved,
+        markers: &f.markers,
+        managed,
+    };
+    let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    if let Some(login) = managed {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
+            eprintln!("industry-foreman: {}: tickets: {e}", f.name);
+        }
+    }
+    let kept = (r.view.clone(), r.next.clone());
+    app.synced(&f.name, r.view, r.next, r.notes).await?;
+    Ok(kept)
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
