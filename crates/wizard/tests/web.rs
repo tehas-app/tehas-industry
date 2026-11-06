@@ -234,6 +234,12 @@ async fn file_twice_files_once() {
     // A filed draft leaves the list.
     let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(list["drafts"], json!([]));
+    // Opened again, it says where the issue is.
+    let (_, snap) = w.show(id).await;
+    assert_eq!(
+        snap["draft"]["filed_url"],
+        "https://github.com/acme/app/issues/12"
+    );
     assert!(w.github_writes().is_empty());
 }
 

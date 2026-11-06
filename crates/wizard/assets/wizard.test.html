@@ -12,8 +12,8 @@
     chrome --headless --allow-file-access-from-files --window-size=420,720 \
       --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
 
-  ?state= is one of: signin, opening, drafts, discard-all, talking, close,
-  review, filed, cannot, busy. ?theme= is light or dark. The page drives the
+  ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
+  chip-press, close, review, filed, cannot, busy, behind. ?theme= is light or dark. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
@@ -34,6 +34,9 @@ const DAY = 86400;
 const problems = [];
 const calls = [];
 let opened = null;
+// The open stream, so a state can send a frame on it.
+let streamOut = null;
+let reads = 0;
 
 function check(ok, what) {
   if (!ok) problems.push(what);
@@ -78,6 +81,8 @@ function json(status, body) {
 }
 
 // The API, as web.rs answers it, for the one person "ann" on "acme".
+if (state === "choices" || state === "chip-press") drafts[7].lines[1].choices = ["Yes, change the Token use panel"];
+
 const realFetch = window.fetch.bind(window);
 window.fetch = function (url, init) {
   init = init || {};
@@ -90,7 +95,7 @@ window.fetch = function (url, init) {
   if (!session) return json(401, { error: "Sign in to carry on. Your drafts are kept.", sign_in: true });
   const can_file = state !== "cannot";
   if (path === "drafts" && method === "GET") {
-    const list = ["drafts", "discard-all", "review", "filed", "busy"].includes(state) ? lists.three : [];
+    const list = ["drafts", "discard-all", "review", "filed", "busy", "behind"].includes(state) ? lists.three : [];
     const out = { login: "ann", can_file, audience: "This will be public on GitHub.", drafts: list };
     if (!can_file) out.notice = "You can't open issues on acme/app, so a ticket can't be filed from here.";
     return json(200, out);
@@ -105,12 +110,18 @@ window.fetch = function (url, init) {
     const enc = new TextEncoder();
     const stream = new ReadableStream({
       start(c) {
-        c.enqueue(enc.encode(JSON.stringify({ version: d.draft.version }) + "\n"));
+        streamOut = (frame) => c.enqueue(enc.encode(JSON.stringify(frame) + "\n"));
+        streamOut({ version: d.draft.version });
       },
     });
     return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "application/x-ndjson" } }));
   }
-  if (!m[2] && method === "GET") return json(200, d);
+  if (!m[2] && method === "GET") {
+    reads++;
+    // The draft changes, and reading it again fails.
+    if (state === "behind" && reads > 1) return json(500, { error: "Something went wrong. Your draft is kept." });
+    return json(200, d);
+  }
   if (m[2] === "/say") {
     if (state === "busy") return json(409, { error: "Wait for the answer first." });
     return json(202, { version: d.draft.version + 1, step: 3 });
@@ -222,11 +233,40 @@ const drive = {
     const carry = [...document.querySelectorAll("#log .card")][0].querySelector("button");
     carry.click();
     await press("Review ticket");
-    await until("the review", () => shows("This is exactly what would go on GitHub. This will be public on GitHub."));
+    await until("the review", () => shows("This is exactly what would be filed. This will be public on GitHub. Change anything by telling me."));
+    check(shows("Shaped with the ticket wizard."), "the card does not show the first line foreman files");
     const bar = document.getElementById("filebar");
     check(!bar.hidden, "the file bar is hidden");
     check(!document.querySelector("#log .chips"), "chips are shown with the file button");
     check(!filed(), "it filed before the press");
+    check(!document.getElementById("file").disabled, "the file button is off");
+  },
+  async behind() {
+    await this.review();
+    // A new card is announced, and the draft cannot be read again.
+    streamOut({ version: 9 });
+    await until("the refusal to file", () => shows("could not be read again"));
+    const file = document.getElementById("file");
+    check(file.disabled, "File can be pressed for a card not seen");
+    file.click();
+    await tick(50);
+    check(!filed(), "it filed a card not seen");
+  },
+  async choices() {
+    await this.opening();
+    await press("Something new or better");
+    await until("the chips", () => buttonNamed("Yes, change the Token use panel"));
+    check(!!buttonNamed("No, something new"), "no \"No, something new\"");
+    check(!document.querySelector("#log .chips .file-it"), "File is among the chips");
+    check(document.getElementById("filebar").hidden, "the file bar shows in the talk");
+  },
+  async "chip-press"() {
+    await this.choices();
+    await press("Yes, change the Token use panel");
+    const said = calls.filter((c) => /\/say$/.test(c.path));
+    check(said.length === 1 && said[0].body.text === "Yes, change the Token use panel", "the chip did not say its words");
+    check(said.length === 1 && said[0].body.version === 2, "the chip did not send the version shown");
+    check(!filed(), "a chip filed");
   },
   async filed() {
     await this.review();
@@ -249,7 +289,9 @@ const drive = {
     await until("the busy answer", () => shows("Wait for the answer first."));
     check(box.value === "yes", "the typed text was lost");
     check(!box.disabled, "the typing box is not usable");
-    check(calls.some((c) => /\/say$/.test(c.path)), "yes was not said");
+    const said = calls.filter((c) => /\/say$/.test(c.path));
+    check(said.length === 1, "yes was not said");
+    check(said.length === 1 && said[0].body.version === 3, "the say did not send the version shown");
     check(!filed(), "typing yes filed");
   },
 };

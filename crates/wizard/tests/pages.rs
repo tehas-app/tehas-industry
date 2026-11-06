@@ -138,6 +138,10 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
     let css = s.get("/assets/wizard.css").await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
+    for a in [&js, &css] {
+        assert_eq!(a.headers["x-content-type-options"], "nosniff");
+        assert_eq!(a.headers["cache-control"], "no-cache");
+    }
     // The script sets no style attribute, which the policy would refuse.
     assert!(!js.text.contains("setAttribute(\"style\""));
     assert!(!js.text.contains("innerHTML"));
@@ -155,6 +159,9 @@ async fn file_it_is_not_among_the_chips() {
         .find(">File it on GitHub</button>")
         .expect("the button");
     assert!(bar < button);
+    // Under the typing box, as the mockup has it.
+    let typing = html.find("id=\"box\"").expect("the typing box");
+    assert!(typing < bar);
     let between = &html[log..bar];
     assert!(!between.contains("File it"));
     // The script never makes it: no chip, no bubble says it.
@@ -172,9 +179,59 @@ async fn typing_yes_does_not_file() {
     assert_eq!(js.matches("fileIt").count(), 2, "only the button runs it");
     // Sending what was typed only says it.
     let send = function(&js, "send");
-    assert!(send.contains("/say\""));
-    assert!(!send.contains("fileIt"));
-    assert!(!send.to_lowercase().contains("yes"));
+    assert!(send.contains("await say(text, true)"));
+    let say = function(&js, "say");
+    assert!(say.contains("/say\""));
+    for f in [send, say] {
+        assert!(!f.contains("fileIt"));
+        assert!(!f.contains("/file"));
+        assert!(!f.to_lowercase().contains("yes"));
+    }
+}
+
+#[tokio::test]
+async fn a_chip_press_says_its_text() {
+    let (_, js, _) = site().all().await;
+    let chips = function(&js, "choiceChips");
+    // Each choice, and "No, something new", says its own words.
+    assert!(chips.contains("[c, () => say(c, false)]"));
+    assert!(chips.contains("[NOT_THIS, () => say(NOT_THIS, false)]"));
+    assert!(js.contains("const NOT_THIS = \"No, something new\";"));
+    assert!(!chips.contains("file"));
+    // Drawn under the wizard's latest answer, from the line's choices.
+    assert!(function(&js, "renderTalk").contains("choiceChips(l.choices)"));
+}
+
+#[tokio::test]
+async fn only_the_version_shown_is_sent() {
+    let (_, js, _) = site().all().await;
+    for f in ["say", "change", "fileIt"] {
+        assert!(
+            function(&js, f).contains("version: S.shown"),
+            "{f} sends the version shown"
+        );
+    }
+    assert!(!js.contains("S.version"));
+    // A newer one only reads the draft again, and holds back filing.
+    let newer = function(&js, "newer");
+    assert!(newer.contains("S.behind = true"));
+    assert!(newer.contains("reload()"));
+    assert!(function(&js, "canFile").contains("!S.behind"));
+    assert!(function(&js, "fileIt").contains("if (!canFile()) return;"));
+    // Only a drawn snapshot moves the version shown on.
+    assert!(function(&js, "load").contains("S.shown = S.draft.version;"));
+}
+
+#[tokio::test]
+async fn the_review_shows_what_is_filed() {
+    let (_, js, _) = site().all().await;
+    let review = function(&js, "renderReview");
+    assert!(review.contains(
+        "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
+    ));
+    assert!(review.contains("el(\"p\", \"muted\", SHAPED)"));
+    // The words foreman's `wizard_api::SHAPED` starts every body with.
+    assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
 }
 
 #[tokio::test]
