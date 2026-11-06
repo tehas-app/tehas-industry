@@ -158,6 +158,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
+            release: None,
         }
     };
     let web = factory("acme-web");

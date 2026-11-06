@@ -1,0 +1,699 @@
+//! A managed factory's milestones (spec `docs/specs/2026-11-05-ticket-state.md`,
+//! "Milestones"): there is always a current one and a next one, closed bugs
+//! and chores join the current one, a person pulls epics in, makes the next
+//! one a major, and presses for a release, which opens a version-bump pull
+//! request as them. Once a person merges it, industry tags the merge commit.
+//!
+//! The names, versions and the bump are `queue::milestone`'s pure functions.
+//! GitHub is reached through [`Forge`], which `Gh` implements; what waits for
+//! a merge is in the store, so a restart between a press and its merge still
+//! tags it.
+
+use std::future::Future;
+
+use queue::milestone::{self as ms, Closed, Version};
+use serde::{Deserialize, Serialize};
+
+use crate::store::Store;
+
+/// A managed factory's part: its repository and its release settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub factory: String,
+    pub repo: String,
+    /// None: the factory shows no release buttons (AGENTS.md rule 2).
+    pub release: Option<settings::Release>,
+}
+
+/// A GitHub milestone as the view reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub number: u64,
+    pub title: String,
+    pub open: bool,
+    pub open_issues: u64,
+    pub closed_issues: u64,
+}
+
+/// An open epic: its milestone and its parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Epic {
+    pub number: u64,
+    pub title: String,
+    pub milestone: Option<u64>,
+    pub parts: Vec<u64>,
+}
+
+/// A pull request's state, as far as the tag needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pull {
+    pub open: bool,
+    pub merged: bool,
+    pub merge_sha: Option<String>,
+    pub merged_by: Option<String>,
+}
+
+/// The default branch's head and the release files as they are there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    pub branch: String,
+    pub sha: String,
+    pub files: Vec<(String, String)>,
+}
+
+/// Who a write is made as: the App, or a signed-in person by their token.
+#[derive(Clone, Copy, Debug)]
+pub enum As<'a> {
+    App,
+    Person(&'a str),
+}
+
+/// A bump pull request to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bump {
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+    pub files: Vec<(String, String)>,
+}
+
+/// GitHub as the milestones read and write it.
+pub trait Forge: Sync {
+    /// Every milestone, open and closed.
+    fn milestones(&self, repo: &str)
+    -> impl Future<Output = Result<Vec<Milestone>, String>> + Send;
+    fn tags(&self, repo: &str) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+    fn epics(&self, repo: &str) -> impl Future<Output = Result<Vec<Epic>, String>> + Send;
+    /// The issues closed since `since`, seconds since the epoch.
+    fn closed(
+        &self,
+        repo: &str,
+        since: i64,
+    ) -> impl Future<Output = Result<Vec<Closed>, String>> + Send;
+    /// The closed issues a milestone holds, (number, title).
+    fn closed_in(
+        &self,
+        repo: &str,
+        milestone: u64,
+    ) -> impl Future<Output = Result<Vec<(u64, String)>, String>> + Send;
+    /// Makes an open milestone as the App, and gives its number.
+    fn make_milestone(
+        &self,
+        repo: &str,
+        title: &str,
+    ) -> impl Future<Output = Result<u64, String>> + Send;
+    /// Renames a milestone, or opens or closes it.
+    fn edit_milestone(
+        &self,
+        who: As<'_>,
+        repo: &str,
+        number: u64,
+        title: Option<&str>,
+        open: Option<bool>,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn set_milestone(
+        &self,
+        who: As<'_>,
+        repo: &str,
+        issue: u64,
+        milestone: u64,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    /// The default branch's head and `paths` as they are on it.
+    fn base(
+        &self,
+        repo: &str,
+        paths: &[String],
+    ) -> impl Future<Output = Result<Base, String>> + Send;
+    /// Opens `bump` on a branch from `base` as the person, and gives the pull
+    /// request's number. A branch of the same name that holds industry's own
+    /// bump, left by a pull request closed unmerged, is moved to the new one.
+    /// One an open pull request uses, or one that is not such a bump, is
+    /// refused.
+    fn open_bump(
+        &self,
+        token: &str,
+        repo: &str,
+        base: &Base,
+        bump: &Bump,
+    ) -> impl Future<Output = Result<u64, String>> + Send;
+    fn pull(&self, repo: &str, number: u64) -> impl Future<Output = Result<Pull, String>> + Send;
+    /// Tags `sha` as the App. A tag that is already on `sha` is fine.
+    fn tag(
+        &self,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// What kind of release a press makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Patch,
+    Minor,
+    Major,
+}
+
+/// A release pressed for, whose pull request is not merged yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub version: String,
+    pub kind: Kind,
+    pub pull: u64,
+    pub pressed_by: String,
+    pub pressed_at: i64,
+    /// The closed issues it releases.
+    pub holds: Vec<u64>,
+}
+
+/// A release made: who pressed, who merged, and what it tagged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    pub version: String,
+    pub kind: Kind,
+    pub pull: u64,
+    pub pressed_by: String,
+    pub merged_by: Option<String>,
+    pub sha: String,
+    pub tagged_at: i64,
+    pub holds: Vec<u64>,
+}
+
+/// What the store keeps of a factory's releases.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Releases {
+    /// When industry first kept this factory's milestones: closed issues
+    /// before it are left where they are.
+    pub since: Option<i64>,
+    /// When the last pass that read the closed issues started. The next read
+    /// starts there, less [`READ_MARGIN`], and not at `since`: GitHub's
+    /// `since` is a time of last change, so a read from the first pass would
+    /// grow with every issue closed after it, placed ones included, until it
+    /// is more pages than a read takes.
+    #[serde(default)]
+    pub read_from: Option<i64>,
+    pub pending: Option<Pending>,
+    pub done: Vec<Done>,
+}
+
+/// How far before the last read the next one starts, in seconds: room for
+/// a clock that is not GitHub's and for a change GitHub records late.
+pub const READ_MARGIN: i64 = 3600;
+
+/// The most releases the store remembers.
+const DONE_MAX: usize = 50;
+
+/// One milestone as the page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    pub number: u64,
+    pub title: String,
+    /// "0.9", or "1.0" for a major.
+    pub version: String,
+    pub open_issues: u64,
+    pub closed_issues: u64,
+    pub epics: Vec<Row>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub number: u64,
+    pub title: String,
+}
+
+/// The buttons the page draws, each with the version it makes. None: no
+/// such button.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Buttons {
+    pub patch: Option<String>,
+    pub minor: Option<String>,
+    pub major: Option<String>,
+}
+
+/// The Milestones view.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub repo: String,
+    pub latest: Option<String>,
+    pub current: Option<Shown>,
+    pub next: Option<Shown>,
+    /// Open epics in neither milestone.
+    pub epics: Vec<Row>,
+    /// What a patch would release now.
+    pub patch_holds: Vec<Row>,
+    pub pending: Option<Pending>,
+    pub buttons: Buttons,
+    /// Why there is nothing to show, when there is not.
+    pub note: Option<String>,
+}
+
+/// The open milestones of industry's own naming, by version.
+fn open_named(all: &[Milestone]) -> Vec<(Version, &Milestone)> {
+    let mut out: Vec<(Version, &Milestone)> = all
+        .iter()
+        .filter(|m| m.open)
+        .filter_map(|m| ms::parse_title(&m.title).map(|(v, _)| (v, m)))
+        .collect();
+    out.sort_by_key(|(v, _)| *v);
+    out
+}
+
+/// The current and the next milestone among `all`, given the latest
+/// release.
+fn current_and_next(
+    all: &[Milestone],
+    latest: Version,
+) -> (Option<&Milestone>, Option<(Version, &Milestone)>) {
+    let open = open_named(all);
+    let current = open
+        .iter()
+        .find(|(v, _)| *v == latest.milestone())
+        .map(|(_, m)| *m);
+    let next = open.into_iter().find(|(v, _)| *v > latest.milestone());
+    (current, next)
+}
+
+fn short(v: Version) -> String {
+    format!("{}.{}", v.major, v.minor)
+}
+
+/// The view from what was read: pure, so the page's buttons are tested
+/// without GitHub.
+pub fn view(
+    setup: &Setup,
+    all: &[Milestone],
+    tags: &[String],
+    epics: &[Epic],
+    patch_holds: Vec<Row>,
+    pending: Option<Pending>,
+) -> View {
+    let mut out = View {
+        repo: setup.repo.clone(),
+        pending: pending.clone(),
+        patch_holds,
+        ..View::default()
+    };
+    let Some(latest) = ms::latest(tags) else {
+        out.note = Some(
+            "No release tag vX.Y.Z yet: milestones start with the project's first release."
+                .to_owned(),
+        );
+        return out;
+    };
+    out.latest = Some(latest.to_string());
+    let (current, next) = current_and_next(all, latest);
+    let shown = |m: &Milestone, v: Version| Shown {
+        number: m.number,
+        title: m.title.clone(),
+        version: short(v),
+        open_issues: m.open_issues,
+        closed_issues: m.closed_issues,
+        epics: epics
+            .iter()
+            .filter(|e| e.milestone == Some(m.number))
+            .map(|e| Row {
+                number: e.number,
+                title: e.title.clone(),
+            })
+            .collect(),
+    };
+    out.current = current.map(|m| shown(m, latest.milestone()));
+    out.next = next.map(|(v, m)| shown(m, v));
+    let held: Vec<u64> = [current.map(|m| m.number), next.map(|(_, m)| m.number)]
+        .into_iter()
+        .flatten()
+        .collect();
+    out.epics = epics
+        .iter()
+        .filter(|e| e.milestone.is_none_or(|m| !held.contains(&m)))
+        .map(|e| Row {
+            number: e.number,
+            title: e.title.clone(),
+        })
+        .collect();
+    if setup.release.is_some() && pending.is_none() {
+        if current.is_some() {
+            out.buttons.patch = Some(latest.next_patch().to_string());
+        }
+        if let Some((v, _)) = next {
+            out.buttons.minor = Some(v.to_string());
+            if v.major == latest.major {
+                out.buttons.major = Some(latest.next_major().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A press on the Milestones view.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Press {
+    /// Pull an epic and its parts into the current or the next milestone.
+    Pull { epic: u64, into: Target },
+    /// Make the next milestone a major; `confirm` names the version.
+    Major { confirm: String },
+    /// Release a patch of the current milestone.
+    Patch,
+    /// Release the next milestone, a minor or the major a person made.
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Current,
+    Next,
+}
+
+/// Why a press was refused: a plain message for the person, and whether it
+/// is their request's fault or GitHub's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The press does not fit the state: 409.
+    Conflict(String),
+    /// GitHub or the store failed: 502.
+    Failed(String),
+}
+
+fn failed(e: String) -> Refused {
+    Refused::Failed(e)
+}
+
+fn conflict(s: impl Into<String>) -> Refused {
+    Refused::Conflict(s.into())
+}
+
+/// One pass over a managed factory: tags a merged release, keeps a current
+/// and a next milestone, puts closed bugs and chores in the current one, and
+/// gives the view. `now` is seconds since the epoch.
+pub async fn keep<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    store: &Store,
+    now: i64,
+) -> Result<View, String> {
+    let repo = setup.repo.as_str();
+    let factory = setup.factory.as_str();
+    // A press may write the releases while this pass waits on GitHub, so
+    // each write below changes only its own field of them as they are then,
+    // never a copy read earlier.
+    let since = store.update_releases(factory, |r| Ok(*r.since.get_or_insert(now)))?;
+    let kept = store.releases(factory)?;
+    let mut tags = forge.tags(repo).await?;
+    if let Some(p) = kept.pending.clone() {
+        let pull = forge.pull(repo, p.pull).await?;
+        if pull.merged {
+            let sha = pull
+                .merge_sha
+                .clone()
+                .ok_or_else(|| format!("pull request #{} is merged without a commit", p.pull))?;
+            let v = Version::parse(&p.version)
+                .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
+            forge.tag(repo, &v.tag(), &sha).await?;
+            tags.push(v.tag());
+            let done = Done {
+                version: p.version.clone(),
+                kind: p.kind,
+                pull: p.pull,
+                pressed_by: p.pressed_by.clone(),
+                merged_by: pull.merged_by,
+                sha,
+                tagged_at: now,
+                holds: p.holds.clone(),
+            };
+            store.update_releases(factory, |r| {
+                // Another pass may have recorded it already.
+                if r.pending.as_ref() == Some(&p) {
+                    r.done.push(done);
+                    let over = r.done.len().saturating_sub(DONE_MAX);
+                    r.done.drain(..over);
+                    r.pending = None;
+                }
+                Ok(())
+            })?;
+        } else if !pull.open {
+            // Closed without a merge: the press is over, and nothing is tagged.
+            store.update_releases(factory, |r| {
+                if r.pending.as_ref() == Some(&p) {
+                    r.pending = None;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    let mut all = forge.milestones(repo).await?;
+    if let Some(latest) = ms::latest(&tags) {
+        let open: Vec<Version> = open_named(&all).into_iter().map(|(v, _)| v).collect();
+        for v in ms::to_close(&open, latest) {
+            if let Some((_, m)) = open_named(&all).into_iter().find(|(o, _)| *o == v) {
+                forge
+                    .edit_milestone(As::App, repo, m.number, None, Some(false))
+                    .await?;
+            }
+        }
+        let still: Vec<Version> = open
+            .into_iter()
+            .filter(|v| *v >= latest.milestone())
+            .collect();
+        // Every title so far, the ones this pass makes included, so the
+        // next and the current one never share a word.
+        let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
+        for v in ms::to_make(&still, latest) {
+            // A closed milestone of the same version is opened again, not
+            // made twice: GitHub refuses a second one of the same title.
+            let again = all
+                .iter()
+                .find(|m| !m.open && ms::parse_title(&m.title).is_some_and(|(o, _)| o == v));
+            match again {
+                Some(m) => {
+                    forge
+                        .edit_milestone(As::App, repo, m.number, None, Some(true))
+                        .await?;
+                }
+                None => {
+                    let name = ms::next_name(&ms::history(&titles, v), v);
+                    let made = ms::title(v, &name);
+                    forge.make_milestone(repo, &made).await?;
+                    titles.push(made);
+                }
+            }
+        }
+        all = forge.milestones(repo).await?;
+        if let (Some(current), _) = current_and_next(&all, latest) {
+            let from = kept
+                .read_from
+                .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
+            let closed = forge.closed(repo, from).await?;
+            for n in ms::joins(&closed, since) {
+                forge
+                    .set_milestone(As::App, repo, n, current.number)
+                    .await?;
+            }
+            store.update_releases(factory, |r| {
+                r.read_from = Some(now);
+                Ok(())
+            })?;
+        }
+    }
+    let epics = forge.epics(repo).await?;
+    // As they are now, a press during this pass included.
+    let kept = store.releases(factory)?;
+    let holds = match ms::latest(&tags).and_then(|l| current_and_next(&all, l).0) {
+        Some(current) => unreleased(forge, setup, &kept, current.number).await?,
+        None => Vec::new(),
+    };
+    Ok(view(
+        setup,
+        &all,
+        &tags,
+        &epics,
+        holds,
+        kept.pending.clone(),
+    ))
+}
+
+/// The closed issues of the current milestone no release took yet.
+async fn unreleased<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    kept: &Releases,
+    current: u64,
+) -> Result<Vec<Row>, String> {
+    let released: Vec<u64> = kept.done.iter().flat_map(|d| d.holds.clone()).collect();
+    Ok(forge
+        .closed_in(&setup.repo, current)
+        .await?
+        .into_iter()
+        .filter(|(n, _)| !released.contains(n))
+        .map(|(number, title)| Row { number, title })
+        .collect())
+}
+
+/// What `login` pressed, as them with `token`: writes it to GitHub and says
+/// what was done.
+pub async fn press<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    store: &Store,
+    login: &str,
+    token: &str,
+    what: &Press,
+    now: i64,
+) -> Result<String, Refused> {
+    let repo = setup.repo.as_str();
+    if matches!(what, Press::Patch | Press::Release | Press::Major { .. })
+        && setup.release.is_none()
+    {
+        return Err(conflict(
+            "this factory has no [release] settings, so it makes no releases",
+        ));
+    }
+    let tags = forge.tags(repo).await.map_err(failed)?;
+    let latest = ms::latest(&tags).ok_or_else(|| conflict("the project has no release tag yet"))?;
+    let all = forge.milestones(repo).await.map_err(failed)?;
+    let (current, next) = current_and_next(&all, latest);
+    match what {
+        Press::Pull { epic, into } => {
+            let target = match into {
+                Target::Current => current,
+                Target::Next => next.map(|(_, m)| m),
+            }
+            .ok_or_else(|| conflict("that milestone is not made yet; try again in a minute"))?;
+            let epics = forge.epics(repo).await.map_err(failed)?;
+            let e = epics
+                .iter()
+                .find(|e| e.number == *epic)
+                .ok_or_else(|| conflict(format!("#{epic} is not an open epic")))?;
+            for n in std::iter::once(e.number).chain(e.parts.iter().copied()) {
+                forge
+                    .set_milestone(As::Person(token), repo, n, target.number)
+                    .await
+                    .map_err(failed)?;
+            }
+            Ok(format!("#{epic} and its parts are in {}", target.title))
+        }
+        Press::Major { confirm } => {
+            let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
+            if v.major != latest.major {
+                return Err(conflict(format!("{} is a major already", m.title)));
+            }
+            let want = latest.next_major();
+            if *confirm != want.to_string() {
+                return Err(conflict(format!(
+                    "the confirmation must name {want}, the version it becomes"
+                )));
+            }
+            let (_, name) = ms::parse_title(&m.title)
+                .ok_or_else(|| conflict("the next milestone's title is not industry's"))?;
+            let title = ms::title(want, &name);
+            forge
+                .edit_milestone(As::Person(token), repo, m.number, Some(&title), None)
+                .await
+                .map_err(failed)?;
+            Ok(format!("The next milestone is {title}"))
+        }
+        Press::Patch | Press::Release => {
+            let Some(release) = &setup.release else {
+                unreachable!("refused above")
+            };
+            let _pressing = store.pressing(&setup.factory).ok_or_else(|| {
+                conflict("another release press is being handled: try again in a minute")
+            })?;
+            let kept = store.releases(&setup.factory).map_err(failed)?;
+            if let Some(p) = &kept.pending {
+                return Err(conflict(format!(
+                    "{} waits on pull request #{}: merge or close it first",
+                    p.version, p.pull
+                )));
+            }
+            let (version, kind, holds, title) = if *what == Press::Patch {
+                let current =
+                    current.ok_or_else(|| conflict("the current milestone is not made yet"))?;
+                let holds = unreleased(forge, setup, &kept, current.number)
+                    .await
+                    .map_err(failed)?;
+                (
+                    latest.next_patch(),
+                    Kind::Patch,
+                    holds,
+                    current.title.clone(),
+                )
+            } else {
+                let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
+                if m.open_issues > 0 {
+                    return Err(conflict(format!(
+                        "{} still has {} open issues",
+                        m.title, m.open_issues
+                    )));
+                }
+                let kind = if v.major > latest.major {
+                    Kind::Major
+                } else {
+                    Kind::Minor
+                };
+                let holds = forge
+                    .closed_in(repo, m.number)
+                    .await
+                    .map_err(failed)?
+                    .into_iter()
+                    .map(|(number, title)| Row { number, title })
+                    .collect();
+                (v, kind, holds, m.title.clone())
+            };
+            let base = forge.base(repo, &release.files).await.map_err(failed)?;
+            let files = ms::bump(&base.files, &release.pattern, &version.to_string())
+                .map_err(Refused::Conflict)?;
+            let list: String = holds
+                .iter()
+                .map(|r| format!("- #{} {}\n", r.number, r.title))
+                .collect();
+            let bump = Bump {
+                branch: format!("release-{}", version.tag()),
+                title: format!("release {}", version.tag()),
+                body: format!(
+                    "Release {} of {title}, pressed by @{login} in the Milestones view.\n\n\
+                     {}\nIndustry tags the merge commit {} once a person merges this.\n",
+                    version.tag(),
+                    if list.is_empty() {
+                        String::new()
+                    } else {
+                        format!("It releases:\n\n{list}")
+                    },
+                    version.tag()
+                ),
+                files,
+            };
+            let pull = forge
+                .open_bump(token, repo, &base, &bump)
+                .await
+                .map_err(failed)?;
+            let pending = Pending {
+                version: version.to_string(),
+                kind,
+                pull,
+                pressed_by: login.to_owned(),
+                pressed_at: now,
+                holds: holds.iter().map(|r| r.number).collect(),
+            };
+            store
+                .update_releases(&setup.factory, |r| match &r.pending {
+                    // Not reached while presses are one at a time; kept so a
+                    // recorded press is never overwritten.
+                    Some(p) => Err(format!(
+                        "pull request #{pull} is open, but {} already waits on #{}",
+                        p.version, p.pull
+                    )),
+                    None => {
+                        r.pending = Some(pending);
+                        Ok(())
+                    }
+                })
+                .map_err(failed)?;
+            Ok(format!(
+                "Pull request #{pull} bumps the version to {version}"
+            ))
+        }
+    }
+}

@@ -104,7 +104,10 @@
 //! ```
 //!
 //! A factory's `factory.toml` may hold `[foreman]` with `tickets` only, to
-//! set it for that factory (spec `2026-11-05-ticket-state.md`).
+//! set it for that factory (spec `2026-11-05-ticket-state.md`), and
+//! `[release]`, the files that carry its version and the line in each that
+//! holds it (see [`Release`]). Without `[release]` foreman shows no release
+//! buttons.
 //!
 //! No factory may be named `chat`, `industry`, `concierge` or `gateway`: those are the
 //! chat's, the landing page's, the concierge's and the gateway's names under the domain.
@@ -169,7 +172,7 @@
 
 pub mod envfile;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -789,6 +792,81 @@ pub struct Factory {
     pub budget: Budget,
     /// Its own `[foreman] tickets`, which wins over industry's.
     pub tickets: Option<Tickets>,
+    /// How its releases are made, when it says (spec
+    /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
+    pub release: Option<Release>,
+}
+
+/// A factory's `[release]`: the files that carry the project's version, and
+/// the one line in each that holds it.
+///
+/// ```toml
+/// [release]
+/// files = ["Cargo.toml"]
+/// pattern = 'version = "{version}"'
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// Paths in the repository, relative, without `..`.
+    pub files: Vec<String>,
+    /// One line, with `{version}` once where the version stands.
+    pub pattern: String,
+}
+
+/// The most files a release changes.
+pub const RELEASE_FILES_MAX: usize = 20;
+/// The longest release pattern.
+const RELEASE_PATTERN_MAX: usize = 200;
+
+/// A path in a repository a release may write: relative, of plain parts, no
+/// `.` or `..`, at most 200 bytes.
+pub fn is_repo_path(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 200
+        && p.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+fn release_of(at: &str, file: Option<ReleaseFile>, problems: &mut Vec<String>) -> Option<Release> {
+    let file = file?;
+    let mut ok = true;
+    if file.files.is_empty() || file.files.len() > RELEASE_FILES_MAX {
+        problems.push(format!(
+            "{at}: release files must name 1 to {RELEASE_FILES_MAX} files"
+        ));
+        ok = false;
+    }
+    for f in file.files.iter().filter(|f| !is_repo_path(f)) {
+        problems.push(format!(
+            "{at}: release file {f:?} is not a relative path in the repository"
+        ));
+        ok = false;
+    }
+    let mut seen = BTreeSet::new();
+    for f in file.files.iter().filter(|f| !seen.insert(f.as_str())) {
+        problems.push(format!("{at}: release file {f:?} is named twice"));
+        ok = false;
+    }
+    let p = &file.pattern;
+    if p.matches("{version}").count() != 1
+        || p.len() > RELEASE_PATTERN_MAX
+        || p.chars().any(char::is_control)
+    {
+        problems.push(format!(
+            "{at}: release pattern {p:?} must be one line of at most {RELEASE_PATTERN_MAX} bytes with {{version}} once"
+        ));
+        ok = false;
+    }
+    ok.then_some(Release {
+        files: file.files,
+        pattern: file.pattern,
+    })
 }
 
 /// What a factory's `[machine]` adds to the image.
@@ -976,6 +1054,15 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     foreman: Option<FactoryForemanFile>,
+    release: Option<ReleaseFile>,
+}
+
+/// A factory's `[release]` as written; [`release_of`] checks it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseFile {
+    files: Vec<String>,
+    pattern: String,
 }
 
 /// A factory's `[foreman]`: only what a factory may set apart from industry.
@@ -2324,6 +2411,7 @@ fn factory(
         file.foreman.as_ref().and_then(|f| f.tickets.as_deref()),
         &mut problems,
     );
+    let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -2337,6 +2425,7 @@ fn factory(
         machine: file.machine,
         budget,
         tickets,
+        release,
     })
 }
 
