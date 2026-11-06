@@ -79,8 +79,18 @@ write them.
 | --- | --- |
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
-| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes |
+| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
+
+`sudo industry init --units-only` writes the units from this program and
+the current settings, and has systemd read them when one changed. Each pull
+runs it, so a factory added to or removed from `[millwright] factories`
+changes millwright's credential lines within five minutes. Settings that
+do not load write nothing and fail the pull's run. `industry doctor`
+reports a millwright unit whose lines differ from the settings, and a last
+millwright run that failed while its timer is still active. `init` and
+`upgrade` say a failed last run but do not fail on it: that run came before
+them, and systemd keeps its result until the timer starts the next one.
 
 `journalctl -u industry-loop` and the like show what each did.
 `industry status --state /var/lib/industry/state/loop` shows what the loop
