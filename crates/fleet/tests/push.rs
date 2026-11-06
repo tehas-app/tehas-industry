@@ -193,12 +193,23 @@ fn the_moved_tags_go_in_one_commit_on_one_new_branch() {
         format!("git -C {c} symbolic-ref --short HEAD"),
         format!("git -C {c} -c credential.helper= fetch --quiet origin main"),
         format!("git -C {c} status --porcelain -- factories/alpha/factory.toml"),
+        format!("git -C {c} diff --cached --quiet"),
         format!("git -C {c} rev-list --left-right --count HEAD...origin/main"),
         format!("git -C {c} switch --quiet -c {BRANCH}"),
         format!("git -C {c} add -- factories/alpha/factory.toml"),
     ];
     assert_eq!(lines[..want.len()], want);
     assert!(lines[want.len()].starts_with(&format!("git -C {c} commit --quiet -m ")));
+    // The commit names its files, so nothing else in the index goes in.
+    let commit: Vec<Vec<String>> = git_calls(&h)
+        .into_iter()
+        .filter(|a| a.get(2).map(String::as_str) == Some("commit"))
+        .collect();
+    assert_eq!(commit.len(), 1);
+    assert_eq!(
+        commit[0][commit[0].len() - 2..],
+        ["--".to_owned(), "factories/alpha/factory.toml".to_owned()]
+    );
     assert_eq!(
         lines[want.len() + 1..],
         [
@@ -846,4 +857,80 @@ fn real_git_refuses_a_dirty_file_and_a_checkout_behind_origin() {
     assert!(e.message().contains("behind origin/main"), "{e:?}");
     assert_eq!(e.code(), 78);
     assert_eq!(f.refs(), before);
+}
+
+#[test]
+fn a_staged_change_in_another_file_refuses() {
+    let dir = TestDir::new("fleet-push-staged");
+    let ck = checkout(&dir, &[("alpha", "v0.9.0")]);
+    let h = level(&ck, TOKEN);
+    h.answer(
+        &format!("git -C {} diff --cached --quiet", ck.display()),
+        1,
+        "",
+    );
+    let e = push_moved(
+        &h,
+        &ck,
+        "tehas",
+        &[moved("alpha", "v0.9.0", "v0.9.1")],
+        now(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, PushError::CheckoutNotClean(_)), "{e:?}");
+    assert_eq!(e.code(), 78);
+    assert!(e.message().contains("staged"), "{}", e.message());
+    assert_refused_before_changing(&h, &ck);
+}
+
+#[test]
+fn a_failing_index_check_is_a_git_error() {
+    let dir = TestDir::new("fleet-push-staged-fail");
+    let ck = checkout(&dir, &[("alpha", "v0.9.0")]);
+    let h = level(&ck, TOKEN);
+    h.answer(
+        &format!("git -C {} diff --cached --quiet", ck.display()),
+        128,
+        "",
+    );
+    let e = push_moved(
+        &h,
+        &ck,
+        "tehas",
+        &[moved("alpha", "v0.9.0", "v0.9.1")],
+        now(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, PushError::Git(_)), "{e:?}");
+    assert_refused_before_changing(&h, &ck);
+}
+
+#[test]
+fn real_git_refuses_a_staged_change_in_another_file() {
+    let f = Fixture::new("fleet-push-real-staged");
+    let ck = f.checkout();
+    std::fs::write(ck.join("other"), "not the fleet's\n").unwrap();
+    git(&ck, &f.env, &["add", "other"]);
+    let before = f.refs();
+    let e = push_moved(
+        &f.runner(),
+        &ck,
+        "tehas",
+        &[moved("alpha", "v0.9.0", "v0.9.1")],
+        now(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, PushError::CheckoutNotClean(_)), "{e:?}");
+    assert!(e.message().contains("staged"), "{}", e.message());
+    assert_eq!(f.refs(), before);
+    // The staged change is still staged, on main, and nothing else moved.
+    assert_eq!(
+        git(&ck, &f.env, &["symbolic-ref", "--short", "HEAD"]),
+        "main"
+    );
+    assert_eq!(git(&ck, &f.env, &["status", "--porcelain"]), "A  other");
+    assert_eq!(
+        std::fs::read_to_string(ck.join(factory_file("alpha"))).unwrap(),
+        factory_toml("v0.9.0")
+    );
 }
