@@ -6,7 +6,7 @@
 //! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
 //! came.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -150,11 +150,33 @@ const CURSOR: &str = "cursor";
 const WAITS: &str = "waits";
 /// Under no factory: the landing page's colours are the whole industry's.
 const COLOURS: (&str, &str) = ("", "usage colours");
+/// A managed factory's releases: one pressed for and not merged yet, and
+/// those made, as JSON.
+const RELEASES: &str = "releases";
 
 pub struct Store {
     // A mutex, so sessions on other threads append while the web server
     // reads. Each call holds it for one short statement.
     db: Mutex<Connection>,
+    /// The factories a release press is being handled for: one at a time,
+    /// so two presses at once cannot both open a bump.
+    presses: Mutex<HashSet<String>>,
+}
+
+/// A release press being handled for a factory; dropping it ends it.
+pub struct Pressing<'a> {
+    store: &'a Store,
+    factory: String,
+}
+
+impl Drop for Pressing<'_> {
+    fn drop(&mut self) {
+        self.store
+            .presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.factory);
+    }
 }
 
 fn sqlerr(e: rusqlite::Error) -> String {
@@ -170,7 +192,10 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Store { db: Mutex::new(db) })
+        Ok(Store {
+            db: Mutex::new(db),
+            presses: Mutex::new(HashSet::new()),
+        })
     }
 
     /// A new pi's shift, which runs the skills of `skills`. Its row stays
@@ -386,6 +411,71 @@ impl Store {
     pub fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
         let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
         self.set(factory, WAITS, &json)
+    }
+
+    /// `factory`'s releases, empty when none was kept. One that does not
+    /// read is an error: an empty one would lose a press that waits for its
+    /// merge.
+    pub fn releases(&self, factory: &str) -> Result<crate::milestones::Releases, String> {
+        match self.get(factory, RELEASES)? {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: releases: {e}")),
+            None => Ok(crate::milestones::Releases::default()),
+        }
+    }
+
+    pub fn set_releases(
+        &self,
+        factory: &str,
+        r: &crate::milestones::Releases,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(r).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, RELEASES, &json)
+    }
+
+    /// Changes `factory`'s releases as they are now, in one step: nothing
+    /// else writes them between the read and the write. A pass and a press
+    /// each change only their own fields this way, so neither puts back what
+    /// it read before the other wrote. Nothing is written when `change`
+    /// fails.
+    pub fn update_releases<T>(
+        &self,
+        factory: &str,
+        change: impl FnOnce(&mut crate::milestones::Releases) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let now: Option<String> = tx
+            .query_row(
+                "SELECT value FROM kv WHERE factory = ?1 AND key = ?2",
+                params![factory, RELEASES],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        let mut r = match now {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: releases: {e}"))?,
+            None => crate::milestones::Releases::default(),
+        };
+        let out = change(&mut r)?;
+        let json = serde_json::to_string(&r).map_err(|e| format!("store: {e}"))?;
+        tx.execute(
+            "INSERT INTO kv (factory, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT (factory, key) DO UPDATE SET value = excluded.value",
+            params![factory, RELEASES, json],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(out)
+    }
+
+    /// Starts handling a release press for `factory`, or None while another
+    /// one is.
+    pub fn pressing(&self, factory: &str) -> Option<Pressing<'_>> {
+        let mut on = self.presses.lock().unwrap_or_else(|e| e.into_inner());
+        on.insert(factory.to_owned()).then(|| Pressing {
+            store: self,
+            factory: factory.to_owned(),
+        })
     }
 
     /// Every kept ticket of `factory`: its state and the time of the newest

@@ -15,6 +15,7 @@ const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
 const TICKET_HTML: &str = include_str!("../assets/ticket.html");
+const MILESTONES_HTML: &str = include_str!("../assets/milestones.html");
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -87,6 +88,10 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             include_bytes!("../assets/ticket.js"),
         ),
         "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
+        "/milestones.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/milestones.js"),
+        ),
         "/landing.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/landing.js"),
@@ -301,12 +306,28 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// One factory's page: its name and `usage`, the token panel, drawn already
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
-pub fn factory(name: &str, usage: &str, achievements: &str) -> String {
+pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) -> String {
+    let link = if milestones {
+        format!(
+            "<p class=\"lede\"><a href=\"/factory/{}/milestones\">Milestones</a></p>",
+            escape(name)
+        )
+    } else {
+        String::new()
+    };
     // The body goes in last, so nothing in it is read as a placeholder.
     FACTORY_HTML
         .replace("{{name}}", &escape(name))
         .replace("{{foot}}", &foot())
-        .replace("{{body}}", &format!("{usage}{achievements}"))
+        .replace("{{body}}", &format!("{link}{usage}{achievements}"))
+}
+
+/// A managed factory's Milestones view. Its script draws it from
+/// `milestones.json`.
+pub fn milestones(name: &str) -> String {
+    MILESTONES_HTML
+        .replace("{{name}}", &escape(name))
+        .replace("{{foot}}", &foot())
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its

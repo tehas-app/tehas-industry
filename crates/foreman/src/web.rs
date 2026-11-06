@@ -31,7 +31,9 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::auth::{self, Auth};
+use crate::github::Gh;
 use crate::line::{Kind, Line};
+use crate::milestones::{self, Press, Refused, Setup};
 use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
@@ -121,6 +123,16 @@ struct Tickets {
     read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
 }
 
+/// The managed factories' milestones: each one's setup, the last view its
+/// pass read, and what wakes the pass after a press.
+struct Milestones {
+    /// None only in a test's server, which presses nothing.
+    gh: Option<Arc<Gh>>,
+    setups: BTreeMap<String, Setup>,
+    wake: BTreeMap<String, Arc<Notify>>,
+    read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
+}
+
 /// The token use the landing page shows.
 #[derive(Default)]
 struct KeptUsage {
@@ -166,6 +178,8 @@ pub struct App {
     auth: OnceLock<Arc<Auth>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// The managed factories' milestones, once `serve` sets them.
+    milestones: OnceLock<Milestones>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -402,6 +416,7 @@ impl App {
             achievements: Mutex::new(Achievements::default()),
             auth: OnceLock::new(),
             tickets: OnceLock::new(),
+            milestones: OnceLock::new(),
         })
     }
 
@@ -413,6 +428,37 @@ impl App {
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Mutex::new(BTreeMap::new()),
         });
+    }
+
+    /// The managed factories whose Milestones view this serves, and GitHub
+    /// to write a press to.
+    pub fn keep_milestones(&self, setups: Vec<Setup>, gh: Option<Arc<Gh>>) {
+        let wake = setups
+            .iter()
+            .map(|s| (s.factory.clone(), Arc::new(Notify::new())))
+            .collect();
+        let _ = self.milestones.set(Milestones {
+            gh,
+            setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
+            wake,
+            read: Mutex::new(BTreeMap::new()),
+        });
+    }
+
+    /// What wakes `factory`'s milestones pass, when it has one.
+    pub fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.milestones.get()?.wake.get(factory).cloned()
+    }
+
+    /// What `factory`'s milestones pass read last.
+    pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
+        if let Some(m) = self.milestones.get() {
+            lock(&m.read).insert(factory.to_owned(), read);
+        }
+    }
+
+    fn milestone_setup(&self, factory: &str) -> Option<&Setup> {
+        self.milestones.get()?.setups.get(factory)
     }
 
     /// From now on nothing is served without a GitHub sign-in.
@@ -945,8 +991,20 @@ impl App {
                 (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
+                (&Method::POST, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
+                    ["", "factory", name, "milestones"] => {
+                        let name = (*name).to_owned();
+                        self.press_milestone(&name, req).await
+                    }
+                    _ => not_found(),
+                },
                 (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
                     ["", "factory", name] => self.factory_page(name),
+                    ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
+                        Some(_) => page(pages::milestones(name)),
+                        None => not_found(),
+                    },
+                    ["", "factory", name, "milestones.json"] => self.milestones_json(name),
                     ["", "factory", name, "usage.json"] => self.factory_usage(name),
                     ["", "factory", name, "live"] => {
                         if !lock(&self.known).factories.contains(*name) {
@@ -1460,7 +1518,87 @@ impl App {
             name,
             &self.factory_view(name, usage::section),
             &panel,
+            self.milestone_setup(name).is_some(),
         ))
+    }
+
+    /// `name`'s Milestones view as its pass read it last.
+    fn milestones_json(&self, name: &str) -> Response<Out> {
+        let Some(m) = self
+            .milestones
+            .get()
+            .filter(|m| m.setups.contains_key(name))
+        else {
+            return not_found();
+        };
+        match lock(&m.read).get(name) {
+            Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": v })),
+            Some(Err(why)) => json_answer(StatusCode::OK, &json!({ "error": why })),
+            None => json_answer(
+                StatusCode::OK,
+                &json!({ "error": "GitHub has not been read yet" }),
+            ),
+        }
+    }
+
+    /// A press on `name`'s Milestones view, written to GitHub as the person
+    /// who signed in. The server decides what may be pressed, not the page.
+    async fn press_milestone(&self, name: &str, req: Request<Incoming>) -> Response<Out> {
+        let Some(m) = self.milestones.get() else {
+            return not_found();
+        };
+        let Some(setup) = m.setups.get(name) else {
+            return not_found();
+        };
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        let Some((auth, person)) = self
+            .auth
+            .get()
+            .and_then(|a| Some((a, a.person(cookie, now())?)))
+        else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let from = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok());
+        if !auth::same_origin(from, &auth.oauth.site(false)) {
+            return error(StatusCode::FORBIDDEN, "press from the site itself");
+        }
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(what) = serde_json::from_slice::<Press>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "not a press of this view");
+        };
+        let Some(gh) = &m.gh else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
+        };
+        let done = milestones::press(
+            &**gh,
+            setup,
+            &self.store,
+            &person.login,
+            person.token(),
+            &what,
+            now(),
+        )
+        .await;
+        if let Some(w) = m.wake.get(name) {
+            w.notify_one();
+        }
+        match done {
+            Ok(said) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": said })),
+            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            Err(Refused::Failed(why)) => {
+                eprintln!("industry-foreman: {name}: milestones: {why}");
+                error(StatusCode::BAD_GATEWAY, &why)
+            }
+        }
     }
 
     /// What `name`'s page polls: the panel, and no rows.
