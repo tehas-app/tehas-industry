@@ -1007,10 +1007,16 @@ impl Keeper {
         );
         for l in kept {
             let who = match l.kind {
-                Kind::Millwright | Kind::Question => "You",
-                Kind::Admin => "Administrator",
-                Kind::Factory | Kind::Folded => "Factory",
-                Kind::Note => "Note",
+                Kind::Millwright | Kind::Question => "You".to_owned(),
+                Kind::Admin => "Administrator".to_owned(),
+                Kind::Factory | Kind::Folded => "Factory".to_owned(),
+                Kind::Note => "Note".to_owned(),
+                // A new agent must not take an old sender's words for the
+                // administrator's either.
+                Kind::Sender => format!(
+                    "Sender {}, a program and not the administrator",
+                    l.from.as_deref().unwrap_or("unnamed")
+                ),
                 // What it was reading says nothing it needs.
                 Kind::Working => continue,
             };
@@ -1025,6 +1031,7 @@ impl Keeper {
             text: text.to_string(),
             links: Vec::new(),
             at: now(),
+            from: None,
         });
     }
 
