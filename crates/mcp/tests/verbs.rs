@@ -388,3 +388,29 @@ fn status_sweep_without_a_building_count_reads_the_cycles() {
     let out = stdout(&run(&fake, "nobuilding", &["status-sweep"]));
     assert!(out.contains("\nfree 0\n"), "{out}");
 }
+
+/// A key the server refuses names the URL dialed and the key file by its
+/// basename, so a key sent to another factory shows which pair it was.
+#[test]
+fn a_refused_call_names_the_url_and_the_key_file() {
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let dir = TestDir::new("industry-mcp-verbs-refused");
+    std::fs::write(dir.join("INDUSTRY_MCP_KEY_OTHER"), "wrong\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["status-sweep"])
+        .env("MW_MCP_URL", &fake.url)
+        .env("MW_MCP_KEY_FILE", dir.join("INDUSTRY_MCP_KEY_OTHER"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "industry-mcp: factory_status: the MCP server refused the request: 401 \
+             (MW_MCP_URL {}, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER)\n",
+            fake.url
+        )
+    );
+    assert!(!err.contains(&dir.display().to_string()), "{err}");
+}
