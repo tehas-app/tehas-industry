@@ -22,10 +22,12 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use queue::pull::{self, Mark};
+use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
+use crate::tickets::{self, LabelEvent, Read};
 
 /// The one label the queue sets and clears.
 pub const NEXT: &str = "tehas:next";
@@ -60,8 +62,9 @@ const ANSWER_MAX: usize = 16 << 20;
 /// runs out in the middle of a pass.
 const RENEW_BEFORE: u64 = 5 * 60;
 /// The dispatcher reads the newest marker among an issue's last 100
-/// comments, so the same 100 are read here. With them, 50 issues a page
-/// keeps a page well under GitHub's node limit.
+/// comments, so the same 100 are read here, with when each was made for the
+/// hold comments. The last 100 label events say who set each label and when.
+/// With them, 50 issues a page keeps a page well under GitHub's node limit.
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -69,7 +72,10 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
       nodes { __typename number title state body
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
-        comments(last: 100) { nodes { author { login } editor { login } body } }
+        comments(last: 100) { nodes { createdAt author { login } editor { login } body } }
+        timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
         closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number headRefName
           labels(first: 50) { nodes { name } } } }
       } } } }";
@@ -376,6 +382,85 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
         .map(|&n| (n, item(n)))
         .collect();
     View { epics, loose }
+}
+
+/// A GitHub time of a node's `createdAt`, in seconds since the epoch.
+fn created(v: &Value) -> Option<i64> {
+    v["createdAt"]
+        .as_str()
+        .and_then(epoch_of)
+        .and_then(|t| i64::try_from(t).ok())
+}
+
+/// An issue's label events, as its timeline gives them. An event that does
+/// not read (no time, no label) is left out.
+pub fn label_events(issue: &Value) -> Vec<LabelEvent> {
+    nodes(&issue["timelineItems"])
+        .filter_map(|e| {
+            let added = match e["__typename"].as_str()? {
+                "LabeledEvent" => true,
+                "UnlabeledEvent" => false,
+                _ => return None,
+            };
+            Some(LabelEvent {
+                at: created(e)?,
+                label: e["label"]["name"].as_str()?.to_owned(),
+                added,
+                actor: e["actor"]["login"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// An issue's live hold and when its comment was posted: its hold comments,
+/// as `queue::ticket::hold_live` reads them, against the newest
+/// `tehas:ready` added in `events`. A hold comment someone other than its
+/// author edited holds nothing, as a blocked marker edited by another
+/// account does not.
+pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
+    let comments: Vec<(u64, &str, &str)> = nodes(&issue["comments"])
+        .filter(|c| c["editor"].is_null() || c["editor"]["login"] == c["author"]["login"])
+        .filter_map(|c| {
+            let at = u64::try_from(created(c)?).ok()?;
+            Some((at, c["author"]["login"].as_str()?, c["body"].as_str()?))
+        })
+        .collect();
+    let ready_at = events
+        .iter()
+        .filter(|e| e.added && e.label == READY)
+        .map(|e| e.at)
+        .max()
+        .and_then(|t| u64::try_from(t).ok());
+    let hold = ticket::hold_live(&comments, ready_at)?;
+    let posted = comments
+        .iter()
+        .filter(|(_, author, body)| *author == hold.by && body.starts_with(ticket::HOLD_MARKER))
+        .map(|(at, _, _)| *at)
+        .max()
+        .and_then(|t| i64::try_from(t).ok())?;
+    Some((hold, posted))
+}
+
+/// What a sync reads of each open issue for a managed factory's ticket
+/// state: its labels, label events, live hold, and what it waits on as
+/// `view` says.
+pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
+    issues
+        .iter()
+        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
+        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let events = label_events(i);
+            let hold = hold_of(i, &events);
+            let waits = match view.state(n) {
+                Some(State::Waits(on)) => on.clone(),
+                _ => Vec::new(),
+            };
+            let labels = labels_of(i).into_iter().map(str::to_owned).collect();
+            Some(Read::new(n, labels, events, waits, hold))
+        })
+        .collect()
 }
 
 /// `owner/name`, checked before it goes into a URL or a query.
@@ -865,6 +950,24 @@ pub struct SyncReport {
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
     pub notes: Vec<Line>,
+    /// What was read of each open ticket, for a managed factory's state.
+    /// Empty for a factory whose tickets are kept by labels alone.
+    pub tickets: Vec<Read>,
+}
+
+/// What the queue of one factory is kept by.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules<'a> {
+    /// Its size's `concurrency`.
+    pub lanes: u32,
+    /// `MW_RESERVED`, expanded.
+    pub reserved: &'a BTreeSet<u64>,
+    /// The accounts whose blocked marker tehas counts.
+    pub markers: &'a BTreeSet<String>,
+    /// Foreman's App login when the factory's tickets are managed, none when
+    /// they are kept by labels alone. Under managed tickets a `tehas:next` a
+    /// person set is a pin to the top, and the queue leaves it alone.
+    pub managed: Option<&'a str>,
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
@@ -921,16 +1024,14 @@ fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
 
 /// Puts `tehas:next` on what the queue rule picks for `order` and takes it
 /// off every other open issue. `factory_status` is read first: when it
-/// cannot be read, no label changes. `markers` are the accounts whose
-/// blocked marker tehas counts.
+/// cannot be read, no label changes. Under managed tickets a `tehas:next` a
+/// person set stays, pinned to the top of the order.
 pub async fn sync(
     gh: &Gh,
     mcp: &mcp::Client,
     repo: &str,
     order: &Order,
-    lanes: u32,
-    reserved: &BTreeSet<u64>,
-    markers: &BTreeSet<String>,
+    rules: &Rules<'_>,
 ) -> Result<SyncReport, String> {
     let status = mcp
         .call("factory_status", json!({}))
@@ -938,12 +1039,27 @@ pub async fn sync(
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
-    let view = view(&issues, reserved, markers);
+    let view = view(&issues, rules.reserved, rules.markers);
     let marked = gh.next_labels(repo).await?;
     // An issue the stored order has not met yet still gets a place in it.
-    let order = queue::reconcile(order, &view);
-    let want = queue::pick(&order, &view, lanes, running);
-    let changes = queue::labels(&want, &marked);
+    let mut order = queue::reconcile(order, &view);
+    let by_hand: BTreeSet<u64> = match rules.managed {
+        Some(app) => issues
+            .iter()
+            .filter_map(|i| i["number"].as_u64().map(|n| (n, i)))
+            .filter(|(n, i)| marked.contains(n) && tickets::next_by_hand(&label_events(i), app))
+            .map(|(n, _)| n)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    if !by_hand.is_empty() {
+        let pins: Vec<Pin> = by_hand.iter().map(|&n| Pin::Issue(n)).collect();
+        order.priority.retain(|p| !pins.contains(p));
+        order.priority.splice(0..0, pins);
+    }
+    let want = queue::pick(&order, &view, rules.lanes, running);
+    let mut changes = queue::labels(&want, &marked);
+    changes.remove.retain(|n| !by_hand.contains(n));
 
     for &n in &changes.add {
         gh.add_next(repo, n).await?;
@@ -961,12 +1077,20 @@ pub async fn sync(
             });
         }
     }
+    // A person's own `tehas:next` beyond the free lanes still carries it.
+    let mut next = want.clone();
+    next.extend(by_hand.iter().filter(|n| !want.contains(n)));
+    let tickets = match rules.managed {
+        Some(_) => ticket_reads(&issues, &view),
+        None => Vec::new(),
+    };
     Ok(SyncReport {
         view,
-        next: want,
+        next,
         added: changes.add,
         removed: changes.remove,
         notes,
+        tickets,
     })
 }
 

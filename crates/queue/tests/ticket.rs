@@ -454,3 +454,28 @@ fn only_the_hold_comment_names_ready() {
         assert!(!act(&now, &a, "janit").unwrap().comment.contains("tehas:"));
     }
 }
+
+// --- who changed a label ------------------------------------------------------
+
+#[test]
+fn a_label_s_source_is_the_app_the_factory_or_a_person() {
+    use queue::ticket::{Source, source_of};
+    let app = "acme-foreman[bot]";
+    assert_eq!(
+        source_of("tehas:next", Some("acme-foreman"), app),
+        Source::App
+    );
+    assert_eq!(
+        source_of("tehas:next", Some("acme-foreman[bot]"), app),
+        Source::App
+    );
+    assert_eq!(
+        source_of("tehas:running", Some("acme-factory"), app),
+        Source::Factory
+    );
+    assert_eq!(
+        source_of("tehas:ready", Some("acme-owner"), app),
+        Source::Person("acme-owner".into())
+    );
+    assert_eq!(source_of("tehas:ready", None, app), Source::Factory);
+}

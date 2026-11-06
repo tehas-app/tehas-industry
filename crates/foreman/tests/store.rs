@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use foreman::line::{Kind, Line};
 use foreman::shift::{ShiftEnd, Why};
-use foreman::store::Store;
+use foreman::store::{HistoryRow, Store};
+use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 
 struct Dir(PathBuf);
@@ -330,4 +331,84 @@ fn a_store_from_before_shifts_keeps_its_lines() {
         .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+fn row(at: i64, what: &str) -> HistoryRow {
+    HistoryRow {
+        at,
+        before: "Not assigned".into(),
+        after: "Assigned to be worked on".into(),
+        source: Source::Person("acme-owner".into()),
+        what: what.into(),
+    }
+}
+
+#[test]
+fn an_older_store_opens_and_gains_the_tables() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.db()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+             line TEXT NOT NULL);
+         CREATE TABLE kv (factory TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+             PRIMARY KEY (factory, key));
+         INSERT INTO lines (factory, line) VALUES ('alpha', 'kept');",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.db()).unwrap();
+    assert_eq!(store.ticket("alpha", 2).unwrap(), None);
+    store
+        .set_ticket("alpha", 2, &Ticket::Queued, Some(10), &[row(10, "set")], 11)
+        .unwrap();
+    let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
+    assert_eq!(state, Ticket::Queued);
+    assert_eq!(history, vec![row(10, "set")]);
+    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let kept: i64 = db
+        .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
+    let d = dir();
+    let store = open(&d.db());
+    let hold = Hold {
+        by: "acme-owner".into(),
+        reason: "waits for the design review".into(),
+        waited_on: vec![3, 4],
+    };
+    store
+        .set_ticket(
+            "alpha",
+            7,
+            &Ticket::Held(hold.clone()),
+            Some(5),
+            &[row(5, "held")],
+            6,
+        )
+        .unwrap();
+    assert_eq!(store.hold("alpha", 7).unwrap(), Some(hold.clone()));
+    assert_eq!(store.hold("beta", 7).unwrap(), None);
+
+    // The same row again, and a new one: the first is kept once.
+    store
+        .set_ticket(
+            "alpha",
+            7,
+            &Ticket::Queued,
+            Some(8),
+            &[row(5, "held"), row(8, "released")],
+            9,
+        )
+        .unwrap();
+    assert_eq!(store.hold("alpha", 7).unwrap(), None);
+    let (state, history) = store.ticket("alpha", 7).unwrap().unwrap();
+    assert_eq!(state, Ticket::Queued);
+    assert_eq!(history, vec![row(5, "held"), row(8, "released")]);
+    let kept = store.tickets("alpha").unwrap();
+    assert_eq!(kept.get(&7), Some(&(Ticket::Queued, Some(8))));
+    assert!(store.tickets("beta").unwrap().is_empty());
 }
