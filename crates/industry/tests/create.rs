@@ -1935,6 +1935,7 @@ fn chat_of(factories: &[&str]) -> settings::Foreman {
         pool: "main".to_owned(),
         url: None,
         tickets: settings::Tickets::Labels,
+        senders: Default::default(),
     }
 }
 

@@ -655,6 +655,54 @@ bridge there, as the names say near the top, and only a tailnet client is
 answered. The sites of the factories answer as they always did, since
 foreman reads each factory's MCP server over the bridge.
 
+### Senders
+
+A sender is a program that may message a factory's session with a key of its
+own (spec `docs/specs/2026-11-01-chat-messages.md`). The route that takes the
+messages comes in a later release; this one knows the senders and their keys.
+
+To add one:
+
+1. Make its key and set it in industry's secrets, by the sender's name in
+   capitals with `-` as `_`:
+
+   ```
+   openssl rand -hex 32 > sender-key
+   sudo industry secrets set INDUSTRY_FOREMAN_SENDER_WORK_SESSION < sender-key
+   ```
+
+   Give the program the same file, never on a command line. No `INDUSTRY_*`
+   secret reaches a factory.
+2. A pull request on the settings that names the sender and the factories of
+   `[foreman]` it may reach:
+
+   ```toml
+   [foreman.senders.work-session]
+   factories = ["acme-web"]
+   ```
+
+   A name is lowercase letters, digits and single `-` inside, a letter
+   first, at most 32. A factory outside `[foreman] factories` is refused.
+3. After the merge, once the container's clone has pulled it (up to five
+   minutes), `sudo industry foreman create`. It puts the key in
+   `/var/lib/industry-foreman/secrets` with mode 600 and restarts foreman,
+   which then knows the sender.
+
+Foreman refuses to start while a sender it lists has no key file, or one
+anyone but its owner can read, and `foreman create` stops with 78 while
+industry's secrets lack it. Nothing it prints holds a key.
+
+To revoke one, take its section out of the settings in a pull request, and
+after the merge remove its file and restart foreman:
+
+```
+incus exec foreman -- rm /var/lib/industry-foreman/secrets/INDUSTRY_FOREMAN_SENDER_WORK_SESSION
+incus exec foreman -- systemctl restart industry-foreman
+```
+
+The old value stays in industry's secrets but goes nowhere while no sender of
+that name is listed. Set a new key there before listing the name again.
+
 ### From the chat to foreman
 
 Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the

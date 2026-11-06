@@ -44,7 +44,8 @@ const USAGE: &str =
                      variable: INDUSTRY_FOREMAN_APP_KEY, each factory's MCP
                      key, INDUSTRY_FOREMAN_GATE_KEY, and the App's
                      INDUSTRY_FOREMAN_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_SECRET
-                     for the GitHub sign-in. The gateway key must not be
+                     for the GitHub sign-in, and each sender's
+                     INDUSTRY_FOREMAN_SENDER_<NAME>. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -413,6 +414,12 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ));
     }
     secret(GATE_KEY, &mut problems);
+    // Read so a sender with no key stops the start; the route that takes
+    // them is the next part of the spec. Scrubbed like every other secret.
+    match config::sender_keys(&s.secrets, foreman.senders.keys()) {
+        Ok(keys) => keys.values().for_each(|k| scrub.add(k)),
+        Err(p) => problems.extend(p),
+    }
     let listen = config::loopback(foreman.listen).to_string();
 
     let mut known = Known {
