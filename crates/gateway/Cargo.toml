@@ -28,6 +28,7 @@ toml = "0.8"
 
 [dev-dependencies]
 decision = { path = "../decision" }
+testing = { path = "../testing" }
 
 [lints]
 workspace = true

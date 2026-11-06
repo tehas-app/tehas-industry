@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
@@ -1011,16 +1010,8 @@ async fn a_factory_taken_out_of_the_settings_is_forgotten() {
 
 // --- On disk ----------------------------------------------------------------
 
-fn dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-loop-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> testing::TestDir {
+    testing::TestDir::new("industry-loop")
 }
 
 #[tokio::test]
