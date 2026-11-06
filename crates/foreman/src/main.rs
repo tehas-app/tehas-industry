@@ -66,6 +66,15 @@ const USAGE: &str =
 exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
       missing or wrong";
 
+/// The shapes of a queue move, for a move that does not read as one.
+const MOVES: &str = r#"A move is one of
+  {"kind":"pin","pin":{"issue":9},"at":0}
+  {"kind":"pin","pin":{"epic":1},"at":0}
+  {"kind":"unpin","pin":{"issue":9}}
+  {"kind":"epic","epic":1,"at":0}
+  {"kind":"loose","issue":9,"at":0}
+"at" counts from 0; past the end is last. With no move, queue reads the queue"#;
+
 /// The secret file of the gate's SSH key.
 const GATE_KEY: &str = "INDUSTRY_FOREMAN_GATE_KEY";
 /// Where `queue` finds the server; serve puts it in pi's environment.
@@ -182,10 +191,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
             }
             let m = match rest.first() {
                 None => None,
-                Some(text) => Some(
-                    serde_json::from_str::<queue::Move>(text)
-                        .map_err(|e| format!("not a queue move: {e}"))?,
-                ),
+                Some(text) => Some(serde_json::from_str::<queue::Move>(text).map_err(|e| {
+                    let what = if e.is_data() {
+                        "the move is JSON but not a queue move"
+                    } else {
+                        "the move is not JSON"
+                    };
+                    format!("{what} ({e}). {MOVES}")
+                })?),
             };
             Ok(Command::Queue {
                 factory: factory.clone(),
