@@ -38,7 +38,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   bootstrap       from a laptop with gh signed in: download the release
                   for the host, check its signature, copy it over ssh and
                   run init there, asking here
-  doctor          the preflight and the check, changing nothing
+  doctor          the preflight and the check, and each factory's
+                  machine against its size, changing nothing
   upgrade         move this host's programs and foreman's skills to a
                   release: checked, kept as .prev, and put back when the
                   check fails. Then, when foreman's container is there,
@@ -310,6 +311,7 @@ fn doctor() -> ExitCode {
                 if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
                     bad.extend(lines);
                 }
+                bad.extend(check::sizes(&r, &s, &mut say));
             }
             Err(e) => bad.push(e),
         },
