@@ -750,6 +750,87 @@ async fn stream_sends_the_queue() {
     assert_eq!(q["order"]["priority"], json!([{"issue": 9}]));
 }
 
+// --- activity of the work going on -----------------------------------------------
+
+/// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
+/// gives this factory's #31 1200 tokens in and 300 out, and no other row of
+/// this factory.
+fn usage() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn seconds_now() -> i64 {
+    i64::try_from(github_app::now()).unwrap()
+}
+
+/// The fixture's view, with #31 running and #32 being planned.
+fn working() -> View {
+    let mut v = view();
+    v.loose.insert(31, item(31, State::Running));
+    v.loose.insert(32, item(32, State::Planning));
+    v
+}
+
+#[tokio::test]
+async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
+    // The source is the gate's `usage --json`, whose `by_issue` adds up the
+    // gateway's records by factory and issue. Nothing here is a number
+    // foreman was not given: 1200 and 300 are the fixture's row for #31.
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    // Only work going on has a field, and the issues that wait have none.
+    assert_eq!(
+        got["issues"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["31", "32"]
+    );
+}
+
+#[tokio::test]
+async fn a_running_issue_with_no_reading_is_unknown_and_never_zero() {
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    let mut a = s.stream("wa").await;
+    // No answer of the gate yet: both are unknown, a null and not a 0.
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"31": null, "32": null}));
+    // The gate answers, with a row for #31 and none for #32: #31 gets its
+    // tokens, and #32 stays unknown rather than drawn as nothing spent.
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    assert_eq!(got["issues"]["32"], Value::Null);
+}
+
+#[tokio::test]
+async fn activity_has_no_tokens_of_another_factory() {
+    // The fixture's `by_issue` gives acme-api's #7 4000 tokens. The same
+    // number running here is this factory's #7, which the gate has no row
+    // for, so it is unknown.
+    let s = server().await;
+    let mut v = view();
+    v.loose.insert(7, item(7, State::Running));
+    s.app.synced(FACTORY, v, vec![2], Vec::new()).await.unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"7": null}));
+}
+
 #[tokio::test]
 async fn queue_route_says_paused_and_why() {
     let s = server().await;
