@@ -49,6 +49,9 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
 which counts those too.
+A stop whose newest work run was a start the factory refused before any
+step (`tehas history --json`) carries the word `refused`; a history it cannot
+read leaves the stop without it. See parks.md's "refused start" row.
 Its `free` is the status's `room`, the room the last poll saw before its own
 starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
@@ -99,7 +102,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | Verb | Over MCP |
 | --- | --- |
 | `status` | `factory_status`, as JSON |
-| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped` |
+| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused` |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
 | `decisions` | exits 69 until tehas has `factory_decisions` |

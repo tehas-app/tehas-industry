@@ -184,7 +184,7 @@ case "$1" in
     # A stop is the newest time the stop label went on. An issue an open
     # pull request closes is in review, not stopped.
     # shellcheck disable=SC2016
-    gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
+    stops=$(gh api graphql -f q="repo:$MW_REPO is:issue is:open label:needs-human-attention" -f query='
       query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on Issue {
         number updatedAt
         closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
@@ -193,7 +193,17 @@ case "$1" in
       jq -r '.data.search.nodes[] | select((.closedByPullRequestsReferences.totalCount // 0) == 0) | . as $i
         | ([.timelineItems.nodes[] | select(.label.name == "needs-human-attention") | .createdAt]
           | last) // $i.updatedAt
-        | "stopped \($i.number) \(.)"' || exit 1
+        | "stopped \($i.number) \(.)"') || exit 1
+    if [ -n "$stops" ]; then
+      # A stop whose newest work run was a start the factory refused before
+      # any step says `refused`: its cause is only in the park comment. The
+      # word is all the history adds, so a history that cannot be read leaves
+      # the stops as they are.
+      refused=$(on_host 'tehas/bin/tehas history --json' 2>/dev/null |
+        jq -r 'reduce (.cycles[] | select(.kind == "work")) as $c ({}; .["\($c.issue)"] = $c)
+          | .[] | select(.outcome == "refused" and (.step // "") == "") | .issue' 2>/dev/null)
+      awk -v r=" ${refused//$'\n'/ } " '{ print $0 (index(r, " " $2 " ") ? " refused" : "") }' <<<"$stops"
+    fi
     line=$(probe brief | disk_lines)
     printf '%s\n' "${line:-disk unknown}"
     # Whether the line is blocked on merges, so a pass learns it from the
