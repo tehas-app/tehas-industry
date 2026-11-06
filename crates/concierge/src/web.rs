@@ -68,26 +68,26 @@ const PAGE: &str = include_str!("../assets/concierge.html");
 const STYLE: &str = include_str!("../assets/concierge.css");
 const SCRIPT: &str = include_str!("../assets/concierge.js");
 // The chat's look, by path at build time: no Rust dependency on the chat.
-const THEME: &str = include_str!("../../chat/assets/theme.css");
+const THEME: &str = include_str!("../../foreman/assets/theme.css");
 const FONTS: [(&str, &[u8]); 4] = [
     (
         "IBMPlexSans-400.woff2",
-        include_bytes!("../../chat/assets/fonts/IBMPlexSans-400.woff2"),
+        include_bytes!("../../foreman/assets/fonts/IBMPlexSans-400.woff2"),
     ),
     (
         "IBMPlexSans-500.woff2",
-        include_bytes!("../../chat/assets/fonts/IBMPlexSans-500.woff2"),
+        include_bytes!("../../foreman/assets/fonts/IBMPlexSans-500.woff2"),
     ),
     (
         "IBMPlexSans-600.woff2",
-        include_bytes!("../../chat/assets/fonts/IBMPlexSans-600.woff2"),
+        include_bytes!("../../foreman/assets/fonts/IBMPlexSans-600.woff2"),
     ),
     (
         "IBMPlexMono-400.woff2",
-        include_bytes!("../../chat/assets/fonts/IBMPlexMono-400.woff2"),
+        include_bytes!("../../foreman/assets/fonts/IBMPlexMono-400.woff2"),
     ),
 ];
-const FONT_LICENCE: &str = include_str!("../../chat/assets/fonts/IBMPlex-OFL.txt");
+const FONT_LICENCE: &str = include_str!("../../foreman/assets/fonts/IBMPlex-OFL.txt");
 const ASSET_CACHE: &str = "max-age=3600";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
@@ -404,8 +404,8 @@ fn read_only(c: &Conversation, now: i64) -> bool {
 }
 
 /// All of a request's body, within the time it has.
-async fn body_of(req: Request<Incoming>, by: Instant) -> Result<Bytes, Response<Out>> {
-    let large = || error(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE);
+async fn body_of(req: Request<Incoming>, by: Instant) -> Result<Bytes, Box<Response<Out>>> {
+    let large = || Box::new(error(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE));
     if req.body().size_hint().lower() > BODY_MAX as u64 {
         return Err(large());
     }
@@ -413,7 +413,7 @@ async fn body_of(req: Request<Incoming>, by: Instant) -> Result<Bytes, Response<
     match tokio::time::timeout_at(by, read).await {
         Ok(Ok(body)) => Ok(body.to_bytes()),
         Ok(Err(_)) => Err(large()),
-        Err(_) => Err(error(StatusCode::REQUEST_TIMEOUT, TOO_SLOW)),
+        Err(_) => Err(Box::new(error(StatusCode::REQUEST_TIMEOUT, TOO_SLOW))),
     }
 }
 
@@ -699,7 +699,7 @@ where
         let (parts, body) = req.into_parts();
         let body = match body_of(Request::new(body), by).await {
             Ok(b) => b,
-            Err(r) => return r,
+            Err(r) => return *r,
         };
         // Taken here and only here: the visitor's line and the turn's counts
         // must fall on one day, or a message taken back lands on the wrong one.

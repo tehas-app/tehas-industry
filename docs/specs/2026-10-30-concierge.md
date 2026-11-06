@@ -264,14 +264,14 @@ The full proposal, with field limits, is in the proposal draft.
   MCP key, the gate's SSH key and a pi with bash. A hole in the concierge must
   find none of them.
 
-**What is shared with `crates/chat`, and what is not.**
+**What is shared with `crates/foreman`, and what is not.**
 
 | Part | Decision |
 | --- | --- |
 | `crates/mcp` client | Used as it is, with one new method to read the tool list |
 | `github-app` | Used for the App's JWT, in the filing part only |
 | `settings` | Extended |
-| `crates/chat/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
+| `crates/foreman/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
 | `rpc`, `session`, `pacer`, `presence`, `queue`, `watch` | Not used. They are pi's and the administrator's |
 | `web`, `store` | Not shared. Their shape is different: no shared tabs, no control, no queue, a secret per visitor. A generic crate over both would be more code than either |
 
@@ -996,7 +996,7 @@ first exposure to the internet happens with nothing to steal that can write.
 ## Left to the builder
 
 - The system prompt's words, within this spec. It starts from the voice section
-  of `crates/chat/src/system.md`, and from tehas's "how to write an issue".
+  of `crates/foreman/src/system.md`, and from tehas's "how to write an issue".
 - How the page waits for a reply: a long poll of up to 25 seconds on `lines` is
   the default. A fetch-read stream is fine.
 - The page's layout, in the chat's look, at 360 px wide and in a panel 420 px wide.
