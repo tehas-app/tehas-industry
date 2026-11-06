@@ -177,6 +177,24 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
+//! The apps industry deploys are optional too, and read by nothing yet: the
+//! deploy and rollback commands that use them are later parts of epic #415.
+//! Each `[[app]]` names one app: its repository, the one factory whose
+//! machine it deploys to, and `schema_floor`, the oldest store schema a
+//! release of it may run against. The floor is required, with no default, as
+//! a default would widen what a deploy accepts. Only a deploy or a rollback
+//! compares it with what a factory runs; [`load`] checks its shape alone. The
+//! name names the app's credential layer, so it is no factory's and none of
+//! industry's own, and no two apps share a factory.
+//!
+//! ```toml
+//! [[app]]
+//! name = "billing"
+//! repo = "acme/billing"  # the app's repository, not the factory's TEHAS_REPO
+//! factory = "acme-web"   # a factory of factories/
+//! schema_floor = 3       # a whole number, 0 or more
+//! ```
+//!
 //! Anything missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
@@ -280,6 +298,8 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// The apps industry deploys, by name.
+    pub apps: BTreeMap<String, App>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -345,6 +365,28 @@ pub struct Developer {
     pub name: String,
     pub project: String,
     pub pool: String,
+}
+
+/// An app industry deploys to one factory's machine: `[[app]]` in
+/// industry.toml. The module doc says what is checked.
+///
+/// ```toml
+/// [[app]]
+/// name = "billing"
+/// repo = "acme/billing"
+/// factory = "acme-web"
+/// schema_floor = 3
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    pub name: String,
+    /// The app's own repository, `owner/name`.
+    pub repo: String,
+    /// The factory whose machine it deploys to.
+    pub factory: String,
+    /// The oldest store schema a release of it may run against. Only a
+    /// deploy or a rollback compares it.
+    pub schema_floor: u64,
 }
 
 /// Headers that belong to one connection, not to the message. The gateway,
@@ -1081,6 +1123,8 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    #[serde(rename = "app", default)]
+    apps: Vec<AppFile>,
 }
 
 /// `[mcp]` as written. Each key is optional so the section can say what it
@@ -1108,6 +1152,17 @@ struct DeveloperFile {
     name: String,
     project: String,
     pool: String,
+}
+
+/// `schema_floor` is read as any value, so a missing or wrong one is a
+/// problem of its app, listed with the rest, not a parse error of the file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFile {
+    name: String,
+    repo: String,
+    factory: String,
+    schema_floor: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2347,6 +2402,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
+    let apps = apps(file.apps, &factories, &mut problems);
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -2361,6 +2417,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             mcp,
             archive,
             developers,
+            apps,
             notes,
         }),
         _ => Err(Problems(problems)),
@@ -2426,6 +2483,94 @@ fn developers(
                     name: d.name,
                     project: d.project,
                     pool: d.pool,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// The apps of `[[app]]`, each checked. A name names the app's credential
+/// layer, so it may be no factory's and none of industry's own; a factory
+/// takes one app.
+fn apps(
+    files: Vec<AppFile>,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, App> {
+    let mut out = BTreeMap::new();
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    for a in files {
+        let at = format!("industry.toml: app {:?}", a.name);
+        let mut ok = true;
+        if !is_name(&a.name) {
+            problems.push(format!(
+                "{at}: not a name (lowercase letters, digits and -)"
+            ));
+            ok = false;
+        } else if out.contains_key(&a.name) {
+            problems.push(format!("{at}: twice"));
+            ok = false;
+        } else if factories.contains_key(&a.name) {
+            problems.push(format!("{at}: factory {:?}'s name; pick another", a.name));
+            ok = false;
+        } else if [
+            MILLWRIGHT,
+            CONCIERGE,
+            CHAT_NAME,
+            INDUSTRY_NAME,
+            GATEWAY_NAME,
+        ]
+        .contains(&a.name.as_str())
+        {
+            problems.push(format!(
+                "{at}: {:?} is one of industry's own names; pick another",
+                a.name
+            ));
+            ok = false;
+        }
+        if !is_repo(&a.repo) {
+            problems.push(format!("{at}: repo {:?} is not owner/name", a.repo));
+            ok = false;
+        }
+        if !factories.contains_key(&a.factory) {
+            problems.push(format!(
+                "{at}: factory {:?} is not a factory of factories/",
+                a.factory
+            ));
+            ok = false;
+        } else if let Some(other) = taken.get(&a.factory) {
+            problems.push(format!(
+                "{at}: factory {:?} is app {other:?}'s already; a factory takes one app",
+                a.factory
+            ));
+            ok = false;
+        } else {
+            taken.insert(a.factory.clone(), a.name.clone());
+        }
+        let floor = match &a.schema_floor {
+            None => {
+                problems.push(format!(
+                    "{at}: no schema_floor; it has no default, so set it"
+                ));
+                None
+            }
+            Some(toml::Value::Integer(n)) if *n >= 0 => Some(*n as u64),
+            Some(v) => {
+                problems.push(format!(
+                    "{at}: schema_floor {v} is not a whole number of 0 or more"
+                ));
+                None
+            }
+        };
+        if let (true, Some(schema_floor)) = (ok, floor) {
+            out.insert(
+                a.name.clone(),
+                App {
+                    name: a.name,
+                    repo: a.repo,
+                    factory: a.factory,
+                    schema_floor,
                 },
             );
         }

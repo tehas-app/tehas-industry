@@ -61,6 +61,20 @@ url = "http://192.0.2.1:8480"
 # project = "acme-web"
 # pool = "main"
 
+# An app industry deploys, one [[app]] each. Optional, and read by nothing
+# until the deploy and rollback commands exist. name is the app's, and names
+# its credential layer, so it is no factory's and none of industry's own. repo
+# is the app's own repository, owner/name, not the factory's TEHAS_REPO.
+# factory is the one factory of factories/ whose machine it deploys to; a
+# factory takes one app. schema_floor is required, with no default: the oldest
+# store schema a release of the app may run against, checked only by a deploy
+# or a rollback.
+# [[app]]
+# name = "billing"
+# repo = "example-org/billing"
+# factory = "acme-web"
+# schema_floor = 3
+
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN; one this industry
