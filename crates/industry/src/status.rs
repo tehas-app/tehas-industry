@@ -7,6 +7,7 @@ use decision::{Priority, Seconds};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
+use crate::liveness;
 use crate::tick::{Memory, why_text};
 use crate::usage;
 
@@ -22,6 +23,15 @@ pub struct Snapshot {
     /// The turn's clock.
     pub at: Seconds,
     pub pools: Vec<Pool>,
+    /// Foreman's parts as the liveness check found them this turn; empty
+    /// without `[foreman]`. Default, so a snapshot written before this
+    /// existed still reads.
+    #[serde(default)]
+    pub liveness: Vec<liveness::Part>,
+    /// The check's latest changes, oldest first, which foreman puts in the
+    /// chat.
+    #[serde(default)]
+    pub alerts: Vec<liveness::Alert>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +127,12 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
             }
         })
         .collect();
-    Snapshot { at: now, pools }
+    Snapshot {
+        at: now,
+        pools,
+        liveness: Vec::new(),
+        alerts: Vec::new(),
+    }
 }
 
 /// The snapshot for a person, read at `now`. With `usage`, the token totals
@@ -191,6 +206,25 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                     out.push(format!("  {:width$}  {b}", ""));
                 }
             }
+        }
+    }
+    if !s.liveness.is_empty() {
+        let failing: Vec<&liveness::Part> = s
+            .liveness
+            .iter()
+            .filter(|p| p.failing_since.is_some())
+            .collect();
+        if failing.is_empty() {
+            out.push(format!("foreman: all {} parts working", s.liveness.len()));
+        }
+        for p in failing {
+            let since = p.failing_since.unwrap_or(s.at);
+            out.push(format!(
+                "failing for {} s: {}: {}",
+                (now - since).max(0),
+                p.name,
+                p.why.as_deref().unwrap_or("")
+            ));
         }
     }
     if let Some(totals) = usage {
