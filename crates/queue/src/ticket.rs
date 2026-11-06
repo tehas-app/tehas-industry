@@ -96,6 +96,43 @@ pub struct Step {
     pub comment: String,
 }
 
+/// The labels only the factory writes. One of them read on sync moves the
+/// state and is never written back by industry.
+pub const FACTORY_LABELS: [&str; 7] = [
+    RUNNING,
+    PLANNING,
+    REFRESHING,
+    AWAITING_MERGE,
+    SHIPPED,
+    QUESTION,
+    NEEDS_PERSON,
+];
+
+/// Who or what made a change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    /// The factory, by one of its own labels.
+    Factory,
+    /// A person, by their login.
+    Person(String),
+    /// Foreman's own App: what the queue writes.
+    App,
+}
+
+/// Who changed `label`: foreman's App when `actor` is `app` (either form of
+/// its login, `<slug>` or `<slug>[bot]`), the factory for a label only it
+/// writes, else the person `actor` names. An event with no actor (a deleted
+/// account) is the factory's: nobody can be named for it.
+pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
+    let bare = |l: &str| l.strip_suffix("[bot]").unwrap_or(l).to_owned();
+    match actor {
+        Some(a) if bare(a) == bare(app) => Source::App,
+        _ if FACTORY_LABELS.contains(&label) => Source::Factory,
+        Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
+        _ => Source::Factory,
+    }
+}
+
 /// The state, from the issue's labels, what it waits on that is still open,
 /// and its live hold. A hold counts only while `tehas:ready` is off, since
 /// tehas starts a ready ticket whatever a comment says.

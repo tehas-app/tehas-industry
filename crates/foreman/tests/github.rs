@@ -8,6 +8,7 @@ use std::time::Duration;
 use foreman::achievements;
 use foreman::github::{self, Gh};
 use foreman::line::Kind;
+use queue::ticket::Ticket;
 use queue::{Order, Pin, State};
 use serde_json::{Value, json};
 
@@ -776,6 +777,143 @@ async fn removing_a_label_that_is_gone_is_done() {
 
 // --- sync ---
 
+/// The fake's answers for the ticket state: label events with who and when,
+/// a hold comment, and a `tehas:next` set by the App on #5 and by a person on
+/// #8.
+fn ticket_pages() -> Vec<Value> {
+    serde_json::from_str(include_str!("fixtures/ticket-pages.json")).unwrap()
+}
+
+fn ticket_issue(n: u64) -> Value {
+    ticket_pages()[0]["data"]["repository"]["issues"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["number"] == n)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn label_events_say_who_and_when() {
+    let events = github::label_events(&ticket_issue(7));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].label, "tehas:ready");
+    assert!(events[0].added);
+    assert_eq!(events[0].actor.as_deref(), Some("acme-owner"));
+    assert_eq!(events[0].at, 1_793_865_600, "2026-11-05T08:00:00Z");
+    assert!(!events[1].added);
+}
+
+#[test]
+fn a_hold_comment_is_read_until_ready_comes_after_it() {
+    let issue = ticket_issue(7);
+    let events = github::label_events(&issue);
+    let (hold, posted) = github::hold_of(&issue, &events).unwrap();
+    assert_eq!(hold.by, "acme-owner");
+    assert_eq!(hold.reason, "waits for the design review");
+    assert_eq!(posted, 1_793_876_400, "2026-11-05T11:00:00Z");
+
+    let mut released = issue.clone();
+    released["timelineItems"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"__typename": "LabeledEvent", "createdAt": "2026-11-05T12:00:00Z",
+            "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}),
+        );
+    let events = github::label_events(&released);
+    assert_eq!(github::hold_of(&released, &events), None);
+}
+
+#[test]
+fn a_hold_comment_edited_by_someone_else_holds_nothing() {
+    let mut issue = ticket_issue(7);
+    issue["comments"]["nodes"][0]["editor"] = json!({"login": "someone-else"});
+    assert_eq!(github::hold_of(&issue, &github::label_events(&issue)), None);
+}
+
+#[test]
+fn ticket_reads_give_each_open_issue_its_state() {
+    let issues: Vec<Value> = ticket_pages()[0]["data"]["repository"]["issues"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let view = github::view(&issues, &none(), &markers());
+    let reads = github::ticket_reads(&issues, &view);
+    let state = |n: u64| &reads.iter().find(|r| r.issue == n).unwrap().ticket;
+    assert_eq!(reads.len(), 4);
+    assert_eq!(state(2), &Ticket::Queued);
+    assert!(matches!(state(7), Ticket::Held(_)), "{:?}", state(7));
+}
+
+#[tokio::test]
+async fn the_issues_query_asks_for_label_events_and_comment_times() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: ticket_pages(),
+        ..Default::default()
+    });
+    gh(&gh_fake).issues(REPO).await.unwrap();
+    let query = gh_fake.graphql()[0]["query"].as_str().unwrap().to_owned();
+    assert!(query.contains("LABELED_EVENT, UNLABELED_EVENT"), "{query}");
+    assert!(query.contains("actor { login } label { name }"), "{query}");
+    assert!(
+        query.contains("comments(last: 100) { nodes { createdAt"),
+        "{query}"
+    );
+}
+
+async fn ticket_sync(managed: Option<&str>) -> (github::SyncReport, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: ticket_pages(),
+        next: vec![5, 8],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed,
+        },
+    )
+    .await
+    .unwrap();
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_hand_set_next_is_a_pin_and_is_not_removed() {
+    let (report, writes) = ticket_sync(Some("acme-foreman[bot]")).await;
+    // #8's tehas:next was set by a person: it goes to the top and stays. #5's
+    // was the App's, so the queue takes it off as before.
+    assert_eq!(writes, vec![("remove".to_owned(), 5)]);
+    assert_eq!(report.next, vec![8]);
+    assert_eq!(report.tickets.len(), 4);
+}
+
+#[tokio::test]
+async fn under_labels_a_hand_set_next_comes_off_as_before() {
+    let (report, writes) = ticket_sync(None).await;
+    assert_eq!(
+        writes,
+        vec![
+            ("add".to_owned(), 2),
+            ("remove".to_owned(), 5),
+            ("remove".to_owned(), 8)
+        ]
+    );
+    assert_eq!(report.next, vec![2]);
+    assert!(report.tickets.is_empty());
+}
+
 fn order_two_first() -> Order {
     Order {
         priority: vec![Pin::Issue(2)],
@@ -801,9 +939,12 @@ async fn unreadable_status_changes_no_labels() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await;
     assert!(got.is_err(), "{got:?}");
@@ -826,9 +967,12 @@ async fn status_of_another_repo_changes_no_labels() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap_err();
@@ -851,9 +995,12 @@ async fn sync_marks_what_pick_chose() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -883,9 +1030,12 @@ async fn sync_notes_removed_label() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -913,9 +1063,12 @@ async fn sync_with_nothing_to_start_says_so() {
         &mcp,
         REPO,
         &order_two_first(),
-        1,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 1,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -943,9 +1096,12 @@ async fn sync_takes_next_off_running_and_reserved_without_a_note() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -973,9 +1129,12 @@ async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
         &mcp,
         REPO,
         &order_two_first(),
-        3,
-        &set(&[2, 5]),
-        &markers(),
+        &github::Rules {
+            lanes: 3,
+            reserved: &set(&[2, 5]),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -1005,9 +1164,12 @@ async fn sync_says_an_epic_does_not_start_itself() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
@@ -1037,9 +1199,12 @@ async fn sync_already_in_step_writes_nothing() {
         &mcp,
         REPO,
         &order_two_first(),
-        2,
-        &none(),
-        &markers(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
     )
     .await
     .unwrap();
