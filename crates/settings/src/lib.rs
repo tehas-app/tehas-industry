@@ -183,6 +183,7 @@
 //! must set what tehas requires of an instance, because `create` hands those
 //! values to `tehas setup` on a command line.
 
+pub mod deploy_gate;
 pub mod envfile;
 pub mod release_parse;
 
