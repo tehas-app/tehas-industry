@@ -340,6 +340,20 @@ pub struct Developer {
     pub pool: String,
 }
 
+/// Headers that belong to one connection, not to the message. The gateway,
+/// the front and foreman's relay each drop them rather than pass them on.
+pub const HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
 /// The gateway's name under the domain, `gateway.<domain>`, where people on
 /// the tailnet reach it. No project or person may take it.
 pub const GATEWAY_NAME: &str = "gateway";

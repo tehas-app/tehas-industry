@@ -31,18 +31,6 @@ use crate::config;
 
 type Out = BoxBody<Bytes, hyper::Error>;
 
-/// Headers of one hop, which end at the relay in both directions.
-const HOP: [&str; 8] = [
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
 /// The gateway key from its file: readable by its owner only, and a key.
 /// The error names the file, never what is in it.
 pub fn key(path: &Path) -> Result<String, String> {
@@ -165,7 +153,7 @@ impl Relay {
 }
 
 fn drop_hop(headers: &mut HeaderMap) {
-    for name in HOP {
+    for name in settings::HOP {
         headers.remove(HeaderName::from_static(name));
     }
 }
