@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use industry::backend::Incus;
 use industry::lifecycle;
 use industry::ops::Op;
@@ -20,7 +20,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
-       industry factory drain|undrain|start|stop <project> --repo DIR
+       industry factory drain|stop <project> --repo DIR [--reason TEXT]
+       industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
        industry factory archive <project> --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
@@ -82,10 +83,18 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   factory drain   start nothing more and wait until no cycle runs, saying
                   every 5 minutes which cycles still run. After 30 minutes
                   it stops waiting and fails, naming them. The drain holds
-                  until undrain, also then or if this command is stopped
-  factory undrain clear the drain; the loop sets the factory's limits again
-  factory start   start the factory's machine
-  factory stop    stop the machine of a drained factory with no cycle running
+                  until undrain, also then or if this command is stopped.
+                  The factory keeps a hold note from the moment it holds the
+                  drain: since when, who asked, and --reason, at most 200
+                  characters on one line. industry status and the
+                  millwright's sweep show it as held
+  factory undrain clear the drain and its hold note; the loop sets the
+                  factory's limits again
+  factory start   start the factory's machine; a drain and its note still
+                  hold, no longer marked stopped
+  factory stop    stop the machine of a drained factory with no cycle
+                  running; its hold note, made if there was none, is marked
+                  stopped, and --reason replaces the drain's reason
   factory destroy delete a stopped machine, and with it its disk
   factory archive copy a factory's cycle history into [archive] dir and keep
                   its cursor, so each cycle is copied once: tehas export
@@ -106,11 +115,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   through the gateway and act on GitHub as its account
   millwright-gate the forced command of foreman's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  usage --json <project>, or factory drain, undrain, api, disk [--full],
-                  clean [--dry-run] or history <project> for a factory of
+                  usage --json <project>, or factory drain, undrain, hold, api,
+                  disk [--full], clean [--dry-run] or history <project> for a factory of
                   [foreman], with
                   --state for status, and for usage unless [gateway] records
                   is set: the gateway's state directory is beside it.
+                  A drain through the gate keeps a hold note by the chat, and
+                  an undrain clears it. factory hold prints held and the
+                  note, or not held; a note that does not read exits 1.
                   factory history reads the factory's finished cycles into
                   [archive] dir and keeps its cursor, then prints its answer
                   with the lines of the last 8 days: an empty list for a
@@ -248,6 +260,7 @@ enum Args {
         rehearse: bool,
         no_drain: bool,
         tag: Option<String>,
+        reason: Option<String>,
     },
 }
 
@@ -351,6 +364,7 @@ fn args() -> Option<Args> {
     let (mut repo, mut state, mut secrets, mut once, mut delete_disk) =
         (None, None, None, false, false);
     let (mut from, mut rehearse, mut no_drain, mut tag) = (None, false, false, None);
+    let mut reason = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -364,6 +378,7 @@ fn args() -> Option<Args> {
             "--no-drain" if op == Some(Op::Upgrade) => no_drain = true,
             "--tag" if op == Some(Op::Upgrade) => tag = Some(it.next()?),
             "--delete-disk" if op == Some(Op::Destroy) => delete_disk = true,
+            "--reason" if matches!(op, Some(Op::Drain | Op::Stop)) => reason = Some(it.next()?),
             _ => return None,
         }
     }
@@ -391,6 +406,7 @@ fn args() -> Option<Args> {
                 rehearse,
                 no_drain,
                 tag,
+                reason,
             }
         }
     })
@@ -540,6 +556,7 @@ async fn main() -> ExitCode {
             rehearse,
             no_drain,
             tag,
+            reason,
         } => {
             let adopt = from.as_deref().map(|f| (f, rehearse));
             factory(
@@ -552,6 +569,7 @@ async fn main() -> ExitCode {
                     delete_disk,
                     no_drain,
                     tag: tag.as_deref(),
+                    reason: reason.as_deref(),
                 },
             )
             .await
@@ -578,6 +596,7 @@ struct Flags<'a> {
     delete_disk: bool,
     no_drain: bool,
     tag: Option<&'a str>,
+    reason: Option<&'a str>,
 }
 
 async fn factory(
@@ -592,7 +611,15 @@ async fn factory(
         delete_disk,
         no_drain,
         tag,
+        reason,
     } = flags;
+    // Checked before anything touches a machine.
+    if let Some(r) = reason
+        && let Err(e) = industry::hold::check_reason(r)
+    {
+        log(&e);
+        return ExitCode::from(64);
+    }
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -617,6 +644,19 @@ async fn factory(
     } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
+    // The note a drain or stop keeps: who asked, as the host command passes
+    // it through systemd-run, or as sudo or the login says.
+    let hold = industry::hold::Hold {
+        since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        by: industry::hold::who(
+            ["INDUSTRY_BY", "SUDO_USER", "USER"]
+                .iter()
+                .find_map(|v| std::env::var(v).ok())
+                .as_deref(),
+        ),
+        reason: reason.map(str::to_owned),
+        stopped: false,
+    };
     // A drain, undrain or upgrade leaves its lines in the journal, as the
     // gate's do, so every drain industry starts has one. The first is
     // written before anything waits: a drain cut off while it waits for a
@@ -708,18 +748,25 @@ async fn factory(
         }
         Op::Drain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::drain(&backend, name, lifecycle::DRAIN_FOR, &mut say)
-                .await
-                .map_err(lifecycle::Stop::Failed)
+            lifecycle::drain_held(
+                &runner,
+                &backend,
+                name,
+                &hold,
+                lifecycle::DRAIN_FOR,
+                &mut say,
+            )
+            .await
+            .map_err(lifecycle::Stop::Failed)
         }
         Op::Undrain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain(&backend, name, &mut say)
+            lifecycle::undrain_held(&runner, &backend, name, &mut say)
                 .await
                 .map_err(lifecycle::Stop::Failed)
         }
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
-        Op::Stop => lifecycle::stop(&runner, &backend, name, &mut say)
+        Op::Stop => lifecycle::stop(&runner, &backend, name, hold, &mut say)
             .await
             .map_err(lifecycle::Stop::Failed),
         Op::Destroy => lifecycle::destroy(&runner, name, delete_disk, &mut say)
@@ -1004,12 +1051,40 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Drain(name) => {
             record(&format!("{asked}: started"));
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::drain(&backend, name, lifecycle::DRAIN_FOR, &mut say).await
+            let note = industry::hold::Hold {
+                since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                by: industry::hold::CHAT.to_owned(),
+                reason: None,
+                stopped: false,
+            };
+            lifecycle::drain_held(
+                &runner,
+                &backend,
+                name,
+                &note,
+                lifecycle::DRAIN_FOR,
+                &mut say,
+            )
+            .await
         }
         Gated::Undrain(name) => {
             record(&format!("{asked}: started"));
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain(&backend, name, &mut say).await
+            lifecycle::undrain_held(&runner, &backend, name, &mut say).await
+        }
+        Gated::Hold(name) => {
+            return match industry::hold::read(&runner, name) {
+                Ok(note) => {
+                    let line = industry::hold::shown(note.as_ref());
+                    println!("{line}");
+                    record(&format!("{asked}: {line}"));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    record(&format!("{asked}: failed: {e}"));
+                    ExitCode::from(1)
+                }
+            };
         }
         Gated::Api(name) => {
             let args = ["api", "--json"].map(str::to_owned);
@@ -1364,6 +1439,12 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
             log(&format!("{}: {e}", state.display()));
         }
         let mut snapshot = industry::status::snapshot(&current, &memory, t);
+        snapshot.set_holds(|name| {
+            industry::hold::read(&industry::create::System, name).unwrap_or_else(|e| {
+                log(&e);
+                None
+            })
+        });
         snapshot.liveness = industry::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         if let Err(e) = industry::save_status(state, &snapshot) {
