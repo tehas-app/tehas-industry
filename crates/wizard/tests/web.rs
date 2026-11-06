@@ -34,6 +34,14 @@ fn who(login: &str, can_read: bool, can_file: bool, visibility: &str) -> Value {
 }
 
 fn world_with(limits: WizardLimits, answers: Vec<concierge::model::Answer>) -> World {
+    world_gated(limits, answers, None)
+}
+
+fn world_gated(
+    limits: WizardLimits,
+    answers: Vec<concierge::model::Answer>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+) -> World {
     let dir = common::tmp("web");
     let github = fake::start();
     let foreman = fake::start();
@@ -49,8 +57,13 @@ fn world_with(limits: WizardLimits, answers: Vec<concierge::model::Answer>) -> W
         Secret::new("wizard-key"),
     )
     .unwrap();
-    let mut app = App::new(Shared(Arc::clone(&model)), common::store(&dir), f, limits)
-        .with_clock(move || at.load(Ordering::Relaxed));
+    let mut app = App::new(
+        Shared(Arc::clone(&model), gate),
+        common::store(&dir),
+        f,
+        limits,
+    )
+    .with_clock(move || at.load(Ordering::Relaxed));
     app.add("acme", tools, Some("http://acme.example.org".to_owned()));
     World {
         app: Arc::new(app),
@@ -105,18 +118,22 @@ impl World {
         (v["id"].as_i64().unwrap(), v["version"].as_u64().unwrap())
     }
 
-    /// Says `text` and waits for the turn. Gives the new version.
+    /// Says `text` and waits for the turn. Gives the version the draft is
+    /// at after it: a ticket the turn proposed moves it on.
     async fn say(&self, id: i64, version: u64, text: &str) -> u64 {
-        let (s, v) = self
-            .ask(
-                "POST",
-                &format!("/api/acme/drafts/{id}/say"),
-                Some(json!({"text": text, "version": version})),
-            )
-            .await;
+        let (s, v) = self.say_only(id, version, text).await;
         assert_eq!(s, 202, "{v}");
         self.app.settled().await;
-        v["version"].as_u64().unwrap()
+        self.show(id).await.1["draft"]["version"].as_u64().unwrap()
+    }
+
+    async fn say_only(&self, id: i64, version: u64, text: &str) -> (u16, Value) {
+        self.ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": text, "version": version})),
+        )
+        .await
     }
 
     async fn show(&self, id: i64) -> (u16, Value) {
@@ -209,6 +226,11 @@ async fn file_twice_files_once() {
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["factory"], "acme");
     assert_eq!(body["title"], "Show tokens per day in the Token use panel");
+    // A filed draft is not discarded here.
+    let (s, _) = w
+        .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
+        .await;
+    assert_eq!(s, 409);
     // A filed draft leaves the list.
     let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(list["drafts"], json!([]));
@@ -628,4 +650,104 @@ async fn the_stream_gives_the_lines_after_the_one_named() {
     let line: Value = serde_json::from_slice(frame.data_ref().unwrap()).unwrap();
     assert_eq!(line["seq"], 2);
     assert_eq!(line["who"], "wizard");
+}
+
+#[tokio::test]
+async fn file_while_a_turn_runs_is_busy() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let w = world_gated(WizardLimits::default(), talk(), Some(Arc::clone(&gate)));
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    w.foreman
+        .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let (id, v) = w.start("feature").await;
+    gate.add_permits(2);
+    let v = w.say(id, v, "I want tokens per day").await;
+    // This turn proposes, and waits at its first call.
+    let (s, a) = w.say_only(id, v, "yes, the token panel").await;
+    assert_eq!(s, 202, "{a}");
+    let now = a["version"].as_u64().unwrap();
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": now})),
+        )
+        .await;
+    assert_eq!(s, 409, "{a}");
+    assert_eq!(a["error"], web::BUSY_FILE);
+    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    gate.add_permits(2);
+    w.app.settled().await;
+}
+
+#[tokio::test]
+async fn a_press_from_before_propose_ticket_is_stale() {
+    let w = world(talk());
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    w.foreman
+        .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let (s, a) = w.say_only(id, v, "yes, the token panel").await;
+    assert_eq!(s, 202);
+    let before = a["version"].as_u64().unwrap();
+    w.app.settled().await;
+    let path = format!("/api/acme/drafts/{id}/file");
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": before}))).await;
+    assert_eq!(s, 409, "{a}");
+    assert_eq!(a["stale"], true);
+    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    let now = w.show(id).await.1["draft"]["version"].as_u64().unwrap();
+    assert!(now > before);
+    let (s, _) = w.ask("POST", &path, Some(json!({"version": now}))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn propose_on_a_filed_draft_leaves_the_title_and_body() {
+    let (w, id, v) = filed_world().await;
+    let (s, _) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let before = w.app.store().draft(id).unwrap().unwrap();
+    let mut changed = propose_call();
+    changed.args["title"] = json!("Something else entirely");
+    let tools = &w.app.sites()["acme"].tools;
+    let got = wizard::tools::run(tools, w.app.store(), id, &changed, NOW).await;
+    assert!(got["error"].as_str().unwrap().contains("filed"), "{got}");
+    let after = w.app.store().draft(id).unwrap().unwrap();
+    assert_eq!(after.title, before.title);
+    assert_eq!(after.body, before.body);
+    assert_eq!(after.version, before.version);
+}
+
+#[tokio::test]
+async fn the_stream_ends_when_the_draft_is_gone() {
+    let w = world(Vec::new());
+    let (id, _) = w.start("bug").await;
+    let req = Request::get(format!("/api/acme/drafts/{id}?after=0"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let res = Arc::clone(&w.app).handle(req).await;
+    assert!(
+        res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let mut body = res.into_body();
+    let first = body.frame().await.unwrap().unwrap();
+    let v: Value = serde_json::from_slice(first.data_ref().unwrap()).unwrap();
+    assert_eq!(v["version"], 1);
+    w.app.store().discard(id).unwrap();
+    let last = body.frame().await.unwrap().unwrap();
+    let v: Value = serde_json::from_slice(last.data_ref().unwrap()).unwrap();
+    assert_eq!(v["gone"], true);
+    assert!(body.frame().await.is_none());
 }

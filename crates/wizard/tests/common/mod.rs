@@ -184,12 +184,16 @@ pub fn store(dir: &Path) -> Store {
     Store::open(&dir.join("wizard.db")).unwrap()
 }
 
-/// A script the test keeps a hold of while the app owns the model.
+/// A script the test keeps a hold of while the app owns the model. With a
+/// gate, each call waits for the test to open it once.
 #[derive(Clone, Default)]
-pub struct Shared(pub Arc<Script>);
+pub struct Shared(pub Arc<Script>, pub Option<Arc<tokio::sync::Semaphore>>);
 
 impl Model for Shared {
     async fn ask(&self, messages: &[Value], tools: &[Value]) -> Result<Answer, Failure> {
+        if let Some(gate) = &self.1 {
+            gate.acquire().await.map_err(|_| Failure::Other)?.forget();
+        }
         self.0.ask(messages, tools).await
     }
 }

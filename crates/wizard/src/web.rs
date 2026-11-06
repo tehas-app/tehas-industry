@@ -7,7 +7,7 @@
 //! person's draft is not there, so it is a 404 and not a 403. Nothing here
 //! writes to GitHub. Filing asks foreman, which files as the person.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -38,12 +38,15 @@ const STREAM_POLL: Duration = Duration::from_millis(300);
 const STREAM_KEEP: Duration = Duration::from_secs(15);
 /// A stream ends after this, and the page opens another.
 const STREAM_LIFE: Duration = Duration::from_secs(600);
+/// How often a stream asks foreman again whether the session still stands.
+const STREAM_WHO: Duration = Duration::from_secs(60);
 
 pub const NO_READ: &str = "You can't see this project on GitHub.";
 pub const SIGN_IN: &str = "Sign in to carry on. Your drafts are kept.";
 pub const STALE: &str = "This draft changed in another tab. It has been loaded again.";
 pub const NOT_FOUND: &str = "There is no such draft.";
 pub const BUSY: &str = "Wait for the answer first.";
+pub const BUSY_FILE: &str = "Wait for the reply, then review the ticket again.";
 pub const FILED: &str = "This ticket was filed. It carries on on its page.";
 pub const NOTHING_TO_FILE: &str = "There is no ticket to file yet.";
 pub const COUNT_CHANGED: &str = "The number of drafts changed. Look at the list again.";
@@ -76,8 +79,9 @@ pub struct App<M> {
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     /// The drafts a turn is running on, one turn each.
     running: Mutex<HashSet<i64>>,
-    /// Held from reading a draft to marking it filed.
-    filing: tokio::sync::Mutex<()>,
+    /// One lock per draft, held from reading it to marking it filed, so two
+    /// presses on one draft file once.
+    filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 fn now() -> i64 {
@@ -240,7 +244,7 @@ impl<M: Model + 'static> App<M> {
             limits,
             clock: Box::new(now),
             running: Mutex::new(HashSet::new()),
-            filing: tokio::sync::Mutex::new(()),
+            filing: Mutex::new(HashMap::new()),
         }
     }
 
@@ -387,6 +391,9 @@ impl<M: Model + 'static> App<M> {
                 };
                 match (m, more) {
                     (&Method::GET, []) => Arc::clone(&self).show(c, &row),
+                    (&Method::DELETE, []) if row.filed_number.is_some() => {
+                        error(StatusCode::CONFLICT, FILED)
+                    }
                     (&Method::DELETE, []) => match self.store.discard(row.id) {
                         Ok(()) => answer(StatusCode::OK, &json!({"discarded": true})),
                         Err(e) => broken(&e),
@@ -533,7 +540,10 @@ impl<M: Model + 'static> App<M> {
     fn show(self: Arc<Self>, c: &Call<'_>, row: &DraftRow) -> Response<Out> {
         match param(c.query, "after") {
             Some(after) => match after.parse::<i64>() {
-                Ok(after) => self.stream(row.id, after),
+                Ok(after) => match c.session {
+                    Some(s) => self.stream(row.id, after, c.factory.to_owned(), s.to_owned()),
+                    None => error(StatusCode::UNAUTHORIZED, SIGN_IN),
+                },
                 Err(_) => error(StatusCode::BAD_REQUEST, "after is a line's number"),
             },
             None => {
@@ -550,23 +560,72 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    /// The lines after `after` as they come, one JSON object a line. A blank
-    /// line now and then keeps the connection open.
-    fn stream(self: Arc<Self>, draft: i64, after: i64) -> Response<Out> {
+    /// The lines after `after` as they come, one JSON object a line, and
+    /// `{"version": n}` when the draft moves to a new version. A blank line
+    /// now and then keeps the connection open. It ends when the draft is
+    /// gone, after ten minutes, or when foreman, asked again each minute, no
+    /// longer lets the session read the project.
+    fn stream(
+        self: Arc<Self>,
+        draft: i64,
+        after: i64,
+        factory: String,
+        session: String,
+    ) -> Response<Out> {
         let (tx, rx) = mpsc::channel::<Bytes>(16);
         tokio::spawn(async move {
+            let send = |v: Value| {
+                let tx = tx.clone();
+                async move {
+                    let mut b = serde_json::to_vec(&v).unwrap_or_default();
+                    b.push(b'\n');
+                    tx.send(Bytes::from(b)).await.is_ok()
+                }
+            };
             let started = tokio::time::Instant::now();
+            let mut asked = tokio::time::Instant::now();
             let mut last = after;
+            let mut version = None;
             let mut quiet = tokio::time::Instant::now();
             while started.elapsed() < STREAM_LIFE {
+                if asked.elapsed() >= STREAM_WHO {
+                    asked = tokio::time::Instant::now();
+                    if let Some(site) = self.sites.get(&factory)
+                        && let Err(r) = self.who(site, &session, &factory).await
+                    {
+                        let status = r.status().as_u16();
+                        let why = if status == 401 {
+                            SIGN_IN
+                        } else if status == 403 {
+                            NO_READ
+                        } else {
+                            FOREMAN_DOWN
+                        };
+                        let _ = send(json!({"error": why, "sign_in": status == 401})).await;
+                        return;
+                    }
+                }
+                let now_at = match self.store.version(draft) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        let _ = send(json!({"gone": true})).await;
+                        return;
+                    }
+                    Err(_) => return,
+                };
                 let Ok(lines) = self.store.lines(draft, last) else {
                     return;
                 };
                 for line in lines {
                     last = line.seq;
-                    let mut b = serde_json::to_vec(&line).unwrap_or_default();
-                    b.push(b'\n');
-                    if tx.send(Bytes::from(b)).await.is_err() {
+                    if !send(json!(line)).await {
+                        return;
+                    }
+                    quiet = tokio::time::Instant::now();
+                }
+                if version != Some(now_at) {
+                    version = Some(now_at);
+                    if !send(json!({"version": now_at})).await {
                         return;
                     }
                     quiet = tokio::time::Instant::now();
@@ -593,6 +652,14 @@ impl<M: Model + 'static> App<M> {
         h.insert(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
+        );
+        h.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
         );
         r
     }
@@ -621,7 +688,13 @@ impl<M: Model + 'static> App<M> {
             }
             return refused(why, Some(row.version));
         }
-        if !self.running().insert(row.id) {
+        // Not while a press files it: the ticket filed is the one reviewed.
+        let filing = self
+            .filing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&row.id);
+        if filing || !self.running().insert(row.id) {
             return error(StatusCode::CONFLICT, BUSY);
         }
         let version = match self.store.bump(row.id, version) {
@@ -693,9 +766,36 @@ impl<M: Model + 'static> App<M> {
                 "the body needs the draft's version",
             );
         };
-        let _filing = self.filing.lock().await;
+        let lock = Arc::clone(
+            self.filing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(row.id)
+                .or_default(),
+        );
+        let answer = {
+            let _filing = lock.lock().await;
+            self.file_held(c, session, p, row.id, version).await
+        };
+        // The last press on this draft takes its lock out of the map.
+        let mut locks = self.filing.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(&row.id);
+        }
+        answer
+    }
+
+    /// `file` under the draft's lock.
+    async fn file_held(
+        &self,
+        c: &Call<'_>,
+        session: &str,
+        p: &Person,
+        draft: i64,
+        version: u32,
+    ) -> Response<Out> {
         // Read again under the lock: a press before this one may have filed.
-        let row = match self.store.draft(row.id) {
+        let row = match self.store.draft(draft) {
             Ok(Some(r)) => r,
             Ok(None) => return not_found(),
             Err(e) => return broken(&e),
@@ -703,6 +803,13 @@ impl<M: Model + 'static> App<M> {
         if let Some(number) = row.filed_number {
             let url = self.store.filed_url(row.id).ok().flatten();
             return answer(StatusCode::OK, &json!({"number": number, "url": url}));
+        }
+        // A turn may change the ticket the person reviewed.
+        if self.running().contains(&row.id) {
+            return answer(
+                StatusCode::CONFLICT,
+                &json!({"error": BUSY_FILE, "busy": true, "version": row.version}),
+            );
         }
         let (Some(title), Some(body)) = (&row.title, &row.body) else {
             return error(StatusCode::CONFLICT, NOTHING_TO_FILE);

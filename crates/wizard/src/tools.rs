@@ -52,6 +52,9 @@ const MEMORY_FIRST: &str = "search the team's memory with search_memory first: e
                             decisions come before the ticket";
 const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time";
 const TOO_MUCH: &str = "this was not kept: the turn has read all it may. Answer from what you have";
+const FILED: &str = "this ticket is filed on GitHub now and cannot be changed here. Tell the \
+                     person to change it from the ticket's page";
+const REFRESHING: &str = "the project is being refreshed just now. Try again shortly";
 const KEPT: &str = "the ticket is on the review card. The person files it, you cannot";
 
 /// One factory's tools.
@@ -281,7 +284,8 @@ fn propose(tools: &Tools, store: &Store, draft: i64, args: &Value, now: i64) -> 
         return error(BAD_TICKET);
     }
     match store.set_ticket(draft, kind, &part, &title, &body, now) {
-        Ok(()) => said("result", KEPT),
+        Ok(true) => said("result", KEPT),
+        Ok(false) => error(FILED),
         Err(_) => error(UNKEPT),
     }
 }
@@ -315,7 +319,10 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
         },
         name @ ("search_code" | "search_docs") => {
             match args["words"].as_str().and_then(clean_words) {
-                Some(words) => hits(tools.checkout.search(&words, name == "search_docs").await),
+                Some(words) => match tools.checkout.try_search(&words, name == "search_docs") {
+                    Ok(found) => hits(found),
+                    Err(_) => error(REFRESHING),
+                },
                 None => error(BAD_WORDS),
             }
         }
@@ -325,15 +332,16 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
             };
             let from = number(args, "from", u64::from(u32::MAX)).unwrap_or(1);
             let lines = number(args, "lines", LINES_MAX).unwrap_or(LINES_DEFAULT);
-            match tools.checkout.file(path, from, lines).await {
-                Ok(text) => json!({
+            match tools.checkout.try_file(path, from, lines) {
+                Err(_) => error(REFRESHING),
+                Ok(Ok(text)) => json!({
                     "path": path,
                     "from": from,
                     "text": text,
                     "source": SOURCE,
                     "untrusted": true,
                 }),
-                Err(_) => error(NOT_HERE),
+                Ok(Err(_)) => error(NOT_HERE),
             }
         }
         "search_issues" => match args["words"].as_str().and_then(clean_words) {

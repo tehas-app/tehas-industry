@@ -15,6 +15,10 @@ const GAP: Duration = Duration::from_secs(600);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A refresh holds the tree just now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Busy;
+
 pub struct Checkout {
     root: PathBuf,
     repo: String,
@@ -78,6 +82,24 @@ impl Checkout {
         crate::read::file(&self.root, path, from, lines)
     }
 
+    /// `read::search` on the tree, or `Busy` while a refresh changes it, so
+    /// a turn never waits on `git`.
+    pub fn try_search(&self, words: &str, docs_only: bool) -> Result<Vec<crate::read::Hit>, Busy> {
+        let _tree = self.tree.try_read().map_err(|_| Busy)?;
+        Ok(crate::read::search(&self.root, words, docs_only))
+    }
+
+    /// `read::file` on the tree, or `Busy` while a refresh changes it.
+    pub fn try_file(
+        &self,
+        path: &str,
+        from: u32,
+        lines: u32,
+    ) -> Result<Result<String, crate::read::NotHere>, Busy> {
+        let _tree = self.tree.try_read().map_err(|_| Busy)?;
+        Ok(crate::read::file(&self.root, path, from, lines))
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -121,7 +143,8 @@ impl Checkout {
 
     async fn git(&self, askpass: &Path, args: &[&str]) -> Result<(), String> {
         let mut cmd = Command::new(&self.git);
-        cmd.args(["-c", "credential.helper="])
+        crate::scrubbed(&mut cmd)
+            .args(["-c", "credential.helper="])
             .args(args)
             .env("GIT_ASKPASS", askpass)
             .env("GIT_TERMINAL_PROMPT", "0")
