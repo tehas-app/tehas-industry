@@ -36,10 +36,14 @@ const RUNNING: &str = "tehas:running";
 const PLANNING: &str = "tehas:planning";
 const BLOCKED: &str = "tehas:blocked";
 const EPIC: &str = "epic";
-const MARKER: &str = "tehas:blocked by=";
+/// What follows `tehas:blocked` in a marker, before its list.
+const BY: &str = " by=";
 /// The HTML comment a marker may be written in. It is not required.
 const WRAP: &str = "<!-- ";
 const WRAP_END: &str = " -->";
+/// What the dispatcher's `blocked_ok` looks for to count a comment as a
+/// hold: a wrapped marker.
+const COUNTED: &str = "<!-- tehas:blocked";
 /// tehas reads up to 20 numbers from a marker.
 const MARKER_MAX: usize = 20;
 /// Labels of the flows the dispatcher keeps a tehas:blocked issue out of
@@ -169,11 +173,14 @@ enum Marker {
 /// hold alike. The rules:
 ///
 /// - The marker is `tehas:blocked by=` and a list of numbers and commas
-///   right after it. A mention followed by no number or comma is prose
+///   right after it. A bare mention followed by no number or comma is prose
 ///   naming the marker, not one. The first marker in the text counts.
 /// - The `<!-- ... -->` wrapper is not required. When the marker opens with
 ///   `<!-- `, ` -->` must follow the list; without it, the list must end the
 ///   text or be followed by white space.
+/// - A wrapped `<!-- tehas:blocked` is always a marker, even with no
+///   ` by=` or no list after it: the dispatcher counts it as one, so a
+///   wrapped marker that does not read is `Unreadable`, never prose.
 /// - Each number is 1 to 9 digits with no leading zero, and no part is
 ///   empty. `012` is refused rather than read as 12: it is how a
 ///   hand-edited marker looks when it has gone wrong.
@@ -183,19 +190,24 @@ enum Marker {
 /// A marker that breaks a rule is `Unreadable`.
 fn marker(body: &str) -> Marker {
     let mut from = 0;
-    while let Some(i) = body[from..].find(MARKER) {
+    while let Some(i) = body[from..].find(BLOCKED) {
         let at = from + i;
-        from = at + MARKER.len();
-        let rest = &body[from..];
-        let len = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_digit() || *b == b',')
-            .count();
+        from = at + BLOCKED.len();
+        let wrapped = body[..at].ends_with(WRAP);
+        let len = body[from..].strip_prefix(BY).map_or(0, |rest| {
+            rest.bytes()
+                .take_while(|b| b.is_ascii_digit() || *b == b',')
+                .count()
+        });
         if len == 0 {
+            if wrapped {
+                return Marker::Unreadable;
+            }
             continue;
         }
+        let rest = &body[from + BY.len()..];
         let after = &rest[len..];
-        let ends = if body[..at].ends_with(WRAP) {
+        let ends = if wrapped {
             after.starts_with(WRAP_END)
         } else {
             after.chars().next().is_none_or(char::is_whitespace)
@@ -225,17 +237,20 @@ fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Marker {
 }
 
 /// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it.
-/// It takes the newest comment by one of `markers` that carries a marker.
-/// When someone else edited that comment it counts for nothing, so the
-/// answer is `Marker::None`; a marker that does not read stays `Unreadable`.
+/// It takes the newest comment by one of `markers` that contains
+/// `<!-- tehas:blocked`, as the dispatcher picks it, so a comment with only
+/// a bare marker never holds and a newer wrapped marker that does not read
+/// never falls back to an older one. When someone else edited that comment
+/// it counts for nothing, so the answer is `Marker::None`; a marker that
+/// does not read stays `Unreadable`.
 fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Marker {
     fn login(v: &Value) -> Option<&str> {
         v["login"].as_str().map(bare)
     }
     let Some(newest) = nodes(&issue["comments"])
         .filter(|c| {
-            login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
-                && marker(c["body"].as_str().unwrap_or("")) != Marker::None
+            c["body"].as_str().is_some_and(|b| b.contains(COUNTED))
+                && login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
         })
         .last()
     else {
@@ -1903,6 +1918,10 @@ mod tests {
             "tehas:blocked by=12abc",
             "<!-- tehas:blocked by=2 and 3 -->",
             "<!-- tehas:blocked by=2",
+            "<!-- tehas:blocked by=#12 -->",
+            "<!-- tehas:blocked by= 12 -->",
+            "<!-- tehas:blocked -->",
+            "the `<!-- tehas:blocked by=` marker",
             "tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21",
         ] {
             assert_eq!(marker(bad), Marker::Unreadable, "{bad}");
