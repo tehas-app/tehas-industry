@@ -341,6 +341,21 @@ impl Gh {
         ])
     }
 
+    /// GitHub's answer to [`crate::approvals::query`] for `numbers` of `repo`.
+    pub fn approvals_answer(&self, repo: &str, numbers: &[u64]) -> Result<Value, String> {
+        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
+        self.json(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("query={}", crate::approvals::query(numbers)),
+        ])
+    }
+
     /// GitHub's answer to [`crate::merge::query`] for `repo`: its open pull
     /// requests, and the newest it says it merged.
     pub fn merge_answer(&self, repo: &str) -> Result<Value, String> {

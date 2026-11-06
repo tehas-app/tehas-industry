@@ -1273,6 +1273,16 @@ fn foreman_secrets(
             Some(k) => out.push((name, k)),
         }
     }
+    // A sender's key goes to foreman alone, which refuses to start without
+    // it (spec 2026-11-01-chat-messages.md, "Senders").
+    for sender in chat.senders.keys() {
+        let name = settings::sender_key_env(sender);
+        match value_of(tokens, &name) {
+            None => problems.push(missing(&name)),
+            Some(k) if !word(&k) => problems.push(format!("{name}: not one word")),
+            Some(k) => out.push((name, k)),
+        }
+    }
     if problems.is_empty() {
         Ok(out)
     } else {
