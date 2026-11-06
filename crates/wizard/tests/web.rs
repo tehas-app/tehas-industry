@@ -751,3 +751,92 @@ async fn the_stream_ends_when_the_draft_is_gone() {
     assert_eq!(v["gone"], true);
     assert!(body.frame().await.is_none());
 }
+
+/// foreman that takes its time to file: `who` answers at once, `file` after
+/// half a second.
+fn slow_foreman(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
+    use hyper::service::service_fn;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let files = Arc::clone(&files);
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let files = Arc::clone(&files);
+                    async move {
+                        let body = if req.uri().path() == "/wizard/file" {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            files.fetch_add(1, Ordering::Relaxed);
+                            json!({"number": 21, "url": "https://github.com/acme/app/issues/21"})
+                        } else {
+                            who("ann", true, true, "public")
+                        };
+                        Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                            Bytes::from(body.to_string()),
+                        )))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
+    let dir = common::tmp("web-gone");
+    let github = fake::start();
+    github.set("/search/issues", 200, &json!({"items": []}));
+    let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let url = slow_foreman(Arc::clone(&files));
+    let (tools, _) = common::tools(&dir, &github.url);
+    let model = Arc::new(Script::new(talk()));
+    let f = Foreman::new(&url, "http://industry.example.org", Secret::new("k")).unwrap();
+    let mut app = App::new(
+        Shared(Arc::clone(&model), None),
+        common::store(&dir),
+        f,
+        WizardLimits::default(),
+    )
+    .with_clock(|| NOW);
+    app.add("acme", tools, None);
+    let w = World {
+        app: Arc::new(app),
+        model,
+        foreman: fake::start(),
+        github,
+        clock: Arc::new(AtomicI64::new(NOW)),
+        _dir: dir,
+    };
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    let req = Request::post(format!("/api/acme/drafts/{id}/file"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
+        .unwrap();
+    let press = tokio::spawn(Arc::clone(&w.app).handle(req));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // The page goes away while foreman files.
+    press.abort();
+    let mut filed = None;
+    for _ in 0..100 {
+        filed = w.app.store().draft(id).unwrap().unwrap().filed_number;
+        if filed.is_some() && !w.app.filing_kept(id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(filed, Some(21));
+    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert!(!w.app.filing_kept(id));
+    let (_, a) = w.say_only(id, v, "one more thing").await;
+    assert_ne!(a["error"], web::BUSY, "{a}");
+}
