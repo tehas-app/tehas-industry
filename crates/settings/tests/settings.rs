@@ -23,6 +23,7 @@ ceiling = 4
 [pool.slow]
 ceiling = 1
 max_wait = 3600
+stuck_after = 600
 
 [size.small]
 cpus = 4
@@ -128,11 +129,14 @@ fn good_settings() {
     );
     assert_eq!(s.pools["main"].ceiling, 4);
     assert_eq!(s.pools["main"].max_wait, 86_400, "the default");
+    assert_eq!(s.pools["main"].stuck_after, 1800, "the default, left unset");
+    assert_eq!(settings::STUCK_AFTER_DEFAULT, 1800);
     assert_eq!(
         s.pools["slow"].decision(),
         decision::Pool {
             ceiling: 1,
-            max_wait: 3600
+            max_wait: 3600,
+            stuck_after: 600,
         }
     );
     assert_eq!(s.sizes["small"].concurrency, 1);
@@ -369,6 +373,17 @@ fn pool_and_size_values() {
     refused(&repo, "ceiling 0");
     repo.write("industry.toml", "[pool.main]\nceiling = 1\nmax_wait = 0\n");
     refused(&repo, "max_wait");
+    // A threshold between two turns is one the loop cannot cross on a turn.
+    for between in ["45", "0", "-30", "1799"] {
+        repo.write(
+            "industry.toml",
+            &format!("[pool.main]\nceiling = 1\nstuck_after = {between}\n"),
+        );
+        refused(
+            &repo,
+            "pool main: stuck_after must be a whole number of 30 s",
+        );
+    }
     repo.write("industry.toml", "[pool.Main]\nceiling = 1\n");
     refused(&repo, "not a name");
     repo.write(
@@ -503,8 +518,8 @@ fn a_budget_per_factory_and_per_pool_loads() {
     repo.write(
         "industry.toml",
         &INDUSTRY.replacen(
-            "ceiling = 1\nmax_wait = 3600\n",
-            "ceiling = 1\nmax_wait = 3600\n[pool.slow.budget]\ntokens_per_month = 50000000\n",
+            "max_wait = 3600\nstuck_after = 600\n",
+            "max_wait = 3600\nstuck_after = 600\n[pool.slow.budget]\ntokens_per_month = 50000000\n",
             1,
         ),
     );
