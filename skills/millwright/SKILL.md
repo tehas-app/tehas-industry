@@ -266,7 +266,9 @@ change while waiting on an answer they did not need.
 2. `mw-mem recall <cap>`. Read the lessons in scope and how each action ended
    for this cap before. A lesson scoped to this factory beats one scoped to
    one of its traits, which beats one scoped to the industry, which beats a
-   global one.
+   global one. Recall first prints the settings it read, such as
+   `MW_FEED=1 (the environment)`; when you act on one, state its value and
+   that source. A lesson written under another value is left out.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
    cap, and its `causes.md` says how to tell them apart. Check the claim against the code on the
    default branch; run the code when the claim is about behaviour. When the

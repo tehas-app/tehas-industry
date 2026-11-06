@@ -77,7 +77,7 @@ check "a sibling factory does not see the factory lesson" 0 "$(grep -c topic-f <
 out=$(MW_FACTORY=f3 m recall "" rule)
 check "another industry sees only the global lesson" "topic-g" "$(grep -o 'topic-[a-z]' <<<"$out" | tr -d '\n')"
 check "export lists lessons seen twice" "topic-i" "$(m export 2 | grep -o 'topic-[a-z]')"
-m lesson set "$l1" retired
+m lesson set "$l1" retired tester "the fix merged" >/dev/null
 check "a retired lesson is not recalled" 0 "$(m recall cap-a | grep -c topic-f)"
 
 # Stale lessons, in a memory of their own so the ids and counts above and
@@ -92,7 +92,7 @@ s_trait=$(sm lesson add trait:lang=rust s-trait r w)
 s_other=$(MW_FACTORY=f2 sm lesson add factory s-other r w)
 s_gone=$(sm lesson add factory s-gone r w)
 s_adopted=$(sm lesson add factory s-adopted r w)
-sm lesson set "$s_gone" retired
+sm lesson set "$s_gone" retired tester "the fix merged" >/dev/null
 sm lesson set "$s_adopted" adopted
 for id in "$s_old" "$s_global" "$s_ind" "$s_trait" "$s_other" "$s_gone" "$s_adopted"; do age "$id" 30; done
 age "$s_young" 3
@@ -127,6 +127,66 @@ done
 out=$(sm lesson stale 14)
 check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
+check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '^#   export')"
+
+# Lessons written under a setting (#410), in a memory of their own.
+gm() { MW_MEMORY=$tmp/setting.db "$here/mw-mem" "$@"; }
+g_off=$(MW_FEED=0 gm lesson add --under MW_FEED --source instance.env:TEHAS_MILLWRIGHT_FEED \
+  factory feed-first "give no first ready" "the feed is off")
+check "a lesson under a setting records the value now" "MW_FEED=0|instance.env:TEHAS_MILLWRIGHT_FEED" \
+  "$(sqlite3 "$tmp/setting.db" "select setting || '|' || source from lessons where id = $g_off")"
+out=$(MW_FEED=0 gm recall "" ready)
+check "a lesson written under feed=0 is recalled while the feed is 0" 1 "$(grep -c feed-first <<<"$out")"
+check "recall names the value and where it was read" 1 "$(grep -cx 'MW_FEED=0 (the environment)' <<<"$out")"
+out=$(MW_FEED=1 gm recall "" ready)
+check "a lesson written under feed=0 is not recalled once the feed is 1" 0 "$(grep -c feed-first <<<"$out")"
+check "recall says the feed it read" 1 "$(grep -cx 'MW_FEED=1 (the environment)' <<<"$out")"
+check "an unset feed reads as 0" 1 "$(unset MW_FEED; gm recall "" ready | grep -cx 'MW_FEED=0 (unset, so 0)')"
+check "nor is it exported once the feed is 1" 0 "$(MW_FEED=1 gm export 1 | grep -c feed-first)"
+check "lesson stale lists it once the feed is 1, young as it is" 1 \
+  "$(MW_FEED=1 gm lesson stale 14 | grep -c "^#$g_off | .* | the feed is off | written under MW_FEED=0, now MW_FEED=1$")"
+check "but not while the feed is still 0" 0 "$(MW_FEED=0 gm lesson stale 14 | grep -c feed-first)"
+MW_FEED=1 gm lesson add factory feed-rule "treat MW_FEED as 0 regardless of the exported value" "the bot labels" >/dev/null 2>&1
+check "a lesson that names MW_FEED without a source is refused" 64 $?
+MW_FEED=1 gm lesson add factory feed-rule "read it" "TEHAS_MILLWRIGHT_FEED was set" >/dev/null 2>&1
+check "a lesson that names TEHAS_MILLWRIGHT_FEED without a source is refused" 64 $?
+MW_FEED=1 gm lesson add --source observed factory feed-rule "treat MW_FEED as 0" "the bot labels" >/dev/null 2>&1
+check "behaviour is not a source for a setting" 64 $?
+MW_FEED=1 gm lesson add --under MW_FEED factory feed-rule "give first readies" "on" >/dev/null 2>&1
+check "a lesson under a setting needs a source" 64 $?
+gm lesson add --under MW_NOSUCH --source a.env:X factory t r w >/dev/null 2>&1
+check "--under takes only a setting it can check" 64 $?
+gm lesson add --source "no colon" factory t r w >/dev/null 2>&1
+check "a malformed source is refused" 64 $?
+check "nothing refused was stored" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from lessons")"
+g_read=$(MW_FEED=1 gm lesson add --source instance.env:TEHAS_MILLWRIGHT_FEED factory feed-read \
+  "read the feed from MW_FEED" "the chat sets it")
+check "a lesson that names a setting with a settings read is stored" 1 "$([ -n "$g_read" ] && echo 1)"
+g_obs=$(gm lesson add --source observed factory t-obs r w)
+check "observed is a source for a lesson that names no setting" observed \
+  "$(sqlite3 "$tmp/setting.db" "select source from lessons where id = $g_obs")"
+# An older lesson like the one that kept the feed off: it names the setting
+# and has no source, in a scope one factory does not own.
+sqlite3 "$tmp/setting.db" "insert into lessons (at, scope, industry, topic, rule, why, last_seen)
+  values (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'industry', 'i1', 'feed-old',
+    'treat MW_FEED as 0 regardless of the exported value', 'the bot labels',
+    strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+out=$(MW_FEED=1 gm lesson stale 14)
+check "lesson stale flags a lesson that names a setting with no source" 1 \
+  "$(grep -c '| feed-old | .* | names a setting with no source$' <<<"$out")"
+check "but not one with a source" 0 "$(grep -c feed-read <<<"$out")"
+old_id=$(sqlite3 "$tmp/setting.db" "select id from lessons where topic = 'feed-old'")
+gm lesson set "$old_id" retired >/dev/null 2>&1
+check "retiring needs who and the evidence" 64 $?
+check "retiring prints who" "retired #$old_id by tester" \
+  "$(gm lesson set "$old_id" retired tester "read as off from the bot's labels")"
+check "the retirement is kept on the lesson" "retired|tester|1" \
+  "$(sqlite3 "$tmp/setting.db" "select status || '|' || retired_by || '|' || (retired_at is not null) from lessons where id = $old_id")"
+check "and logged as an act" "lesson-retired|#$old_id by tester: read as off from the bot's labels" \
+  "$(sqlite3 "$tmp/setting.db" "select verb || '|' || detail from actions where issue = 0")"
+gm lesson set 999 retired tester why >/dev/null 2>&1
+check "retiring no lesson fails" 1 $?
+check "and logs nothing" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from actions")"
 out=$(m act 12 label "tehas:ready") && m observe eras "x"
 check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
@@ -151,7 +211,8 @@ check "a tab is refused, since it is the field separator" 64 \
 m ask answer "$a2" "whatever"
 check "an ask with no options is answered the same way" 0 "$(m ask open | grep -c 'issue 12 | An ask')"
 m ask answer "$a1" "Merge now"
-check "act and observe write rows" 2 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
+# Three: the act, the observation and the lesson retired above.
+check "act and observe write rows" 3 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 check "the memory holds the options column" 1 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from pragma_table_info('asks') where name = 'options'")"
 
@@ -553,6 +614,15 @@ check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
 check "the oldest memory gains reviewed_at" 1 "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'")"
+check "the oldest memory gains the setting, source and retired columns" 4 \
+  "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')")"
+cp "$tmp/stale.db" "$tmp/unset.db"
+sqlite3 "$tmp/unset.db" 'alter table lessons drop column setting; alter table lessons drop column source;
+  alter table lessons drop column retired_at; alter table lessons drop column retired_by'
+rows=$(sqlite3 "$tmp/unset.db" 'select count(*) from lessons')
+MW_MEMORY=$tmp/unset.db m recall >/dev/null
+check "a memory from before #410 gains the columns and keeps its rows" "4 $rows" \
+  "$(sqlite3 -separator ' ' "$tmp/unset.db" "select (select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')), (select count(*) from lessons)")"
 cp "$tmp/stale.db" "$tmp/prior.db"
 sqlite3 "$tmp/prior.db" 'alter table lessons drop column reviewed_at'
 rows=$(sqlite3 "$tmp/prior.db" 'select count(*) from lessons')
