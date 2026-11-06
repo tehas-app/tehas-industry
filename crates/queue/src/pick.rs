@@ -12,6 +12,9 @@ pub enum State {
     CanStart,
     /// Waits for these issues to close first.
     Waits(Vec<u64>),
+    /// Held by a blocked marker that does not read: tehas holds it, and
+    /// nobody can see on what. For the fields it stands as a wait does.
+    Unreadable,
     NeedsApproval,
     /// Held by someone (`MW_RESERVED`, or in review): never marked.
     Reserved,

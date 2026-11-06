@@ -194,6 +194,25 @@ fn next_is_high_approval_pending_is_outside_the_order() {
     assert!(epic.is_epic && epic.in_order && epic.waits_on.is_empty());
 }
 
+#[test]
+fn an_unreadable_hold_writes_what_an_empty_wait_writes() {
+    // A marker that does not read changes no field: it stands in the order
+    // as a wait on nothing named does, not as an issue needing approval.
+    let org = fields::org(&options_data(true));
+    let plan_of = |state: State| {
+        let mut v = view();
+        v.loose.insert(7, item(7, state));
+        fields::plan(&[node(7, "feat: held")], &v, &[], &org)
+    };
+    let unreadable = plan_of(State::Unreadable);
+    assert_eq!(unreadable, plan_of(State::Waits(vec![])));
+    assert_eq!(unreadable[0].changes.priority.as_deref(), Some("Medium"));
+    let mut v = view();
+    v.loose.insert(7, item(7, State::Unreadable));
+    let p = fields::place(7, &[], &v, &[]);
+    assert!(p.in_order && p.waits_on.is_empty());
+}
+
 // --- plan ---
 
 #[test]
