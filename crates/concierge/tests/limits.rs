@@ -303,10 +303,30 @@ fn the_texts_are_the_spec_s() {
 #[test]
 fn the_constants_are_the_spec_s() {
     assert_eq!(limits::ADDRESS_WINDOW_SECS, 600);
+    assert_eq!(limits::WAITS_PER_ADDRESS, 4);
+    assert_eq!(limits::WAITS_PER_FACTORY, 8);
     assert_eq!(limits::CALLS_AT_ONCE, 2);
     assert_eq!(limits::TURNS_WAITING, 8);
     assert_eq!(limits::TOOL_ROUNDS, 3);
     assert_eq!(limits::TOOLS_PER_ROUND, 3);
     assert_eq!(limits::REPLY_CHARS, 2000);
     assert_eq!(limits::USAGE_MISSING, 4000);
+}
+
+#[test]
+fn a_read_waits_only_with_room_at_both_bounds() {
+    let (a, f) = (limits::WAITS_PER_ADDRESS, limits::WAITS_PER_FACTORY);
+    assert!(limits::may_wait(0, 0));
+    assert!(limits::may_wait(a - 1, f - 1));
+    assert!(!limits::may_wait(a, 0));
+    assert!(!limits::may_wait(0, f));
+    assert!(!limits::may_wait(a, f));
+}
+
+#[test]
+fn what_can_wait_is_far_below_the_connections() {
+    // Every wait belongs to a turn, and a turn needs a seat, so this is all
+    // that can be held, whatever the number of factories.
+    let seats = limits::CALLS_AT_ONCE + limits::TURNS_WAITING;
+    assert!(seats * 10 <= concierge::web::CONNECTIONS);
 }

@@ -12,6 +12,11 @@ pub const ADDRESS_FILED: u32 = 2;
 pub const CONVERSATION_TOKENS: u64 = 30_000;
 pub const CALLS_AT_ONCE: usize = 2;
 pub const TURNS_WAITING: usize = 8;
+/// Reads waiting for a line, from one address and on one factory. Past these a
+/// read answers at once and the page reads again in a moment, so a visitor
+/// loses a little speed and no one loses a connection.
+pub const WAITS_PER_ADDRESS: usize = 4;
+pub const WAITS_PER_FACTORY: usize = 8;
 pub const TOOL_ROUNDS: usize = 3;
 pub const TOOLS_PER_ROUND: usize = 3;
 pub const REPLY_CHARS: usize = 2000;
@@ -135,4 +140,9 @@ pub fn may_file(l: &Limits, c: &Count) -> Result<(), Refusal> {
         return Err(Refusal::FactoryDay);
     }
     Ok(())
+}
+
+/// Whether one more read may wait, with `address` and `factory` waiting now.
+pub fn may_wait(address: usize, factory: usize) -> bool {
+    address < WAITS_PER_ADDRESS && factory < WAITS_PER_FACTORY
 }

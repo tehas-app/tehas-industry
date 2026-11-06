@@ -5,12 +5,14 @@
 
 use std::sync::Mutex;
 
-use concierge::reach::Facts;
+use concierge::gate::State;
+use concierge::reach::{Facts, Gated};
 use serde_json::{Value, json};
 
 pub struct FakeFacts {
     pub asked: Mutex<Vec<String>>,
     pub answer: Result<Value, String>,
+    pub closed: Mutex<Vec<String>>,
 }
 
 impl Default for FakeFacts {
@@ -24,6 +26,7 @@ impl FakeFacts {
         FakeFacts {
             asked: Mutex::new(Vec::new()),
             answer: Ok(v),
+            closed: Mutex::new(Vec::new()),
         }
     }
 
@@ -31,7 +34,13 @@ impl FakeFacts {
         FakeFacts {
             asked: Mutex::new(Vec::new()),
             answer: Err(words.to_owned()),
+            closed: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Closes `factory`'s gate. Every factory here starts open.
+    pub fn close(&self, factory: &str) {
+        self.closed.lock().unwrap().push(factory.to_owned());
     }
 
     pub fn asked(&self) -> Vec<String> {
@@ -55,5 +64,18 @@ impl Facts for FakeFacts {
 
     async fn search(&self, factory: &str, words: &str) -> Result<Value, String> {
         self.give(format!("search {factory} {words}"))
+    }
+}
+
+impl Gated for FakeFacts {
+    fn state(&self, factory: &str) -> State {
+        if self.closed.lock().unwrap().iter().any(|f| f == factory) {
+            State::Closed {
+                why: "test".to_owned(),
+                since: 0,
+            }
+        } else {
+            State::Open { checked: 0 }
+        }
     }
 }
