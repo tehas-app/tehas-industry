@@ -23,7 +23,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -258,16 +258,28 @@ fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Marker {
         .unwrap_or(Marker::None)
 }
 
+/// What a hold reads of a blocked issue.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// The blockers its counted marker names.
+    On(Vec<u64>),
+    /// Its counted marker does not read.
+    Unreadable,
+    /// It has no counted marker, for this reason.
+    Unnamed(Unnamed),
+}
+
 /// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it.
 /// It takes the newest comment by one of `markers` that contains
 /// `<!-- tehas:blocked`, as the dispatcher picks it, so a comment with only
 /// a bare marker never holds and a newer wrapped marker that does not read
 /// never falls back to an older one. In that comment it reads only wrapped
 /// markers and takes the first that reads, as the dispatcher's `blockers`
-/// does. When someone else edited that comment it counts for nothing, so
-/// the answer is `Marker::None`; a comment none of whose wrapped markers
-/// reads is `Unreadable`.
-fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Marker {
+/// does. When someone else edited that comment it counts for nothing
+/// (`Edited`); a comment none of whose wrapped markers reads is
+/// `Unreadable`. The dispatcher does not read the body: it is looked at only
+/// to say where a marker went (`InBody`), never to hold.
+fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     fn login(v: &Value) -> Option<&str> {
         v["login"].as_str().map(bare)
     }
@@ -278,12 +290,22 @@ fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Marker {
         })
         .last()
     else {
-        return Marker::None;
+        return Held::Unnamed(
+            match marker(issue["body"].as_str().unwrap_or(""), Reads::Wrapped) {
+                Marker::None => Unnamed::NoMarker,
+                Marker::On(_) | Marker::Unreadable => Unnamed::InBody,
+            },
+        );
     };
     if !newest["editor"].is_null() && login(&newest["editor"]) != login(&newest["author"]) {
-        return Marker::None;
+        return Held::Unnamed(Unnamed::Edited);
     }
-    marker(newest["body"].as_str().unwrap_or(""), Reads::Wrapped)
+    // The comment carries `<!-- tehas:blocked`, which is always a marker, so
+    // no reading here is `None`; were it, nothing would read all the same.
+    match marker(newest["body"].as_str().unwrap_or(""), Reads::Wrapped) {
+        Marker::On(on) => Held::On(on),
+        Marker::None | Marker::Unreadable => Held::Unreadable,
+    }
 }
 
 /// The `#N` of a body's list items, in order.
@@ -373,11 +395,11 @@ pub fn state(
     // counts says on what. Without one, tehas holds the issue all the same.
     if labels.contains(BLOCKED) {
         match held_by(issue, markers) {
-            Marker::None => return State::Waits(Vec::new()),
+            Held::Unnamed(why) => return State::Unnamed(why),
             // tehas holds it, and it waits on a person to mend the marker,
             // not on other issues.
-            Marker::Unreadable => return State::Unreadable,
-            Marker::On(on) => {
+            Held::Unreadable => return State::Unreadable,
+            Held::On(on) => {
                 let on: Vec<u64> = on.into_iter().filter(|b| open.contains(b)).collect();
                 if !on.is_empty() {
                     return State::Waits(on);
