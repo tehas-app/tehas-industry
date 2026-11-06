@@ -1052,6 +1052,25 @@ echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes"
 check "sub-issues come before the body's list" "#12" "$(ch 10 | grep -o '^#1[0-9]*' | grep -v '#10' | tr '\n' ' ' | sed 's/ $//')"
 ch x >/dev/null 2>&1
 check "chain of a non-number exits 64" 64 $?
+# A refused read is not an epic with no parts: exit 2 and one line why.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "HTTP 401: Bad credentials" >&2' 'echo "second line" >&2' 'exit 1' >"$tmp/bin/gh"
+out=$(ch 10 2>"$tmp/chain.err")
+check "chain with GitHub refusing exits 2" 2 $?
+check "and prints nothing on stdout" "" "$out"
+check "and says which factory, which read and why, on one line" \
+  "millwright: t1: chain #10: GitHub not read (epic): HTTP 401: Bad credentials" "$(cat "$tmp/chain.err")"
+printf '%s\n' '{"data":{"repository":{"issue":{"title":"E","body":"- #11","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+cat >"$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+n=$(($(cat "$CHAIN_N" 2>/dev/null || echo 0) + 1)); echo "$n" >"$CHAIN_N"
+[ "$n" -eq 1 ] || { echo "HTTP 502" >&2; exit 1; }
+cat "$CHAIN_DIR/chain.$n"
+SH
+ch 10 >/dev/null 2>"$tmp/chain.err"
+check "a later read refused exits 2 too, naming it" "2 parts" "$? $(grep -o 'parts' "$tmp/chain.err")"
+echo '{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}' >"$tmp/chain.1"
+out=$(ch 10 2>&1)
+check "an epic with no parts read whole exits 0" "0 no parts found" "$? $(tail -1 <<<"$out")"
 # The tehas adapter's overlap, against a stub industry-millwright that
 # records its arguments and exits with $MWB_RC; its logic has Rust tests.
 cat >"$tmp/bin/industry-millwright" <<'SH'
@@ -1108,7 +1127,7 @@ to >/dev/null 2>&1
 check "takeover of no issue exits 64" 64 $?
 check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
 check "takeover is in the usage" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | grep -c 'takeover <issue>')"
-check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | tail -n 1 | grep -c 'no tool yet')"
+check "the usage ends where the header does" 1 "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" nope 2>&1 | tail -n 1 | grep -c 'which exits 0')"
 grep -v '^MW_SSH_HOST=' "$tmp/other/t1.env" >"$tmp/other/t2.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t2.env "$here/factory" takeover 12 >/dev/null 2>&1
 check "takeover without MW_SSH_HOST exits 78" 78 $?
@@ -1161,6 +1180,8 @@ API_RC=1 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles 
 check "tehas api unread: an empty input" 'titles --repo o/r --login f-bot[bot] --api-stdin stdin=' "$(cat "$MWB_LOG")"
 MWB_RC=3 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
 check "titles keeps its exit code" 3 $?
+MWB_RC=2 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" stuck >/dev/null 2>&1 </dev/null
+check "stuck keeps the not-read exit, never 0" 2 $?
 grep -v '^MW_FACTORY_LOGIN=' "$tmp/other/t1.env" >"$tmp/other/t3.env"
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t3.env "$here/factory" stuck >/dev/null 2>&1
 check "stuck without MW_FACTORY_LOGIN exits 78" 78 $?
