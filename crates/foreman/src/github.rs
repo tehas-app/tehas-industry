@@ -1689,12 +1689,8 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
         .flatten()
         .filter(|c| c["running"].as_bool() == Some(true))
         .count();
-    let building = match &status["queue"]["building"] {
-        Value::Number(n) => usize::try_from(n.as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
-        Value::Array(a) => a.len(),
-        _ => 0,
-    };
-    Ok(u32::try_from(cycles.max(building)).unwrap_or(u32::MAX))
+    let building = mcp::verbs::count(&status["queue"]["building"], "queue.building")?.unwrap_or(0);
+    Ok(u32::try_from((cycles as u64).max(building)).unwrap_or(u32::MAX))
 }
 
 fn names(ns: &[u64]) -> String {
