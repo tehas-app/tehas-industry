@@ -1,5 +1,6 @@
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use wizard::memory::{Memory, search_with};
@@ -29,8 +30,7 @@ fn dir(name: &str) -> Tmp {
 
 fn script(dir: &Path, body: &str) -> String {
     let p = dir.join("vipune");
-    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_script(&p, &format!("#!/bin/sh\n{body}\n"));
     p.to_string_lossy().into_owned()
 }
 

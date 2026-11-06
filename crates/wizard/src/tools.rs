@@ -8,7 +8,6 @@
 //! buttons with the reply. An error is a result in this file's own words.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use concierge::draft::{self, BODY_CHARS, TITLE_CHARS};
 use concierge::github::clean_words;
@@ -78,9 +77,6 @@ pub struct Tools {
     pub token: Arc<Token>,
     /// What a turn may spend, read before each model call.
     pub limits: WizardLimits,
-    /// What foreman last said of the repository. A private one is read with
-    /// the App's token, a public one as a stranger reads it.
-    private: AtomicBool,
 }
 
 impl Tools {
@@ -101,7 +97,6 @@ impl Tools {
             memory_bin: "vipune".to_owned(),
             token,
             limits: WizardLimits::default(),
-            private: AtomicBool::new(true),
         }
     }
 
@@ -116,16 +111,11 @@ impl Tools {
         self
     }
 
-    pub fn set_private(&self, private: bool) {
-        self.private.store(private, Ordering::Relaxed);
-    }
-
+    /// The App's token for every read once one is minted, public
+    /// repositories included: GitHub gives a stranger far fewer reads an
+    /// hour. Before the first, a public repository is read as a stranger.
     fn token(&self) -> Option<Arc<Secret>> {
-        if self.private.load(Ordering::Relaxed) {
-            self.token.get()
-        } else {
-            None
-        }
+        self.token.get()
     }
 }
 
@@ -335,9 +325,9 @@ fn propose(tools: &Tools, store: &Store, draft: i64, args: &Value, now: i64) -> 
     // Counted after the pass, which adds to the text: the limits hold for
     // what the person sees and what is filed.
     let fits = part.chars().count() <= PART_CHARS
-        && !part.contains('\n')
+        && !part.chars().any(char::is_control)
         && (1..=TITLE_CHARS).contains(&title.chars().count())
-        && !title.contains('\n')
+        && !title.chars().any(char::is_control)
         && (1..=BODY_CHARS).contains(&body.chars().count());
     if !fits {
         return error(BAD_TICKET);

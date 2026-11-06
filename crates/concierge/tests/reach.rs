@@ -218,6 +218,19 @@ async fn an_answer_that_is_not_json_is_unknown() {
 }
 
 #[tokio::test]
+async fn a_token_goes_to_no_plain_http_base_with_an_at() {
+    for base in [
+        "http://127.0.0.1@evil.example",
+        "http://localhost:80@evil.example",
+        "http://evil.example@127.0.0.1",
+    ] {
+        let a = Anonymous::new_at(base);
+        let e = a.issue_as("acme/web", 1, Some("t")).await.unwrap_err();
+        assert!(e.contains("not sent over plain http"), "{base}: {e}");
+    }
+}
+
+#[tokio::test]
 async fn nothing_listening_is_unknown() {
     let a = Anonymous::new_at("http://127.0.0.1:9");
     assert_eq!(a.visibility("acme/web").await, Seen::Unknown);

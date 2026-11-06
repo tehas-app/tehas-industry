@@ -214,3 +214,47 @@ async fn choices_beside_the_last_words_are_kept() {
     assert_eq!(reply.text, "Is it the chat on the ticket page?");
     assert_eq!(reply.choices, Some(vec!["Yes, that chat".to_owned()]));
 }
+
+#[tokio::test]
+async fn a_public_repos_issues_are_read_with_the_apps_token_once_there_is_one() {
+    let dir = common::tmp("turn-public-token");
+    let github = fake::start();
+    github.set("/search/issues", 200, &json!({"items": []}));
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    let search = call("search_issues", json!({"words": "token panel"}));
+    // None minted yet: read as a stranger.
+    wizard::tools::run(&tools, &store, draft, &search, NOW).await;
+    tools.token.set(wizard::Secret::new("app-token"));
+    wizard::tools::run(&tools, &store, draft, &search, NOW).await;
+    let seen: Vec<_> = github
+        .seen()
+        .into_iter()
+        .filter(|s| s.path == "/search/issues")
+        .collect();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].headers.contains_key("authorization"));
+    assert_eq!(seen[1].headers["authorization"], "Bearer app-token");
+}
+
+#[tokio::test]
+async fn a_proposed_title_with_a_control_character_is_refused() {
+    let dir = common::tmp("turn-control");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.mark_searched(draft).unwrap();
+    // Other control characters are dropped by the neutral pass before this.
+    for title in ["one\rtwo", "tab\there"] {
+        let propose = call(
+            "propose_ticket",
+            json!({"kind": "feature", "part": "Token use panel", "title": title,
+                   "body": "A row per day."}),
+        );
+        let out = wizard::tools::run(&tools, &store, draft, &propose, NOW).await;
+        assert!(out["error"].as_str().is_some(), "{title:?}: {out}");
+    }
+    assert_eq!(store.draft(draft).unwrap().unwrap().title, None);
+}

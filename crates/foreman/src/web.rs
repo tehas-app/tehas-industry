@@ -686,10 +686,18 @@ impl App {
             now: now(),
         };
         match wizard_api::serve(&env, method, path, &query, &body, &person).await {
-            Some(r) => json_answer(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &r.body,
-            ),
+            Some(r) => {
+                // Only GitHub refusing the person's token answers 401 here.
+                // Its sessions end, so the wizard asks for a sign-in and the
+                // sign-in mints a new token.
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                )
+            }
             None => not_found(),
         }
     }

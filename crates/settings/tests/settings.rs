@@ -3744,6 +3744,16 @@ fn a_bad_wizard_section_stops_loading() {
             "industry.toml: wizard url \"http://wizard.tehas/\" is not an origin",
         ),
         (
+            "url = \"http://wizard.tehas\"",
+            "url = \"http://wizard.tehas:80\"",
+            "industry.toml: wizard url \"http://wizard.tehas:80\" names its scheme's default port",
+        ),
+        (
+            "url = \"http://wizard.tehas\"",
+            "url = \"https://wizard.tehas:443\"",
+            "industry.toml: wizard url \"https://wizard.tehas:443\" names its scheme's default port",
+        ),
+        (
             "listen = \"0.0.0.0:8492\"",
             "listen = \"wizard\"",
             "industry.toml: wizard listen \"wizard\" is not an address and port",

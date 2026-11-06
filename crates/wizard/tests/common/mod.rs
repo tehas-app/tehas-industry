@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -136,20 +135,39 @@ pub fn propose_call() -> Call {
     )
 }
 
+/// Writes an executable script through a child process, so this process
+/// never holds the file open for writing: a test thread forking just then
+/// would carry that open file into its child and make running the script
+/// fail with ETXTBSY.
+pub fn write_script(path: &Path, body: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{}", path.display());
+}
+
 /// A stand-in for vipune that writes each call to `log` and finds one
 /// memory.
 pub fn vipune(dir: &Path) -> (String, PathBuf) {
     let log = dir.join("vipune.log");
     let bin = dir.join("vipune");
-    fs::write(
+    write_script(
         &bin,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"never show a 0-token row\", \"similarity\": 0.8}}]}}\nEOF\n",
             log.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (bin.to_string_lossy().into_owned(), log)
 }
 

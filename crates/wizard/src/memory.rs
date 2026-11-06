@@ -47,16 +47,15 @@ pub async fn search_with(bin: &str, project: &str, topic: &str) -> Vec<Memory> {
 
 async fn ask(bin: &str, project: &str, topic: &str) -> Option<Vec<Memory>> {
     let mut cmd = Command::new(bin);
-    let mut child = crate::scrubbed(&mut cmd)
+    crate::scrubbed(&mut cmd)
         .args(["--project", project, "search"])
         .args(["--no-hybrid", "--recency", "0.0", "--limit", "5"])
         .args(["--no-touch", "--json", "--", topic])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .kill_on_drop(true);
+    let mut child = crate::spawn(&mut cmd, "vipune").await.ok()?;
     let mut out = Vec::new();
     // One byte past the limit tells "too large" from "exactly the limit".
     child

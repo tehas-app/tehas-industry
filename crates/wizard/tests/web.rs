@@ -225,6 +225,12 @@ async fn file_twice_files_once() {
     assert_eq!(sent.headers["host"], "industry.example.org");
     let body: Value = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["factory"], "acme");
+    // The key is the draft's id and its token.
+    let key = body["draft"].as_str().unwrap();
+    let token = key.strip_prefix(&format!("w{id}-")).unwrap();
+    assert_eq!(token.len(), 32, "{key}");
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert_eq!(key, w.app.store().filing_key(id).unwrap());
     assert_eq!(body["title"], "Show tokens per day in the Token use panel");
     // A filed draft is not discarded here.
     let (s, _) = w
@@ -249,7 +255,7 @@ async fn a_409_from_foreman_passes_through_and_the_draft_stays_unfiled() {
     w.foreman.set(
         "/wizard/file",
         409,
-        &json!({"error": "Check GitHub before filing again."}),
+        &json!({"error": "Wait a few minutes, then press File again."}),
     );
     let (s, a) = w
         .ask(
@@ -259,7 +265,7 @@ async fn a_409_from_foreman_passes_through_and_the_draft_stays_unfiled() {
         )
         .await;
     assert_eq!(s, 409);
-    assert_eq!(a["error"], "Check GitHub before filing again.");
+    assert_eq!(a["error"], "Wait a few minutes, then press File again.");
     let (_, shown) = w.show(id).await;
     assert_eq!(shown["draft"]["filed_number"], Value::Null);
 }
@@ -472,6 +478,38 @@ async fn change_supersedes_later_lines() {
     assert!(!sent.contains("the token panel"));
     assert!(sent.contains("the activity panel"));
     assert!(sent.contains("a row per day"));
+}
+
+#[tokio::test]
+async fn change_before_the_card_leaves_nothing_to_file() {
+    let (w, id, v) = filed_world().await;
+    let (_, shown) = w.show(id).await;
+    assert!(shown["draft"]["title"].is_string());
+    // Back to the answer the card followed.
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/change"),
+            Some(json!({"step": 2, "version": v})),
+        )
+        .await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(a["card_cleared"], true);
+    let v = a["version"].as_u64().unwrap();
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["version"].as_u64(), Some(v));
+    assert_eq!(shown["draft"]["title"], Value::Null);
+    assert_eq!(shown["draft"]["body"], Value::Null);
+    assert_eq!(shown["draft"]["part"], Value::Null);
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!((s, a["error"].as_str()), (409, Some(web::NOTHING_TO_FILE)));
+    assert_eq!(w.foreman.asked("/wizard/file"), 0);
 }
 
 #[tokio::test]
@@ -795,9 +833,9 @@ fn slow_foreman(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
     url
 }
 
-#[tokio::test]
-async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
-    let dir = common::tmp("web-gone");
+/// A world whose foreman takes half a second to file, and how many it filed.
+fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
+    let dir = common::tmp(name);
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -821,6 +859,12 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
         clock: Arc::new(AtomicI64::new(NOW)),
         _dir: dir,
     };
+    (w, files)
+}
+
+#[tokio::test]
+async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
+    let (w, files) = slow_world("web-gone");
     let (id, v) = w.start("feature").await;
     let v = w.say(id, v, "I want tokens per day").await;
     let v = w.say(id, v, "yes, the token panel").await;
@@ -845,4 +889,45 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
     assert!(!w.app.filing_kept(id));
     let (_, a) = w.say_only(id, v, "one more thing").await;
     assert_ne!(a["error"], web::BUSY, "{a}");
+}
+
+#[tokio::test]
+async fn a_draft_being_filed_is_not_discarded() {
+    let (w, files) = slow_world("web-held");
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    let (other, _) = w.start("bug").await;
+    let req = Request::post(format!("/api/acme/drafts/{id}/file"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
+        .unwrap();
+    let press = tokio::spawn(Arc::clone(&w.app).handle(req));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let (s, a) = w
+        .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
+        .await;
+    assert_eq!((s, a["error"].as_str()), (409, Some(web::BUSY)));
+    // Discard-all leaves the draft being filed and counts only the others.
+    let (s, a) = w
+        .ask(
+            "POST",
+            "/api/acme/drafts/discard-all",
+            Some(json!({"count": 2})),
+        )
+        .await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(
+        (a["discarded"].as_u64(), a["filing"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert!(w.app.store().draft(other).unwrap().is_none());
+    let res = press.await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        w.app.store().draft(id).unwrap().unwrap().filed_number,
+        Some(21)
+    );
+    assert!(!w.app.filing_kept(id));
 }

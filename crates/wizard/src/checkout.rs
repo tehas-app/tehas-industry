@@ -131,14 +131,55 @@ impl Checkout {
         let url = format!("{}/{}.git", self.remote, self.repo);
         let root = self.root.to_string_lossy().into_owned();
         if self.root.join(".git").is_dir() {
-            self.git(&askpass, &["-C", &root, "fetch", "--depth", "1", "origin"])
-                .await?;
-            self.git(&askpass, &["-C", &root, "reset", "--hard", "origin/HEAD"])
+            let fetched = match self
+                .git(&askpass, &["-C", &root, "fetch", "--depth", "1", "origin"])
                 .await
-        } else {
-            self.git(&askpass, &["clone", "--depth", "1", &url, &root])
-                .await
+            {
+                Ok(()) => {
+                    self.git(&askpass, &["-C", &root, "reset", "--hard", "origin/HEAD"])
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            if fetched.is_err() {
+                // A tree that may be half fetched is not kept: the next
+                // refresh clones it again.
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+            return fetched;
         }
+        // Cloned beside the root and moved in whole, so a clone cut off
+        // half way never looks like a checkout.
+        let tmp = self.staging()?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        let staged = tmp.to_string_lossy().into_owned();
+        let cloned = match self
+            .git(&askpass, &["clone", "--depth", "1", &url, &staged])
+            .await
+        {
+            Ok(()) => {
+                // A root left with no `.git` holds nothing worth keeping.
+                let _ = std::fs::remove_dir_all(&self.root);
+                std::fs::rename(&tmp, &self.root)
+                    .map_err(|_| "the new checkout could not be moved in".to_owned())
+            }
+            Err(e) => Err(e),
+        };
+        if cloned.is_err() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        cloned
+    }
+
+    /// Where a clone is made before it becomes the root: `<root>.tmp`.
+    fn staging(&self) -> Result<PathBuf, String> {
+        let name = self
+            .root
+            .file_name()
+            .ok_or_else(|| "the checkout has no directory name".to_owned())?;
+        let mut name = name.to_owned();
+        name.push(".tmp");
+        Ok(self.root.with_file_name(name))
     }
 
     async fn git(&self, askpass: &Path, args: &[&str]) -> Result<(), String> {
@@ -152,7 +193,10 @@ impl Checkout {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let status = tokio::time::timeout(GIT_TIMEOUT, cmd.status())
+        let mut child = crate::spawn(&mut cmd, "git")
+            .await
+            .map_err(|_| "git could not be run".to_owned())?;
+        let status = tokio::time::timeout(GIT_TIMEOUT, child.wait())
             .await
             .map_err(|_| "git did not finish in time".to_owned())?
             .map_err(|_| "git could not be run".to_owned())?;
