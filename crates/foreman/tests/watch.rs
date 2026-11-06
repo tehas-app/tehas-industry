@@ -142,6 +142,7 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         lanes: 1,
         reserved: Default::default(),
         markers: Default::default(),
+        managed: false,
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.

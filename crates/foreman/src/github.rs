@@ -379,7 +379,7 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
 }
 
 /// `owner/name`, checked before it goes into a URL or a query.
-fn split_repo(repo: &str) -> Result<(&str, &str), String> {
+pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     let ok = |s: &str| {
         !s.is_empty()
             && s != "."
@@ -696,7 +696,7 @@ impl Gh {
     /// task that runs it asking forever. `pages_max` is this side's own count
     /// of pages, so the ceiling is a property of paging a connection here and
     /// not of whichever reader remembered to ask for it.
-    async fn connection(
+    pub(crate) async fn connection(
         &self,
         token: &str,
         query: impl Fn(Value) -> Value,
@@ -743,6 +743,31 @@ impl Gh {
             after = Value::from(next);
         }
         unreachable!("the page bound returns")
+    }
+
+    /// One GraphQL request, its `data` as GitHub answered it: a read that is
+    /// not one answer, or a mutation, which has no connection to page. `name`
+    /// names it in a reason, which never holds the request.
+    pub(crate) async fn graphql(&self, query: Value, name: &str) -> Result<Value, String> {
+        let token = self.token().await?;
+        let url = format!("{}/graphql", self.api);
+        let (status, body) = self
+            .ask(Method::POST, &url, &token, Some(query))
+            .await
+            .map_err(|e| format!("the {name}: {e}"))?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the {name}"));
+        }
+        let mut v: Value = serde_json::from_slice(&body)
+            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
+        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+            let why = e["message"].as_str().unwrap_or("no message");
+            return Err(format!("the {name} failed: {why}"));
+        }
+        match v.get_mut("data").map(Value::take) {
+            Some(d) if d.is_object() => Ok(d),
+            _ => Err(format!("the {name} gave no data")),
+        }
     }
 
     /// The repository's open issues, every page: number, title, state,

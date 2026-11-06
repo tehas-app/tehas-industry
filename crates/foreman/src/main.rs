@@ -311,6 +311,8 @@ struct ReadyFactory {
     /// The name the gate's `factory history <p>` is asked for, checked in
     /// `ready` where it is read.
     project: String,
+    /// `[foreman] tickets` for this factory is `managed`.
+    managed: bool,
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -446,6 +448,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             schedule,
             mcp_key,
             project,
+            managed: settings.tickets(name) == settings::Tickets::Managed,
         });
     }
     if !problems.is_empty() {
@@ -543,6 +546,7 @@ async fn serve(s: Serve) -> ExitCode {
             schedule,
             mcp_key,
             project,
+            managed,
         } = ready;
         let session: Arc<dyn Sink> = Arc::new(Session::start(
             spec,
@@ -567,6 +571,7 @@ async fn serve(s: Serve) -> ExitCode {
                 lanes: c.lanes,
                 reserved: c.reserved,
                 markers: c.markers,
+                managed,
                 mcp,
                 index,
                 of,
