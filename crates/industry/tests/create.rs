@@ -720,13 +720,14 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         )
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
-    let tail = &order[order.len() - 7..];
+    let tail = &order[order.len() - 8..];
     assert_eq!(
         tail,
         [
             "bootstrap.sh user",
             "bootstrap.sh check",
             "install.sh",
+            "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             "install.sh --check",
@@ -759,6 +760,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "point tehas at the instance",
             "push the tokens",
             "tehas setup",
+            "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
@@ -1371,6 +1373,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         records: Some("/tmp/r.jsonl".into()),
         servers: main_served(),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
+        catalog: None,
     });
     let fake = fresh_machine();
     create(
@@ -1440,6 +1443,7 @@ fn a_factory_on_industrys_models_needs_a_server_in_its_pool() {
         records: Some("/tmp/r.jsonl".into()),
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+        catalog: None,
     });
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
@@ -1457,6 +1461,7 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
         records: Some("/tmp/r.jsonl".into()),
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
+        catalog: None,
     });
     let fake = fresh_machine();
     run_create(&fake, &d, &s).unwrap();
@@ -1648,6 +1653,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         records: Some("/tmp/r.jsonl".into()),
         servers: main_served(),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+        catalog: None,
     });
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
@@ -1760,6 +1766,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "push the app's key",
             "tehas setup",
             "remove the app key setup was given",
+            "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
@@ -2584,6 +2591,29 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
             l.contains("'tehas-*.timer' 'tehas-*.path' tehas-energy.service tehas-top.service")
         );
         assert!(!l.contains("mcp"), "the MCP unit is not started here: {l}");
+    }
+}
+
+#[test]
+fn create_enables_the_cleaners_timer_before_the_start() {
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    let ids = Ids {
+        uid: 1001,
+        gid: 1002,
+    };
+    for from in [checkout(), From::Release { setup: &setup }] {
+        let src = sources(&files, from);
+        let steps = install_steps(&machine(), ids, &src);
+        let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
+        let enable = at("enable the cleaner's timer");
+        assert!(enable < at("start the enabled timers and paths"));
+        let l = args(&steps[enable]);
+        assert!(
+            l.ends_with("systemctl --user enable tehas-clean.timer"),
+            "{l}"
+        );
+        assert!(!l.contains("--now"), "the start step starts it: {l}");
     }
 }
 

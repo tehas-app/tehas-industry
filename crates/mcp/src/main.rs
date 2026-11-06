@@ -264,7 +264,7 @@ fn bot_of(dir: &std::path::Path) -> Option<String> {
     ["TEHAS_BOT_LOGIN", "TEHAS_LOGIN"]
         .into_iter()
         .filter_map(|name| settings::env_value(&env, name))
-        .find(|v| settings::is_login(records::slug(v)))
+        .find(|v| settings::is_login(settings::login_slug(v)))
 }
 
 /// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
@@ -508,8 +508,8 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
 /// The one SQL statement of the decisions: the comments of `projects` that
 /// carry a decision, newest first. `Index::past` is not used: it keeps only a
 /// decision that started a cycle, and the records answer for `person` and `ask`
-/// too. The author is narrowed by its fold (`records::login_fold`) and then
-/// decided in Rust with [`records::same_login`], not matched by SQL's `=`
+/// too. The author is narrowed by its fold (`settings::login_fold`) and then
+/// decided in Rust with [`settings::same_login`], not matched by SQL's `=`
 /// alone: the index holds the login GitHub returned and the settings hold what
 /// a person typed, and a record that silently vanished over a letter's case or
 /// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
@@ -708,7 +708,7 @@ impl Store {
         after: &str,
         bot: &str,
     ) -> Result<Vec<String>, String> {
-        let fold = records::login_fold(bot);
+        let fold = settings::login_fold(bot);
         let rows = self.db.prepare_and_map(
             "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
@@ -725,7 +725,7 @@ impl Store {
         )?;
         Ok(rows
             .into_iter()
-            .filter(|(_, folded)| records::same_login(folded, bot))
+            .filter(|(_, folded)| settings::same_login(folded, bot))
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
             .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
@@ -785,8 +785,8 @@ impl records::Records for Store {
             Arguments::new()
                 .with(&issue)
                 .many(&projects)
-                .text(&records::login_fold(me))
-                .text(&records::login_fold(bot))
+                .text(&settings::login_fold(me))
+                .text(&settings::login_fold(bot))
                 .with(&limit),
             |r| {
                 Ok((
@@ -808,7 +808,7 @@ impl records::Records for Store {
         for (project, issue, comment, at, body, folded, pull, state, reason, merged, labels) in rows
         {
             // The statement matched the fold; the record needs the account.
-            if !records::same_login(&folded, me) {
+            if !settings::same_login(&folded, me) {
                 continue;
             }
             // The action is the marker's own word, read from the comment.

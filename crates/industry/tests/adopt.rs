@@ -343,7 +343,8 @@ fn after_the_move_the_tools_docs_and_units_follow() {
     let enable = &calls[at("systemctl --user enable")];
     assert!(
         enable.ends_with(
-            "systemctl --user enable tehas-dispatch.path tehas-dispatch.timer tehas-refresh.timer"
+            "systemctl --user enable tehas-dispatch.path tehas-dispatch.timer tehas-refresh.timer \
+             tehas-clean.timer"
         ),
         "{enable}"
     );
@@ -357,6 +358,25 @@ fn after_the_move_the_tools_docs_and_units_follow() {
             && l.contains("9 rows in 2 tables")
             && l.contains("the same as the source")),
         "{said:?}"
+    );
+}
+
+#[test]
+fn the_cleaners_timer_is_enabled_once_whether_the_source_had_it_or_not() {
+    let enable = |units: &[&str]| {
+        let units: Vec<String> = units.iter().map(|u| (*u).to_owned()).collect();
+        let steps = after_steps(&machine(), IDS, TREE, &units);
+        line(steps.last().unwrap())
+    };
+    let l = enable(&["tehas-refresh.timer"]);
+    assert!(
+        l.ends_with("systemctl --user enable tehas-refresh.timer tehas-clean.timer"),
+        "{l}"
+    );
+    let l = enable(&["tehas-clean.timer", "tehas-refresh.timer"]);
+    assert!(
+        l.ends_with("systemctl --user enable tehas-clean.timer tehas-refresh.timer"),
+        "{l}"
     );
 }
 

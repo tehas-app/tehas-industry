@@ -344,13 +344,6 @@ fn names(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A login as GraphQL and REST both name it: `<slug>[bot]` and `<slug>` are
-/// the same app.
-fn same(a: &str, b: &str) -> bool {
-    let bare = |l: &str| l.strip_suffix("[bot]").unwrap_or(l).to_ascii_lowercase();
-    bare(a) == bare(b)
-}
-
 /// The pull requests `login` opened from a cycle's branch, in GitHub's answer
 /// to [`query`]. A list past one page is an error: a half-read answer would
 /// hide a waiting pull request or a merge. A pull request that does not close
@@ -375,7 +368,7 @@ pub fn changes(answer: &Value, login: &str) -> Result<Vec<Change>, String> {
             let Some(issue) = pull::issue_of(&text(p, "headRefName")) else {
                 continue;
             };
-            if !same(p["author"]["login"].as_str().unwrap_or_default(), login) {
+            if !settings::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
                 continue;
             }
             let Some(number) = p["number"].as_u64() else {

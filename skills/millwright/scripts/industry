@@ -6,19 +6,22 @@
 # Usage: industry status [industry]
 #   status      one line per factory of the industry:
 #                 <factory> <reason>... | <detail>
-#               reasons: park (a stop newer than the last sweep), idle (a
-#               free slot and fewer queued than free slots plus one), health
-#               (a warn, fail or stale health line), unreadable (no status
-#               read at all: `| refused: <answer>` when the factory's server
-#               refused it, else `| no status (exit N: <first line on
-#               standard error>)`), disk (a
-#               file system under the floor, MW_DISK_FLOOR), stale (a
-#               ticket or an ask untouched for MW_STALE_HOURS), merges (a
-#               queue to clear, the factory's own pull requests waiting for a
-#               person in a number that queue cannot clear, and nothing merged
-#               in the window, so feeding it more only parks pull requests), or
-#               ok. A sweep read from the health page because the MCP
-#               server refused says `stops not read` and is not recorded.
+#               reasons: held (a person drained or stopped it on purpose
+#               through industry; the line is then only the note, as
+#               `<factory> held | <note>`, with no other reason, and the
+#               sweep is not recorded), park (a stop newer than the last
+#               sweep), idle (a free slot and fewer queued than free slots
+#               plus one), health (a warn, fail or stale health line),
+#               unreadable (no status read at all: `| refused: <answer>`
+#               when the factory's server refused it, else `| no status
+#               (exit N: <first line on standard error>)`), disk (a file
+#               system under the floor, MW_DISK_FLOOR), stale (a ticket or an
+#               ask untouched for MW_STALE_HOURS), merges (a queue to clear,
+#               the factory's own pull requests waiting for a person in a
+#               number that queue cannot clear, and nothing merged in the
+#               window, so feeding it more only parks pull requests), or ok.
+#               A sweep read from the health page because the MCP server
+#               refused says `stops not read` and is not recorded.
 #               The industry is the argument, else MW_INDUSTRY of the
 #               factory MW_FACTORY or MW_FACTORY_FILE names.
 #
@@ -77,6 +80,14 @@ for f in "$dir"/*.env; do
   last=$(as_factory "$f" "$here/mw-mem" observed sweep 1 | cut -d' ' -f2)
   out=$(as_factory "$f" "$factory_cmd" status --sweep 2>"$errf")
   rc=$?
+  held=$(sed -n 's/^held //p' <<<"$out" | head -1)
+  if [ -n "$held" ]; then
+    # Held on purpose: a pass leaves it alone. Not recorded as swept, so a
+    # stop from before the hold is still seen once it lifts.
+    echo "$fac held | $held"
+    answered=1
+    continue
+  fi
   health=$(sed -n 's/^health //p' <<<"$out" | head -1)
   if [ "$rc" -ne 0 ] || [ -z "$health" ]; then
     # Not recorded as swept: its stops are still to be seen. A refusal is
