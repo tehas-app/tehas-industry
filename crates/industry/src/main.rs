@@ -79,8 +79,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   does nothing after, and leaves an inconsistent copy: destroy
                   and create the machine again, never start it on that copy.
                   A malformed --from exits 78 before anything runs
-  factory drain   start nothing more and wait until no cycle runs. The drain
-                  holds until undrain, also if this command is stopped
+  factory drain   start nothing more and wait until no cycle runs, saying
+                  every 5 minutes which cycles still run. After 30 minutes
+                  it stops waiting and fails, naming them. The drain holds
+                  until undrain, also then or if this command is stopped
   factory undrain clear the drain; the loop sets the factory's limits again
   factory start   start the factory's machine
   factory stop    stop the machine of a drained factory with no cycle running
@@ -672,7 +674,7 @@ async fn factory(
         }
         Op::Drain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::drain(&backend, name, &mut say)
+            lifecycle::drain(&backend, name, lifecycle::DRAIN_FOR, &mut say)
                 .await
                 .map_err(lifecycle::Stop::Failed)
         }
@@ -957,7 +959,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Drain(name) => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::drain(&backend, name, &mut say).await
+            lifecycle::drain(&backend, name, lifecycle::DRAIN_FOR, &mut say).await
         }
         Gated::Undrain(name) => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
