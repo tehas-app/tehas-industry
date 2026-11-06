@@ -416,6 +416,11 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
     std::fs::write(dir.join("settings.json"), "{}").unwrap();
+    std::fs::write(
+        dir.join("sandbox.Dockerfile"),
+        "ARG TEHAS_BASE\nFROM $TEHAS_BASE\n",
+    )
+    .unwrap();
     let f = settings::Factory {
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -446,9 +451,10 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         [
             "push instance.env",
             "push models.json",
-            "push settings.json"
+            "push settings.json",
+            "push sandbox.Dockerfile"
         ],
-        "FACTORY_FILES less factory.toml, the three tehas reads"
+        "FACTORY_FILES less factory.toml, the four tehas reads"
     );
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive.
@@ -474,7 +480,11 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         .collect();
     assert_eq!(
         what,
-        ["push instance.env", "push models.json"],
+        [
+            "push instance.env",
+            "push models.json",
+            "push sandbox.Dockerfile"
+        ],
         "a symlink is not a file of the factory's"
     );
 }
