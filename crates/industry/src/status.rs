@@ -7,6 +7,7 @@ use decision::{Priority, Seconds};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
+use crate::hold::Hold;
 use crate::line;
 use crate::liveness;
 use crate::tick::{Memory, why_text};
@@ -88,6 +89,11 @@ pub struct Factory {
     pub problem: Option<String>,
     /// When its limit was last set.
     pub limit_at: Option<Seconds>,
+    /// The note of a person's drain or stop, as the loop read it this
+    /// turn: the factory is held on purpose. Default, so a snapshot
+    /// written before this existed still reads.
+    #[serde(default)]
+    pub hold: Option<Hold>,
 }
 
 fn priority_word(p: Priority) -> &'static str {
@@ -127,6 +133,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         blockers: Vec::new(),
                         problem: memory.problem.get(&f.name).cloned(),
                         limit_at: memory.sent.get(&f.name).map(|s| s.at),
+                        hold: None,
                     }
                 })
                 .collect();
@@ -145,6 +152,15 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         alerts: Vec::new(),
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
+    }
+}
+
+impl Snapshot {
+    /// Give each factory the hold note `read` finds for it.
+    pub fn set_holds(&mut self, mut read: impl FnMut(&str) -> Option<Hold>) {
+        for f in self.pools.iter_mut().flat_map(|p| &mut p.factories) {
+            f.hold = read(&f.name);
+        }
     }
 }
 
@@ -204,6 +220,9 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                     "  {:width$}  last reported running {runs}, factory.toml says {}: industry factory upgrade {}",
                     "", f.tag, f.name
                 ));
+            }
+            if let Some(h) = &f.hold {
+                out.push(format!("  {:width$}  held: {}", "", h.line()));
             }
             if let Some(problem) = &f.problem {
                 out.push(format!("  {:width$}  {problem}", ""));

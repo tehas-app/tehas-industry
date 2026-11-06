@@ -124,9 +124,8 @@ pub enum Source {
 /// writes, else the person `actor` names. An event with no actor (a deleted
 /// account) is the factory's: nobody can be named for it.
 pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
-    let bare = |l: &str| l.strip_suffix("[bot]").unwrap_or(l).to_owned();
     match actor {
-        Some(a) if bare(a) == bare(app) => Source::App,
+        Some(a) if settings::same_login(a, app) => Source::App,
         _ if FACTORY_LABELS.contains(&label) => Source::Factory,
         Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
         _ => Source::Factory,

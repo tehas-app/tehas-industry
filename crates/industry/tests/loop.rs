@@ -222,6 +222,7 @@ fn gateway(path: &std::path::Path) -> settings::Gateway {
         records: Some(path.to_path_buf()),
         servers: BTreeMap::new(),
         models: "{}".to_owned(),
+        catalog: None,
     }
 }
 

@@ -10,6 +10,7 @@ use front::access::{
     self, Cache, FRESH, GitHub, Permission, Unreachable, Verdict, permission_from, private_from,
     verdict,
 };
+use front::github::Api;
 use front::route::{EdgeName, Route, route};
 use front::session::{CODE_LIFE, LOGIN_LIFE, STATE_LIFE, Sessions};
 use front::{cookie, health, machine, secrets, token, util};
@@ -371,6 +372,29 @@ async fn a_public_repository_lets_any_signed_in_account_in() {
         access::check(&gh, &cache, "janit/tehas", "anyone", 1000).await,
         Verdict::Allowed
     );
+}
+
+/// Front takes settings' login rule: a login it refuses never reaches
+/// GitHub, so the real client answers with no network at all.
+#[tokio::test]
+async fn front_refuses_a_login_the_settings_rule_refuses() {
+    let api = Api::new(
+        "id",
+        secrets::Secret::new("secret"),
+        secrets::Bot::Token(secrets::Secret::new("token")),
+        "https://example.org/callback",
+    );
+    for login in ["a-", "-a", "a--b", "", &"a".repeat(40)] {
+        assert!(!settings::is_login(login), "{login:?}");
+        assert_eq!(
+            api.permission("tehas/tehas", login).await,
+            Ok(Permission::None),
+            "{login:?}"
+        );
+    }
+    for login in ["a", "A-b", &"a".repeat(39)] {
+        assert!(settings::is_login(login), "{login:?}");
+    }
 }
 
 // --- Sessions ----------------------------------------------------------------
