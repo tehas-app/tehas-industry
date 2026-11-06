@@ -1947,6 +1947,7 @@ fn chat_of(factories: &[&str]) -> settings::Foreman {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        senders: Default::default(),
     }
 }
 

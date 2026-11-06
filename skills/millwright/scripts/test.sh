@@ -599,13 +599,29 @@ check "a held factory is not recorded as swept" "$swept" \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 cp "$tmp/f2.sweep" "$STUB/f2.sweep"
 rm "$STUB/f2.sweep"
-check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
-check "and the first line it wrote, without the millwright prefix" "f2 health | no status (exit 1: no status from the factory)" \
+check "a factory that does not answer: unreadable" "f2 unreadable | no status (exit 1)" "$(ind status | grep '^f2')"
+check "and the first line it wrote, without the millwright prefix" "f2 unreadable | no status (exit 1: no status from the factory)" \
   "$(SWEEP_ERR=$'millwright: no status from the factory\nsecond line' ind status | grep '^f2')"
-check "a refusal after another line is still a refusal" "f2 health | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
+check "a refusal after another line is still a refusal" "f2 unreadable | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
   "$(SWEEP_ERR=$'warning: x\nindustry-mcp: factory_status: the MCP server refused the request: 403' ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+ind status >/dev/null
+check "one factory read is a sweep that ran" 0 $?
+mv "$STUB/f1.sweep" "$STUB/f1.sweep.kept"
+out=$(ind status 2>"$tmp/ind.err")
+check "every factory unreadable exits 1" 1 $?
+check "and each is named" "f1 unreadable|f2 unreadable" "$(cut -d' ' -f1,2 <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+check "and it says none was read" 1 "$(grep -c 'no factory of i1 was read' "$tmp/ind.err")"
+mv "$STUB/f1.sweep.kept" "$STUB/f1.sweep"
+# Read from the health page after the MCP server refused: no stops are seen,
+# so the sweep is said and not recorded.
+printf 'source health-page (mcp refused: 401)\nhealth pass Working on #7.\nfree 0\nwaiting 1\nqueued 3\n' >"$STUB/f2.sweep"
+check "a sweep from the health page says the stops were not read" \
+  "f2 ok | free 0, queued 3; stops not read, health-page (mcp refused: 401)" "$(ind status | grep '^f2')"
+check "and is not recorded as swept" 2 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+rm "$STUB/f2.sweep"
 echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
 out=$(ind status 2>/dev/null)
 check "a broken settings file exits 78" 78 $?
@@ -945,13 +961,13 @@ check "and industry-mcp was not run" 0 "$(wc -l <"$MCP_LOG")"
 # No SSH settings: the MCP way in does not need them.
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 : >"$MCP_LOG"
-check "mcp reach: status goes through industry-mcp" "mcp call factory_status" "$(mf status 2>&1)"
+check "mcp reach: status goes through industry-mcp" "mcp status" "$(mf status 2>&1)"
 check "mcp reach: the sweep goes through industry-mcp" "mcp status-sweep" "$(mf status --sweep 2>&1)"
 check "mcp reach: history of an issue" "mcp history --issue 12" "$(mf history 12 2>&1)"
 check "mcp reach: history" "mcp history" "$(mf history 2>&1)"
 mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
-check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
+check "and only industry-mcp was run" "status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
 # The chat exports its own factory's MCP pair, and a session loads the others
 # with it still set. Each read goes to the loaded factory's URL with that
@@ -1008,12 +1024,12 @@ sweep() {
 }
 w1 MW_MCP_URL=http://w1
 check "a sweep the adapter stops for a missing setting says which" \
-  "w1 health | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
+  "w1 unreadable | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
 echo key-w1 >"$tmp/secrets/INDUSTRY_MCP_KEY_W1"
 w1 MW_MCP_URL=http://w1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_W1"
 out=$(MCP_REFUSE=401 sweep)
-check "a sweep the server refuses: health with the reason" \
-  "w1 health | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
+check "a sweep the server refuses: unreadable with the reason" \
+  "w1 unreadable | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
 check "and not no status" 0 "$(grep -c 'no status' <<<"$out")"
 check "a refused factory is not recorded as swept" 0 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
@@ -1142,6 +1158,20 @@ check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
 check "queue with no move is the read, with the factory alone" "chat queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
+printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-foreman"
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+echo "mw $* $(cat)"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+check "approvals pipes the queue to industry-millwright, with the repository and the record" \
+  "mw approvals --repo o/r --record $tmp/approvals/i1/m1 {\"order\":1}" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals")"
+"$here/approvals" extra >/dev/null 2>&1
+check "approvals takes no argument" 64 $?
+rm "$tmp/bin/industry-millwright"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
+check "approvals without industry-millwright exits 78" 78 $?
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1

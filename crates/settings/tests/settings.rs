@@ -1913,6 +1913,7 @@ fn foreman_loads() {
             url: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
+            senders: Default::default(),
         })
     );
 }
@@ -1934,6 +1935,64 @@ fn chat_is_read_as_foreman_with_a_note() {
         "{:?}",
         s.notes
     );
+}
+
+#[test]
+fn a_sender_parses() {
+    let repo = foreman_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
+    );
+    let senders = repo.load().unwrap().foreman.unwrap().senders;
+    assert_eq!(
+        senders,
+        std::collections::BTreeMap::from([(
+            "work-session".to_owned(),
+            settings::Sender {
+                factories: vec!["acme-web".to_owned()]
+            }
+        )])
+    );
+    assert_eq!(
+        settings::sender_key_env("work-session"),
+        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION"
+    );
+}
+
+#[test]
+fn a_sender_naming_a_factory_outside_foreman_is_refused() {
+    let repo = foreman_repo();
+    repo.factory("acme-api");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-api\"]\n"),
+    );
+    refused(
+        &repo,
+        "factory \"acme-api\" is not one of [foreman] factories",
+    );
+}
+
+#[test]
+fn a_malformed_sender_is_refused() {
+    for (name, factories, says) in [
+        ("Work_Session", "[\"acme-web\"]", "is not a sender's name"),
+        ("9lives", "[\"acme-web\"]", "is not a sender's name"),
+        ("a--b", "[\"acme-web\"]", "is not a sender's name"),
+        ("work", "[]", "factories is empty"),
+        ("work", "[\"acme-web\", \"acme-web\"]", "named twice"),
+    ] {
+        let repo = foreman_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[foreman.senders.\"{name}\"]\nfactories = {factories}\n"),
+        );
+        refused(&repo, says);
+    }
 }
 
 #[test]

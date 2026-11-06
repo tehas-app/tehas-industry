@@ -1366,6 +1366,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         liveness: Vec::new(),
         alerts: Vec::new(),
         features: Vec::new(),
+        lines: Vec::new(),
     };
     let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");

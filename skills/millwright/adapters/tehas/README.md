@@ -110,8 +110,8 @@ when the server refuses a request.
 
 | Verb | Over MCP |
 | --- | --- |
-| `status` | `factory_status`, as JSON |
-| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused`. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
+| `status` | `factory_status`, as JSON; when `/mcp` refuses, the health page after a `source` line, as below |
+| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused`; when `/mcp` refuses, the health page, as below. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
 | `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
@@ -137,6 +137,18 @@ path's startable count: check what is in line before taking `queued` as
 work that can start. `stopped` is
 the time the issue was last updated, not the time the stop label went on.
 When a verb exits 69, say in the report what was not read and why.
+
+A refused read is its own case. When `/mcp` answers 401, 403 or 405, or 502
+from the proxy in front of it, `industry-mcp` exits 77, not 1. `status` and
+`status --sweep` then read the factory's health page, `GET /health` on the
+same origin, asked with no key, and print from it after a first line
+`source health-page (mcp refused: <status>)`. The page has the health, the
+queue, the cycles, the demand, the limit and the pause, so the sweep's
+`health`, `free`, `waiting` and `queued` lines are there; it names no stopped
+issues, so there are no `stopped` lines. They exit 77 only when the page does
+not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
+broken read path, not a factory that is down: read `/health` and GitHub, and
+say in the report what was not read.
 
 `disk` sends `disk-probe.sh`, and `clean` runs `tehasbot clean`, as the
 factory's user. Neither is in the factory API yet: both are marked GAP in

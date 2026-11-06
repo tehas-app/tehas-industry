@@ -30,6 +30,7 @@ fn chat() -> settings::Foreman {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        senders: Default::default(),
     }
 }
 

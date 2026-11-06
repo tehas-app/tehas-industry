@@ -39,6 +39,9 @@ pub struct Script {
     /// `seen`, which is how a test tells a slow answer from a connection
     /// that was never made.
     pub delay: Option<Duration>,
+    /// What `GET /health` answers, with no key asked: the HTTP status and
+    /// the page. None answers 404, as a host without the docs server.
+    pub health: Option<(u16, Value)>,
 }
 
 impl Script {
@@ -132,7 +135,19 @@ async fn answer(
     // The request is taken whole before it is answered: the client may be
     // waiting for its bytes to be read, so a delay before the body is read
     // would hold up the request itself rather than the answer.
+    let get = req.method() == hyper::Method::GET;
+    let path = req.uri().path().to_owned();
     let bytes = req.into_body().collect().await.unwrap().to_bytes();
+    if get && path == "/health" {
+        record.lock().unwrap().push(Seen {
+            headers,
+            body: json!({"get": path}),
+        });
+        return match &script.health {
+            Some((status, page)) => json_reply(*status, page.clone()),
+            None => empty(404),
+        };
+    }
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     record.lock().unwrap().push(Seen {
         headers: headers.clone(),

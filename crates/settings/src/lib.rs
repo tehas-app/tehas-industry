@@ -110,7 +110,14 @@
 //! wizard = true                  # optional, false by default: the ticket
 //!                                # wizard on each factory's dashboard; a
 //!                                # factory's own wins
+//!
+//! [foreman.senders.work-session] # optional, a program that may message
+//! factories = ["acme-web"]       # these sessions; each of [foreman]
 //! ```
+//!
+//! A sender's key is a secret, [`sender_key_env`] of its name
+//! (`INDUSTRY_FOREMAN_SENDER_WORK_SESSION`), never a setting (spec
+//! `2026-11-01-chat-messages.md`, "Senders").
 //!
 //! A factory's `factory.toml` may hold `[foreman]` with `tickets` and
 //! `wizard` only, to set them for that factory (specs
@@ -424,6 +431,31 @@ pub struct Foreman {
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
     pub wizard: bool,
+    /// The programs that may message a factory's session, by name.
+    pub senders: BTreeMap<String, Sender>,
+}
+
+/// A program that may message a session with its own key (spec
+/// `2026-11-01-chat-messages.md`, "Senders"): `[foreman.senders.<name>]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    /// The factories of `[foreman]` whose sessions it may reach.
+    pub factories: Vec<String>,
+}
+
+/// The variable in foreman's secrets that holds a sender's key.
+pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_FOREMAN_SENDER_";
+
+/// The variable that holds the key of the sender `name`. A sender's name
+/// has no `_`, so two names never share a variable.
+pub fn sender_key_env(name: &str) -> String {
+    format!("{SENDER_KEY_PREFIX}{}", env_suffix(name))
+}
+
+/// A sender's name: lowercase letters, digits and single `-` inside, at
+/// most 32. It becomes a variable's name, so nothing else is taken.
+pub fn is_sender_name(s: &str) -> bool {
+    is_name(s) && s.len() <= 32 && !s.contains("--") && s.as_bytes()[0].is_ascii_lowercase()
 }
 
 /// How a factory's tickets are kept (spec `2026-11-05-ticket-state.md`):
@@ -1181,6 +1213,8 @@ struct ForemanFile {
     url: Option<String>,
     tickets: Option<String>,
     wizard: Option<bool>,
+    #[serde(default)]
+    senders: BTreeMap<String, SenderFile>,
 }
 
 #[derive(Deserialize)]
@@ -1202,6 +1236,12 @@ struct WizardLimitsFile {
     tokens_per_factory_per_day: Option<u64>,
     messages_per_draft: Option<u32>,
     tokens_per_draft: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SenderFile {
+    factories: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -3201,6 +3241,7 @@ fn foreman(
         }
     }
     let tickets = tickets_of("industry.toml", c.tickets.as_deref(), problems).unwrap_or_default();
+    let senders = senders(c.senders, &c.factories, problems);
     if problems.len() != start {
         return None;
     }
@@ -3218,7 +3259,48 @@ fn foreman(
         url: c.url,
         tickets,
         wizard: c.wizard.unwrap_or(false),
+        senders,
     })
+}
+
+/// `[foreman.senders]`, each checked: a name that can be a variable's, and
+/// one or more factories, each a factory of `[foreman]`, none twice.
+fn senders(
+    file: BTreeMap<String, SenderFile>,
+    foreman: &[String],
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, Sender> {
+    let mut out = BTreeMap::new();
+    for (name, s) in file {
+        let at = format!("industry.toml: foreman sender {name:?}");
+        let start = problems.len();
+        if !is_sender_name(&name) {
+            problems.push(format!(
+                "{at} is not a sender's name: lowercase letters, digits and single - inside, a letter first, at most 32"
+            ));
+        }
+        if s.factories.is_empty() {
+            problems.push(format!("{at}: factories is empty"));
+        }
+        for (i, f) in s.factories.iter().enumerate() {
+            if s.factories[..i].contains(f) {
+                problems.push(format!("{at}: factory {f:?} is named twice"));
+            } else if !foreman.contains(f) {
+                problems.push(format!(
+                    "{at}: factory {f:?} is not one of [foreman] factories"
+                ));
+            }
+        }
+        if problems.len() == start {
+            out.insert(
+                name,
+                Sender {
+                    factories: s.factories,
+                },
+            );
+        }
+    }
+    out
 }
 
 fn millwright(
