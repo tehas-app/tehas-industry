@@ -874,6 +874,79 @@ fn path_part(s: &str) -> String {
         .collect()
 }
 
+impl Gh {
+    /// Whether the branch `branch` (already a path part) holds a bump
+    /// industry made: its head is one commit titled as the bump, on a parent
+    /// the default branch holds. Anything else is a person's branch.
+    async fn is_bump(
+        &self,
+        token: &str,
+        repo: &str,
+        default: &str,
+        branch: &str,
+        bump: &crate::milestones::Bump,
+    ) -> Result<bool, String> {
+        let head = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/ref/heads/{branch}"),
+                None,
+                &[200],
+                "the bump branch",
+            )
+            .await?;
+        let sha = parse(&head, "branch", |v| {
+            v["object"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let commit = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/commits/{sha}"),
+                None,
+                &[200],
+                "the bump branch's commit",
+            )
+            .await?;
+        let (message, parents) = parse(&commit, "commit", |v| {
+            let message = v["message"].as_str()?.to_owned();
+            let parents: Vec<String> = v["parents"]
+                .as_array()?
+                .iter()
+                .filter_map(|p| p["sha"].as_str().map(str::to_owned))
+                .collect();
+            Some((message, parents))
+        })?;
+        let [parent] = parents.as_slice() else {
+            return Ok(false);
+        };
+        if message.trim_end() != bump.title {
+            return Ok(false);
+        }
+        let compared = self
+            .call(
+                token,
+                Method::GET,
+                &format!(
+                    "/repos/{repo}/compare/{}...{}",
+                    path_part(default),
+                    path_part(parent)
+                ),
+                None,
+                &[200],
+                "the bump branch's parent",
+            )
+            .await?;
+        let status = parse(&compared, "comparison", |v| {
+            v["status"].as_str().map(str::to_owned)
+        })?;
+        // "identical" or "behind": the parent is the default branch's head or
+        // one of its ancestors.
+        Ok(matches!(status.as_str(), "identical" | "behind"))
+    }
+}
+
 fn parse<T>(body: &Bytes, what: &str, f: impl FnOnce(&Value) -> Option<T>) -> Result<T, String> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| format!("GitHub's {what} could not be read"))?;
@@ -1231,6 +1304,19 @@ impl crate::milestones::Forge for Gh {
                 if let Some(n) = using.first() {
                     return Err(format!(
                         "the branch {} is in open pull request #{n}: merge or close it first",
+                        bump.branch
+                    ));
+                }
+                // Only a bump industry made is moved: a person's branch of
+                // the same name is theirs, and moving it would lose their
+                // work (AGENTS.md rule 2, fail closed).
+                if !self
+                    .is_bump(token, repo, &base.branch, &branch, bump)
+                    .await?
+                {
+                    return Err(format!(
+                        "the branch {} is there and is not a version bump industry made: \
+                         rename or delete it first",
                         bump.branch
                     ));
                 }

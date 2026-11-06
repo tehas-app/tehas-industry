@@ -2,8 +2,10 @@
 //! pass makes and moves, what a press writes and as whom, and the tag after
 //! a merge, a restart between them included.
 
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use foreman::milestones::{
     As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused, Setup, Target,
@@ -53,6 +55,11 @@ struct Hub {
     wrote: Vec<Wrote>,
     /// The `since` of every read of closed issues.
     read_since: Vec<i64>,
+    /// What happens while the next read of closed issues waits on GitHub:
+    /// a press landing in the middle of a pass.
+    during_closed: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    /// Bumps yield once before they write, as a call to GitHub does.
+    bump_yields: bool,
 }
 
 /// The most closed issues one read gives: `Gh` reads 10 pages of 100.
@@ -92,6 +99,10 @@ impl Forge for Fake {
     /// More than [`CLOSED_MAX`] is refused, as `Gh`'s list refuses more pages
     /// than it reads.
     async fn closed(&self, _: &str, since: i64) -> Result<Vec<Closed>, String> {
+        let during = self.hub().during_closed.take();
+        if let Some(during) = during {
+            during.await;
+        }
         let mut h = self.hub();
         h.read_since.push(since);
         let got: Vec<Closed> = h
@@ -193,6 +204,10 @@ impl Forge for Fake {
         base: &Base,
         bump: &Bump,
     ) -> Result<u64, String> {
+        let yields = self.hub().bump_yields;
+        if yields {
+            tokio::task::yield_now().await;
+        }
         let mut h = self.hub();
         let number = 100 + h.pulls.len() as u64;
         h.pulls.push((
@@ -579,6 +594,75 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
     assert_eq!(shown.buttons, Default::default());
     assert_eq!(shown.pending.unwrap().pull, 100);
     assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
+}
+
+#[tokio::test]
+async fn a_press_during_a_pass_is_kept() {
+    let d = dir("press-in-pass");
+    let s = Arc::new(store(&d));
+    let f = Arc::new(project());
+    keep(&*f, &setup(true), &s, 1000).await.unwrap();
+    // The pass reads the releases, then a person presses for a patch while
+    // it reads the closed issues, then it writes where the next read starts.
+    {
+        let (f2, s2) = (Arc::clone(&f), Arc::clone(&s));
+        f.hub().during_closed = Some(Box::pin(async move {
+            let at = setup(true);
+            press(&*f2, &at, &s2, "alice", PERSON, &Press::Patch, 1100)
+                .await
+                .unwrap();
+        }));
+    }
+    let shown = keep(&*f, &setup(true), &s, 1100).await.unwrap();
+    assert!(f.hub().during_closed.is_none(), "the press ran");
+    let r = s.releases("acme-web").unwrap();
+    assert_eq!(r.pending.as_ref().map(|p| p.pull), Some(100));
+    assert_eq!(r.read_from, Some(1100));
+    assert_eq!(shown.pending.map(|p| p.pull), Some(100));
+    // The pass after it still follows the bump.
+    f.hub().pulls[0].1 = Pull {
+        open: false,
+        merged: true,
+        merge_sha: Some("merge-sha".into()),
+        merged_by: Some("bob".into()),
+    };
+    keep(&*f, &setup(true), &s, 1200).await.unwrap();
+    assert!(f.wrote().contains(&Wrote::Tagged {
+        tag: "v0.9.3".into(),
+        sha: "merge-sha".into()
+    }));
+}
+
+#[tokio::test]
+async fn two_presses_at_once_open_one_bump() {
+    let d = dir("two-presses");
+    let s = store(&d);
+    let f = project();
+    f.hub().bump_yields = true;
+    let at = setup(true);
+    let (a, b) = tokio::join!(
+        press(&f, &at, &s, "alice", PERSON, &Press::Patch, 1000),
+        press(&f, &at, &s, "bob", PERSON, &Press::Release, 1000),
+    );
+    assert!(a.is_ok(), "{a:?}");
+    assert!(
+        matches!(b, Err(Refused::Conflict(ref w)) if w.contains("another release press")),
+        "{b:?}"
+    );
+    let bumps = f
+        .wrote()
+        .iter()
+        .filter(|w| matches!(w, Wrote::Bumped { .. }))
+        .count();
+    assert_eq!(bumps, 1);
+    assert_eq!(s.releases("acme-web").unwrap().pending.unwrap().pull, 100);
+    // Once the first is handled, the next press is refused for its pull
+    // request, not for the one in hand.
+    let again = press(&f, &setup(true), &s, "bob", PERSON, &Press::Release, 1001).await;
+    assert!(
+        matches!(again, Err(Refused::Conflict(ref w)) if w.contains("#100")),
+        "{again:?}"
+    );
 }
 
 #[tokio::test]

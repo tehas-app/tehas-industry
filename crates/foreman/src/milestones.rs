@@ -125,8 +125,9 @@ pub trait Forge: Sync {
         paths: &[String],
     ) -> impl Future<Output = Result<Base, String>> + Send;
     /// Opens `bump` on a branch from `base` as the person, and gives the pull
-    /// request's number. A branch of the same name left by a pull request
-    /// closed unmerged is moved to the bump; one an open pull request uses is
+    /// request's number. A branch of the same name that holds industry's own
+    /// bump, left by a pull request closed unmerged, is moved to the new one.
+    /// One an open pull request uses, or one that is not such a bump, is
     /// refused.
     fn open_bump(
         &self,
@@ -394,15 +395,12 @@ pub async fn keep<F: Forge>(
     now: i64,
 ) -> Result<View, String> {
     let repo = setup.repo.as_str();
-    let mut kept = store.releases(&setup.factory)?;
-    let since = match kept.since {
-        Some(s) => s,
-        None => {
-            kept.since = Some(now);
-            store.set_releases(&setup.factory, &kept)?;
-            now
-        }
-    };
+    let factory = setup.factory.as_str();
+    // A press may write the releases while this pass waits on GitHub, so
+    // each write below changes only its own field of them as they are then,
+    // never a copy read earlier.
+    let since = store.update_releases(factory, |r| Ok(*r.since.get_or_insert(now)))?;
+    let kept = store.releases(factory)?;
     let mut tags = forge.tags(repo).await?;
     if let Some(p) = kept.pending.clone() {
         let pull = forge.pull(repo, p.pull).await?;
@@ -415,7 +413,7 @@ pub async fn keep<F: Forge>(
                 .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
             forge.tag(repo, &v.tag(), &sha).await?;
             tags.push(v.tag());
-            kept.done.push(Done {
+            let done = Done {
                 version: p.version.clone(),
                 kind: p.kind,
                 pull: p.pull,
@@ -424,15 +422,25 @@ pub async fn keep<F: Forge>(
                 sha,
                 tagged_at: now,
                 holds: p.holds.clone(),
-            });
-            let over = kept.done.len().saturating_sub(DONE_MAX);
-            kept.done.drain(..over);
-            kept.pending = None;
-            store.set_releases(&setup.factory, &kept)?;
+            };
+            store.update_releases(factory, |r| {
+                // Another pass may have recorded it already.
+                if r.pending.as_ref() == Some(&p) {
+                    r.done.push(done);
+                    let over = r.done.len().saturating_sub(DONE_MAX);
+                    r.done.drain(..over);
+                    r.pending = None;
+                }
+                Ok(())
+            })?;
         } else if !pull.open {
             // Closed without a merge: the press is over, and nothing is tagged.
-            kept.pending = None;
-            store.set_releases(&setup.factory, &kept)?;
+            store.update_releases(factory, |r| {
+                if r.pending.as_ref() == Some(&p) {
+                    r.pending = None;
+                }
+                Ok(())
+            })?;
         }
     }
     let mut all = forge.milestones(repo).await?;
@@ -483,11 +491,15 @@ pub async fn keep<F: Forge>(
                     .set_milestone(As::App, repo, n, current.number)
                     .await?;
             }
-            kept.read_from = Some(now);
-            store.set_releases(&setup.factory, &kept)?;
+            store.update_releases(factory, |r| {
+                r.read_from = Some(now);
+                Ok(())
+            })?;
         }
     }
     let epics = forge.epics(repo).await?;
+    // As they are now, a press during this pass included.
+    let kept = store.releases(factory)?;
     let holds = match ms::latest(&tags).and_then(|l| current_and_next(&all, l).0) {
         Some(current) => unreleased(forge, setup, &kept, current.number).await?,
         None => Vec::new(),
@@ -586,7 +598,10 @@ pub async fn press<F: Forge>(
             let Some(release) = &setup.release else {
                 unreachable!("refused above")
             };
-            let mut kept = store.releases(&setup.factory).map_err(failed)?;
+            let _pressing = store.pressing(&setup.factory).ok_or_else(|| {
+                conflict("another release press is being handled: try again in a minute")
+            })?;
+            let kept = store.releases(&setup.factory).map_err(failed)?;
             if let Some(p) = &kept.pending {
                 return Err(conflict(format!(
                     "{} waits on pull request #{}: merge or close it first",
@@ -654,15 +669,28 @@ pub async fn press<F: Forge>(
                 .open_bump(token, repo, &base, &bump)
                 .await
                 .map_err(failed)?;
-            kept.pending = Some(Pending {
+            let pending = Pending {
                 version: version.to_string(),
                 kind,
                 pull,
                 pressed_by: login.to_owned(),
                 pressed_at: now,
                 holds: holds.iter().map(|r| r.number).collect(),
-            });
-            store.set_releases(&setup.factory, &kept).map_err(failed)?;
+            };
+            store
+                .update_releases(&setup.factory, |r| match &r.pending {
+                    // Not reached while presses are one at a time; kept so a
+                    // recorded press is never overwritten.
+                    Some(p) => Err(format!(
+                        "pull request #{pull} is open, but {} already waits on #{}",
+                        p.version, p.pull
+                    )),
+                    None => {
+                        r.pending = Some(pending);
+                        Ok(())
+                    }
+                })
+                .map_err(failed)?;
             Ok(format!(
                 "Pull request #{pull} bumps the version to {version}"
             ))

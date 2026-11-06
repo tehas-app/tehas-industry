@@ -1223,6 +1223,74 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
 }
 
 #[tokio::test]
+async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
+    use foreman::milestones::{Bump, Forge};
+    let token = fake_github::USER_TOKEN;
+    let bump = Bump {
+        branch: "release-v0.9.3".into(),
+        title: "release v0.9.3".into(),
+        body: "Release v0.9.3.".into(),
+        files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
+    };
+    // Each head is not industry's bump: another title, a merge, and a parent
+    // the default branch does not hold. The last one is industry's own, on a
+    // parent the default branch has since moved past, and is moved.
+    let heads = [
+        (
+            json!({"message": "my own work", "parents": [{"sha": "base"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "base"}, {"sha": "old"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3", "parents": [{"sha": "elsewhere"}]}),
+            false,
+        ),
+        (
+            json!({"message": "release v0.9.3\n", "parents": [{"sha": "old"}]}),
+            true,
+        ),
+    ];
+    for (head, moved) in heads {
+        let fake = fake_github::start(fake_github::Script {
+            file: "version = \"0.9.2\"\n".into(),
+            ..Default::default()
+        });
+        let gh = gh(&fake);
+        let base = gh
+            .base("acme/acme-web", &["Cargo.toml".to_owned()])
+            .await
+            .unwrap();
+        gh.open_bump(token, "acme/acme-web", &base, &bump)
+            .await
+            .unwrap();
+        fake.with(|s| fake_github::Script {
+            branch_commit: Some(head.clone()),
+            ..s
+        });
+        let got = gh.open_bump(token, "acme/acme-web", &base, &bump).await;
+        let patches = fake
+            .release()
+            .iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH "))
+            .count();
+        if moved {
+            assert_eq!(got, Ok(77), "{head}");
+            assert_eq!(patches, 1, "{head}");
+        } else {
+            let e = got.unwrap_err();
+            assert!(
+                e.contains("not a version bump industry made"),
+                "{head}: {e}"
+            );
+            assert_eq!(patches, 0, "{head}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
     use foreman::milestones::Forge;
     let fake = fake_github::start(fake_github::Script::default());
