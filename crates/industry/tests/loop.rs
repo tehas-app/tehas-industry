@@ -1274,6 +1274,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         pools: Vec::new(),
         liveness: Vec::new(),
         alerts: Vec::new(),
+        features: Vec::new(),
     };
     let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");
@@ -1300,6 +1301,46 @@ async fn the_snapshot_is_saved_and_read_back() {
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap(), snap);
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[tokio::test]
+async fn the_snapshot_carries_the_features_the_settings_derive() {
+    // So a page drawn from the snapshot never names a feature the settings
+    // do not, and names none when they switch none on.
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, &mut m, T).await;
+    let none = industry::status::snapshot(&s, &m, T);
+    assert!(none.features.is_empty(), "{:?}", none.features);
+    assert!(
+        !industry::status::render(&none, T, None).contains("features"),
+        "nothing on, no line"
+    );
+
+    s.gateway = Some(gateway(&d.join("records.jsonl")));
+    s.archive = Some(settings::Archive {
+        dir: d.join("archive"),
+    });
+    let snap = industry::status::snapshot(&s, &m, T);
+    assert_eq!(snap.features, s.features());
+    assert_eq!(snap.features, ["gateway", "archive"]);
+    assert!(
+        industry::status::render(&snap, T, None).ends_with("\nfeatures: gateway, archive"),
+        "{}",
+        industry::status::render(&snap, T, None)
+    );
+    industry::save_status(&d, &snap).unwrap();
+    assert_eq!(industry::load_status(&d).unwrap().features, snap.features);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_snapshot_written_before_features_reads_with_none() {
+    let old = json!({"at": T, "pools": []});
+    let snap: industry::status::Snapshot = serde_json::from_value(old).unwrap();
+    assert!(snap.features.is_empty());
 }
 
 // --- What each factory runs -------------------------------------------------

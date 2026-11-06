@@ -947,6 +947,56 @@ fn no_endpoints_draw_nothing() {
     assert!(!html.contains("Endpoints"), "{html}");
 }
 
+fn landing_drawn(status: &Value) -> String {
+    pages::landing(
+        Some(status),
+        &known(),
+        &[],
+        &pages::Landing {
+            login: None,
+            now: seconds_now(),
+            domain: None,
+            usage: String::new(),
+            activity: "<section id=\"activity-mark\"></section>".to_owned(),
+            achievements: String::new(),
+        },
+    )
+}
+
+#[test]
+fn the_landing_page_lists_industrys_features_at_the_bottom() {
+    let mut s = status();
+    s["features"] = serde_json::json!(["gateway", "millwright", "<x>"]);
+    let html = landing_drawn(&s);
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {html}"))
+    };
+    assert!(at("activity-mark") < at("id=\"features\""), "{html}");
+    assert!(html.contains("<li><code>gateway</code></li>"), "{html}");
+    assert!(html.contains("<li><code>millwright</code></li>"), "{html}");
+    assert!(html.contains("<code>&lt;x&gt;</code>"), "escaped: {html}");
+    assert!(html.contains("href=\"#features\">Features</a>"), "{html}");
+}
+
+#[test]
+fn a_status_without_features_draws_nothing_about_them() {
+    // The fixture is a status from before the list: it says nothing, and an
+    // empty list says nothing either, not that everything is off.
+    let old = status();
+    assert!(old.get("features").is_none());
+    for s in [old.clone(), {
+        let mut s = old;
+        s["features"] = serde_json::json!([]);
+        s
+    }] {
+        let html = landing_drawn(&s);
+        assert!(!html.contains("Features"), "{html}");
+        assert!(!html.contains("id=\"features\""), "{html}");
+    }
+    assert_eq!(pages::features(None), "");
+}
+
 // --- the achievements panel on the server -------------------------------------
 
 #[tokio::test]

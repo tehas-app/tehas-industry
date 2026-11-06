@@ -511,6 +511,14 @@ async fn system_prompt_has_rules_and_voice() {
     assert!(text.contains("\n## Rules\n"), "{text}");
     assert!(text.contains("\n## How you talk\n"), "{text}");
     assert!(text.contains("Never stop a running cycle"), "{text}");
+    // Sessions of other factories share the memory (#301).
+    assert!(text.contains("\n## The other factories\n"), "{text}");
+    assert!(
+        text.contains("one millwright session per factory"),
+        "{text}"
+    );
+    assert!(text.contains("All of you write the same memory"), "{text}");
+    assert!(text.contains("Work your own factory"), "{text}");
     assert!(!text.contains('\u{2014}'), "an em dash in system.md");
     assert!(args.windows(2).any(|w| w == ["--mode", "rpc"]), "{args:?}");
     assert!(
@@ -1135,6 +1143,12 @@ async fn the_record_is_written() {
     assert_eq!(v["minutes"], 30);
     assert_eq!(v["peak"], 1748);
     assert_eq!(v["start_size"], 1748);
+    assert_eq!(v["first_size"], serde_json::Value::Null);
+    // The pass's one tool call, paired with its start for the head.
+    assert_eq!(
+        v["first_tools"],
+        serde_json::json!([{"tool": "bash", "head": "echo hello-from-shell", "bytes": 17}])
+    );
     assert_eq!(v["handover"], REPLY);
     let path = r.state().join("shifts").join(format!("{FACTORY}.jsonl"));
     let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;

@@ -3675,3 +3675,120 @@ fn pass_max_age_fails_closed() {
         );
     }
 }
+
+// --- The features industry runs ---------------------------------------------
+
+/// `s` lists `name` while `on` holds it, and drops it once `off` clears the
+/// one field that made it on.
+fn feature_follows_its_field(mut s: Settings, name: &str, off: impl FnOnce(&mut Settings)) {
+    assert!(s.features().contains(&name), "{name}: {:?}", s.features());
+    off(&mut s);
+    assert!(!s.features().contains(&name), "{name}: {:?}", s.features());
+}
+
+#[test]
+fn no_optional_section_lists_no_features() {
+    // Absent: none of the seven is in industry.toml. A section that is
+    // present and malformed gives no settings at all (the next case), so
+    // an empty list never stands for a section the checks refused.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().features(), Vec::<&str>::new());
+}
+
+#[test]
+fn a_refused_section_gives_no_list_at_all() {
+    // Present and refused: the load fails, so there is no list to read as
+    // "archive off".
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[archive]\ndir = \"archive\"\n"),
+    );
+    assert!(repo.load().is_err());
+}
+
+#[test]
+fn gateway_is_on_while_the_gateway_field_is_some() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    feature_follows_its_field(repo.load().unwrap(), "gateway", |s| s.gateway = None);
+}
+
+#[test]
+fn a_gateway_with_no_servers_is_still_on() {
+    // The section being present is the switch, not its contents.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    let mut s = repo.load().unwrap();
+    s.gateway.as_mut().unwrap().servers.clear();
+    assert_eq!(s.features(), ["gateway"]);
+}
+
+#[test]
+fn millwright_is_on_while_the_millwright_field_is_some() {
+    feature_follows_its_field(millwright_repo().load().unwrap(), "millwright", |s| {
+        s.millwright = None
+    });
+}
+
+#[test]
+fn foreman_is_on_while_the_foreman_field_is_some() {
+    feature_follows_its_field(foreman_repo().load().unwrap(), "foreman", |s| {
+        s.foreman = None
+    });
+}
+
+#[test]
+fn concierge_is_on_while_the_concierge_field_is_some() {
+    feature_follows_its_field(concierge_repo().load().unwrap(), "concierge", |s| {
+        s.concierge = None
+    });
+}
+
+#[test]
+fn mcp_is_on_while_the_mcp_field_is_some() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.features(), ["mcp"]);
+    feature_follows_its_field(s, "mcp", |s| s.mcp = None);
+}
+
+#[test]
+fn developers_are_on_while_the_developers_field_is_not_empty() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.features(), ["developers"]);
+    feature_follows_its_field(s, "developers", |s| s.developers.clear());
+}
+
+#[test]
+fn archive_is_on_while_the_archive_field_is_some() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.features(), ["archive"]);
+    feature_follows_its_field(s, "archive", |s| s.archive = None);
+}
+
+#[test]
+fn features_keep_the_order_of_the_settings() {
+    let s = foreman_and_millwright_repo().load().unwrap();
+    assert_eq!(s.features(), ["gateway", "millwright", "foreman"]);
+}
