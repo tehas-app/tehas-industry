@@ -262,6 +262,28 @@ pub fn locked(now: &Ticket) -> Option<String> {
     ))
 }
 
+/// Whether the person who filed a ticket may still withdraw it (spec
+/// `2026-11-06-ticket-wizard.md`, "Walking back"): until production starts,
+/// and never while a planning turn or a refresh runs. A question waits
+/// between planning turns, so it counts as planning that is not running.
+pub fn may_withdraw(now: &Ticket, has_pr: bool, cycle_started: bool) -> bool {
+    !has_pr
+        && !cycle_started
+        && matches!(
+            now,
+            Ticket::NotReady
+                | Ticket::Queued
+                | Ticket::Held(_)
+                | Ticket::Waits(_)
+                | Ticket::Question
+        )
+}
+
+/// Whether the filed text may be edited: the ticket page's lock.
+pub fn may_change(now: &Ticket) -> bool {
+    locked(now).is_none()
+}
+
 /// The state in a few plain words for the page's head.
 pub fn says(now: &Ticket) -> String {
     match now {
