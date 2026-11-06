@@ -71,8 +71,8 @@ impl PushOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PushError {
     /// The checkout cannot take the commit as it is: a file has changes
-    /// not committed, it is not level with origin, it has no origin, or a
-    /// record does not match it. Nothing was committed. Exit 78.
+    /// not committed, something is staged, it is not level with origin, it
+    /// has no origin, or a record does not match it. Nothing was committed. Exit 78.
     CheckoutNotClean(String),
     /// `gh auth token` gave no token. No git command ran. Exit 78.
     NoCredential(String),
@@ -286,9 +286,9 @@ impl<R: Runner> Checkout<'_, R> {
 /// Commit the tags of every factory in `moved` that moved to a new tag,
 /// as one commit on a new branch of `checkout`, and push that branch to
 /// the checkout's origin. The checkout is refused first unless it has an
-/// origin, is level with origin's copy of its branch after one fetch, and
-/// has no change to any file the commit would touch. It is left on its
-/// own branch afterwards.
+/// origin, is level with origin's copy of its branch after one fetch, has
+/// nothing staged, and has no change to any file the commit would touch.
+/// It is left on its own branch afterwards.
 pub fn push_moved(
     runner: &impl Runner,
     checkout: &Path,
@@ -404,6 +404,23 @@ pub fn push_moved(
             )));
         }
     }
+    // A change staged in another file would ride along on the switch to the
+    // new branch and leave main's index without a word, so it refuses too.
+    let o = ck.ask(&["diff", "--cached", "--quiet"]).map_err(git)?;
+    match o.status {
+        Some(0) => {}
+        Some(1) => {
+            return Err(PushError::CheckoutNotClean(format!(
+                "{dir} has staged changes; commit them or unstage them first"
+            )));
+        }
+        _ => {
+            return Err(PushError::Git(format!(
+                "cannot check the index: git diff --cached in {dir} failed: {}",
+                o.failure()
+            )));
+        }
+    }
     let upstream = format!("origin/{default}");
     let level = ck
         .text(&[
@@ -462,9 +479,11 @@ pub fn push_moved(
         )));
     }
     let message = commit_message(industry, &commits);
-    let o = ck
-        .ask(&["commit", "--quiet", "-m", &message])
-        .map_err(git)?;
+    // The pathspec makes it a commit of exactly these files, whatever else
+    // the index holds.
+    let mut commit = vec!["commit", "--quiet", "-m", &message, "--"];
+    commit.extend(files.iter().map(String::as_str));
+    let o = ck.ask(&commit).map_err(git)?;
     if !o.ok() {
         return Err(PushError::Git(format!(
             "git commit on {name} in {dir} failed: {}",
