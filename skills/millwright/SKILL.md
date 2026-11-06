@@ -165,7 +165,7 @@ around it.
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
-| `scripts/file-issue new <component> <severity> <title> <body-file>` | Files one finding in the backlog, labelled for triage; prints its URL |
+| `scripts/file-issue new <component> <severity> <title> <body-file> [security]` | Files one finding in the backlog, labelled for triage; prints its URL. `security` adds that label |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
 | `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`) |
 | `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
@@ -689,6 +689,8 @@ not be read, say that instead, and that nothing was queued because of it.
 
 A bug or gap outside the issue at hand goes to the private backlog with
 `file-issue`, never to a component's tracker. How: `millwright-diagnose`.
+A security finding carries the `security` label from the moment it is filed:
+pass `security` as the last word of `file-issue new`.
 
 ## Watching between passes
 
