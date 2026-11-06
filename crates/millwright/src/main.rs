@@ -307,6 +307,14 @@ fn login_ok(f: &Factory) -> Result<(), ExitCode> {
     Err(ExitCode::from(78))
 }
 
+/// A read GitHub refused, or whose answer did not read: one line naming the
+/// repository, the verb and why, and exit 2. Each of these verbs prints
+/// nothing when it finds nothing, so a caller must never take this for that.
+fn not_read(repo: &str, verb: &str, why: &str) -> ExitCode {
+    eprintln!("industry-millwright: {repo}: {verb}: GitHub not read: {why}");
+    ExitCode::from(2)
+}
+
 fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
@@ -314,10 +322,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
     let gh = Gh::ambient();
     let found = match gh.pulls(&f.repo) {
         Ok(p) => p,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(2);
-        }
+        Err(why) => return not_read(&f.repo, "stuck", &why),
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -361,10 +366,7 @@ fn stale_verb(s: &Stale) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&s.repo, "stale", &why),
     }
 }
 
@@ -404,10 +406,7 @@ fn merges_verb(s: &Merges) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&s.repo, "merges", &why),
     }
 }
 
@@ -434,10 +433,7 @@ fn titles_verb(f: &Factory) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&f.repo, "titles", &why),
     }
 }
 
@@ -481,10 +477,7 @@ fn held_verb(o: &OneIssue) -> ExitCode {
 fn overlap_verb(o: &OneIssue) -> ExitCode {
     let line = match Gh::ambient().line(&o.repo, o.issue) {
         Ok(l) => l,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(2);
-        }
+        Err(why) => return not_read(&o.repo, "overlap", &why),
     };
     // Not 0: a caller that goes by the code alone must not take "nothing
     // compared" for "no overlap" (rule 2).
