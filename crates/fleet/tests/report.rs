@@ -320,7 +320,7 @@ fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     );
     // The host answering this program's own version is shown as that, and
     // a host that answers something else is never shown as this version.
-    let own = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let own = format!("v{}", industry::host::release::version());
     assert_ne!(own, "v0.10.1");
     let text = r.lines().join("\n");
     assert!(!text.contains(&own), "{text}");
