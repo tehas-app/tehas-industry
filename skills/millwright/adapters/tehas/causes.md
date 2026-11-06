@@ -38,9 +38,18 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
 6. `push-refused:commit-pr` (non-fast-forward): the cycle's first push may
    have landed before it rewrote its commit. `git ls-remote` the branch; if it
    holds the work, read it and open the pull request from it (#793).
-7. `forks_refused` above 0 on the cycle's end line and runner exit 30: the
-   container hit its process limit (the baseline gate and the developer at
-   once). The issue is not at fault: requeue with a one-line note.
+7. `forks_refused` above 0 on the cycle's end line and runner exit 30, often
+   at the commit step: the container hit its process limit (the baseline gate
+   and the developer at once). The issue is not at fault. A role with zero
+   turns means a review lane did not run: read which lanes ran before calling
+   the change reviewed. What the pass does next depends on the grant:
+   - `MW_GRANT=owner`: requeue with a one-line note, once no draft of the
+     cycle is open.
+   - `MW_GRANT=millwright`: the grant cannot requeue after a park, and another
+     account may have started the run. Do not comment or label. The retry is
+     the person's tick, `Retry from a clean start`, and only once no draft of
+     the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
+     goes in the hand-off to them (README, "Grant mode").
 8. `child-timeout:adversarial` with cause `self-killed:child-bound`: the
    adversarial reviewer hit its own bound, `PI_ENSEMBLE_ADVERSARIAL_BOUND_MS`.
    pi-rukas reads it per call: 30 minutes by default, a value it cannot read
