@@ -331,6 +331,7 @@ version = "0.1.0"
 dependencies = [
  "factory-api",
  "front",
+ "industry",
  "regex",
  "ring",
  "serde_json",
