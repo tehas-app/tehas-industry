@@ -18,6 +18,9 @@ settings = { path = "../settings" }
 
 [dev-dependencies]
 front = { path = "../front" }
+# Only the tests: they pin the release names `releases` copies against
+# the originals. The library itself does not depend on `industry`.
+industry = { path = "../industry" }
 testing = { path = "../testing" }
 
 [lints]

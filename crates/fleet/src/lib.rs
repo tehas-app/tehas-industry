@@ -20,6 +20,7 @@ pub mod keys;
 pub mod layout;
 pub mod lock;
 pub mod plan;
+pub mod releases;
 pub mod rollout;
 pub mod run;
 pub mod ticket;
