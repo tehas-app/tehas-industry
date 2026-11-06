@@ -245,7 +245,7 @@ fn git_and_vipune_are_not_given_the_wizards_secrets() {
         "{removed:?}"
     );
     assert!(
-        removed.contains(&"INDUSTRY_WIZARD_APP_KEY".to_owned()),
+        removed.contains(&"INDUSTRY_FOREMAN_APP_KEY".to_owned()),
         "{removed:?}"
     );
 }

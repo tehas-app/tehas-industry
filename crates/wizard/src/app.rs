@@ -20,6 +20,10 @@ use crate::Secret;
 const API: &str = "https://api.github.com";
 const AGENT: &str = "industry-wizard";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// What the wizard asks its tokens for. The App is foreman's, which may
+/// write; a token asked with this body can only read, whatever the App may.
+pub const READ_ONLY: &[u8] =
+    br#"{"permissions":{"contents":"read","issues":"read","metadata":"read"}}"#;
 const ANSWER_MAX: usize = 64 << 10;
 /// How often a token is minted. GitHub's last an hour.
 pub const RENEW: Duration = Duration::from_secs(30 * 60);
@@ -69,7 +73,8 @@ impl App {
             .header(header::AUTHORIZATION, auth)
             .header(header::USER_AGENT, AGENT)
             .header(header::ACCEPT, "application/vnd.github+json")
-            .body(Full::new(Bytes::new()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from_static(READ_ONLY)))
             .map_err(|_| "the token request could not be made".to_owned())?;
         let unreachable = || "GitHub could not be reached for the App's token".to_owned();
         let (status, bytes) = tokio::time::timeout(TIMEOUT, async {

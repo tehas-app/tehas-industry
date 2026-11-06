@@ -2512,6 +2512,29 @@ fn foreman_and_millwright_refuse_two_pools() {
     );
 }
 
+#[test]
+fn the_wizard_shares_millwrights_pool() {
+    // The wizard calls the gateway with millwright's key, as foreman does.
+    let repo = foreman_and_millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            WIZARD.replace("pool = \"main\"", "pool = \"slow\"")
+        ),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("wizard pool \"slow\" is not millwright's pool \"main\"")),
+        "{problems:#?}"
+    );
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    assert!(repo.load().unwrap().wizard.is_some());
+}
+
 // --- The concierge ----------------------------------------------------------
 
 const CONCIERGE: &str = r#"
