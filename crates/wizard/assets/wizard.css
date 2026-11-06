@@ -272,6 +272,24 @@ body {
   color: var(--danger);
 }
 
+/* Send belongs to the chat; filing is the page's one weighty press, so the
+   two never look alike. */
+.btn.send {
+  border-color: var(--accent-soft);
+  color: var(--accent-soft);
+  background: transparent;
+}
+
+.btn.file-it {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  font-size: 14px;
+  padding: 8px 16px;
+  min-height: 40px;
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
@@ -308,8 +326,11 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* "File it on GitHub" sits in a bar of its own, apart from the chat. */
+/* "File it on GitHub" sits in a bar of its own, under the typing box and
+   apart from the chat. */
 .file {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
   display: flex;
   justify-content: space-between;
   align-items: center;

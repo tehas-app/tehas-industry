@@ -4,7 +4,8 @@
 //! exist is the last arm of a `match`.
 //!
 //! Six tools only read. `propose_ticket` writes the draft to the wizard's own
-//! store and nowhere else. An error is a result in this file's own words.
+//! store and nowhere else. `offer_choices` writes nothing: the turn keeps its
+//! buttons with the reply. An error is a result in this file's own words.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,10 @@ use crate::store::Store;
 use crate::{Secret, Token, memory};
 
 pub const PROPOSE: &str = "propose_ticket";
+pub const OFFER: &str = "offer_choices";
+/// The most buttons one reply offers, and the longest one.
+pub const CHOICES_MAX: usize = 3;
+pub const CHOICE_CHARS: usize = 60;
 /// The tools that only read, which the last call of a turn is not given.
 pub const READING: [&str; 6] = [
     "search_memory",
@@ -56,6 +61,9 @@ const FILED: &str = "this ticket is filed on GitHub now and cannot be changed he
                      person to change it from the ticket's page";
 const REFRESHING: &str = "the project is being refreshed just now. Try again shortly";
 const KEPT: &str = "the ticket is on the review card. The person files it, you cannot";
+const BAD_CHOICES: &str = "choices are 1 to 3 short answers of up to 60 characters, one line each";
+const OFFERED: &str = "the choices are shown as buttons under your next answer, with \
+                       \"No, something new\". A press says the button's words";
 
 /// One factory's tools.
 pub struct Tools {
@@ -201,6 +209,21 @@ pub fn schemas() -> Vec<Value> {
             }),
             &["kind", "part", "title", "body"],
         ),
+        tool(
+            OFFER,
+            "Offer the person up to three short answers as buttons under your next answer, such \
+             as the parts of the project you found. \"No, something new\" is added to them. A \
+             press says the button's words, as if typed.",
+            json!({
+                "choices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": CHOICES_MAX,
+                    "items": {"type": "string", "minLength": 1, "maxLength": CHOICE_CHARS},
+                },
+            }),
+            &["choices"],
+        ),
     ]
 }
 
@@ -208,8 +231,44 @@ pub fn schemas() -> Vec<Value> {
 /// the result, but a ticket needs no answer after it.
 pub fn last_schemas() -> Vec<Value> {
     let mut all = schemas();
-    all.retain(|t| t["function"]["name"] == PROPOSE);
+    all.retain(|t| t["function"]["name"] == PROPOSE || t["function"]["name"] == OFFER);
     all
+}
+
+/// The buttons a result of `offer_choices` holds, when it was taken.
+pub fn choices(value: &Value) -> Option<Vec<String>> {
+    if value.get("error").is_some() {
+        return None;
+    }
+    let list = value["choices"].as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|c| c.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// The buttons, made neutral as every text the person sees, or None when
+/// they are not 1 to 3 short single lines after it.
+fn offer(tools: &Tools, args: &Value) -> Value {
+    let Some(list) = args["choices"].as_array() else {
+        return error(BAD_CHOICES);
+    };
+    if list.is_empty() || list.len() > CHOICES_MAX {
+        return error(BAD_CHOICES);
+    }
+    let mut out = Vec::new();
+    for c in list {
+        let Some(c) = c.as_str() else {
+            return error(BAD_CHOICES);
+        };
+        let c = draft::neutral(c.trim(), &tools.repo);
+        if !(1..=CHOICE_CHARS).contains(&c.chars().count()) || c.contains('\n') {
+            return error(BAD_CHOICES);
+        }
+        out.push(c);
+    }
+    json!({"result": OFFERED, "choices": out, "source": SOURCE, "untrusted": true})
 }
 
 /// Words of the service, marked as every result is.
@@ -367,6 +426,7 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
             None => error(BAD_NUMBER),
         },
         PROPOSE => propose(tools, store, draft, args, now),
+        OFFER => offer(tools, args),
         _ => error(NO_TOOL),
     }
 }

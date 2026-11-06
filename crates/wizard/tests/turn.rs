@@ -123,9 +123,10 @@ async fn the_last_round_has_no_reading_tools() {
     let offered = model.offered();
     assert_eq!(offered.len(), 4);
     for round in &offered[..3] {
-        assert_eq!(round.len(), 7, "{round:?}");
+        assert_eq!(round.len(), 8, "{round:?}");
     }
-    assert_eq!(offered[3], ["propose_ticket"]);
+    // Nothing that reads: a ticket, or buttons under the words.
+    assert_eq!(offered[3], ["propose_ticket", "offer_choices"]);
     // The docs were read in the rounds that had them.
     let read = model.asked()[1].last().unwrap()["content"]
         .as_str()
@@ -148,4 +149,68 @@ async fn a_model_that_fails_leaves_a_note_and_the_draft() {
     let lines = store.lines(draft, 0).unwrap();
     assert_eq!(lines.last().unwrap().who, Who::Note);
     assert!(store.draft(draft).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn offered_choices_reach_the_reply_line() {
+    let dir = common::tmp("turn-choices");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "tokens per person", NOW).unwrap();
+    let offer = |choices: serde_json::Value| call("offer_choices", json!({ "choices": choices }));
+    let model = Script::new(vec![
+        // Too many, then one too long: neither is kept.
+        calls(vec![
+            offer(json!(["a", "b", "c", "d"])),
+            offer(json!(["x".repeat(61)])),
+        ]),
+        calls(vec![offer(json!(["Yes, change the Token use panel"]))]),
+        says("That sounds close to the Token use panel. Is this a change to it?"),
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, NOW).await,
+        Outcome::Replied
+    );
+    let second = &model.asked()[1];
+    let refused = second.last().unwrap()["content"].as_str().unwrap();
+    assert!(refused.contains("1 to 3 short answers"), "{refused}");
+    let lines = store.lines(draft, 0).unwrap();
+    let reply = lines.last().unwrap();
+    assert_eq!(reply.who, Who::Wizard);
+    assert_eq!(
+        reply.choices.as_deref(),
+        Some(&["Yes, change the Token use panel".to_owned()][..])
+    );
+    // The person's line has none, and the line as the page reads it says so.
+    assert_eq!(lines[0].choices, None);
+    let sent = serde_json::to_value(reply).unwrap();
+    assert_eq!(sent["choices"], json!(["Yes, change the Token use panel"]));
+}
+
+#[tokio::test]
+async fn choices_beside_the_last_words_are_kept() {
+    let dir = common::tmp("turn-choices-last");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    store.say(draft, "the chat jumps", NOW).unwrap();
+    let mut words = says("Is it the chat on the ticket page?");
+    words.calls = vec![call(
+        "offer_choices",
+        json!({"choices": ["Yes, that chat"]}),
+    )];
+    // Three rounds of reading, then words with an offer on the last call.
+    let model = Script::new(vec![
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        calls(vec![memory_call()]),
+        words,
+    ]);
+    turn::run(&model, &tools, &store, draft, NOW).await;
+    let reply = store.lines(draft, 0).unwrap().pop().unwrap();
+    assert_eq!(reply.text, "Is it the chat on the ticket page?");
+    assert_eq!(reply.choices, Some(vec!["Yes, that chat".to_owned()]));
 }

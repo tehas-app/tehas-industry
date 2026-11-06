@@ -23,6 +23,11 @@
   const box = document.getElementById("text");
 
   const GENERIC = "Something went wrong. Your draft is kept.";
+  // The line foreman puts first in every body it files.
+  const SHAPED = "Shaped with the ticket wizard.";
+  const CANNOT_FILE = "You can't open issues on this project, so a ticket can't be filed from here.";
+  const NOT_THIS = "No, something new";
+  const NO_REFRESH = "This draft changed, and it could not be read again. It cannot be filed until it is. Close it and carry on with it again.";
   const UNREACHABLE = "The wizard cannot be reached just now. Your draft is kept.";
   const KIND_WORDS = { feature: "Something new or better", bug: "Something is broken" };
   const FIRST_QUESTION = { feature: "What would you like it to do?", bug: "What went wrong?" };
@@ -39,7 +44,12 @@
     draft: null,
     lines: new Map(),
     last: 0,
-    version: 0,
+    // The version of the draft as it was last drawn: the only one sent, so
+    // a press is for the ticket the person saw.
+    shown: 0,
+    // A newer version is known and not drawn yet. Nothing is filed then.
+    behind: false,
+    reviewFrom: 0,
     waiting: false,
     view: "signin",
     pending: null,
@@ -146,9 +156,32 @@
   // again, so the page shows the card as it is now. Nothing is sent again.
   function failed(r) {
     if (r.status === 401) return;
-    if (typeof r.body.version === "number") S.version = Math.max(S.version, r.body.version);
     tell(typeof r.body.error === "string" && r.body.error ? r.body.error : GENERIC);
-    if (r.status === 409 && r.body.stale) reload();
+    if (r.status === 409 && r.body.stale) {
+      S.behind = true;
+      updateFile();
+      reload();
+    } else if (typeof r.body.version === "number") newer(r.body.version);
+  }
+
+  // A version past the one drawn only reads the draft again. It is never
+  // sent before the person has seen what it holds.
+  function newer(version) {
+    if (!S.draft || version <= S.shown) return;
+    S.behind = true;
+    updateFile();
+    reload();
+  }
+
+  // Whether the file button may be pressed: the one test for it.
+  function canFile() {
+    return (
+      S.view === "review" && !!S.draft && !!S.draft.title && !S.waiting && !S.filing && !S.behind
+    );
+  }
+
+  function updateFile() {
+    fileButton.disabled = !canFile();
   }
 
   // ---- signing in ----
@@ -325,7 +358,8 @@
     const me = S.me;
     const n = me.drafts.length;
     // Someone who cannot open issues is told so before anything else.
-    if (me.notice) log.append(bot(me.notice));
+    const notice = me.notice || (me.can_file ? "" : CANNOT_FILE);
+    if (notice) log.append(bot(notice));
     if (n > 0) {
       const hi = `Hi ${me.login}. You have ${n} ${drafts(n)} here.`;
       log.append(bot(me.can_file ? hi + " Carry on with one, or start a new ticket." : hi));
@@ -420,8 +454,8 @@
   // ---- one draft ----
 
   async function openDraft(id) {
-    const ok = await load(id);
-    if (!ok) return;
+    const got = await load(id);
+    if (got !== "ok") return;
     S.view = "talk";
     tell("");
     render();
@@ -430,21 +464,24 @@
 
   // Reads the draft as it is now. An answer older than one asked for since
   // is dropped.
+  // Gives "ok" (drawn next), "dropped" or "failed".
   async function load(id) {
     const n = ++S.loads;
     const r = await call("GET", "drafts/" + id);
-    if (n !== S.loads) return false;
-    if (r.status !== 200) {
+    if (n !== S.loads) return "dropped";
+    if (r.status !== 200 || !r.body.draft) {
       if (r.status === 404) {
         tell(r.body.error || GENERIC);
         await openList();
-      } else failed(r);
-      return false;
+      } else if (r.status !== 401) tell(r.body.error || GENERIC);
+      return "failed";
     }
     // Another draft's stream position means nothing for this one.
     if (!S.draft || S.draft.id !== r.body.draft.id) S.last = 0;
     S.draft = r.body.draft;
-    S.version = S.draft.version;
+    // Every caller draws it at once, so this is the version shown.
+    S.shown = S.draft.version;
+    S.behind = false;
     S.lines = new Map();
     let top = 0;
     for (const l of r.body.lines || []) {
@@ -456,18 +493,23 @@
     const lastLine = talk[talk.length - 1];
     S.waiting = !!r.body.busy && !!lastLine && lastLine.who === "person";
     if (S.draft.filed_number) {
-      S.filed = { number: S.draft.filed_number, url: null, title: S.draft.title };
+      S.filed = { number: S.draft.filed_number, url: S.draft.filed_url, title: S.draft.title };
       S.view = "filed";
     }
-    return true;
+    return "ok";
   }
 
   async function reload() {
     if (!S.draft) return;
     const view = S.view;
-    if (await load(S.draft.id)) {
+    const got = await load(S.draft.id);
+    if (got === "ok") {
       if (S.view !== "filed") S.view = view === "review" && S.draft.title ? "review" : view;
       render();
+    } else if (got === "failed" && S.draft) {
+      // Still behind: the file button stays off, and the page says why.
+      tell(NO_REFRESH);
+      updateFile();
     }
   }
 
@@ -491,15 +533,31 @@
     const live = [...S.lines.values()].filter((l) => !l.superseded).sort((a, b) => a.seq - b.seq);
     const cards = live.filter((l) => l.who === "card");
     const lastCard = cards[cards.length - 1];
+    const talk = live.filter((l) => l.who !== "card");
+    const latest = talk[talk.length - 1];
     for (const l of live) {
       if (l.who === "person") log.append(mine(l.text, () => change(l)));
       else if (l.who === "wizard") log.append(bot(l.text));
       else if (l.who === "note") log.append(el("p", "note", l.text));
       else if (l.who === "card" && l === lastCard) log.append(cardLine(l));
+      // The buttons the wizard offered, under its latest answer only.
+      if (l === latest && l.who === "wizard" && !S.waiting && Array.isArray(l.choices) && l.choices.length) {
+        log.append(choiceChips(l.choices));
+      }
     }
     if (S.waiting) log.append(el("div", "b bot thinking", "Thinking…"));
     else if (d.title) log.append(chips([["Review ticket", review]]));
     log.scrollTop = log.scrollHeight;
+  }
+
+  // What the wizard found, as buttons, and always a way to say it is
+  // something else. A press says the words, as typing them would.
+  function choiceChips(choices) {
+    const items = choices.filter((c) => typeof c === "string" && c).map((c) => [c, () => say(c, false)]);
+    if (!choices.some((c) => typeof c === "string" && c.toLowerCase() === NOT_THIS.toLowerCase())) {
+      items.push([NOT_THIS, () => say(NOT_THIS, false)]);
+    }
+    return chips(items);
   }
 
   function mine(text, onChange) {
@@ -526,12 +584,13 @@
   // Walks back to one of the person's answers: what came after it is set
   // aside, and the answer is put back in the box to say again.
   async function change(line) {
-    const r = await call("POST", "drafts/" + S.draft.id + "/change", { step: line.step, version: S.version });
+    const r = await call("POST", "drafts/" + S.draft.id + "/change", { step: line.step, version: S.shown });
     if (r.status !== 200) {
       failed(r);
       return;
     }
-    S.version = Math.max(S.version, r.body.version);
+    // Its own step from the version shown: the card is the same.
+    S.shown = r.body.version;
     tell("");
     retype(line.text);
     await reload();
@@ -539,6 +598,7 @@
 
   function review() {
     S.view = "review";
+    S.reviewFrom = S.last;
     tell("");
     render();
   }
@@ -549,16 +609,24 @@
     box.placeholder = PLACEHOLDER.review;
     log.replaceChildren();
     const audience = (S.me && S.me.audience) || "";
-    log.append(bot(`This is exactly what would go on GitHub. ${audience} Change anything by telling me.`.replace("  ", " ")));
+    const lead = ["This is exactly what would be filed.", audience, "Change anything by telling me."];
+    log.append(bot(lead.filter(Boolean).join(" ")));
     const c = el("div", "card");
     c.append(el("b", "card-title", d.title || "(not named yet)"));
     const kind = d.kind === "bug" ? "Bug" : "Feature";
     c.append(el("p", "muted", d.part ? `${kind} · ${d.part}` : kind));
+    c.append(el("p", "muted", SHAPED));
     c.append(el("p", "card-body", d.body || ""));
     log.append(c);
+    // What was said since the review opened: the answer to a change.
+    const since = [...S.lines.values()]
+      .filter((l) => !l.superseded && l.seq > S.reviewFrom && (l.who === "wizard" || l.who === "note"))
+      .sort((a, b) => a.seq - b.seq);
+    const answer = since[since.length - 1];
+    if (answer) log.append(answer.who === "note" ? el("p", "note", answer.text) : bot(answer.text));
+    if (S.waiting) log.append(el("div", "b bot thinking", "Changing the ticket…"));
     filebar.hidden = false;
-    fileButton.disabled = S.waiting || S.filing || !d.title;
-    log.scrollTop = 0;
+    updateFile();
   }
 
   function renderFiled() {
@@ -595,7 +663,7 @@
     }
     if (S.view === "start" || !S.draft) {
       if (!S.me || !S.me.can_file) {
-        tell((S.me && S.me.notice) || GENERIC);
+        tell((S.me && S.me.notice) || CANNOT_FILE);
         return;
       }
       // Feature or bug comes first. What was typed waits for the answer.
@@ -604,14 +672,22 @@
       kindChoice(S.me.drafts.length === 0);
       return;
     }
+    await say(text, true);
+  }
+
+  // Says `text` in the open draft, typed or pressed, with the version the
+  // person saw. Telling a change from the review stays in the review.
+  async function say(text, typed) {
+    if (S.sending || !S.draft || S.view === "filed") return;
     S.sending = true;
-    const r = await call("POST", "drafts/" + S.draft.id + "/say", { text, version: S.version });
+    const r = await call("POST", "drafts/" + S.draft.id + "/say", { text, version: S.shown });
     S.sending = false;
     if (r.status === 202) {
-      box.value = "";
-      S.version = Math.max(S.version, r.body.version);
+      if (typed) box.value = "";
+      // Its own step from the version shown: the card is the same.
+      S.shown = r.body.version;
       S.waiting = true;
-      S.view = "talk";
+      if (S.view !== "review") S.view = "talk";
       tell("");
       render();
       return;
@@ -621,13 +697,13 @@
 
   // The one call that files, run by the file button alone.
   async function fileIt() {
-    if (S.filing || !S.draft || S.view !== "review") return;
+    if (!canFile()) return;
     S.filing = true;
-    fileButton.disabled = true;
+    updateFile();
     tell("");
-    const r = await call("POST", "drafts/" + S.draft.id + "/file", { version: S.version });
+    const r = await call("POST", "drafts/" + S.draft.id + "/file", { version: S.shown });
     S.filing = false;
-    fileButton.disabled = false;
+    updateFile();
     if (r.status === 200 && r.body.number) {
       S.filed = { number: r.body.number, url: r.body.url, title: S.draft.title };
       stopStream();
@@ -650,9 +726,12 @@
         showStart();
         return;
       }
-      openModal("Nothing to leave", "Nothing has been filed. Nothing goes to GitHub.", [
-        button("Stay", "p", closeModal),
-      ]);
+      openModal(
+        "No ticket is open",
+        "Nothing has been filed. Nothing goes to GitHub.",
+        [button("Stay", "p", closeModal)],
+        "The dock's own close hides the wizard.",
+      );
       return;
     }
     const id = S.draft.id;
@@ -806,15 +885,12 @@
       S.lines.set(f.seq, f);
       S.last = Math.max(S.last, f.seq);
       if (f.who === "wizard" || f.who === "note") S.waiting = false;
-      if (S.view === "talk") render();
-      else if (S.view === "review") fileButton.disabled = S.waiting || S.filing;
+      if (S.view === "talk" || S.view === "review") render();
       return null;
     }
-    // A new version: a new card, or a change from another tab.
-    if (typeof f.version === "number" && f.version > S.version) {
-      S.version = f.version;
-      reload();
-    }
+    // A new version: a new card, or a change from another tab. The page
+    // reads it before anything more is sent with it.
+    if (typeof f.version === "number") newer(f.version);
     return null;
   }
 

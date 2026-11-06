@@ -178,6 +178,15 @@ fn page(factory: &str, dashboard: Option<&str>, landing: &str) -> Response<Out> 
     }
 }
 
+/// The page's script or styles. Asked again each time, so a new release
+/// is taken at once; `full` already sends nosniff.
+fn asset(kind: &'static str, body: &'static str) -> Response<Out> {
+    let mut r = full(StatusCode::OK, kind, body);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
+}
+
 /// Lines of JSON as they come, for a `fetch` stream.
 struct Lines(mpsc::Receiver<Bytes>);
 
@@ -358,10 +367,10 @@ impl<M: Model + 'static> App<M> {
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
             ["assets", "wizard.js"] if method == Method::GET => {
-                full(StatusCode::OK, "text/javascript; charset=utf-8", SCRIPT)
+                asset("text/javascript; charset=utf-8", SCRIPT)
             }
             ["assets", "wizard.css"] if method == Method::GET => {
-                full(StatusCode::OK, "text/css; charset=utf-8", STYLE)
+                asset("text/css; charset=utf-8", STYLE)
             }
             ["api", factory, rest @ ..] => {
                 let Some(site) = self.sites.get(*factory) else {
@@ -593,9 +602,13 @@ impl<M: Model + 'static> App<M> {
                     Err(e) => return broken(&e),
                 };
                 let busy = self.running().contains(&row.id);
+                let mut draft = draft_json(row, self.now());
+                if row.filed_number.is_some() {
+                    draft["filed_url"] = json!(self.store.filed_url(row.id).ok().flatten());
+                }
                 answer(
                     StatusCode::OK,
-                    &json!({"draft": draft_json(row, self.now()), "lines": lines, "busy": busy}),
+                    &json!({"draft": draft, "lines": lines, "busy": busy}),
                 )
             }
         }

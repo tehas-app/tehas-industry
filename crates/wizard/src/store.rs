@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS lines (
     text TEXT NOT NULL,
     step INTEGER NOT NULL,
     superseded INTEGER NOT NULL DEFAULT 0,
+    choices TEXT,
     PRIMARY KEY (draft, seq)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS uses (
@@ -118,6 +119,8 @@ pub struct Line {
     pub step: u32,
     /// Changed since: kept for the record, not sent to the model.
     pub superseded: bool,
+    /// What the wizard offered as buttons with this line, if it did.
+    pub choices: Option<Vec<String>>,
 }
 
 /// Why a draft was not bumped.
@@ -184,6 +187,19 @@ impl Store {
         db.pragma_update(None, "secure_delete", "ON")
             .map_err(sqlerr)?;
         db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
+        // A store made before lines had choices gains the column.
+        let has_choices: bool = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('lines') WHERE name = 'choices'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(sqlerr)?
+            != 0;
+        if !has_choices {
+            db.execute_batch("ALTER TABLE lines ADD COLUMN choices TEXT")
+                .map_err(sqlerr)?;
+        }
         Ok(Store { db: Mutex::new(db) })
     }
 
@@ -271,13 +287,29 @@ impl Store {
         step: u32,
         now: i64,
     ) -> Result<i64, String> {
+        Self::line_with(db, draft, who, text, None, step, now)
+    }
+
+    fn line_with(
+        db: &Connection,
+        draft: i64,
+        who: Who,
+        text: &str,
+        choices: Option<&[String]>,
+        step: u32,
+        now: i64,
+    ) -> Result<i64, String> {
+        let choices = match choices {
+            Some(c) => Some(serde_json::to_string(c).map_err(|e| format!("store: {e}"))?),
+            None => None,
+        };
         let seq = db
             .query_row(
-                "INSERT INTO lines (draft, seq, at, who, text, step)
+                "INSERT INTO lines (draft, seq, at, who, text, step, choices)
                  VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM lines WHERE draft = ?1),
-                         ?2, ?3, ?4, ?5)
+                         ?2, ?3, ?4, ?5, ?6)
                  RETURNING seq",
-                params![draft, now, who.word(), text, step],
+                params![draft, now, who.word(), text, step, choices],
                 |r| r.get(0),
             )
             .map_err(sqlerr)?;
@@ -306,10 +338,22 @@ impl Store {
     /// Keeps a line that follows the person's last answer, and gives its
     /// number.
     pub fn append(&self, draft: i64, who: Who, text: &str, now: i64) -> Result<i64, String> {
+        self.append_with(draft, who, text, None, now)
+    }
+
+    /// `append`, with the buttons the wizard offers under the line.
+    pub fn append_with(
+        &self,
+        draft: i64,
+        who: Who,
+        text: &str,
+        choices: Option<&[String]>,
+        now: i64,
+    ) -> Result<i64, String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let step = Self::step_now(&tx, draft)?;
-        let seq = Self::line(&tx, draft, who, text, step, now)?;
+        let seq = Self::line_with(&tx, draft, who, text, choices, step, now)?;
         tx.commit().map_err(sqlerr)?;
         Ok(seq)
     }
@@ -320,7 +364,7 @@ impl Store {
         let db = self.db();
         let mut q = db
             .prepare(
-                "SELECT seq, at, who, text, step, superseded FROM lines
+                "SELECT seq, at, who, text, step, superseded, choices FROM lines
                  WHERE draft = ?1 AND seq > ?2 ORDER BY seq",
             )
             .map_err(sqlerr)?;
@@ -333,12 +377,15 @@ impl Store {
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(sqlerr)?;
         let mut out = Vec::new();
         for row in rows {
-            let (seq, at, who, text, step, superseded) = row.map_err(sqlerr)?;
+            let (seq, at, who, text, step, superseded, choices) = row.map_err(sqlerr)?;
+            // Written here as a list of strings. Anything else is no list.
+            let choices = choices.and_then(|c| serde_json::from_str::<Vec<String>>(&c).ok());
             out.push(Line {
                 seq,
                 at,
@@ -346,6 +393,7 @@ impl Store {
                 text,
                 step: small(step),
                 superseded: superseded != 0,
+                choices,
             });
         }
         Ok(out)
