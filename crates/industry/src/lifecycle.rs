@@ -12,6 +12,7 @@ use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::edit::{self, FactoryChange};
+use crate::hold::{self, Hold};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
 /// the whole call, and while a cycle runs tehas waits all of this, so what is
@@ -193,6 +194,18 @@ pub async fn drain<B: Backend>(
     bound: Duration,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    drain_then(backend, name, bound, say, &mut || {}).await
+}
+
+/// `drain`, calling `placed` once the factory holds the drain, before any
+/// wait: a drain cut off while it waits is still in place.
+async fn drain_then<B: Backend>(
+    backend: &B,
+    name: &str,
+    bound: Duration,
+    say: &mut impl FnMut(&str),
+    placed: &mut impl FnMut(),
+) -> Result<(), String> {
     if let Held::Person(reason) = held(backend, name).await? {
         return Err(person(&reason));
     }
@@ -200,11 +213,16 @@ pub async fn drain<B: Backend>(
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
     let mut said_at = began;
+    let mut first = true;
     loop {
         let out = tehas(backend, name, &["drain", "--wait", &wait, "--json"]).await?;
         // 1 is "cycles still run", with the same answer.
         if !matches!(out.status, Some(0 | 1)) {
             return Err(format!("tehas drain: {}", out.failure()));
+        }
+        if first {
+            placed();
+            first = false;
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let d = Drain::parse(&text).map_err(|e| format!("tehas drain: {e}"))?;
@@ -236,6 +254,50 @@ pub async fn drain<B: Backend>(
                 minutes(waited)
             ));
             said_at = now;
+        }
+    }
+}
+
+/// A person's drain: `drain`, and the factory keeps `note` from the moment
+/// it holds the drain, so the sweep shows it held on purpose. A note that
+/// cannot be kept is said; the drain stands either way.
+pub async fn drain_held<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    note: &Hold,
+    bound: Duration,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let mut kept = None;
+    let done = drain_then(backend, name, bound, say, &mut || {
+        kept = Some(hold::write(runner, name, note));
+    })
+    .await;
+    if let Some(Err(e)) = kept {
+        say(&format!(
+            "{e}; the drain holds, but the sweep will not show why"
+        ));
+    }
+    done
+}
+
+/// A person's undrain: `undrain`, and once the drain is gone the hold note
+/// goes with it.
+pub async fn undrain_held<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    undrain(backend, name, say).await?;
+    match hold::read(runner, name) {
+        Ok(None) => Ok(()),
+        // A note that does not read is no use to anyone either.
+        Ok(Some(_)) | Err(_) => {
+            hold::clear(runner, name).map_err(|e| format!("undrained, but {e}"))?;
+            say("the hold note is cleared");
+            Ok(())
         }
     }
 }
@@ -757,44 +819,65 @@ fn incus<R: Runner>(runner: &R, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the factory's machine. A drain held before it stopped still holds.
+/// Start the factory's machine. A drain held before it stopped still holds,
+/// and so does its hold note, no longer marked stopped.
 pub fn start<R: Runner>(runner: &R, name: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
     match machine(runner, name)? {
-        Machine::Missing => Err(format!(
-            "no machine: run industry factory create {name} first"
-        )),
-        Machine::Running => {
-            say("already running");
-            Ok(())
+        Machine::Missing => {
+            return Err(format!(
+                "no machine: run industry factory create {name} first"
+            ));
         }
+        Machine::Running => say("already running"),
         Machine::Stopped => {
             incus(runner, &["start", name])?;
             say("started; a drain it held still holds until undrain");
-            Ok(())
         }
     }
+    match hold::read(runner, name) {
+        Ok(Some(h)) if h.stopped => {
+            let h = Hold {
+                stopped: false,
+                ..h
+            };
+            match hold::write(runner, name, &h) {
+                Ok(()) => say(&format!("held: {}", h.line())),
+                Err(e) => say(&format!("{e}; the sweep still shows it stopped")),
+            }
+        }
+        Ok(_) => {}
+        Err(e) => say(&e),
+    }
+    Ok(())
 }
 
-/// Stop the factory's machine, once it is drained.
+/// Stop the factory's machine, once it is drained. The hold note is kept
+/// and marked stopped, with `asked` as the note when there was none.
 pub async fn stop<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
+    asked: Hold,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     match machine(runner, name)? {
-        Machine::Missing => Err("no machine".to_owned()),
-        Machine::Stopped => {
-            say("already stopped");
-            Ok(())
-        }
+        Machine::Missing => return Err("no machine".to_owned()),
+        Machine::Stopped => say("already stopped"),
         Machine::Running => {
             drained(backend, name).await?;
             incus(runner, &["stop", name])?;
             say("stopped");
-            Ok(())
         }
     }
+    // A note that does not read is replaced: the stop is the newer word.
+    let note = hold::stopped(hold::read(runner, name).ok().flatten(), asked);
+    match hold::write(runner, name, &note) {
+        Ok(()) => say(&format!("held: {}", note.line())),
+        Err(e) => say(&format!(
+            "{e}; the machine is stopped, but the sweep will not show why"
+        )),
+    }
+    Ok(())
 }
 
 /// Delete the factory's stopped machine. On Incus the disk is the
