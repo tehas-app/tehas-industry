@@ -6,8 +6,12 @@
 # Usage: industry status [industry]
 #   status      one line per factory of the industry:
 #                 <factory> <reason>... | <detail>
-#               reasons: park (a stop newer than the last sweep), idle (a
-#               free slot and fewer queued than free slots plus one), health
+#               reasons: held (a person drained or stopped it on purpose
+#               through industry; the line is then only the note, as
+#               `<factory> held | <note>`, with no other reason, and the
+#               sweep is not recorded), park (a stop newer than the last
+#               sweep), idle (a free slot and fewer queued than free
+#               slots plus one), health
 #               (a warn, fail or stale health line, or no answer), disk (a
 #               file system under the floor, MW_DISK_FLOOR), stale (a
 #               ticket or an ask untouched for MW_STALE_HOURS), merges (a
@@ -28,7 +32,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=mw-env.sh
 . "$here/mw-env.sh"
-usage() { sed -n '6,18p' "$0" >&2; exit 64; }
+usage() { sed -n '6,21p' "$0" >&2; exit 64; }
 dir=${MW_CONFIG_DIR:-$HOME/.config/millwright}
 factory_cmd=${MW_FACTORY_CMD:-$here/factory}
 
@@ -68,6 +72,13 @@ for f in "$dir"/*.env; do
   last=$(as_factory "$f" "$here/mw-mem" observed sweep 1 | cut -d' ' -f2)
   out=$(as_factory "$f" "$factory_cmd" status --sweep 2>/dev/null)
   rc=$?
+  held=$(sed -n 's/^held //p' <<<"$out" | head -1)
+  if [ -n "$held" ]; then
+    # Held on purpose: a pass leaves it alone. Not recorded as swept, so a
+    # stop from before the hold is still seen once it lifts.
+    echo "$fac held | $held"
+    continue
+  fi
   health=$(sed -n 's/^health //p' <<<"$out" | head -1)
   if [ "$rc" -ne 0 ] || [ -z "$health" ]; then
     # Not recorded as swept: its stops are still to be seen.

@@ -588,6 +588,16 @@ check "each factory's sweep is recorded" 1 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status | grep '^f1' | cut -d' ' -f1,2,3 | sed 's/ |$//')"
 check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
+# A factory a person drained or stopped on purpose: held, with its note, and
+# nothing else, not even the stop and the warn it would have shown.
+cp "$STUB/f2.sweep" "$tmp/f2.sweep"
+swept=$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")
+printf 'health warn The factory is paused.\nfree 0\nqueued 3\nstopped 9 2099-01-01T00:00:00Z\nheld drained since 2026-11-01T10:00:00Z by tehas: down for the move\n' >"$STUB/f2.sweep"
+check "a held factory prints held and its note, and no health" \
+  "f2 held | drained since 2026-11-01T10:00:00Z by tehas: down for the move" "$(ind status | grep '^f2')"
+check "a held factory is not recorded as swept" "$swept" \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+cp "$tmp/f2.sweep" "$STUB/f2.sweep"
 rm "$STUB/f2.sweep"
 check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
@@ -896,6 +906,7 @@ echo "$*" >>"$MCP_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
   call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  status-sweep) [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"; echo "mcp $*" ;;
   *) echo "mcp $*" ;;
 esac
 SH
@@ -960,11 +971,39 @@ check "mcp reach: an argument the gate would refuse exits 64" 64 $?
 check "the sweep adds the disk, one line a file system, at the default floor" \
   "mcp status-sweep|disk / 1000 9000 32212254720|disk /srv 2000 9000 32212254720" \
   "$(mf status --sweep | tr '\n' '|' | sed 's/|$//')"
+# The hold note comes from the gate, beside the sweep, and a factory that
+# answers nothing else is still held.
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$GATE_LOG"
+case "$*" in
+  *'factory hold'*) printf 'held stopped since 2026-11-01T10:00:00Z by tehas: down for the move\n' ;;
+  *'factory disk'*) printf 'fs /srv 2000 9000 /srv\n' ;;
+esac
+SH
+: >"$GATE_LOG"
+check "the sweep adds the gate's hold note" \
+  "mcp status-sweep|held stopped since 2026-11-01T10:00:00Z by tehas: down for the move|disk /srv 2000 9000 32212254720" \
+  "$(mf status --sweep | tr '\n' '|' | sed 's/|$//')"
+check "the note is asked for this factory" "gate factory hold m1" "$(head -1 "$GATE_LOG")"
+out=$(MCP_SWEEP_RC=1 mf status --sweep)
+check "a held factory that answers nothing else exits 0" 0 $?
+check "and says only that it is held" "held stopped since 2026-11-01T10:00:00Z by tehas: down for the move" "$out"
+cat >"$tmp/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *'factory hold'*) echo 'not held' ;;
+esac
+SH
+MCP_SWEEP_RC=1 mf status --sweep >/dev/null
+check "a factory not held that does not answer keeps its exit" 1 $?
+check "and a note of not held adds no line" 0 "$(mf status --sweep | grep -c '^held')"
 cat >"$tmp/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 exit 255
 SH
 check "a gate that does not answer is an unknown disk" "disk unknown" "$(mf status --sweep | tail -1)"
+check "and no hold" 0 "$(mf status --sweep | grep -c '^held')"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 : >"$MCP_LOG"
 check "mcp reach: decisions asks factory_decisions for the SSH path's 15" \
