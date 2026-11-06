@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use concierge::limits::Count;
+use concierge::limits::{Count, Refusal};
 use concierge::store::{self, Kind, Secret, Store};
 use testing::TestDir;
 
@@ -689,4 +689,67 @@ fn uncount_touches_only_the_day_it_names() {
 fn uncount_of_no_conversation_is_an_error() {
     let (s, _d) = open();
     assert!(s.uncount(99, store::day(NOW)).is_err());
+}
+
+#[test]
+fn a_turn_cut_by_a_stop_gets_its_note_and_its_message_back() {
+    let (s, _d) = open();
+    let id = conv(&s, "x");
+    s.append(id, Kind::Visitor, "a question", NOW).unwrap();
+    let later = NOW + 3 * DAY;
+
+    assert_eq!(s.end_cut_turns(later).unwrap(), 1);
+
+    let lines = s.lines(id, 0, 10).unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].kind, Kind::Note);
+    assert_eq!(lines[1].text, Refusal::Rest.text());
+    assert_eq!(lines[1].at, later);
+    let c = s.conversation("acme-web", &hash("x")).unwrap().unwrap();
+    assert_eq!(c.messages, 0);
+    assert_eq!(c.last, NOW, "a note says nothing of the visitor");
+    let day = store::day(NOW);
+    let stats = s.stats(day).unwrap();
+    assert_eq!(stats["factories"]["acme-web"]["messages"], 0);
+    assert_eq!(stats["factories"]["acme-web"]["refusals"]["rest"], 1);
+}
+
+#[test]
+fn a_turn_cut_after_its_card_gets_its_note() {
+    let (s, _d) = open();
+    let id = conv(&s, "x");
+    s.append(id, Kind::Visitor, "a question", NOW).unwrap();
+    s.add_draft(id, "a title", "a body", NOW).unwrap();
+    assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 1);
+    let lines = s.lines(id, 0, 10).unwrap();
+    assert_eq!(lines[1].kind, Kind::Draft);
+    assert_eq!(lines[2].kind, Kind::Note);
+}
+
+#[test]
+fn a_turn_that_ended_is_left_alone() {
+    let (s, _d) = open();
+    let replied = conv(&s, "x");
+    s.append(replied, Kind::Visitor, "a", NOW).unwrap();
+    s.append(replied, Kind::Concierge, "b", NOW).unwrap();
+    let noted = conv(&s, "y");
+    s.append(noted, Kind::Visitor, "a", NOW).unwrap();
+    s.append(noted, Kind::Note, "b", NOW).unwrap();
+    let empty = conv(&s, "z");
+
+    assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 0);
+
+    assert_eq!(s.lines(replied, 0, 10).unwrap().len(), 2);
+    assert_eq!(s.lines(noted, 0, 10).unwrap().len(), 2);
+    assert!(s.lines(empty, 0, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_cut_turn_is_ended_once() {
+    let (s, _d) = open();
+    let id = conv(&s, "x");
+    s.append(id, Kind::Visitor, "a", NOW).unwrap();
+    assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 1);
+    assert_eq!(s.end_cut_turns(NOW + 2).unwrap(), 0);
+    assert_eq!(s.lines(id, 0, 10).unwrap().len(), 2);
 }

@@ -49,6 +49,9 @@ its logs where the API has no answer yet (marked GAP in `factory.sh`).
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
 which counts those too.
+A stop whose newest work run was a start the factory refused before any
+step (`tehas history --json`) carries the word `refused`; a history it cannot
+read leaves the stop without it. See parks.md's "refused start" row.
 Its `free` is the status's `room`, the room the last poll saw before its own
 starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
@@ -96,14 +99,23 @@ MW_MCP_KEY_FILE=~/.config/millwright/<factory>.mcp-key   # mode 600
 MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 ```
 
+The key file's name says which factory it is for: `<factory>.mcp-key`, or
+`INDUSTRY_MCP_KEY_<FACTORY>` as industry's secrets name it. A key file named
+for another factory stops the verb with 78 before anything is sent, naming the
+key file by its basename. A pair inherited from the environment, as the chat
+exports for its own factory, is used only for that factory; for another, that
+factory's own `INDUSTRY_MCP_KEY_` file beside it is used, and the URL must come
+from its settings. `industry-mcp` names the URL and the key file's basename
+when the server refuses a request.
+
 | Verb | Over MCP |
 | --- | --- |
 | `status` | `factory_status`, as JSON |
-| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped` |
+| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused`. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
-| `decisions` | exits 69 until tehas has `factory_decisions` |
-| `park-evidence` | exits 69 until tehas has `factory_park` |
+| `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
+| `park-evidence` | `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
@@ -112,7 +124,7 @@ MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
-| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3 |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3. A `differs` line is evidence only where the factory does not keep its own prefixes; where it does, the poll mends it. While a pull request that changes the title rule is open, read and write no title |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -309,6 +321,8 @@ apply (`tehas:plan` or `tehas:ready`).
 - **Blocking:** the `by=` marker is read only from a **comment** by an allowed
   account. In the body it is ignored and the issue waits for good. The
   blocker numbers are issues; the issue starts when they close.
+  When shaping or re-checking a blocked issue, put the marker in a comment,
+  wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
   since"), even when the cause is gone. For a millwright whose label counts
@@ -359,6 +373,9 @@ apply (`tehas:plan` or `tehas:ready`).
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
+- `Closes #n` in a part a person wrote by hand may not have fired: GitHub
+  closes only what a merged pull request's own text links. Before you count
+  such a part done, check the issue's own state.
 
 ## Pull request titles
 

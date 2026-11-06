@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use industry::backend::{Backend, Output, RUN_TIMEOUT};
 use industry::create::Runner;
+use industry::hold::{self, Hold};
 use industry::lifecycle::{
-    DRAIN_WAIT, Machine, Stop, Upgrade, destroy, drain, machine, start, stop, undrain, upgrade,
+    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
+    machine, start, stop, undrain, undrain_held, upgrade,
 };
 use serde_json::{Value, json};
 
@@ -29,11 +31,16 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
 }
 
 /// Answers by the start of the command line. Several answers for one start
-/// are given in turn, the last one again once the rest are used.
+/// are given in turn, the last one again once the rest are used. A
+/// `tehas limit clear` that succeeds clears the limit, as tehas does, so
+/// `limit --json` reads no limit after it unless `clear_keeps` is set.
 #[derive(Default)]
 struct Fake {
     answers: Mutex<BTreeMap<String, VecDeque<Output>>>,
     calls: Mutex<Vec<String>>,
+    clear_keeps: bool,
+    /// The hold notes Incus keeps, by machine.
+    notes: Mutex<BTreeMap<String, String>>,
 }
 
 impl Fake {
@@ -47,6 +54,9 @@ impl Fake {
 
     fn reply(&self, line: String) -> Output {
         self.calls.lock().unwrap().push(line.clone());
+        if let Some(answer) = self.note(&line) {
+            return answer;
+        }
         let mut answers = self.answers.lock().unwrap();
         let Some((_, queue)) = answers
             .iter_mut()
@@ -64,13 +74,64 @@ impl Fake {
                 .iter()
                 .find(|(starts, _)| line.starts_with(starts))
                 .map_or("", |(_, o)| o);
-            return out(0, stdout, "");
+            let answer = out(0, stdout, "");
+            Self::clear(&mut answers, &line, &answer, self.clear_keeps);
+            return answer;
         };
-        if queue.len() > 1 {
+        let answer = if queue.len() > 1 {
             queue.pop_front().unwrap()
         } else {
             queue[0].clone()
+        };
+        Self::clear(&mut answers, &line, &answer, self.clear_keeps);
+        answer
+    }
+
+    fn clear(
+        answers: &mut BTreeMap<String, VecDeque<Output>>,
+        line: &str,
+        answer: &Output,
+        keeps: bool,
+    ) {
+        if let Some(factory) = line.strip_suffix(" limit clear")
+            && answer.ok()
+            && !keeps
+        {
+            answers.insert(format!("{factory} limit --json"), [no_limit()].into());
         }
+    }
+
+    /// `incus config get|set|unset <m> user.industry.hold`, kept as Incus
+    /// keeps it, unless a test answers it.
+    fn note(&self, line: &str) -> Option<Output> {
+        if self.answers.lock().unwrap().contains_key(line) {
+            return None;
+        }
+        let rest = line.strip_prefix("incus config ")?;
+        let (verb, rest) = rest.split_once(' ')?;
+        let (machine, rest) = rest.split_once(' ')?;
+        let value = rest.strip_prefix(hold::KEY)?;
+        let mut notes = self.notes.lock().unwrap();
+        Some(match verb {
+            "get" => out(
+                0,
+                &format!("{}\n", notes.get(machine).map_or("", String::as_str)),
+                "",
+            ),
+            "set" => {
+                notes.insert(machine.to_owned(), value.trim_start().to_owned());
+                out(0, "", "")
+            }
+            "unset" => {
+                notes.remove(machine);
+                out(0, "", "")
+            }
+            _ => return None,
+        })
+    }
+
+    fn held(&self, machine: &str) -> Option<Hold> {
+        hold::read(self, machine).unwrap()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -138,6 +199,16 @@ fn a_persons_limit() -> Output {
     limit_shown(r#"{"api":1,"state":"ok","cycles":1,"plan":false,"reason":"quiet weekend"}"#)
 }
 
+/// The note a person's drain or stop asks for.
+fn asked(reason: Option<&str>) -> Hold {
+    Hold {
+        since: "2026-11-01T10:00:00Z".to_owned(),
+        by: "tehas".to_owned(),
+        reason: reason.map(str::to_owned),
+        stopped: false,
+    }
+}
+
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }
@@ -189,7 +260,7 @@ async fn drain_asks_again_until_no_cycle_runs() {
         ],
     );
     let mut said = Vec::new();
-    drain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+    drain(&f, "a", DRAIN_FOR, &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
     let mut expected = vec!["tehas@a limit --json".to_owned()];
@@ -206,6 +277,98 @@ async fn drain_asks_again_until_no_cycle_runs() {
     );
 }
 
+/// A factory whose `tehas drain --wait` takes its whole wait, as it does
+/// while a cycle runs. With the clock paused the wait passes at once.
+struct Slow<'a>(&'a Fake);
+
+impl Backend for Slow<'_> {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        if args.first().is_some_and(|a| a == "drain") {
+            tokio::time::sleep(Duration::from_secs(u64::from(DRAIN_WAIT))).await;
+        }
+        Backend::run(self.0, factory, args).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_stops_waiting_at_its_bound_and_keeps_the_drain() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12, 14])]);
+    let bound = Duration::from_secs(20 * 60);
+    let began = tokio::time::Instant::now();
+    let mut said = Vec::new();
+    let e = drain(&Slow(&f), "a", bound, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap_err();
+    assert!(e.contains("#12, #14 still running after 20m"), "{e}");
+    assert!(e.contains("the drain stays in place"), "{e}");
+    assert!(e.contains("no cycle was stopped"), "{e}");
+    assert!(tokio::time::Instant::now() - began >= bound);
+    // Every call was a drain or the limit read: nothing stopped a cycle and
+    // nothing cleared the drain.
+    assert!(f.calls().iter().all(|c| {
+        c == "tehas@a limit --json" || c == &format!("tehas@a drain --wait {DRAIN_WAIT} --json")
+    }));
+    assert_eq!(said[0], "draining; waiting for #12, #14 to finish");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_says_it_still_waits_while_the_same_cycles_run() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12])]);
+    let mut said = Vec::new();
+    drain(
+        &Slow(&f),
+        "a",
+        3 * STILL_EVERY + Duration::from_secs(10),
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        said,
+        [
+            "draining; waiting for #12 to finish",
+            "still waiting for #12 after 5m",
+            "still waiting for #12 after 10m",
+            "still waiting for #12 after 15m",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_in_the_cycles_is_said_at_once_and_restarts_the_still_line() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    // 5 s a call: 60 calls are the first 5 minutes.
+    let mut answers = vec![drain_answer(&[12, 14]); 70];
+    answers.extend(vec![drain_answer(&[12]); 70]);
+    answers.push(drain_answer(&[]));
+    f.answer("tehas@a drain", &answers);
+    let mut said = Vec::new();
+    drain(&Slow(&f), "a", DRAIN_FOR, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        said,
+        [
+            "draining; waiting for #12, #14 to finish",
+            "still waiting for #12, #14 after 5m",
+            "draining; waiting for #12 to finish",
+            "still waiting for #12 after 10m",
+            "drained: no cycle runs, and none starts until undrain",
+        ]
+    );
+}
+
 #[test]
 fn the_drain_wait_fits_the_run_timeout() {
     // At 15 s of a 20 s timeout the call was cut off before it answered
@@ -219,7 +382,7 @@ async fn a_drain_that_fails_stops() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[out(78, "", "tehas: no instance")]);
-    let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
     assert!(e.contains("exit 78"), "{e}");
 }
 
@@ -227,7 +390,7 @@ async fn a_drain_that_fails_stops() {
 async fn drain_does_not_replace_a_persons_limit() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
-    let e = drain(&f, "a", &mut quiet()).await.unwrap_err();
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
     assert!(e.contains("quiet weekend"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 }
@@ -277,6 +440,265 @@ async fn undrain_leaves_an_expiring_limit_to_the_loop() {
     assert!(!f.ran("tehas@a limit clear"));
 }
 
+#[tokio::test]
+async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
+
+    let f = Fake::default();
+    f.answer(
+        "tehas@a limit --json",
+        &[limit_shown(
+            r#"{"api":1,"state":"ok","cycles":1,"plan":true,"until":"2026-10-17T14:05:00Z","reason":"industry: room given"}"#,
+        )],
+    );
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        said,
+        ["not drained, nothing to clear; its limit: ok until 2026-10-17T14:05:00Z"]
+    );
+
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls(),
+        [
+            "tehas@a limit --json",
+            "tehas@a limit clear",
+            "tehas@a limit --json"
+        ],
+        "the limit is read again after the clear"
+    );
+    assert_eq!(
+        said,
+        ["undrained: the drain is cleared and the loop sets its limits again; its limit: none"]
+    );
+}
+
+#[tokio::test]
+async fn an_undrain_whose_clear_did_not_take_fails() {
+    let f = Fake {
+        clear_keeps: true,
+        ..Fake::default()
+    };
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(e.contains("still holds its drain"), "{e}");
+    assert!(said.is_empty(), "no undrained line: {said:?}");
+}
+
+#[tokio::test]
+async fn an_undrain_that_cannot_read_the_limit_after_the_clear_fails() {
+    for after in [
+        out(1, "", "tehas: limit file unreadable"),
+        limit_shown(r#"{"api":1,"state":"unreadable"}"#),
+        a_persons_limit(),
+    ] {
+        let f = Fake {
+            clear_keeps: true,
+            ..Fake::default()
+        };
+        f.answer("tehas@a limit --json", &[a_drain(), after]);
+        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        assert!(e.starts_with("tehas limit clear ran, but"), "{e}");
+    }
+}
+
+// --- The hold note -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_drain_with_a_reason_is_held_until_undrain() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    let mut said = Vec::new();
+    drain_held(
+        &f,
+        &f,
+        "a",
+        &asked(Some("the owner keeps it down for the move")),
+        DRAIN_FOR,
+        &mut |l: &str| said.push(l.to_owned()),
+    )
+    .await
+    .unwrap();
+    let held = f.held("a").expect("a note");
+    assert_eq!(
+        hold::shown(Some(&held)),
+        "held drained since 2026-11-01T10:00:00Z by tehas: the owner keeps it down for the move"
+    );
+    assert!(said.iter().all(|l| !l.contains("hold note")), "{said:?}");
+
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    undrain_held(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(f.held("a"), None, "undrain clears the note");
+    assert_eq!(hold::shown(None), "not held");
+    assert_eq!(said.last().unwrap(), "the hold note is cleared");
+}
+
+#[tokio::test]
+async fn a_drain_without_a_reason_says_so() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    drain_held(&f, &f, "a", &asked(None), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.held("a").unwrap().line(),
+        "drained since 2026-11-01T10:00:00Z by tehas: no reason given"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_stops_waiting_keeps_its_note() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[12])]);
+    let bound = Duration::from_secs(u64::from(DRAIN_WAIT) * 2);
+    drain_held(
+        &f,
+        &Slow(&f),
+        "a",
+        &asked(Some("move")),
+        bound,
+        &mut quiet(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(f.held("a").unwrap().reason.as_deref(), Some("move"));
+}
+
+#[tokio::test]
+async fn a_refused_drain_leaves_no_note() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[a_persons_limit()]);
+    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
+    assert_eq!(f.held("a"), None);
+    assert!(!f.ran("incus config set"));
+}
+
+#[tokio::test]
+async fn an_undrain_that_fails_keeps_the_note() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap();
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer("tehas@a limit clear", &[out(1, "", "tehas: no")]);
+    undrain_held(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    assert!(f.held("a").is_some());
+}
+
+#[tokio::test]
+async fn a_stop_marks_the_drains_note_stopped_and_a_start_unmarks_it() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap();
+    f.answer("incus query", &[state("Running")]);
+    f.answer("tehas@a status --json", &[status(drained_limit())]);
+    let later = Hold {
+        since: "2026-11-01T11:00:00Z".to_owned(),
+        ..asked(None)
+    };
+    stop(&f, &f, "a", later, &mut quiet()).await.unwrap();
+    assert_eq!(
+        f.held("a").unwrap().line(),
+        "stopped since 2026-11-01T10:00:00Z by tehas: move",
+        "held since the drain, with its reason"
+    );
+
+    f.answer("incus query", &[state("Stopped")]);
+    start(&f, "a", &mut quiet()).unwrap();
+    assert_eq!(
+        f.held("a").unwrap().line(),
+        "drained since 2026-11-01T10:00:00Z by tehas: move",
+        "the drain still holds after a start"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_with_a_reason_replaces_the_drains() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap();
+    f.answer("incus query", &[state("Stopped")]);
+    stop(&f, &f, "a", asked(Some("down for the night")), &mut quiet())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.held("a").unwrap().reason.as_deref(),
+        Some("down for the night")
+    );
+}
+
+#[test]
+fn a_note_that_does_not_read_is_an_error() {
+    let f = Fake::default();
+    f.answer(
+        &format!("incus config get a {}", hold::KEY),
+        &[out(0, "{not json\n", "")],
+    );
+    assert!(hold::read(&f, "a").is_err());
+    f.answer(
+        &format!("incus config get a {}", hold::KEY),
+        &[out(1, "", "Error: permission denied")],
+    );
+    assert!(hold::read(&f, "a").is_err());
+    f.answer(
+        &format!("incus config get a {}", hold::KEY),
+        &[out(1, "", "Error: Instance not found")],
+    );
+    assert_eq!(hold::read(&f, "a"), Ok(None), "no machine holds no note");
+}
+
+#[test]
+fn a_reason_stays_one_line_of_a_report() {
+    assert!(hold::check_reason("down for the move").is_ok());
+    assert!(hold::check_reason("  ").is_err());
+    assert!(hold::check_reason("one\ntwo").is_err());
+    assert!(hold::check_reason("one\ttwo").is_err());
+    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX + 1)).is_err());
+    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX)).is_ok());
+}
+
+#[test]
+fn a_note_names_a_login_or_unknown() {
+    assert_eq!(hold::who(Some("tehas")), "tehas");
+    assert_eq!(hold::who(Some("")), "unknown");
+    assert_eq!(hold::who(Some("a b")), "unknown");
+    assert_eq!(hold::who(Some("x\n")), "unknown");
+    assert_eq!(hold::who(None), "unknown");
+}
+
 // --- Start ------------------------------------------------------------------
 
 #[test]
@@ -305,8 +727,8 @@ async fn stop_stops_a_drained_machine() {
     f.answer("incus query", &[state("Running")]);
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a drain --json", &[drain_answer(&[])]);
-    stop(&f, &f, "a", &mut quiet()).await.unwrap();
-    assert_eq!(f.calls().last().unwrap(), "incus stop a");
+    stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
+    assert!(f.ran("incus stop a"));
 }
 
 #[tokio::test]
@@ -319,8 +741,8 @@ async fn stop_reads_a_status_that_exits_1() {
         &[out(1, &String::from_utf8(drained.stdout).unwrap(), "")],
     );
     f.answer("tehas@a drain --json", &[drain_answer(&[])]);
-    stop(&f, &f, "a", &mut quiet()).await.unwrap();
-    assert_eq!(f.calls().last().unwrap(), "incus stop a");
+    stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
+    assert!(f.ran("incus stop a"));
 }
 
 #[tokio::test]
@@ -333,7 +755,9 @@ async fn stop_refuses_a_factory_that_is_not_drained() {
             json!({"state": "ok", "cycles": 0, "plan": false, "until": "2026-10-17T14:05:00Z"}),
         )],
     );
-    let e = stop(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("industry factory drain a"), "{e}");
     assert!(!f.ran("tehas@a drain"), "stop does not start a drain");
     assert!(!f.ran("incus stop"));
@@ -345,7 +769,9 @@ async fn stop_refuses_while_a_cycle_runs() {
     f.answer("incus query", &[state("Running")]);
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a drain --json", &[drain_answer(&[12])]);
-    let e = stop(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("#12"), "{e}");
     assert!(!f.ran("incus stop"));
 }
@@ -358,7 +784,7 @@ async fn stop_refuses_when_the_factory_cannot_say() {
         "tehas@a status --json",
         &[out(78, "", "tehas: no instance")],
     );
-    assert!(stop(&f, &f, "a", &mut quiet()).await.is_err());
+    assert!(stop(&f, &f, "a", asked(None), &mut quiet()).await.is_err());
     assert!(!f.ran("incus stop"));
 }
 
@@ -366,8 +792,13 @@ async fn stop_refuses_when_the_factory_cannot_say() {
 async fn a_stopped_machine_is_left_as_it_is() {
     let f = Fake::default();
     f.answer("incus query", &[state("Stopped")]);
-    stop(&f, &f, "a", &mut quiet()).await.unwrap();
-    assert_eq!(f.calls().len(), 1);
+    stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
+    assert!(!f.ran("incus stop"));
+    assert!(!f.ran("tehas@"));
+    assert!(
+        f.held("a").is_some_and(|h| h.stopped),
+        "a stop on purpose is noted"
+    );
 }
 
 // --- Destroy ----------------------------------------------------------------
@@ -547,6 +978,11 @@ fn factory_toml(tag: &str) -> String {
 }
 
 impl Dirs {
+    /// Where the test's `logger` writes, one line per call.
+    fn journal_path(&self) -> PathBuf {
+        self.root.join("journal")
+    }
+
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
@@ -649,6 +1085,7 @@ fn on_an_empty_pool(d: &mut Dirs) {
         records: None,
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+        catalog: None,
     });
 }
 
@@ -1386,8 +1823,32 @@ async fn upgrade_without_a_tag_changes_no_settings() {
     );
 }
 
-/// Run the command itself against the settings of `d`.
+/// Run the command itself against the settings of `d`: its exit code and
+/// its error. A `logger` and an `incus` of the test's come first on the
+/// PATH, so the command writes nothing to the test machine's journal and
+/// touches no machine; what it gave `logger` is in `d.journal_path()`.
 fn command(d: &Dirs, tag: &str) -> (i32, String) {
+    let bin = d.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let scripts = [
+        (
+            "logger",
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                d.journal_path().display()
+            ),
+        ),
+        (
+            "incus",
+            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
+        ),
+    ];
+    for (name, text) in scripts {
+        let path = bin.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["factory", "upgrade", "a", "--repo"])
         .arg(&d.repo)
@@ -1395,6 +1856,7 @@ fn command(d: &Dirs, tag: &str) -> (i32, String) {
         .arg(&d.secrets)
         .arg("--tag")
         .arg(tag)
+        .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .expect("the command runs");
     (
@@ -1425,6 +1887,18 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
     assert_eq!(d.factory(), factory_toml("v0.8.0"), "nothing was written");
+    let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
+    let lines: Vec<_> = journal.lines().collect();
+    assert_eq!(lines.len(), 2, "{journal}");
+    assert!(lines[0].starts_with("-t industry-factory -- "), "{journal}");
+    assert!(
+        lines[0].ends_with(" factory upgrade a: started"),
+        "{journal}"
+    );
+    assert!(
+        lines[1].contains(" factory upgrade a: stopped: "),
+        "{journal}"
+    );
 }
 
 #[test]
@@ -1533,4 +2007,99 @@ fn newer_orders_release_tags() {
     assert!(!newer("v0.8.0", "v0.9.0-rc.1"));
     assert!(!newer("latest", "v0.1.0"));
     assert!(!newer("v1.2", "v0.1.0"));
+}
+
+// --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
+
+fn with_concierge(d: &mut Dirs) {
+    d.settings.concierge = Some(settings::Concierge {
+        listen: "127.0.0.1:8088".parse().unwrap(),
+        url: "https://concierge.example.org".to_owned(),
+        address_header: "X-Forwarded-For".to_owned(),
+        label: "Ask".to_owned(),
+        model: "m".to_owned(),
+        pool: "main".to_owned(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: BTreeMap::from([(
+            "a".to_owned(),
+            settings::ConciergeFactory {
+                repo: "acme/a".to_owned(),
+                dashboard: "https://a.example.org".to_owned(),
+                mcp_url: "https://a.example.org/mcp".to_owned(),
+                managed: true,
+            },
+        )]),
+    });
+}
+
+/// Nothing that changes the factory ran.
+fn untouched(f: &Fake) {
+    for c in f.calls() {
+        for changes in [
+            "drain --wait",
+            "tehas update --to",
+            "tehas setup",
+            " clone ",
+        ] {
+            assert!(!c.contains(changes), "{c}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn upgrade_with_no_key_stops_before_the_drain() {
+    for mut d in [Dirs::release("v0.9.0"), Dirs::new("v0.9.0")] {
+        with_concierge(&mut d);
+        let f = upgradable("v0.8.0", "v0.9.0");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, why) = outcome(r);
+        assert_ne!(code, 0);
+        assert!(why.contains("INDUSTRY_CONCIERGE_MCP_KEY_A"), "{why}");
+        assert!(!why.contains("drained"), "nothing was drained: {why}");
+        untouched(&f);
+    }
+}
+
+#[tokio::test]
+async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    std::fs::write(
+        d.secrets.join("a.env"),
+        "GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A=short\n",
+    )
+    .unwrap();
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, why) = outcome(r);
+    assert_ne!(code, 0);
+    assert!(why.contains("at least 32"), "{why}");
+    untouched(&f);
+}
+
+#[tokio::test]
+async fn upgrade_with_a_good_key_goes_on() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    let key = "k".repeat(40);
+    std::fs::write(
+        d.secrets.join("a.env"),
+        format!("GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A={key}\n"),
+    )
+    .unwrap();
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(f.ran("tehas@a drain --wait"));
+    assert!(f.ran("tehas@a limit clear"));
+}
+
+#[tokio::test]
+async fn no_drain_writes_no_env_so_it_needs_no_key() {
+    let mut d = Dirs::release("v0.9.0");
+    with_concierge(&mut d);
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
 }

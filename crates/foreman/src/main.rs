@@ -55,14 +55,26 @@ const USAGE: &str =
                      stand-in in tests
           --github-web  GitHub's sign-in root (https://github.com), for a
                      stand-in in tests
-  queue   the factory's queue as JSON; with a move, make it first. The
-          server is at INDUSTRY_FOREMAN_LISTEN, which serve gives pi
+  queue   with no move, read the factory's queue: one line of JSON with
+          order, view, next and paused, generatedAt, when GitHub was last
+          read for it, and age, its seconds now (both null before the first
+          read). With a move, make it, then print the same. The server is at
+          INDUSTRY_FOREMAN_LISTEN, which serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
           --key-file  the gateway key, a file of mode 600
 exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
       missing or wrong";
+
+/// The shapes of a queue move, for a move that does not read as one.
+const MOVES: &str = r#"A move is one of
+  {"kind":"pin","pin":{"issue":9},"at":0}
+  {"kind":"pin","pin":{"epic":1},"at":0}
+  {"kind":"unpin","pin":{"issue":9}}
+  {"kind":"epic","epic":1,"at":0}
+  {"kind":"loose","issue":9,"at":0}
+"at" counts from 0; past the end is last. With no move, queue reads the queue"#;
 
 /// The secret file of the gate's SSH key.
 const GATE_KEY: &str = "INDUSTRY_FOREMAN_GATE_KEY";
@@ -180,10 +192,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
             }
             let m = match rest.first() {
                 None => None,
-                Some(text) => Some(
-                    serde_json::from_str::<queue::Move>(text)
-                        .map_err(|e| format!("not a queue move: {e}"))?,
-                ),
+                Some(text) => Some(serde_json::from_str::<queue::Move>(text).map_err(|e| {
+                    let what = if e.is_data() {
+                        "the move is JSON but not a queue move"
+                    } else {
+                        "the move is not JSON"
+                    };
+                    format!("{what} ({e}). {MOVES}")
+                })?),
             };
             Ok(Command::Queue {
                 factory: factory.clone(),

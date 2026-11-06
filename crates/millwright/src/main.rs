@@ -40,8 +40,10 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            MW_SSH_KEY) onto a new branch takeover/issue-<n> off the default
            branch, in a new worktree beside the checkout, runs the test files
            the failing lines name and scripts/verify.sh --changed with a
-           clean HOME, and prints the worktree, the branch, the verdict and
-           the pull request's text. It pushes nothing and opens nothing.
+           clean HOME, each within MW_TAKEOVER_CHECK_SECONDS (1800 unset; a
+           check past it fails), and prints the worktree, the branch, the
+           verdict and the pull request's text. It pushes nothing and opens
+           nothing.
            --ci-red-on names a runner CI is red on: it reads no CI itself.
   exit: 0 applied, the checks pass and the failure is outside the change,
         1 applied but a check failed or could not run (the worktree stays),
@@ -53,10 +55,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
         (the worktree stays), 64 bad argument, 78 a setting missing or the
         checkout is of another repository
   stuck    the factory's open pull requests that are stopped, one a line:
-             stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> since=<ISO> for=<age> <title>
+             stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
            cap, since and for are - when GitHub does not say. since is when
-           needs-human-attention last went on the issue.
+           needs-human-attention last went on the issue. checks is ok,
+           failing, pending, none (no check on the head) or unreadable (the
+           read failed or was cut short), never a pass it did not read.
   titles   with the output of `tehas api --json` on standard input, keeps
            the title rule of the factory's pull requests through REST, unless
            the factory lists pr-title, one a line:
@@ -179,6 +183,7 @@ fn parse(args: &[String]) -> Result<Verb, String> {
             repo,
             issue,
             red_on,
+            check_bound: takeover::CHECK_BOUND,
         })
     } else if verb == "held" {
         Verb::Held(OneIssue { repo, issue })
@@ -305,22 +310,28 @@ fn login_ok(f: &Factory) -> Result<(), ExitCode> {
     Err(ExitCode::from(78))
 }
 
+/// A read GitHub refused, or whose answer did not read: one line naming the
+/// repository, the verb and why, and exit 2. Each of these verbs prints
+/// nothing when it finds nothing, so a caller must never take this for that.
+fn not_read(repo: &str, verb: &str, why: &str) -> ExitCode {
+    eprintln!("industry-millwright: {repo}: {verb}: GitHub not read: {why}");
+    ExitCode::from(2)
+}
+
 fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    let found = match Gh::ambient().pulls(&f.repo) {
+    let gh = Gh::ambient();
+    let found = match gh.pulls(&f.repo) {
         Ok(p) => p,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(2);
-        }
+        Err(why) => return not_read(&f.repo, "stuck", &why),
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    for line in pulls::stuck(&found, &f.login, now) {
+    for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
         println!("{line}");
     }
     ExitCode::SUCCESS
@@ -358,10 +369,7 @@ fn stale_verb(s: &Stale) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&s.repo, "stale", &why),
     }
 }
 
@@ -401,10 +409,7 @@ fn merges_verb(s: &Merges) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&s.repo, "merges", &why),
     }
 }
 
@@ -431,14 +436,23 @@ fn titles_verb(f: &Factory) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            ExitCode::from(2)
-        }
+        Err(why) => not_read(&f.repo, "titles", &why),
     }
 }
 
 fn takeover_verb(req: &Request) -> ExitCode {
+    let bound = std::env::var("MW_TAKEOVER_CHECK_SECONDS").ok();
+    let check_bound = match takeover::check_bound(bound.as_deref().filter(|v| !v.is_empty())) {
+        Ok(b) => b,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(takeover::SETTINGS);
+        }
+    };
+    let req = &Request {
+        check_bound,
+        ..req.clone()
+    };
     let ssh = match Ssh::from_env() {
         Ok(s) => s,
         Err(why) => {
@@ -478,10 +492,7 @@ fn held_verb(o: &OneIssue) -> ExitCode {
 fn overlap_verb(o: &OneIssue) -> ExitCode {
     let line = match Gh::ambient().line(&o.repo, o.issue) {
         Ok(l) => l,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(2);
-        }
+        Err(why) => return not_read(&o.repo, "overlap", &why),
     };
     // Not 0: a caller that goes by the code alone must not take "nothing
     // compared" for "no overlap" (rule 2).

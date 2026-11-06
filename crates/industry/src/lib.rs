@@ -4,13 +4,16 @@
 pub mod adopt;
 pub mod archive;
 pub mod backend;
+pub mod concierge;
 pub mod create;
 pub mod edit;
 pub mod foreman;
 pub mod gate;
 pub mod github_app;
 pub mod history;
+pub mod hold;
 pub mod host;
+pub mod journal;
 pub mod lifecycle;
 pub mod liveness;
 pub mod millwright;

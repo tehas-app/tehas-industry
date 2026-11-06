@@ -24,7 +24,10 @@ them apart: the database holds install-specific facts and is never committed.
   settings leak into setup_test.sh"), not the factory's label for it
   ("baseline red"). The cap goes in `signal`.
 - **One case per stop.** An issue that stops three times has three cases.
-  `mw-mem stats` then shows how many tries an issue took.
+  `mw-mem stats` then shows how many tries an issue took. `case open` lists
+  only the cases still waiting for an outcome, so it does not show whether
+  this stop is already recorded: run `mw-mem recall <issue>` before `case
+  add`, and add a row only for a stop no row has.
 - **Evidence a stranger can check.** A file and line, a test name, a commit,
   a pull request. Not "it looked flaky".
 - **Actions as data.** `mw-mem act` for every label, body edit, block and

@@ -151,12 +151,6 @@ pub fn labels_of(issue: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// A login in one form. GraphQL names an app `<slug>` and the settings
-/// `<slug>[bot]`.
-fn bare(login: &str) -> &str {
-    login.strip_suffix("[bot]").unwrap_or(login)
-}
-
 /// What a text says with its blocked marker.
 #[derive(Debug, PartialEq, Eq)]
 enum Marker {
@@ -281,12 +275,13 @@ enum Held {
 /// to say where a marker went (`InBody`), never to hold.
 fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     fn login(v: &Value) -> Option<&str> {
-        v["login"].as_str().map(bare)
+        v["login"].as_str()
     }
     let Some(newest) = nodes(&issue["comments"])
         .filter(|c| {
             c["body"].as_str().is_some_and(|b| b.contains(COUNTED))
-                && login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
+                && login(&c["author"])
+                    .is_some_and(|a| markers.iter().any(|m| settings::same_login(m, a)))
         })
         .last()
     else {
@@ -297,7 +292,11 @@ fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
             },
         );
     };
-    if !newest["editor"].is_null() && login(&newest["editor"]) != login(&newest["author"]) {
+    let by_author = match (login(&newest["editor"]), login(&newest["author"])) {
+        (Some(e), Some(a)) => settings::same_login(e, a),
+        (e, a) => e == a,
+    };
+    if !newest["editor"].is_null() && !by_author {
         return Held::Unnamed(Unnamed::Edited);
     }
     // The comment carries `<!-- tehas:blocked`, which is always a marker, so

@@ -44,6 +44,16 @@
 #                          cannot clear, with none merged in this window, has
 #                          its line blocked on merges.
 #
+# MW_MCP_URL and MW_MCP_KEY_FILE may come from the environment as well as the
+# files. The chat exports the pair of its own factory, and a session loads
+# other factories too, so an inherited pair is kept only for the factory its
+# key file is for: a key file named INDUSTRY_MCP_KEY_<FACTORY>, the name
+# industry's secrets give it, or <factory>.mcp-key. Another factory's pair is
+# dropped, and this factory's key is taken from beside it, under its own
+# INDUSTRY_MCP_KEY_ name. A key file named for another factory than the one
+# loaded stops the load with 78: the server would answer with the caller's
+# name attached.
+#
 # Sets MW_ADAPTER_SH, the adapter's path. Returns 78 when the factory or a
 # setting is missing or malformed, before anything runs.
 
@@ -65,6 +75,16 @@ mw_trait_ok() {
   esac
 }
 
+# Prints the words of MW_TRAITS that have no traits/<key>-<value>.md, one a
+# line. Such a word is allowed, but step 0 of a pass reads nothing for it.
+mw_traits_unread() {
+  local d w
+  d="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/traits"
+  for w in ${MW_TRAITS:-}; do
+    [ -r "$d/${w%%=*}-${w#*=}.md" ] || echo "$w"
+  done
+}
+
 # Prints MW_RESERVED expanded, one number a line. Exit 1 on a word that is
 # not a number or a range a-b with a <= b. A range is capped at 10000
 # numbers: a typo should fail, not print millions of lines.
@@ -83,6 +103,52 @@ mw_reserved_expand() {
   done
 }
 
+# A factory's name as settings::mcp_key_env writes it: upper case, - as _.
+mw_key_suffix() {
+  local s=${1^^}
+  echo "${s//-/_}"
+}
+
+# The factory a key file is for, as mw_key_suffix writes it, from its name.
+# Empty when the name tells none.
+mw_key_owner() {
+  local b=${1##*/}
+  case "$b" in
+    INDUSTRY_MCP_KEY_?*) echo "${b#INDUSTRY_MCP_KEY_}" ;;
+    ?*.mcp-key) mw_key_suffix "${b%.mcp-key}" ;;
+  esac
+}
+
+# Settles MW_MCP_URL and MW_MCP_KEY_FILE for MW_FACTORY, after the files,
+# from the pair inherited (see the header). Exit 1 on a key file named for
+# another factory, said on stderr by its basename only.
+mw_mcp_pair() { # inherited-url inherited-key-file
+  local url=$1 key=$2 own owner dir=""
+  own=$(mw_key_suffix "$MW_FACTORY")
+  owner=$(mw_key_owner "$key")
+  if [ -n "$owner" ] && [ "$owner" != "$own" ]; then
+    if [[ ${key##*/} == INDUSTRY_MCP_KEY_* ]]; then
+      case "$key" in */*) dir=${key%/*} ;; *) dir=. ;; esac
+    fi
+    url="" key=""
+  fi
+  if [ -z "${MW_MCP_URL:-}" ] && [ -n "$url" ]; then
+    export MW_MCP_URL=$url
+  fi
+  if [ -z "${MW_MCP_KEY_FILE:-}" ]; then
+    if [ -n "$key" ]; then
+      export MW_MCP_KEY_FILE=$key
+    elif [ -n "$dir" ] && [[ $MW_FACTORY =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+      export MW_MCP_KEY_FILE=$dir/INDUSTRY_MCP_KEY_$own
+    fi
+  fi
+  owner=$(mw_key_owner "${MW_MCP_KEY_FILE:-}")
+  if [ -n "$owner" ] && [ "$owner" != "$own" ]; then
+    echo "millwright: MW_MCP_URL is for $MW_FACTORY, but MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/} is another factory's key; nothing sent" >&2
+    return 1
+  fi
+}
+
 mw_load() {
   local f=${MW_FACTORY_FILE:-}
   if [ -z "$f" ]; then
@@ -96,6 +162,9 @@ mw_load() {
     echo "millwright: no settings at $f" >&2
     return 78
   fi
+  # Set aside, so what the files set can be told from what was inherited.
+  local in_url=${MW_MCP_URL-} in_key=${MW_MCP_KEY_FILE-}
+  unset MW_MCP_URL MW_MCP_KEY_FILE
   # Exported, so the adapter sees its own settings too.
   set -a
   # shellcheck disable=SC1090
@@ -122,6 +191,9 @@ mw_load() {
       return 78
     fi
   done
+  if ! mw_mcp_pair "$in_url" "$in_key"; then
+    return 78
+  fi
   for w in ${MW_TRAITS:-}; do
     if ! mw_trait_ok "$w"; then
       echo "millwright: MW_TRAITS has a word outside traits/README.md: $w" >&2

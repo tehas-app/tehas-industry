@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 /// The model's bound. A run decides at most a handful of issues.
 pub const TIMEOUT: Duration = Duration::from_secs(1800);
-const ANSWER_MAX: usize = 4 << 20;
+/// The longest answer from the model read whole.
+const MODEL_ANSWER_MAX: usize = 4 << 20;
 
 pub trait Model {
     /// The model's name, for the comment.
@@ -77,7 +78,7 @@ impl Model for Gateway {
                 .await
                 .map_err(|e| format!("the gateway: {e}"))?;
             let status = res.status().as_u16();
-            let bytes = Limited::new(res.into_body(), ANSWER_MAX)
+            let bytes = Limited::new(res.into_body(), MODEL_ANSWER_MAX)
                 .collect()
                 .await
                 .map_err(|_| "the gateway's answer is too long or broke off".to_owned())?

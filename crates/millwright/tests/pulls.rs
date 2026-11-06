@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
-use millwright::pulls::{Keeper, Linked, Note, Pull, Titles, ago, cap_of, keep, keeper, stuck};
+use millwright::pulls::{
+    Checks, Keeper, Linked, Note, Pull, Titles, ago, cap_of, checks_of, keep, keeper, stuck,
+};
 use serde_json::{Value, json};
 use testing::{TestDir, write_exe};
 
@@ -25,6 +27,7 @@ fn pull(number: u64, issue: u64, title: &str, labels: &[&str]) -> Pull {
         title: title.to_owned(),
         draft: true,
         head: format!("feature/issue-{issue}-a-word"),
+        head_sha: format!("{number:040x}"),
         author: BOT.to_owned(),
         labels: Vec::new(),
         issues: vec![Linked {
@@ -264,9 +267,17 @@ fn a_stuck_pull_request_reports_its_cap_and_how_long_it_stopped() {
     let mut unread = pull(9, 7, "c", &[NEEDS]);
     unread.issues.clear();
     assert_eq!(
-        stuck(&[p, running, unread, pull(10, 8, "d", &[])], BOT, now),
+        stuck(
+            &[p, running, unread, pull(10, 8, "d", &[])],
+            BOT,
+            now,
+            |p| {
+                assert_eq!(p.number, 7, "only a stuck one has its checks read");
+                Checks::Failing
+            }
+        ),
         vec![
-            "stuck #7 issue=5 cap=lens-fix-reposition draft=yes since=2026-10-31T13:15:07Z for=3h5m HALT: a",
+            "stuck #7 issue=5 cap=lens-fix-reposition draft=yes checks=failing since=2026-10-31T13:15:07Z for=3h5m HALT: a",
             "left #9 it does not close issue #7"
         ]
     );
@@ -277,8 +288,85 @@ fn a_stuck_pull_request_with_no_cap_or_time_says_so_and_guesses_nothing() {
     let mut p = pull(7, 5, "a", &[NEEDS]);
     p.draft = false;
     assert_eq!(
-        stuck(&[p], BOT, 0),
-        vec!["stuck #7 issue=5 cap=- draft=no since=- for=- a"]
+        stuck(&[p], BOT, 0, |_| Checks::Unreadable),
+        vec!["stuck #7 issue=5 cap=- draft=no checks=unreadable since=- for=- a"]
+    );
+}
+
+fn run_of(status: &str, conclusion: Option<&str>) -> Value {
+    json!({"status": status, "conclusion": conclusion})
+}
+
+fn runs(list: &[Value]) -> Value {
+    json!({"total_count": list.len(), "check_runs": list})
+}
+
+fn statuses(state: &str, n: u64) -> Value {
+    json!({"state": state, "total_count": n})
+}
+
+#[test]
+fn checks_read_from_the_runs_and_the_statuses() {
+    let done = run_of("completed", Some("success"));
+    let skipped = run_of("completed", Some("skipped"));
+    let failed = run_of("completed", Some("timed_out"));
+    let going = run_of("in_progress", None);
+    let none = statuses("pending", 0);
+    assert_eq!(
+        checks_of(&runs(&[done.clone(), skipped]), &none),
+        Checks::Ok
+    );
+    assert_eq!(
+        checks_of(&runs(&[done.clone(), failed.clone()]), &none),
+        Checks::Failing
+    );
+    assert_eq!(
+        checks_of(&runs(&[done.clone(), going]), &none),
+        Checks::Pending
+    );
+    assert_eq!(
+        checks_of(&runs(&[]), &none),
+        Checks::None,
+        "no status at all is not one that waits"
+    );
+    assert_eq!(
+        checks_of(&runs(std::slice::from_ref(&done)), &statuses("failure", 1)),
+        Checks::Failing
+    );
+    assert_eq!(
+        checks_of(&runs(std::slice::from_ref(&done)), &statuses("pending", 2)),
+        Checks::Pending
+    );
+    assert_eq!(checks_of(&runs(&[]), &statuses("success", 1)), Checks::Ok);
+}
+
+#[test]
+fn checks_not_read_whole_are_unreadable_never_a_pass() {
+    let done = run_of("completed", Some("success"));
+    let none = statuses("pending", 0);
+    let mut cut = runs(std::slice::from_ref(&done));
+    cut["total_count"] = json!(150);
+    assert_eq!(checks_of(&cut, &none), Checks::Unreadable);
+    cut["check_runs"] = json!([run_of("completed", Some("failure"))]);
+    assert_eq!(
+        checks_of(&cut, &none),
+        Checks::Failing,
+        "a failure seen is a failure"
+    );
+    assert_eq!(
+        checks_of(
+            &json!({"message": "Resource not accessible by integration"}),
+            &none
+        ),
+        Checks::Unreadable
+    );
+    assert_eq!(
+        checks_of(&runs(std::slice::from_ref(&done)), &json!({})),
+        Checks::Unreadable
+    );
+    assert_eq!(
+        checks_of(&runs(&[json!({"conclusion": "success"})]), &none),
+        Checks::Unreadable
     );
 }
 
@@ -316,7 +404,24 @@ fn answer() -> Value {
 }
 
 fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
+    stub_checks(name, graphql, None)
+}
+
+/// As [`stub`], and with `checks` the check runs and the status a head read
+/// answers; without it that read fails as a 403 does.
+fn stub_checks(name: &str, graphql: Option<&Value>, checks: Option<(&Value, &Value)>) -> TestDir {
     let dir = TestDir::new(&format!("industry-millwright-pulls-{name}"));
+    let checks = match checks {
+        Some((r, st)) => {
+            std::fs::write(dir.join("runs.json"), r.to_string()).unwrap();
+            std::fs::write(dir.join("status.json"), st.to_string()).unwrap();
+            format!(
+                "  *check-runs*) echo \"$*\" >>\"$d/reads\"; cat '{d}/runs.json' ;;\n  */status) echo \"$*\" >>\"$d/reads\"; cat '{d}/status.json' ;;\n",
+                d = dir.display()
+            )
+        }
+        None => "  *check-runs* | */status) echo 'HTTP 403' >&2; exit 1 ;;\n".to_owned(),
+    };
     let read = match graphql {
         Some(a) => {
             std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
@@ -325,7 +430,7 @@ fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
         None => "echo 'GraphQL: no' >&2; exit 1".to_owned(),
     };
     let script = format!(
-        "#!/bin/sh\nd='{d}'\ncase \"$*\" in\n  *graphql*) {read} ;;\n  *) echo \"$*\" >>\"$d/writes\"; cat >>\"$d/writes\"; echo >>\"$d/writes\"; echo '{{}}' ;;\nesac\n",
+        "#!/bin/sh\nd='{d}'\ncase \"$*\" in\n  *graphql*) {read} ;;\n{checks}  *) echo \"$*\" >>\"$d/writes\"; cat >>\"$d/writes\"; echo >>\"$d/writes\"; echo '{{}}' ;;\nesac\n",
         d = dir.display()
     );
     let gh = dir.join("gh");
@@ -403,6 +508,29 @@ fn a_github_that_cannot_be_read_exits_2_and_writes_nothing() {
 }
 
 #[test]
+fn a_refused_stuck_read_says_so_and_never_looks_clean() {
+    let d = stub("refused", None);
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert_eq!(out(&o), "");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        err, "industry-millwright: o/r: stuck: GitHub not read: gh api: exit 1: GraphQL: no\n",
+        "one line: the repository, the read and the reason"
+    );
+}
+
+#[test]
+fn nothing_stuck_exits_0_with_no_output() {
+    let none = json!({"data": {"repository": {"pullRequests": {"totalCount": 0, "nodes": []}}}});
+    let d = stub("none", Some(&none));
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(out(&o), "");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+}
+
+#[test]
 fn a_line_too_long_to_read_whole_is_not_read() {
     let mut a = answer();
     a["data"]["repository"]["pullRequests"]["totalCount"] = json!(101);
@@ -420,12 +548,38 @@ fn stuck_reads_the_time_of_the_newest_label_and_the_cap_and_writes_nothing() {
     let text = out(&o);
     assert!(
         text.starts_with(
-            "stuck #7 issue=5 cap=lens-fix-abort draft=yes since=2026-10-31T13:15:07Z for="
+            "stuck #7 issue=5 cap=lens-fix-abort draft=yes checks=unreadable since=2026-10-31T13:15:07Z for="
         ),
         "{text}"
     );
     assert_eq!(text.lines().count(), 1, "{text}");
     assert_eq!(writes(&d), "");
+}
+
+#[test]
+fn stuck_reads_the_checks_of_the_head_through_rest() {
+    let mut a = answer();
+    a["data"]["repository"]["pullRequests"]["nodes"][0]["headRefOid"] = json!("abc123");
+    let r = runs(&[run_of("completed", Some("failure"))]);
+    let d = stub_checks("checks", Some(&a), Some((&r, &statuses("pending", 0))));
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(out(&o).contains(" checks=failing "), "{}", out(&o));
+    assert_eq!(
+        std::fs::read_to_string(d.join("reads")).unwrap(),
+        "api repos/o/r/commits/abc123/check-runs?per_page=100\napi repos/o/r/commits/abc123/status\n"
+    );
+    assert_eq!(writes(&d), "");
+}
+
+#[test]
+fn a_refused_check_read_is_unreadable_and_the_line_still_prints() {
+    let mut a = answer();
+    a["data"]["repository"]["pullRequests"]["nodes"][0]["headRefOid"] = json!("abc123");
+    let d = stub_checks("refused", Some(&a), None);
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(out(&o).contains(" checks=unreadable "), "{}", out(&o));
 }
 
 #[test]

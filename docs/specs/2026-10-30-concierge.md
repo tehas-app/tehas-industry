@@ -161,6 +161,12 @@ to file it yourself**, and **Copy**. The second is a link to GitHub's new-issue
 page with the text filled in. Asking for changes is done in the chat, which
 gives a new card.
 
+A page that loses the service tries again, every 5 seconds for a minute and
+then every 30 seconds for an hour. After the first minute it stops saying that
+the concierge is thinking, as it cannot know, and the box works again. A message
+the service takes starts these tries again, so an outage right after it goes the
+same way. A reload is never needed to get back.
+
 Replies come in the visitor's language. Filed text is in English unless the
 visitor asks otherwise *(my call)*. The voice is the chat's: warm, polite,
 calm, short, never funny.
@@ -245,27 +251,49 @@ The full proposal, with field limits, is in the proposal draft.
 
 - One CPU, 512 MiB, no nesting, `security.port_isolation=true` as for the chat.
   An unprivileged user `concierge`.
+- `raw.apparmor` allows `signal (send) peer=**` and `ptrace (read) peer=**`, and
+  no more. On a host with `kernel.apparmor_restrict_unprivileged_userns=1`,
+  `images:ubuntu/26.04` otherwise never finishes booting: systemd's helpers get a
+  stacked label that the container's profile denies. Nesting boots it too, but
+  gives far more, and is not used.
+- No file in the container stays setuid: `concierge create` removes the bits on
+  every run. The unit's `NoNewPrivileges=yes` is what holds, and this leaves
+  nothing to win if a change in the image ever undoes it.
 - No pi, node, bun, gh, git, jq, sqlite3 or ssh is installed. The program is
   static and holds SQLite itself.
 - No clone of the settings repository. `concierge create` writes one
   `config.json` holding what the service needs, and only that. A change in
   settings takes another `concierge create`.
-- State in `/var/lib/industry-concierge`: `concierge.db`, `config.json`,
-  `secrets/` (files of mode 600).
+- State in `/var/lib/industry-concierge`: `concierge.db`, the one thing the
+  service writes.
+- `/etc/industry-concierge`: `config.json` and `secrets/`, root's, mode 640 and
+  read through the service's group, so a hole in the service cannot rewrite what
+  it runs on for its next start.
+- The unit gives it `ProtectSystem=strict` with that one `ReadWritePaths`,
+  `PrivateTmp`, `ProtectHome`, `PrivateDevices`, `ProtectProc=invisible` and
+  `SystemCallFilter=@system-service`. `/tmp` and `/var/tmp` are private to the
+  service and go with it. `/run/lock`, `/dev/shm` and `/dev/mqueue` are read only:
+  they are shared mounts, and `ProtectSystem=strict` does not cover them.
+- The image's generator writes `service.d/zzz-lxc-service.conf`, with
+  `NoNewPrivileges=no` and `ProtectProc=default` for every service, which beats a
+  line in the unit. The drop-in `zzzz-sandbox.conf` sorts after it and says both
+  again. After each restart `concierge create` reads the running process: no
+  `NoNewPrivs`, or any capability, and it stops the service, disables it so no
+  boot starts it, and records nothing.
 - It reaches the gateway and the factory's `/mcp` through the bridge, and
   GitHub on the internet.
 - Why a container of its own: the chat's holds the millwright App's key, every
   MCP key, the gate's SSH key and a pi with bash. A hole in the concierge must
   find none of them.
 
-**What is shared with `crates/chat`, and what is not.**
+**What is shared with `crates/foreman`, and what is not.**
 
 | Part | Decision |
 | --- | --- |
 | `crates/mcp` client | Used as it is, with one new method to read the tool list |
 | `github-app` | Used for the App's JWT, in the filing part only |
 | `settings` | Extended |
-| `crates/chat/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
+| `crates/foreman/assets/theme.css` and fonts | Included by path at build time, so the two look alike. No Rust dependency |
 | `rpc`, `session`, `pacer`, `presence`, `queue`, `watch` | Not used. They are pi's and the administrator's |
 | `web`, `store` | Not shared. Their shape is different: no shared tabs, no control, no queue, a secret per visitor. A generic crate over both would be more code than either |
 
@@ -442,7 +470,9 @@ Four. The repository is never an argument.
   does not reach the factory or GitHub.
 - `issue` asks `factory_issues` with no stage, and looks the number up in
   `queued`, `planning.issues`, `running`, `awaiting`, `stopped` and `completed`, in
-  that order. It is a pull request when GitHub's answer has `pull_request`, and the
+  that order. An issue listed only under a key that is not one of these, a
+  stage tehas added later, has the stage `unknown`, and one listed nowhere
+  has none. It is a pull request when GitHub's answer has `pull_request`, and the
   result says so. A 404 is "no such issue".
 - `propose_issue` makes at most 5 drafts in a conversation. The sixth is a tool
   error.
@@ -468,10 +498,12 @@ sets a cookie or a CORS header.
 | `GET /assets/<file>` | Script, style, fonts | 200 |
 | `GET /health` | For the proxy | 200 `ok`, with no data |
 | `POST /f/<project>/messages` | `{"text": "..."}`. Without a secret, this opens a conversation | 202 `{"seq": n}`, and `{"secret": "..."}` when it opened one. 409 while a turn runs. 403 closed or read only. 429 with `{"refused": "<word>", "text": "<note>"}` |
-| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. Waits up to 25 s for one | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
+| `GET /f/<project>/lines?after=<seq>` | Lines after `seq`, oldest first, at most 100. While this chat has a turn running, waits up to 25 s for one. With none, or past the bounds on waits, answers at once | 200 `{"lines": [...], "thinking": bool, "state": "open"\|"read-only"}` |
 | `POST /f/<project>/drafts/<id>/file` | The filing | 201 `{"url": "..."}`. 404 when filing is off. 409 already filed. 429 as above. 502 GitHub refused |
 
-A body over 8 KiB is 413. Every error's body is the service's own words.
+A body over 8 KiB is 413. Every error's body is the service's own words. A
+store that fails answers 500, never 401: 401 and 404 say the chat is gone, and
+the page then forgets its only key to it.
 
 A line is `{"seq", "at", "kind", "text"}`, `kind` being `visitor`, `concierge`,
 `note` or `draft`. A draft line also has `{"id", "title", "body", "link", "file"}`:
@@ -523,16 +555,33 @@ own tests.
 
 Every factory starts closed. The gate is checked at start and every 10 minutes,
 and condition 1 again just before a filing. A 404 or `"private": true` closes at
-once. An answer that cannot be read
+once, and a close found before a filing reaches the log and `stats` at once too. An answer that cannot be read
 leaves the last state for 30 minutes and then closes (rule 2). While closed, the
 page still loads and says the chat is not available, and every API call answers
 403 with the Closed words, reading a conversation's lines included. `concierge create`
 checks 1 too and refuses before it touches anything.
 
+The page hides its box only when a message or a read says closed. A press is
+told closed on a doubt too, while the chat stays open, so after one the page
+says the draft could not be filed and asks with a read. A closed page reads
+every 15 seconds for an hour, with or without a secret, and opens when the
+answer is no longer closed. So a restart, which closes every factory until its
+first round, costs a page a few seconds and no reload.
+
 Reading GitHub with no credential also means the first version of the service
 holds **no GitHub token at all**. Its anonymous allowance is 60 calls an hour
 and 10 searches a minute, from one address, which is small and is enough for a
 start. Past it the tool says it cannot read just now.
+
+The gate has a reserve of that allowance: 6 calls an hour for each factory
+served, plus 4. Tool reads stop once GitHub's `x-ratelimit-remaining` is at or
+below it, with the same words, so a visitor's lookups cannot close every
+factory by leaving the gate nothing to ask with. The gate ignores the service's
+own wait and always asks. If GitHub then refuses, that answer cannot be read.
+While a factory is closed for want of an answer and GitHub has said when its
+allowance renews, the next round comes just after that time, at least a minute
+on and at most the usual 10 minutes. Time alone opens nothing: only a whole good
+answer does.
 
 ## Visitors
 
@@ -688,11 +737,25 @@ says so, in the words below.
 | Store size | 256 MiB in use, then no new conversations. Room the sweep frees counts as free, though the file keeps its length and uses that room again | constant |
 | Request body | 8 KiB | constant |
 | Open connections | 256; a request whole within 10 s | constant |
+| Reads waiting | 4 per address, 8 per factory, one per conversation, only with a turn running. Past that a read answers at once | constant |
+
+Every wait belongs to a running turn and a turn has a seat, so the 10 seats
+bound the waits of all factories together. An old secret holds nothing, and
+`/health` and the page always find a connection. The bounds keep one address
+or one factory from taking those waits. A read past them is not refused: the
+page reads again 2 seconds later. Reads that do not wait have no rate here.
+They hold nothing, and a flood of them is the proxy's to stop. A wait knows its
+address in memory, for as long as it lasts, and stores none.
 
 Order of the checks on a message, first refusal wins: gate, read only, a turn
 running, length, address rate, conversations (new ones only), conversation
 messages, conversation tokens, factory tokens. Refused messages are not stored
 and cost no model call.
+
+A stop or a restart cuts the turns that are running. The next start ends each
+one as a turn that gives up ends: the Rest note, the message taken back and what
+was spent still counted. A chat whose last line is a visitor's or a card has
+such a turn, because every turn that ends has a reply or a note last.
 
 The words, one sentence each, shown as a note:
 
@@ -786,7 +849,7 @@ A real factory's issues and a real gateway have not been measured.
 | | Ask the model | Its context is this conversation alone, and no tool reads the store |
 | | Script on the page | No HTML from anyone is rendered. CSP `default-src 'self'`, no inline script. One origin per service, so an XSS would be read across factories: rendering as text is what holds |
 | | A preview on a sibling name | Another origin. No cookie to set. Cannot frame the page |
-| The millwright | Network | Separate containers, both port isolated, no route, no shared store, no shared key |
+| The millwright | Network | Separate containers, both port isolated, no shared store, no shared key. Port isolation stops only the way between containers. The concierge must reach Caddy on the bridge for `/mcp`, and the chat and the dashboards have no login, so Caddy answers 403 to the concierge's fixed address on every site but its own factories' `/mcp`. The address is pinned and filtered on the container's device, and `concierge create` stops if the container is not at it |
 | | A filed issue the millwright reads | The same path any stranger has on a public repository. The concierge adds no trust: its login is an outsider's. The label says where it came from, and the head says it was not checked |
 | A write | Injection, in the visitor's words or an issue's | The model has no write. `propose_issue` only makes a card |
 | | Trick a visitor into filing | The card shows the exact text and warns. `frame-ancestors` stops other pages framing it |
@@ -798,7 +861,7 @@ A real factory's issues and a real gateway have not been measured.
 | The internet (SSRF) | Hand the service a URL | No tool fetches a URL. The hosts are fixed, and `number` is an integer |
 | Other people | Ping or back-link spam | The neutral pass |
 | The visitor's own trust | A hostile issue tells the model to send visitors to a phishing page | URLs are not made links. The prompt says issue text is data. The notice says it can be wrong. This one is reduced, not closed |
-| Availability | Connections, bodies, slow reads | The limits table, and the proxy in front |
+| Availability | Connections, bodies, slow reads, reads that wait | The limits table, and the proxy in front |
 
 ## Prompt injection
 
@@ -873,11 +936,24 @@ keys and restarts the gateway, which reads its callers only at its start.
 the chat's `TEHAS_MCP_KEYS` if it has one, and restarts `tehas-mcp.service`.
 `concierge create` then, for each factory, reads `tehas api --json` and refuses
 one without the features `panels` and `mcp-dashboard-keys` before anything is
-touched; checks the repository is public; makes the container; writes the
-config and secrets; starts the service; makes the label when `app_id` is set; and
-runs `tehas panel set concierge --label <label> --url <url>/f/<project>` as the
-factory's user. `concierge create` after `industry upgrade` brings the program
-up to date, as `chat create` does.
+touched; checks the repository is public; makes the container; forgets the
+digest of the last run; writes the secrets and the config; starts the service and
+sees it answer `/health` on its port, because `systemctl restart` says 0 for a
+service that then refuses its settings; removes the secrets the settings dropped;
+makes the label when `app_id` is set; runs `tehas panel set concierge --label
+<label> --url <url>/f/<project>` as the factory's user; and writes the digest last
+of all. A run that fails on the way leaves the old secrets in place and is done
+again in full by the next run.
+
+A factory taken out of `[concierge]` and `[foreman]`: the next `factory create` writes
+an env with no keys, and restarts a running MCP server, which then stays stopped, so
+the old key stops working at once. A server the factory's own env switches on starts
+again on that env.
+
+A factory made again or adopted has lost its panel, which is in tehas's `live/`.
+`factory adopt` and `factory create` say so for a managed factory, and `concierge
+create` sets it again, as it does on every run. `concierge create` after `industry upgrade` brings the program
+up to date, as `foreman create` does.
 
 For a factory that is not managed, a person puts the key in that host's
 `TEHAS_MCP_DASHBOARD_KEYS` and runs the `tehas panel set` line there.
@@ -893,8 +969,9 @@ caller's.
 To stop it: `incus stop concierge` ends it for every visitor at once, and the
 panel then shows a failed frame until `tehas panel clear concierge`.
 
-Secrets, in industry's secrets, as the chat's are, handed to the container as
-files of mode 600:
+Secrets, in industry's secrets, as foreman's are, handed to the container on
+standard input as root's files of mode 640, in a directory the service cannot
+write:
 
 | Variable | Made by | For |
 | --- | --- | --- |
@@ -905,8 +982,15 @@ files of mode 600:
 ## The name
 
 `host/names.rs` adds a site `concierge.<suffix>`, to the container on the port of
-`listen`, and a `/mcp` route for each managed factory, as it does for `[chat]`. That makes it work on the tailnet, which is how it is
-tried first.
+`listen`, and a `/mcp` route for each managed factory, as it does for `[foreman]`. That makes it work on the tailnet, which is how it is
+tried first. The site sets `address_header` from the peer, overwriting what a client
+sent, as the contract below asks of the public way in.
+
+The container's address is the last of the bridge's prefix (`.254`, or `.253` if the
+bridge has that). The settings fix it, so `init` can name it to Caddy before the
+container exists. Every other site, foreman's included, answers it with 403, and
+factories and the operator reach them as before. A running instance that holds that
+address by DHCP stops `concierge create`, and is moved by hand.
 
 The public way in is **not** built here. The contract is: something public ends
 TLS at `url`'s name, forwards to the container's port, and sets `address_header`
@@ -957,14 +1041,12 @@ first exposure to the internet happens with nothing to steal that can write.
 ## Left to the builder
 
 - The system prompt's words, within this spec. It starts from the voice section
-  of `crates/chat/src/system.md`, and from tehas's "how to write an issue".
+  of `crates/foreman/src/system.md`, and from tehas's "how to write an issue".
 - How the page waits for a reply: a long poll of up to 25 seconds on `lines` is
   the default. A fetch-read stream is fine.
 - The page's layout, in the chat's look, at 360 px wide and in a panel 420 px wide.
 - Fonts: whichever of the chat's the page uses.
 - SQLite's table shapes.
-- Unit sandboxing directives beyond `NoNewPrivileges=yes`, by what starts in an
-  unprivileged container.
 
 ## Open for the owner
 

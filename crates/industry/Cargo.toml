@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "0.9.4"
+version = "0.11.0"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -30,6 +30,9 @@ sha2 = "0.10"
 [dev-dependencies]
 base64 = "0.22"
 testing = { path = "../testing" }
+# The clock a drain test pauses and moves on.
+tokio = { version = "1", features = ["test-util"] }
+concierge_service = { package = "concierge", path = "../concierge" }
 
 [lints]
 workspace = true

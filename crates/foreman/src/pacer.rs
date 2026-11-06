@@ -9,7 +9,7 @@
 use crate::rpc::ToPi;
 use crate::shift::{
     HANDOVER_SECONDS, SHIFT_FLOOR_SECONDS, SHIFT_SHORT_SECONDS, SHORT_ALLOWED, SHORT_NOTE, Shift,
-    ShiftEnd, Why,
+    ShiftEnd, ToolSize, Why, keep_largest,
 };
 use std::collections::VecDeque;
 
@@ -105,6 +105,8 @@ pub enum Input {
     Stranded,
     /// The size of pi's context, in tokens.
     Context(u64),
+    /// A tool finished, and this much of its result reached the context.
+    Tool(ToolSize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +198,12 @@ pub struct Pacer {
     first_pass: bool,
     /// The reading as this agent's first pass settled.
     start_size: Option<u64>,
+    /// This agent's first prompt is out and its turn has not settled.
+    first_turn: bool,
+    /// The reading as that turn settled.
+    first_size: Option<u64>,
+    /// The largest tool results until the first pass settled.
+    first_tools: Vec<ToolSize>,
     /// Short shifts in a row, and whether the note on them was shown.
     short: u32,
     warned: bool,
@@ -239,6 +247,9 @@ impl Pacer {
             holding: None,
             first_pass: false,
             start_size: None,
+            first_turn: false,
+            first_size: None,
+            first_tools: Vec::new(),
             short: 0,
             warned: false,
             in_pass: false,
@@ -277,6 +288,7 @@ impl Pacer {
                 self.last_report.get_or_insert(now);
                 if let Some(first) = self.refused.take() {
                     let m = labelled(first, self.admin.drain(..));
+                    self.first_turn = true;
                     actions.push(self.prompt(m));
                 }
                 if self
@@ -315,6 +327,8 @@ impl Pacer {
             }
             Input::Refused(first) => {
                 self.running = false;
+                // No run read it, so no turn of it settles.
+                self.first_turn = false;
                 self.in_pass = false;
                 self.refused = Some(first);
             }
@@ -352,6 +366,9 @@ impl Pacer {
                 // run's end is the turn's end.
                 if self.jobs == 0 {
                     self.running = false;
+                    if std::mem::take(&mut self.first_turn) {
+                        self.first_size = Some(self.context);
+                    }
                     if std::mem::take(&mut self.in_pass) {
                         self.pass_ended = true;
                     }
@@ -374,6 +391,11 @@ impl Pacer {
             Input::Context(n) => {
                 self.context = n;
                 self.peak = self.peak.max(n);
+            }
+            Input::Tool(t) => {
+                if self.up && self.start_size.is_none() {
+                    keep_largest(&mut self.first_tools, t);
+                }
             }
         }
         actions.extend(self.shift_step());
@@ -399,6 +421,9 @@ impl Pacer {
         self.shift_start = None;
         self.first_pass = false;
         self.start_size = None;
+        self.first_turn = false;
+        self.first_size = None;
+        self.first_tools.clear();
         // Still unsettled, so the keeper gives them to this pi as messages.
         self.unanswered.clear();
     }
@@ -458,6 +483,8 @@ impl Pacer {
             minutes: ran / 60,
             peak: self.peak,
             start_size: self.start_size,
+            first_size: self.first_size,
+            first_tools: std::mem::take(&mut self.first_tools),
         })];
         if self.short >= SHORT_ALLOWED && !self.warned {
             self.warned = true;
@@ -523,6 +550,7 @@ impl Pacer {
         }
         if let Some(first) = self.resume.take() {
             let m = labelled(first, self.admin.drain(..));
+            self.first_turn = true;
             return Some(self.prompt(m));
         }
         if !self.admin.is_empty() {

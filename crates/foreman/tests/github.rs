@@ -369,6 +369,25 @@ fn bare_and_wrapped_markers_read_the_same_through_both_readers() {
 }
 
 #[test]
+fn a_marker_holds_whatever_the_case_of_its_authors_login() {
+    // GitHub's logins ignore case and GraphQL names an App by its slug, so a
+    // marker from `Acme-Millwright` is the settings' `acme-millwright[bot]`,
+    // and an edit by the author in another case is still the author's.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "Acme-Millwright"}, "editor": {"login": "acme-millwright"}, "body": "<!-- tehas:blocked by=5 -->"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5]), &markers()),
+        State::Waits(vec![5])
+    );
+}
+
+#[test]
 fn a_comment_with_only_a_bare_marker_does_not_hold() {
     // The dispatcher counts only comments with `<!-- tehas:blocked`. A newer
     // bare marker on a closed #2 does not replace the older wrapped one on

@@ -320,6 +320,28 @@ impl Settings {
     pub fn wizard(&self, factory: &str) -> bool {
         wizard_on(self.factories.get(factory), self.foreman.as_ref())
     }
+
+    /// The optional parts industry runs, by section name, in the order the
+    /// settings hold them: what the landing page and `industry status` list.
+    /// A section is on when it is present, whatever it holds: a `[gateway]`
+    /// with no servers is still on. Developers are on when one is named.
+    /// A section [`load`] refused gives no settings at all, so nothing here
+    /// is ever reported off for being malformed.
+    pub fn features(&self) -> Vec<&'static str> {
+        [
+            ("gateway", self.gateway.is_some()),
+            ("millwright", self.millwright.is_some()),
+            ("foreman", self.foreman.is_some()),
+            ("concierge", self.concierge.is_some()),
+            ("wizard", self.wizard.is_some()),
+            ("mcp", self.mcp.is_some()),
+            ("developers", !self.developers.is_empty()),
+            ("archive", self.archive.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
+    }
 }
 
 fn wizard_on(factory: Option<&Factory>, foreman: Option<&Foreman>) -> bool {
@@ -357,6 +379,20 @@ pub struct Developer {
     pub project: String,
     pub pool: String,
 }
+
+/// Headers that belong to one connection, not to the message. The gateway,
+/// the front and foreman's relay each drop them rather than pass them on.
+pub const HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
 
 /// The gateway's name under the domain, `gateway.<domain>`, where people on
 /// the tailnet reach it. No project or person may take it.
@@ -737,6 +773,62 @@ pub struct Gateway {
     pub servers: BTreeMap<String, Vec<Server>>,
     /// Industry's `models.json`, as written.
     pub models: String,
+    /// The same file read for its models, or `None` when it could not be
+    /// read or is not that shape. Its own problem then says why, so the
+    /// checks of a model in it add nothing.
+    pub catalog: Option<Models>,
+}
+
+/// The part of a `models.json` that names its models: providers, each with
+/// models that have an `id` and may have a `contextWindow`. Every other
+/// field is pi's and is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Models {
+    #[serde(default)]
+    pub providers: BTreeMap<String, Provider>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Provider {
+    #[serde(default)]
+    pub models: Vec<Model>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Model {
+    pub id: String,
+    #[serde(rename = "contextWindow")]
+    pub context_window: Option<u64>,
+}
+
+impl Models {
+    /// The ids of the models, under every provider.
+    pub fn ids(&self) -> Vec<String> {
+        self.providers
+            .values()
+            .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
+            .collect()
+    }
+
+    /// Whether `id` is one of the models.
+    pub fn has(&self, id: &str) -> bool {
+        self.providers
+            .values()
+            .any(|p| p.models.iter().any(|m| m.id == id))
+    }
+
+    /// The `contextWindow` of a model. An id under several providers gives
+    /// the smallest, and `None` if any of them has none: the limit must hold
+    /// whichever one pi uses.
+    pub fn context_window(&self, id: &str) -> Option<u64> {
+        self.providers
+            .values()
+            .flat_map(|p| p.models.iter())
+            .filter(|m| m.id == id)
+            .map(|m| m.context_window)
+            .min()
+            .flatten()
+    }
 }
 
 impl Gateway {
@@ -2682,7 +2774,7 @@ fn gateway(
             g.url
         ));
     }
-    let models = match std::fs::read_to_string(root.join(MODELS)) {
+    let (models, catalog) = match std::fs::read_to_string(root.join(MODELS)) {
         Ok(text) => {
             match secrets_in_models(&text) {
                 Ok(keys) => {
@@ -2697,23 +2789,25 @@ fn gateway(
             if let Ok(found) = credentials_in_models(&text) {
                 problems.extend(found.iter().map(|k| credential(MODELS, k)));
             }
-            let providers = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| {
-                    v.get("providers")
-                        .and_then(|p| p.as_object())
-                        .map(|p| p.len())
-                });
-            if providers.is_none_or(|n| n == 0) {
+            // Text that is not JSON was reported just above, by the secrets.
+            let catalog = match serde_json::from_str::<Models>(&text) {
+                Ok(m) => Some(m),
+                Err(e) if e.is_data() => {
+                    problems.push(format!("{MODELS}: {e}"));
+                    None
+                }
+                Err(_) => None,
+            };
+            if catalog.as_ref().is_some_and(|m| m.providers.is_empty()) {
                 problems.push(format!("{MODELS}: no providers"));
             }
-            text
+            (text, catalog)
         }
         Err(e) => {
             problems.push(format!(
                 "{MODELS}: {e}; with a [gateway], industry's models.json is the factories' default"
             ));
-            String::new()
+            (String::new(), None)
         }
     };
     Some(Gateway {
@@ -2722,6 +2816,7 @@ fn gateway(
         records: g.records,
         servers,
         models,
+        catalog,
     })
 }
 
@@ -2760,7 +2855,7 @@ pub struct GithubApp {
 impl GithubApp {
     /// The login as GraphQL and `gh --json` name it: the slug.
     pub fn slug(&self) -> &str {
-        self.login.strip_suffix("[bot]").unwrap_or(&self.login)
+        login_slug(&self.login)
     }
 }
 
@@ -2892,34 +2987,6 @@ pub fn is_login(s: &str) -> bool {
         && !s.starts_with('-')
         && !s.ends_with('-')
         && !s.contains("--")
-}
-
-/// The ids of the models in a `models.json`.
-fn model_ids(models: &str) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_str(models).unwrap_or_default();
-    v["providers"]
-        .as_object()
-        .into_iter()
-        .flat_map(|p| p.values())
-        .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
-        .collect()
-}
-
-/// The `contextWindow` of a model in a `models.json`. An id under several
-/// providers gives the smallest, and `None` if any of them has none: the
-/// limit must hold whichever one pi uses.
-fn context_window(models: &str, id: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(models).unwrap_or_default();
-    v["providers"]
-        .as_object()
-        .into_iter()
-        .flat_map(|p| p.values())
-        .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
-        .filter(|m| m["id"].as_str() == Some(id))
-        .map(|m| m["contextWindow"].as_u64())
-        .min()
-        .flatten()
 }
 
 /// What millwright needs of a factory, from its `instance.env`, or why it
@@ -3055,13 +3122,14 @@ fn foreman(
                     c.pool
                 ));
             }
-            if !model_ids(&g.models).contains(&c.model) {
-                problems.push(format!(
+            // Without a catalog, models.json's own problem is the only one.
+            match &g.catalog {
+                None => {}
+                Some(m) if !m.has(&c.model) => problems.push(format!(
                     "industry.toml: foreman model {:?} is not a model in {MODELS}",
                     c.model
-                ));
-            } else {
-                match context_window(&g.models, &c.model) {
+                )),
+                Some(m) => match m.context_window(&c.model) {
                     None => problems.push(format!(
                         "industry.toml: foreman model {:?} has no contextWindow in {MODELS}",
                         c.model
@@ -3081,7 +3149,7 @@ fn foreman(
                             ));
                         }
                     }
-                }
+                },
             }
         }
     }
@@ -3178,7 +3246,7 @@ fn millwright(
                     b.pool
                 ));
             }
-            if !model_ids(&g.models).contains(&b.model) {
+            if g.catalog.as_ref().is_some_and(|m| !m.has(&b.model)) {
                 problems.push(format!(
                     "industry.toml: millwright model {:?} is not a model in {MODELS}",
                     b.model
@@ -3338,10 +3406,23 @@ pub fn is_mcp_key_env(var: &str) -> bool {
 }
 
 /// Whether two GitHub logins are one account: GitHub's logins do not care for
-/// case, and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL.
-fn same_login(a: &str, b: &str) -> bool {
-    let slug = |l| str::strip_suffix(l, "[bot]").unwrap_or(l);
-    slug(a).eq_ignore_ascii_case(slug(b))
+/// case, and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL. This is
+/// the one copy of the rule; every crate that compares logins asks it.
+pub fn same_login(a: &str, b: &str) -> bool {
+    login_slug(a).eq_ignore_ascii_case(login_slug(b))
+}
+
+/// A login without the App's `[bot]`, which REST adds and GraphQL leaves off.
+/// A person's login has no such suffix and comes back as it was.
+pub fn login_slug(login: &str) -> &str {
+    login.strip_suffix("[bot]").unwrap_or(login)
+}
+
+/// The fold of a login: lower case, without the App's `[bot]`. Two logins are
+/// [`same_login`] exactly when their folds are equal, so a fold can stand for
+/// the account where only `=` is at hand, such as in SQL.
+pub fn login_fold(login: &str) -> String {
+    login_slug(login).to_ascii_lowercase()
 }
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.
@@ -3414,7 +3495,7 @@ pub fn endpoints(s: &Settings) -> Vec<Endpoint> {
     let Some(origin) = dashboard_origin(url, GATEWAY_NAME) else {
         return Vec::new();
     };
-    let models = model_ids(&g.models);
+    let models = g.catalog.as_ref().map(Models::ids).unwrap_or_default();
     g.servers
         .iter()
         .filter(|(_, servers)| !servers.is_empty())
@@ -3492,7 +3573,7 @@ fn wizard(
                     w.pool
                 ));
             }
-            if !model_ids(&g.models).contains(&w.model) {
+            if g.catalog.as_ref().is_some_and(|m| !m.has(&w.model)) {
                 problems.push(format!(
                     "industry.toml: wizard model {:?} is not a model in {MODELS}",
                     w.model
@@ -3735,7 +3816,7 @@ fn concierge(
                     c.pool
                 ));
             }
-            if !model_ids(&g.models).contains(&c.model) {
+            if g.catalog.as_ref().is_some_and(|m| !m.has(&c.model)) {
                 problems.push(format!(
                     "industry.toml: concierge model {:?} is not a model in {MODELS}",
                     c.model

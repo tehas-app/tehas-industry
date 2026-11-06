@@ -131,15 +131,6 @@ fn digest(key: &str) -> [u8; 32] {
     Sha256::digest(key.as_bytes()).into()
 }
 
-fn is_name(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && s.len() <= 63
-}
-
 fn is_env_name(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_uppercase())
@@ -278,19 +269,13 @@ impl Config {
         }
         let mut pools = BTreeMap::new();
         for p in file.pools {
-            if !is_name(&p.name) {
+            if !settings::is_name(&p.name) {
                 return Err(format!("pool {:?}: not a name", p.name));
             }
             let mut servers = Vec::new();
             for s in p.servers {
                 let url = s.url.trim_end_matches('/').to_owned();
-                let ok = (url.starts_with("http://") || url.starts_with("https://"))
-                    && url.parse::<hyper::Uri>().is_ok_and(|u| {
-                        u.query().is_none()
-                            && u.host().is_some()
-                            && !u.authority().is_some_and(|a| a.as_str().contains('@'))
-                    });
-                if !ok {
+                if !settings::is_server_url(&url) {
                     return Err(format!(
                         "pool {}: server {:?} is not an http(s) URL without a query or a user",
                         p.name, s.url
@@ -312,7 +297,7 @@ impl Config {
         let mut names = std::collections::BTreeSet::new();
         let mut left_out = Vec::new();
         for c in file.callers {
-            if !is_name(&c.name) {
+            if !settings::is_name(&c.name) {
                 return Err(format!("caller {:?}: not a name", c.name));
             }
             if !names.insert(c.name.clone()) {
@@ -322,7 +307,7 @@ impl Config {
                 return Err(format!("caller {}: no pool {:?}", c.name, c.pool));
             }
             if let Some(p) = &c.project
-                && !is_name(p)
+                && !settings::is_name(p)
             {
                 return Err(format!("caller {}: project {p:?} is not a name", c.name));
             }

@@ -1,11 +1,13 @@
 //! GitHub, as millwright reads and writes it: through `gh`, with the token in
 //! the environment of each call, never on a command line (rule 5).
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::bounded::{self, Kill};
 use crate::facts::{Comment, Event, EventKind, Issue};
 use crate::overlap::{Line, Pull, Running};
 use crate::pulls::{self, Linked, Note, Titles};
@@ -32,6 +34,27 @@ pub trait GitHub {
 /// `gh`, as the account `token` is of, or as `gh` is logged in.
 pub struct Gh {
     token: Option<String>,
+    program: PathBuf,
+    bound: Duration,
+}
+
+/// How long one `gh` call waits. A GitHub read answers in seconds; a
+/// paginated one in tens of them at worst.
+pub const GH_BOUND: Duration = Duration::from_secs(30);
+
+/// The stderr lines a failed `gh` call keeps. gh prints the cause last,
+/// after any lines of context.
+const CAUSE_LINES: usize = 3;
+
+/// The last `n` non-empty lines of `bytes`, joined on one line.
+fn last_lines(bytes: &[u8], n: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(n)..].join("; ")
 }
 
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
@@ -75,7 +98,7 @@ pub fn pulls_query() -> String {
         "query($owner: String!, $name: String!) {{
   repository(owner: $owner, name: $name) {{
     pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{
-      number title isDraft headRefName author {{ __typename login }}
+      number title isDraft headRefName headRefOid author {{ __typename login }}
       labels(first: 50) {{ nodes {{ name }} }}
       closingIssuesReferences(first: 5) {{ nodes {{ number
         labels(first: 50) {{ nodes {{ name }} }}
@@ -88,47 +111,62 @@ pub fn pulls_query() -> String {
 
 impl Gh {
     pub fn new(token: String) -> Gh {
-        Gh { token: Some(token) }
+        Gh::of(Some(token))
     }
 
     /// `gh` with the login it has: the person's in a session, the chat's in
     /// its container.
     pub fn ambient() -> Gh {
-        Gh { token: None }
+        Gh::of(None)
+    }
+
+    fn of(token: Option<String>) -> Gh {
+        Gh {
+            token,
+            program: PathBuf::from("gh"),
+            bound: GH_BOUND,
+        }
+    }
+
+    /// The same, run as `program` and bounded by `bound`: a `gh` that is not
+    /// the one on PATH, or a test's.
+    pub fn with_program(self, program: impl Into<PathBuf>, bound: Duration) -> Gh {
+        Gh {
+            program: program.into(),
+            bound,
+            ..self
+        }
     }
 
     fn run(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
-        let mut cmd = Command::new("gh");
+        let name = format!("gh {}", args.first().copied().unwrap_or(""));
+        let mut cmd = Command::new(&self.program);
         cmd.args(args);
         if let Some(token) = &self.token {
             cmd.env("GH_TOKEN", token).env_remove("GITHUB_TOKEN");
         }
-        cmd.env("GH_PROMPT_DISABLED", "1")
-            .env("NO_COLOR", "1")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("gh: {e}"))?;
-        if let Some(text) = input {
-            let mut stdin = child.stdin.take().expect("piped");
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| format!("gh: {e}"))?;
-        }
-        let out = child.wait_with_output().map_err(|e| format!("gh: {e}"))?;
+        cmd.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
+        let out = bounded::run(
+            &name,
+            &mut cmd,
+            input.map(str::as_bytes),
+            self.bound,
+            Kill::Child,
+        )
+        .map_err(|f| f.why)?;
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let first = err.lines().next().unwrap_or("").trim();
-            return Err(format!(
-                "gh {}: {first}",
-                args.first().copied().unwrap_or("")
-            ));
+            let status = match out.status.code() {
+                Some(code) => format!("exit {code}"),
+                None => "killed".to_owned(),
+            };
+            let cause = last_lines(&out.stderr, CAUSE_LINES);
+            return Err(if cause.is_empty() {
+                format!("{name}: {status}")
+            } else {
+                format!("{name}: {status}: {cause}")
+            });
         }
-        String::from_utf8(out.stdout).map_err(|_| "gh: not UTF-8".to_owned())
+        String::from_utf8(out.stdout).map_err(|_| format!("{name}: not UTF-8"))
     }
 
     fn json(&self, args: &[&str]) -> Result<Value, String> {
@@ -242,11 +280,7 @@ fn opt(v: &Value, key: &str) -> Option<String> {
 /// A login as GraphQL gives it. REST names an app `<slug>[bot]` and GraphQL
 /// `<slug>`; one form lets a factory's bot be known by both answers.
 fn login_of(v: &Value) -> String {
-    bare(v["login"].as_str().unwrap_or_default())
-}
-
-fn bare(login: &str) -> String {
-    login.strip_suffix("[bot]").unwrap_or(login).to_owned()
+    settings::login_slug(v["login"].as_str().unwrap_or_default()).to_owned()
 }
 
 /// An author as REST names it: GraphQL gives an app its slug, and a person of
@@ -324,6 +358,26 @@ impl Gh {
     }
 }
 
+impl Gh {
+    /// The checks of `sha` through REST, which a token with read access to
+    /// checks and statuses can answer where the GraphQL rollup may not. Any
+    /// read that fails is [`pulls::Checks::Unreadable`].
+    pub fn checks(&self, repo: &str, sha: &str) -> pulls::Checks {
+        if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return pulls::Checks::Unreadable;
+        }
+        let runs = self.json(&[
+            "api",
+            &format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+        ]);
+        let status = self.json(&["api", &format!("repos/{repo}/commits/{sha}/status")]);
+        match (runs, status) {
+            (Ok(r), Ok(s)) => pulls::checks_of(&r, &s),
+            _ => pulls::Checks::Unreadable,
+        }
+    }
+}
+
 impl Titles for Gh {
     fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
         let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
@@ -359,6 +413,7 @@ impl Titles for Gh {
                     title: opt(p, "title")?,
                     draft: p["isDraft"].as_bool() == Some(true),
                     head: s(p, "headRefName"),
+                    head_sha: s(p, "headRefOid"),
                     author: author_of(&p["author"]),
                     labels: names_of(p),
                     issues: list(&p["closingIssuesReferences"])
@@ -452,7 +507,9 @@ impl GitHub for Gh {
                     author: login_of(&c["author"]),
                     at: s(c, "createdAt"),
                     edited_at: opt(c, "lastEditedAt"),
-                    editor: c["editor"]["login"].as_str().map(bare),
+                    editor: c["editor"]["login"]
+                        .as_str()
+                        .map(|l| settings::login_slug(l).to_owned()),
                     body: s(c, "body"),
                 })
             })

@@ -13,12 +13,13 @@ use crate::create::Step;
 
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 /// The programs of a release.
-const PROGRAMS: [&str; 5] = [
+const PROGRAMS: [&str; 6] = [
     "industry",
     "industry-gateway",
     "industry-foreman",
     "industry-mcp",
     "industry-millwright",
+    "industry-concierge",
 ];
 
 /// The download, on the laptop.

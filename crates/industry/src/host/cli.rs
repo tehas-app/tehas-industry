@@ -44,14 +44,16 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   release: checked, kept as .prev, and put back when the
                   check fails. Then, when foreman's container is there,
                   foreman create gives it the new ones and restarts
-                  foreman. Factories are not touched
+                  foreman. Factories and the concierge's container are
+                  not touched: concierge create after it gives the
+                  concierge the new ones
   secrets         set one secret, or list the names of a layer
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, and foreman create as root
-  with millwright's";
+  run as industry with that factory's secrets, foreman create as root with
+  millwright's, and concierge create as industry with the shared secrets";
 
 fn say(line: &str) {
     eprintln!("industry: {line}");
@@ -148,6 +150,35 @@ pub fn elevate_foreman(l: &Layout, settings: &Path, millwright_layer: bool) -> V
     a
 }
 
+/// `systemd-run`'s arguments for `concierge create` as the industry user,
+/// with the shared layer, where init puts the concierge's keys. Unlike `foreman
+/// create` it changes nothing that is root's on the host.
+pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
+        "--",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    a.push(l.bin().join("industry").display().to_string());
+    a.extend([
+        "concierge".to_owned(),
+        "create".to_owned(),
+        "--repo".to_owned(),
+    ]);
+    a.push(settings.display().to_string());
+    a
+}
+
 /// `foreman create` on a host init set up: run as root, without `--repo`.
 fn foreman(rest: &[String]) -> Option<ExitCode> {
     if rest != ["create"] {
@@ -166,6 +197,30 @@ fn foreman(rest: &[String]) -> Option<ExitCode> {
         .is_file();
     let ran = std::process::Command::new("systemd-run")
         .args(elevate_foreman(&l, &dir, layer))
+        .status();
+    Some(match ran {
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            say(&format!("systemd-run: {e}"));
+            ExitCode::from(1)
+        }
+    })
+}
+
+/// `concierge create` on a host init set up: run as root, without `--repo`.
+fn concierge(rest: &[String]) -> Option<ExitCode> {
+    if rest != ["create"] {
+        return None;
+    }
+    let l = Layout::system();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let a = answers::load(&l).ok().flatten()?;
+    if !is_root(&status) {
+        return None;
+    }
+    let dir = settings_phase::settings_dir(&l, &a);
+    let ran = std::process::Command::new("systemd-run")
+        .args(elevate_concierge(&l, &dir))
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
@@ -436,8 +491,18 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         return None;
     }
     let dir = settings_phase::settings_dir(&l, &a);
+    // systemd-run starts the command afresh, so the person who asked is
+    // passed on for a drain's or stop's hold note.
+    let by = std::env::var("SUDO_USER")
+        .or_else(|_| std::env::var("USER"))
+        .ok();
+    let mut args = vec![format!(
+        "--setenv=INDUSTRY_BY={}",
+        crate::hold::who(by.as_deref())
+    )];
+    args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
-        .args(elevate(&l, &dir, rest))
+        .args(args)
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
@@ -568,6 +633,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "foreman" => return foreman(rest),
         // Foreman's name before the rename, for one release.
         "chat" => return foreman(rest),
+        "concierge" => return concierge(rest),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.

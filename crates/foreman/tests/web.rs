@@ -750,6 +750,87 @@ async fn stream_sends_the_queue() {
     assert_eq!(q["order"]["priority"], json!([{"issue": 9}]));
 }
 
+// --- activity of the work going on -----------------------------------------------
+
+/// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
+/// gives this factory's #31 1200 tokens in and 300 out, and no other row of
+/// this factory.
+fn usage() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn seconds_now() -> i64 {
+    i64::try_from(github_app::now()).unwrap()
+}
+
+/// The fixture's view, with #31 running and #32 being planned.
+fn working() -> View {
+    let mut v = view();
+    v.loose.insert(31, item(31, State::Running));
+    v.loose.insert(32, item(32, State::Planning));
+    v
+}
+
+#[tokio::test]
+async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
+    // The source is the gate's `usage --json`, whose `by_issue` adds up the
+    // gateway's records by factory and issue. Nothing here is a number
+    // foreman was not given: 1200 and 300 are the fixture's row for #31.
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    // Only work going on has a field, and the issues that wait have none.
+    assert_eq!(
+        got["issues"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["31", "32"]
+    );
+}
+
+#[tokio::test]
+async fn a_running_issue_with_no_reading_is_unknown_and_never_zero() {
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    let mut a = s.stream("wa").await;
+    // No answer of the gate yet: both are unknown, a null and not a 0.
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"31": null, "32": null}));
+    // The gate answers, with a row for #31 and none for #32: #31 gets its
+    // tokens, and #32 stays unknown rather than drawn as nothing spent.
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    assert_eq!(got["issues"]["32"], Value::Null);
+}
+
+#[tokio::test]
+async fn activity_has_no_tokens_of_another_factory() {
+    // The fixture's `by_issue` gives acme-api's #7 4000 tokens. The same
+    // number running here is this factory's #7, which the gate has no row
+    // for, so it is unknown.
+    let s = server().await;
+    let mut v = view();
+    v.loose.insert(7, item(7, State::Running));
+    s.app.synced(FACTORY, v, vec![2], Vec::new()).await.unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"7": null}));
+}
+
 #[tokio::test]
 async fn queue_route_says_paused_and_why() {
     let s = server().await;
@@ -767,6 +848,31 @@ async fn queue_route_says_paused_and_why() {
         .await;
     let q: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(q["paused"], "the factory's status could not be read");
+}
+
+#[tokio::test]
+async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
+    let s = server().await;
+    let get = || async {
+        let (status, body) = s
+            .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+            .await;
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let q = get().await;
+    let at = q["generatedAt"]
+        .as_str()
+        .expect("a time once GitHub was read");
+    assert!(at.ends_with('Z') && at.len() == 20, "{at}");
+    let age = q["age"].as_i64().expect("an age in seconds");
+    assert!((0..60).contains(&age), "{age}");
+    s.app.paused(FACTORY, "GitHub did not answer".into());
+    let after = get().await;
+    assert_eq!(
+        after["generatedAt"], q["generatedAt"],
+        "a failed sync read nothing"
+    );
 }
 
 #[tokio::test]
@@ -1306,6 +1412,42 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     )
     .await;
     assert_eq!(status, 401);
+}
+
+/// A pass that guessed a verb (`queue next`) is told its argument was read as
+/// a move and shown what a move looks like; JSON of another shape is told
+/// apart from text that is not JSON at all.
+#[test]
+fn queue_cli_names_a_bad_move() {
+    let stderr = |m: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry-foreman"))
+            .args(["queue", FACTORY, m])
+            .env("INDUSTRY_FOREMAN_LISTEN", "127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "{m}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let next = stderr("next");
+    assert!(next.contains("the move is not JSON"), "{next}");
+    let shapes: Vec<&str> = next
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .collect();
+    assert_eq!(shapes.len(), 5, "{next}");
+    for shape in shapes {
+        serde_json::from_str::<queue::Move>(shape).unwrap_or_else(|e| panic!("{shape}: {e}"));
+    }
+    let other = stderr(r#"{"kind":"next"}"#);
+    assert!(
+        other.contains("the move is JSON but not a queue move"),
+        "{other}"
+    );
+    assert!(
+        other.contains(r#"{"kind":"loose","issue":9,"at":0}"#),
+        "{other}"
+    );
 }
 
 // --- Milestones (spec 2026-11-05-ticket-state.md) -----------------------------

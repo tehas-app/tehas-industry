@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::create::{Ids, Machine, Runner, Step, as_user, ids, quote, run_steps};
+use crate::create::{CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote, run_steps};
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.
@@ -183,9 +183,13 @@ pub fn after_steps(m: &Machine<'_>, ids: Ids, tree: &str, units: &[String]) -> V
         ". {home}/tehas/env.sh && \
          docker compose -f {home}/tehas/edge/docs.compose.yaml up -d --force-recreate"
     );
+    // A source nobody enabled the cleaner on had no store backup; here it
+    // gets one.
+    let cleaner = (!units.iter().any(|u| u == CLEAN_TIMER)).then_some(CLEAN_TIMER);
     let enable: Vec<&str> = ["systemctl", "--user", "enable"]
         .into_iter()
         .chain(units.iter().map(String::as_str))
+        .chain(cleaner)
         .collect();
     vec![
         // The clone of pi-rukas came over; what is built from it did not.
@@ -305,7 +309,7 @@ pub fn adopt<R: Runner>(
     let (mcp, units): (Vec<String>, Vec<String>) = units.into_iter().partition(|u| u == MCP_UNIT);
     if !mcp.is_empty() {
         say(&format!(
-            "the source had {MCP_UNIT} enabled; here [foreman] decides it, with its key"
+            "the source had {MCP_UNIT} enabled; here [foreman] and [concierge] decide it, with their keys"
         ));
     }
     run_steps(runner, &after_steps(m, ids, tree, &units), say)
