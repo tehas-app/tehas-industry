@@ -7,11 +7,11 @@ use std::time::Duration;
 use foreman::line::{Kind, Line};
 use foreman::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use foreman::scrub::{REMOVED, Scrub};
-use foreman::session::{Reach, Session, Spec, pi_args, pi_env};
+use foreman::session::{Passed, Reach, Session, Spec, pi_args, pi_env};
 use foreman::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use foreman::store::Store;
 use testing::write_exe;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 const FACTORY: &str = "acme-web";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -166,6 +166,17 @@ fn start_over(beat: &serde_json::Value) -> Running {
 }
 
 fn start_in(dir: Dir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+    start_telling(dir, program, seed, scrub, shift, None)
+}
+
+fn start_telling(
+    dir: Dir,
+    program: PathBuf,
+    seed: &[Line],
+    scrub: Scrub,
+    shift: Shift,
+    passed: Option<mpsc::UnboundedSender<Passed>>,
+) -> Running {
     let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
     for l in seed {
         store.append(FACTORY, l).unwrap();
@@ -189,6 +200,7 @@ fn start_in(dir: Dir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shif
         state,
         skills,
         scrub,
+        passed,
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(spec, store.clone(), Schedule::default(), shift, notify);
@@ -255,6 +267,7 @@ async fn new_lines_are_announced() {
         state,
         skills: dir.0.join("skills"),
         scrub: Scrub::default(),
+        passed: None,
     };
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(
@@ -822,6 +835,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             state: state.clone(),
             skills: d.0.join("skills"),
             scrub: Scrub::default(),
+            passed: None,
         };
         sessions.push((
             log,
@@ -1886,4 +1900,27 @@ async fn a_liveness_file_that_does_not_parse_is_a_fresh_start() {
         .await;
     assert_eq!(beat["pass"], serde_json::Value::Null, "{beat}");
     assert_eq!(beat["waiting"], serde_json::Value::Null, "{beat}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let r = start_telling(
+        dir(),
+        fake_pi(),
+        &[],
+        Scrub::default(),
+        long_shift(),
+        Some(tx),
+    );
+    r.log_until("starts", |t| t.trim() == "1").await;
+    r.session.input(Input::Tick(later(1)));
+    let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("no pass was told")
+        .expect("the session is gone");
+    assert_eq!(p.factory, FACTORY);
+    let shift = p.shift.expect("a shift is up");
+    assert_eq!(shift.last_end, None);
+    assert!(r.log("records-1").contains("Run one millwright pass."));
 }

@@ -247,6 +247,8 @@ pub struct Pacer {
     in_pass: bool,
     /// A pass settled since [`Pacer::take_pass_end`] last asked.
     pass_ended: bool,
+    /// What ended the last shift this pacer saw end.
+    last_why: Option<Why>,
 }
 
 impl Pacer {
@@ -291,6 +293,7 @@ impl Pacer {
             warned: false,
             in_pass: false,
             pass_ended: false,
+            last_why: None,
         }
     }
 
@@ -299,6 +302,19 @@ impl Pacer {
     /// check on it (spec `2026-11-06-liveness.md`).
     pub fn take_pass_end(&mut self) -> bool {
         std::mem::take(&mut self.pass_ended)
+    }
+
+    /// The shift in progress, for the line's record, at the last tick's
+    /// clock. None while no agent is up.
+    pub fn shift_now(&self) -> Option<queue::line::Shift> {
+        let started = self.shift_start.filter(|_| self.up)?;
+        Some(queue::line::Shift {
+            started,
+            minutes: (self.clock - started).max(0) / 60,
+            start_context: self.start_size,
+            peak: self.peak,
+            last_end: self.last_why.map(|w| w.as_str().to_owned()),
+        })
     }
 
     pub fn on(&mut self, input: Input) -> Vec<Action> {
@@ -513,6 +529,7 @@ impl Pacer {
             return Vec::new();
         };
         let ran = self.clock - self.shift_start.unwrap_or(self.clock);
+        self.last_why = Some(why);
         self.up = false;
         self.running = false;
         self.in_pass = false;

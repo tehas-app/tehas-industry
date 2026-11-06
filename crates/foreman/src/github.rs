@@ -73,7 +73,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state body
+      nodes { __typename number title state body createdAt
         milestone { number }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
@@ -1734,6 +1734,10 @@ pub struct SyncReport {
     /// What was read of each open ticket, for a managed factory's state.
     /// Empty for a factory whose tickets are kept by labels alone.
     pub tickets: Vec<Read>,
+    /// The cycles the factory's status says are running.
+    pub running: u32,
+    /// Each open issue's creation, in seconds since the epoch.
+    pub created: BTreeMap<u64, i64>,
 }
 
 /// What the queue of one factory is kept by.
@@ -1862,6 +1866,10 @@ pub async fn sync(
         Some(_) => ticket_reads(&issues, &view),
         None => Vec::new(),
     };
+    let created = issues
+        .iter()
+        .filter_map(|i| Some((i["number"].as_u64()?, created(i)?)))
+        .collect();
     Ok(SyncReport {
         view,
         next,
@@ -1869,6 +1877,8 @@ pub async fn sync(
         removed: changes.remove,
         notes,
         tickets,
+        running,
+        created,
     })
 }
 

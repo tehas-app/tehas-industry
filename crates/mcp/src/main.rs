@@ -19,6 +19,7 @@ use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
+       industry-mcp status
        industry-mcp status-sweep
        industry-mcp history [--issue <n>]
        industry-mcp events [--after <cursor>] [--mark <file>]
@@ -26,8 +27,13 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                                           [--kind <retry|change|person|ask>]
        industry-mcp millwright-inbox [--repo <project>]
   call          the tool's structured content, one line of JSON
+  status        factory_status, one line of JSON; when /mcp refuses (exit
+                77 below), the health page instead, after a first line
+                `source health-page (mcp refused: <status>)`
   status-sweep  the lines of `factory status --sweep`: health, free,
-                waiting, queued, stopped
+                waiting, queued, stopped; when /mcp refuses, the same
+                lines from the health page after that `source` line, and
+                no stopped lines: the page does not name them
   history       ended runs, one JSON object a line, oldest first
   events        the factory's events after the cursor, one a line; the
                 mark file keeps the cursor between calls
@@ -43,7 +49,9 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
                    when MW_SETTINGS_DIR does not say where it is
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
-      78 a setting missing or wrong";
+      77 the MCP server refused the request (401, 403, 405, or 502 from the
+      proxy in front of it) and, for status and status-sweep, the health
+      page did not answer either, 78 a setting missing or wrong";
 
 /// The most pages of sessions read, so a server that keeps giving a `next`
 /// cannot keep the command going.
@@ -54,6 +62,7 @@ enum Command {
         tool: String,
         args: Value,
     },
+    Status,
     StatusSweep,
     History {
         issue: Option<u64>,
@@ -155,6 +164,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 args,
             })
         }
+        [verb] if verb == "status" => Ok(Command::Status),
         [verb] if verb == "status-sweep" => Ok(Command::StatusSweep),
         [verb] if verb == "history" => Ok(Command::History { issue: None }),
         [verb, flag, n] if verb == "history" && flag == "--issue" => {
@@ -349,13 +359,14 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Mcp(tool, e @ McpError::Refused(_))) => {
             eprintln!("industry-mcp: {tool}: {e} ({pair})");
-            ExitCode::from(1)
+            ExitCode::from(77)
         }
         Err(Failure::Mcp(tool, e)) => {
             eprintln!("industry-mcp: {tool}: {e}");
             ExitCode::from(match e {
                 McpError::Unavailable(_) => 69,
-                _ => 1,
+                McpError::Refused(_) => 77,
+                McpError::Failed(_) => 1,
             })
         }
         Err(Failure::Other(why)) => {
@@ -377,30 +388,64 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
         .map_err(|e| Failure::Mcp(tool.to_owned(), e))
 }
 
+/// The sweep's lines over `/mcp`.
+async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
+    let status = call(client, "factory_status", json!({})).await?;
+    let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
+    // The outcome adds a word to a stop and nothing else: a key the
+    // sessions are closed to, or a read that fails, leaves the stop
+    // as it was, which a pass reads with park-evidence anyway.
+    let mut newest = std::collections::BTreeMap::new();
+    for n in verbs::stopped_issues(&stopped) {
+        let args = json!({"issue": n, "kind": "work", "limit": 1});
+        if let Ok(page) = client.call("factory_sessions", args).await
+            && let Some(run) = page["sessions"].get(0)
+        {
+            newest.insert(n, run.clone());
+        }
+    }
+    verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)
+}
+
+/// The health page, read after `/mcp` refused with `code`. A page that does
+/// not answer either leaves the refusal as the command's failure, with the
+/// page's own reason said first.
+async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
+    client.health_page().await.map_err(|e| {
+        eprintln!("industry-mcp: {e}");
+        Failure::Mcp("factory_status".into(), McpError::Refused(code))
+    })
+}
+
 async fn run(client: &Client, command: Command) -> Result<(), Failure> {
     match command {
         Command::Call { tool, args } => {
             println!("{}", call(client, &tool, args).await?);
         }
-        Command::StatusSweep => {
-            let status = call(client, "factory_status", json!({})).await?;
-            let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
-            // The outcome adds a word to a stop and nothing else: a key the
-            // sessions are closed to, or a read that fails, leaves the stop
-            // as it was, which a pass reads with park-evidence anyway.
-            let mut newest = std::collections::BTreeMap::new();
-            for n in verbs::stopped_issues(&stopped) {
-                let args = json!({"issue": n, "kind": "work", "limit": 1});
-                if let Ok(page) = client.call("factory_sessions", args).await
-                    && let Some(run) = page["sessions"].get(0)
-                {
-                    newest.insert(n, run.clone());
+        Command::Status => match call(client, "factory_status", json!({})).await {
+            Err(Failure::Mcp(_, McpError::Refused(code))) => {
+                let page = health_page(client, code).await?;
+                println!("source health-page (mcp refused: {code})");
+                println!("{page}");
+            }
+            got => println!("{}", got?),
+        },
+        Command::StatusSweep => match status_sweep(client).await {
+            Err(Failure::Mcp(_, McpError::Refused(code))) => {
+                let page = health_page(client, code).await?;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                for line in verbs::health_sweep(&page, now, code).map_err(Failure::Other)? {
+                    println!("{line}");
                 }
             }
-            for line in verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)? {
-                println!("{line}");
+            got => {
+                for line in got? {
+                    println!("{line}");
+                }
             }
-        }
+        },
         Command::History { issue } => {
             // `factory_issue` would tell the story in one call, but it is a
             // tool error for an issue that never ran, and that would read as
