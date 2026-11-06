@@ -1,5 +1,6 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
-//! and the units inside foreman's container, from `deploy/foreman/`.
+//! and the units inside foreman's container, from `deploy/foreman/`, and the
+//! concierge's, from `deploy/concierge/`.
 
 use std::path::Path;
 
@@ -106,6 +107,31 @@ pub fn foreman_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
             .replace("@GATEWAY@", gateway)
     };
     CHAT.iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}
+
+const CONCIERGE: [(&str, &str); 2] = [
+    (
+        "industry-concierge.service",
+        include_str!("../../../../deploy/concierge/industry-concierge.service"),
+    ),
+    (
+        "industry-concierge.service.d/zzzz-sandbox.conf",
+        include_str!("../../../../deploy/concierge/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside the concierge's container, from `deploy/concierge/`, as
+/// (file name under `/etc/systemd/system`, contents).
+pub fn concierge_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", crate::concierge::STATE)
+            .replace("@CONFIG@", crate::concierge::CONFIG)
+            .replace("@SECRETS@", crate::concierge::SECRETS)
+    };
+    CONCIERGE
+        .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }

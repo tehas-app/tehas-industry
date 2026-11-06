@@ -212,6 +212,20 @@ fn secret_of_a_wider_mode_is_refused_and_not_shown() {
 }
 
 #[test]
+fn a_secret_may_be_read_by_a_group_only_if_root_owns_it() {
+    // Root's file, read through the service's group, is one the service
+    // cannot write. A file the service owns has no such excuse.
+    assert!(config::secret_mode_ok(0o600, 1000));
+    assert!(config::secret_mode_ok(0o400, 1000));
+    assert!(config::secret_mode_ok(0o640, 0));
+    assert!(config::secret_mode_ok(0o440, 0));
+    assert!(!config::secret_mode_ok(0o640, 1000));
+    assert!(!config::secret_mode_ok(0o660, 0));
+    assert!(!config::secret_mode_ok(0o644, 0));
+    assert!(!config::secret_mode_ok(0o604, 1000));
+}
+
+#[test]
 fn empty_secret_is_refused() {
     let (_d, path) = secret_file(0o600, " \n");
     assert!(config::secret(&path).is_err());

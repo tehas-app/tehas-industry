@@ -305,7 +305,7 @@ pub fn adopt<R: Runner>(
     let (mcp, units): (Vec<String>, Vec<String>) = units.into_iter().partition(|u| u == MCP_UNIT);
     if !mcp.is_empty() {
         say(&format!(
-            "the source had {MCP_UNIT} enabled; here [foreman] decides it, with its key"
+            "the source had {MCP_UNIT} enabled; here [foreman] and [concierge] decide it, with their keys"
         ));
     }
     run_steps(runner, &after_steps(m, ids, tree, &units), say)
