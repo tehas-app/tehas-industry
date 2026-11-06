@@ -259,6 +259,7 @@ fn kind_is_lower_case_on_the_wire() {
         text: "x".into(),
         links: vec![],
         at: 1,
+        from: None,
     };
     let v = serde_json::to_value(&line).unwrap();
     assert_eq!(v["kind"], "question");

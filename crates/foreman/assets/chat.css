@@ -95,6 +95,7 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }
 .me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }
 .who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }
+.sender { align-self: flex-start; background: var(--surface); border: var(--edge) dashed var(--line); border-bottom-left-radius: calc(var(--radius) / 2); }
 .ask { background: var(--stage-stop-soft); border-color: color-mix(in srgb, var(--stage-stop) 30%, transparent); }
 .ask .who { color: var(--stage-stop); font-weight: 500; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
