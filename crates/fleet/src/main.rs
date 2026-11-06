@@ -1,15 +1,87 @@
-//! industry-fleet, on the laptop. So far: `init-keys`.
+//! industry-fleet, on the laptop. So far: `init-keys`, `unlock` and
+//! `status`.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
+use fleet::control::{self, Answer};
 use fleet::keys::{self, Made};
+use fleet::run::{Output, Runner};
 
 const USAGE: &str = "usage: industry-fleet init-keys <industry>
+       industry-fleet unlock [--force] <industry>
+       industry-fleet status <industry>
 
   init-keys <industry>   make the industry's approval key when it has none,
                          under $XDG_CONFIG_HOME/industry-fleet/keys (or
-                         ~/.config/industry-fleet/keys), readable by you only";
+                         ~/.config/industry-fleet/keys), readable by you only
+  unlock <industry>      void the approval ticket on the industry's host, so
+                         a running rollout stops before its next step, as on
+                         expiry. Never a kill. --force also clears the lock a
+                         run that died left; a live holder is left alone
+  status <industry>      the rollout unit and how to follow it, the ticket
+                         and when it expires, and the lock and who holds it";
+
+/// The programs as they are, on this laptop.
+struct System;
+
+fn output(o: std::process::Output) -> Output {
+    Output {
+        status: o.status.code(),
+        stdout: o.stdout,
+        stderr: String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+impl Runner for System {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map(output)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        let status = Command::new(program).args(args).status()?;
+        Ok(Output {
+            status: status.code(),
+            stdout: Vec::new(),
+            stderr: String::new(),
+        })
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut s) = child.stdin.take() {
+            s.write_all(stdin)?;
+        }
+        child.wait_with_output().map(output)
+    }
+}
+
+fn answered(a: Result<Answer, String>) -> ExitCode {
+    match a {
+        Ok(a) => {
+            a.lines.iter().for_each(|l| println!("{l}"));
+            ExitCode::from(a.code)
+        }
+        Err(e) => {
+            eprintln!("industry-fleet: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
 
 fn config() -> Result<PathBuf, String> {
     let absolute = |name: &str| {
@@ -46,6 +118,11 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        ["unlock", industry] => answered(control::unlock_on_host(&System, industry, false)),
+        ["unlock", "--force", industry] => {
+            answered(control::unlock_on_host(&System, industry, true))
+        }
+        ["status", industry] => answered(control::status(&System, industry)),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
