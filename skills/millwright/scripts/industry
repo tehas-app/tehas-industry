@@ -9,7 +9,9 @@
 #               reasons: park (a stop newer than the last sweep), idle (a
 #               free slot and fewer queued than free slots plus one), health
 #               (a warn, fail or stale health line), unreadable (no status
-#               read at all: `| no status (exit N)`), disk (a
+#               read at all: `| refused: <answer>` when the factory's server
+#               refused it, else `| no status (exit N: <first line on
+#               standard error>)`), disk (a
 #               file system under the floor, MW_DISK_FLOOR), stale (a
 #               ticket or an ask untouched for MW_STALE_HOURS), merges (a
 #               queue to clear, the factory's own pull requests waiting for a
@@ -58,6 +60,9 @@ if [ -z "$industry" ]; then
   industry=$MW_INDUSTRY
 fi
 
+# The read's standard error, kept so the line can say why it gave nothing.
+errf=$(mktemp) || exit 1
+trap 'rm -f "$errf"' EXIT
 bad=0 seen=0 answered=0
 shopt -s nullglob
 for f in "$dir"/*.env; do
@@ -70,12 +75,21 @@ for f in "$dir"/*.env; do
   seen=1
   start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   last=$(as_factory "$f" "$here/mw-mem" observed sweep 1 | cut -d' ' -f2)
-  out=$(as_factory "$f" "$factory_cmd" status --sweep 2>/dev/null)
+  out=$(as_factory "$f" "$factory_cmd" status --sweep 2>"$errf")
   rc=$?
   health=$(sed -n 's/^health //p' <<<"$out" | head -1)
   if [ "$rc" -ne 0 ] || [ -z "$health" ]; then
-    # Not recorded as swept: its stops are still to be seen.
-    echo "$fac unreadable | no status (exit $rc)"
+    # Not recorded as swept: its stops are still to be seen. A refusal is
+    # the factory's server answering, so it is named as that and not as a
+    # factory that gave nothing; it can follow another line, so it is looked
+    # for on every line.
+    refused=$(grep -m1 'the MCP server refused the request' "$errf" | cut -c1-300)
+    why=$(sed -n '1{s/^millwright: //;p;q}' "$errf" | cut -c1-300)
+    if [ -n "$refused" ]; then
+      echo "$fac unreadable | refused: $refused"
+    else
+      echo "$fac unreadable | no status (exit $rc${why:+: $why})"
+    fi
     continue
   fi
   answered=1
