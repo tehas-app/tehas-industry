@@ -30,8 +30,8 @@ const OPTIONS_QUERY: &str = "query($owner: String!, $name: String!) {
         ... on IssueFieldSingleSelect { id name options { id name } } } } } } } }";
 
 /// The open issues with their fields, and the last 20 type and field events
-/// with who made them, which says whether a person set a value. 50 issues a
-/// page, as the queue's read.
+/// with who made them, which says whether a person set or cleared a value.
+/// 50 issues a page, as the queue's read.
 const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -42,12 +42,15 @@ const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
         issueFieldValues(first: 20) { nodes { __typename
           ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } } }
         blockedBy(first: 50) { nodes { number } }
-        timelineItems(last: 20, itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_FIELD_ADDED_EVENT, ISSUE_FIELD_CHANGED_EVENT]) {
+        timelineItems(last: 20, itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT,
+            ISSUE_FIELD_ADDED_EVENT, ISSUE_FIELD_CHANGED_EVENT, ISSUE_FIELD_REMOVED_EVENT]) {
           nodes { __typename
             ... on IssueTypeAddedEvent { actor { __typename login } }
             ... on IssueTypeChangedEvent { actor { __typename login } }
+            ... on IssueTypeRemovedEvent { actor { __typename login } }
             ... on IssueFieldAddedEvent { actor { __typename login } issueField { ... on IssueFieldSingleSelect { name } } }
-            ... on IssueFieldChangedEvent { actor { __typename login } issueField { ... on IssueFieldSingleSelect { name } } } } }
+            ... on IssueFieldChangedEvent { actor { __typename login } issueField { ... on IssueFieldSingleSelect { name } } }
+            ... on IssueFieldRemovedEvent { actor { __typename login } issueField { ... on IssueFieldSingleSelect { name } } } } }
       } } } }";
 const FIELDS_PAGES_MAX: usize = 40;
 
@@ -105,7 +108,7 @@ pub fn org(data: &Value) -> Org {
 }
 
 /// Whether the newest of `events` was made by a person: an actor that is not
-/// a bot. A value set with no event this read can see is counted as a
+/// a bot. A person who cleared a value made it theirs too: it stays clear. A value set with no event this read can see is counted as a
 /// person's, so it is kept rather than overwritten (AGENTS.md rule 2).
 fn by_person<'a>(events: impl Iterator<Item = &'a Value>, set: bool) -> bool {
     match events.last() {
@@ -121,7 +124,7 @@ pub fn now(issue: &Value) -> Fields {
     let type_events = events().filter(|e| {
         matches!(
             e["__typename"].as_str(),
-            Some("IssueTypeAddedEvent" | "IssueTypeChangedEvent")
+            Some("IssueTypeAddedEvent" | "IssueTypeChangedEvent" | "IssueTypeRemovedEvent")
         )
     });
     let priority = nodes(&issue["issueFieldValues"])
@@ -131,7 +134,7 @@ pub fn now(issue: &Value) -> Fields {
     let priority_events = events().filter(|e| {
         matches!(
             e["__typename"].as_str(),
-            Some("IssueFieldAddedEvent" | "IssueFieldChangedEvent")
+            Some("IssueFieldAddedEvent" | "IssueFieldChangedEvent" | "IssueFieldRemovedEvent")
         ) && e["issueField"]["name"].as_str() == Some(PRIORITY)
     });
     Fields {
