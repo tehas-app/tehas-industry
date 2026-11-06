@@ -146,6 +146,7 @@ fn settings_with(
         settings::Pool {
             ceiling,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(pool_budget),
         },
     )]);
@@ -486,6 +487,7 @@ async fn a_factory_and_a_pool_of_the_same_name_do_not_spend_each_other_s_budget(
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
         },
     );
@@ -546,6 +548,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(None),
         },
     );
@@ -554,6 +557,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
         },
     );
@@ -1758,4 +1762,71 @@ async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
         log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
         "{log:?}"
     );
+}
+
+/// A factory with room and an issue in line that starts nothing is reported
+/// stuck once its pool's `stuck_after` has passed, once and not every turn,
+/// and the report goes with its next start. Its tehas says nothing of what
+/// each issue waits on, so the report has no blockers and the turn goes on.
+#[tokio::test]
+async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
+    const STUCK: &str = "a: stuck: room and issues in line, and nothing started in 1830 s; \
+                         tehas dispatch --dry-run on it says what each issue waits on";
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let mut said = Vec::new();
+    let mut now = T;
+    // Turn by turn, until the turn that crosses stuck_after.
+    while said.is_empty() {
+        assert!(now - T <= settings::STUCK_AFTER_DEFAULT + 30, "never said");
+        let log = tick(&fake, &s, &mut m, now).await;
+        said = log.into_iter().filter(|l| l.contains("stuck")).collect();
+        now += 30;
+    }
+    assert_eq!(said, [STUCK], "said at the turn past stuck_after");
+    assert_eq!(now - 30 - T, settings::STUCK_AFTER_DEFAULT + 30);
+
+    let snap = industry::status::snapshot(&s, &m, now - 30);
+    let f = &snap.pools[0].factories[0];
+    assert!(f.stuck);
+    assert_eq!(f.stuck_for, settings::STUCK_AFTER_DEFAULT + 30);
+    assert!(f.blockers.is_empty(), "its tehas does not say them");
+    let shown = industry::status::render(&snap, now - 30, None);
+    assert!(shown.contains("(stuck 1830 s: nothing started)"), "{shown}");
+    assert!(!shown.contains("held"), "{shown}");
+
+    // Still stuck, and not said again.
+    for _ in 0..3 {
+        let log = tick(&fake, &s, &mut m, now).await;
+        assert!(!log.iter().any(|l| l.contains("stuck")), "{log:?}");
+        now += 30;
+    }
+
+    // It starts a cycle: the report is gone.
+    let since = chrono::DateTime::from_timestamp(now - 5, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    fake.set("a", |f| {
+        f.status = status(|v| v["running"] = json!([{"issue": 12, "since": since}]));
+    });
+    let log = tick(&fake, &s, &mut m, now).await;
+    assert!(log.iter().any(|l| l == "a: no longer stuck"), "{log:?}");
+    assert!(!industry::status::snapshot(&s, &m, now).pools[0].factories[0].stuck);
+}
+
+/// The millwright's skill says what to do with a stuck report, in the words
+/// the loop and `industry status` use for it.
+#[test]
+fn the_millwright_skill_says_what_to_do_with_a_stuck_report() {
+    let skill = include_str!("../../../skills/millwright/SKILL.md");
+    for want in [
+        "### A factory reported stuck",
+        "`<factory>: stuck: ...`",
+        "no longer stuck",
+        "(stuck <n> s: nothing started)",
+        "`mw-mem ask add <issue> \"<blocker and the one step the person has to take>\"`",
+    ] {
+        assert!(skill.contains(want), "{want:?} not in the skill");
+    }
 }

@@ -509,6 +509,32 @@ factory's own pull requests only, once each: a person's and a takeover branch
 are not the line's work. A pass that has already labelled before reading still
 reports the list; it just stops there.
 
+### A factory reported stuck
+
+Industry's loop reports a factory stuck when it has room by its own caps,
+issues in line and every slot it could use, and has started nothing for
+longer than its pool's `stuck_after` (1800 s unless the pool sets it). It
+is said once in the loop's journal (`<factory>: stuck: ...`), shown in
+industry's `industry status` as `(stuck <n> s: nothing started)` and on the
+landing page beside the factory, and cleared on its next start (`<factory>:
+no longer stuck`). Stuck is not held: nothing industry decides keeps the
+factory from starting. Every issue in line waits on something.
+
+On a stuck report, in that factory's pass:
+
+1. Read what each issue in line waits on. The landing page lists the blockers
+   when the factory's tehas says them; when it does not, `factory decisions`
+   (the dispatcher's `wait`, `skip` and `hold` lines) does.
+2. Clear what the grant lets you: a blocker that has closed, a stale block,
+   a part that can be queued in its place ("Feed the line").
+3. For each blocker left, the step only a person can take, as one ask per
+   issue: `mw-mem ask add <issue> "<blocker and the one step the person has to take>"`,
+   with the issue's link in the report. Once per blocker: an open ask for
+   the issue already says it, so do not add a second. Then one report line
+   for the factory: stuck, since when, and how many asks wait.
+
+A stuck factory is never fed with work that waits on the same blockers.
+
 ### Epics made ready
 
 A person's ready on an epic asks for the whole epic. The factory starts no
