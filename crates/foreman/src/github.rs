@@ -81,6 +81,19 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
           labels(first: 50) { nodes { name } } } }
       } } } }";
 
+/// One issue for its ticket page: what the queue's read asks of each issue,
+/// in the same shape so the same readers take it, with the issue's own text,
+/// author and time, and each comment's address, for the logbook.
+const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { __typename number title state url createdAt body author { login }
+      labels(first: 50) { nodes { name } }
+      comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+        ... on LabeledEvent { createdAt actor { login } label { name } }
+        ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
+    } } }";
+
 /// The achievements read: the issues closed since `$since`, with what a card
 /// needs and the merged pull requests that closed each. One query a factory,
 /// paged, as `issues` is. 25 issues a page is the node budget of this read:
@@ -123,7 +136,8 @@ fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
-fn labels_of(issue: &Value) -> BTreeSet<&str> {
+/// The labels of an issue or pull request node, by name.
+pub fn labels_of(issue: &Value) -> BTreeSet<&str> {
     nodes(&issue["labels"])
         .filter_map(|l| l["name"].as_str())
         .collect()
@@ -386,7 +400,7 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
 }
 
 /// A GitHub time of a node's `createdAt`, in seconds since the epoch.
-fn created(v: &Value) -> Option<i64> {
+pub fn created(v: &Value) -> Option<i64> {
     v["createdAt"]
         .as_str()
         .and_then(epoch_of)
@@ -938,6 +952,97 @@ impl Gh {
             }
         }
         Ok(out)
+    }
+
+    /// Issue `n` of `repo` as the App reads it, in the shape of
+    /// [`ISSUE_QUERY`]; None when the repository has no such issue (a pull
+    /// request's number is none).
+    pub async fn issue(&self, repo: &str, n: u64) -> Result<Option<Value>, String> {
+        let (owner, name) = split_repo(repo)?;
+        let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
+        let token = self.token().await?;
+        let url = format!("{}/graphql", self.api);
+        let query = json!({
+            "query": ISSUE_QUERY,
+            "variables": {"owner": owner, "name": name, "number": number},
+        });
+        let (status, body) = self
+            .ask(Method::POST, &url, &token, Some(query))
+            .await
+            .map_err(|e| format!("the issue query: {e}"))?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the issue query"));
+        }
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|_| "GitHub's answer to the issue query could not be read".to_owned())?;
+        let issue = &v["data"]["repository"]["issue"];
+        if issue.is_object() {
+            return Ok(Some(issue.clone()));
+        }
+        // GitHub answers an issue it cannot find with a NOT_FOUND error and
+        // a null issue; any other error is a failed read, not "no issue".
+        let errors = v["errors"].as_array().cloned().unwrap_or_default();
+        if errors.iter().all(|e| e["type"] == "NOT_FOUND") && v["data"]["repository"].is_object() {
+            return Ok(None);
+        }
+        let why = errors
+            .first()
+            .and_then(|e| e["message"].as_str())
+            .unwrap_or("no issue in the answer");
+        Err(format!("the issue query failed: {why}"))
+    }
+
+    /// What one press on a ticket page writes to issue `n` of `repo`, as
+    /// the person whose `token` it is: the comment first, then the labels.
+    /// Returns the comment's address.
+    pub async fn write_step(
+        &self,
+        repo: &str,
+        n: u64,
+        step: &ticket::Step,
+        token: &str,
+    ) -> Result<String, String> {
+        split_repo(repo)?;
+        let url = format!("{}/repos/{repo}/issues/{n}/comments", self.api);
+        let (status, body) = self
+            .ask(
+                Method::POST,
+                &url,
+                token,
+                Some(json!({"body": step.comment})),
+            )
+            .await?;
+        if status != 201 {
+            return Err(format!("GitHub answered {status} to the comment on #{n}"));
+        }
+        let comment = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["html_url"].as_str().map(str::to_owned))
+            .ok_or_else(|| format!("GitHub's answer to the comment on #{n} has no address"))?;
+        for label in &step.remove {
+            let url = format!(
+                "{}/repos/{repo}/issues/{n}/labels/{}",
+                self.api,
+                label.replace(':', "%3A")
+            );
+            let (status, _) = self.ask(Method::DELETE, &url, token, None).await?;
+            // 404: the issue no longer has the label, which is the aim.
+            if !matches!(status, 200 | 204 | 404) {
+                return Err(format!(
+                    "GitHub answered {status} to taking a label off #{n}"
+                ));
+            }
+        }
+        if !step.add.is_empty() {
+            let url = format!("{}/repos/{repo}/issues/{n}/labels", self.api);
+            let (status, _) = self
+                .ask(Method::POST, &url, token, Some(json!({"labels": step.add})))
+                .await?;
+            if !matches!(status, 200 | 201) {
+                return Err(format!("GitHub answered {status} to a label on #{n}"));
+            }
+        }
+        Ok(comment)
     }
 
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {

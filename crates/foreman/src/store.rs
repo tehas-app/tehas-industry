@@ -1,7 +1,7 @@
 //! What industry-foreman keeps between restarts: each factory's chat lines, the
 //! administrator's order of its queue, its events cursor, the colours
-//! of the token panel, and a managed factory's ticket state, holds and
-//! history.
+//! of the token panel, a managed factory's ticket state, holds and
+//! history, and each person's chat about a ticket.
 //!
 //! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
 //! came.
@@ -68,6 +68,17 @@ CREATE TABLE IF NOT EXISTS ticket_history (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_history_once
     ON ticket_history (factory, issue, at, source, what);
+CREATE TABLE IF NOT EXISTS ticket_chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    logged TEXT
+);
+CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -88,6 +99,49 @@ pub struct HistoryRow {
     pub source: Source,
     pub what: String,
 }
+
+/// What one row of a person's chat about a ticket is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatKind {
+    /// A message the person wrote.
+    Say,
+    /// A press that posted to the logbook: its text is what it did, in
+    /// plain words. Everyone's chat about the ticket shows it.
+    Press,
+}
+
+impl ChatKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ChatKind::Say => "say",
+            ChatKind::Press => "press",
+        }
+    }
+
+    fn of(s: &str) -> Option<ChatKind> {
+        match s {
+            "say" => Some(ChatKind::Say),
+            "press" => Some(ChatKind::Press),
+            _ => None,
+        }
+    }
+}
+
+/// One row of a person's chat about a ticket. `logged` is the address of
+/// the comment it became on GitHub, once someone pressed for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRow {
+    pub id: i64,
+    pub login: String,
+    pub at: i64,
+    pub kind: ChatKind,
+    pub text: String,
+    pub logged: Option<String>,
+}
+
+/// The most rows of a chat one read gives: the newest of them.
+pub const CHAT_MAX: u32 = 500;
 
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
@@ -578,6 +632,111 @@ impl Store {
             .map_err(sqlerr)?;
         }
         tx.commit().map_err(sqlerr)
+    }
+
+    /// Keeps one row of `login`'s chat about `factory`'s `issue`, and
+    /// returns its id. A press's comment is named with [`Store::chat_logged`].
+    pub fn chat_add(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        at: i64,
+        kind: ChatKind,
+        text: &str,
+    ) -> Result<i64, String> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![factory, issue_key(issue)?, login, at, kind.as_str(), text],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// `login`'s own chat about `factory`'s `issue`, its newest
+    /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it.
+    pub fn chat(&self, factory: &str, issue: u64, login: &str) -> Result<Vec<ChatRow>, String> {
+        self.chat_rows(
+            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+             WHERE factory = ?1 AND issue = ?2 AND login = ?3
+             ORDER BY id DESC LIMIT ?4",
+            params![factory, issue_key(issue)?, login, CHAT_MAX],
+        )
+    }
+
+    /// Everyone's presses on `factory`'s `issue`, the newest [`CHAT_MAX`],
+    /// oldest first: what was posted to the logbook from the page, which
+    /// every person's chat shows.
+    pub fn presses(&self, factory: &str, issue: u64) -> Result<Vec<ChatRow>, String> {
+        self.chat_rows(
+            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+             WHERE factory = ?1 AND issue = ?2 AND kind = 'press'
+             ORDER BY id DESC LIMIT ?3",
+            params![factory, issue_key(issue)?, CHAT_MAX],
+        )
+    }
+
+    /// One row of `login`'s chat about `factory`'s `issue`, by its id: none
+    /// when it is someone else's or another ticket's.
+    pub fn chat_row(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        id: i64,
+    ) -> Result<Option<ChatRow>, String> {
+        let mut rows = self.chat_rows(
+            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+             WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND id = ?4",
+            params![factory, issue_key(issue)?, login, id],
+        )?;
+        Ok(rows.pop())
+    }
+
+    /// Row `id` became the comment at `url`.
+    pub fn chat_logged(&self, id: i64, url: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "UPDATE ticket_chat SET logged = ?2 WHERE id = ?1",
+                params![id, url],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    fn chat_rows(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<ChatRow>, String> {
+        let db = self.db();
+        let mut q = db.prepare(sql).map_err(sqlerr)?;
+        let rows = q
+            .query_map(args, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, login, at, kind, text, logged) = row.map_err(sqlerr)?;
+            let kind =
+                ChatKind::of(&kind).ok_or_else(|| format!("store: chat row {id}: {kind}"))?;
+            out.push(ChatRow {
+                id,
+                login,
+                at,
+                kind,
+                text,
+                logged,
+            });
+        }
+        out.reverse();
+        Ok(out)
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
