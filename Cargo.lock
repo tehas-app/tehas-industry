@@ -1474,11 +1474,15 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "concierge",
+ "github-app",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
+ "rusqlite",
  "serde",
  "serde_json",
+ "settings",
  "tokio",
 ]
 

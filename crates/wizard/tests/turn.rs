@@ -1,0 +1,151 @@
+mod common;
+#[path = "../../concierge/tests/fake/mod.rs"]
+mod fake;
+
+use common::{Script, call, calls, memory_call, propose_call, says};
+use serde_json::json;
+use wizard::decide::Kind;
+use wizard::store::Who;
+use wizard::turn::{self, Outcome};
+
+const NOW: i64 = 1_800_000_000;
+
+#[tokio::test]
+async fn a_turn_reads_memory_before_proposing() {
+    let dir = common::tmp("turn-memory");
+    let github = fake::start();
+    let (tools, log) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store
+        .say(draft, "a row per day in the token panel", NOW)
+        .unwrap();
+    let model = Script::new(vec![
+        calls(vec![propose_call()]),
+        calls(vec![memory_call()]),
+        calls(vec![propose_call()]),
+        says("The ticket is on the card."),
+    ]);
+    let out = turn::run(&model, &tools, &store, draft, NOW).await;
+    assert_eq!(out, Outcome::Replied);
+    // The first proposal was refused, as nothing had been read of memory.
+    let second = &model.asked()[1];
+    let refused = second.last().unwrap()["content"].as_str().unwrap();
+    assert!(refused.contains("search_memory first"), "{refused}");
+    assert_eq!(common::vipune_calls(&log), 1);
+    let d = store.draft(draft).unwrap().unwrap();
+    assert_eq!(
+        d.title.as_deref(),
+        Some("Show tokens per day in the Token use panel")
+    );
+    assert_eq!(d.part.as_deref(), Some("Token use panel"));
+    let lines = store.lines(draft, 0).unwrap();
+    let whos: Vec<Who> = lines.iter().map(|l| l.who).collect();
+    assert_eq!(whos, [Who::Person, Who::Card, Who::Wizard]);
+}
+
+#[tokio::test]
+async fn propose_ticket_writes_only_the_store() {
+    let dir = common::tmp("turn-store");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    store.say(draft, "the panel is empty", NOW).unwrap();
+    let model = Script::new(vec![
+        calls(vec![memory_call(), propose_call()]),
+        says("Look at the card."),
+    ]);
+    // The ticket's own kind wins over the draft's first answer.
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, NOW).await,
+        Outcome::Replied
+    );
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+    let d = store.draft(draft).unwrap().unwrap();
+    assert_eq!(d.kind, Kind::Feature);
+    assert!(d.body.unwrap().contains("## Acceptance criteria"));
+    assert_eq!(d.filed_number, None);
+}
+
+#[tokio::test]
+async fn a_tool_past_three_rounds_is_not_run() {
+    let dir = common::tmp("turn-rounds");
+    let github = fake::start();
+    github.set("/search/issues", 200, &json!({"items": []}));
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    store.say(draft, "retries fail", NOW).unwrap();
+    let search = || call("search_issues", json!({"words": "retry"}));
+    let mut last = says("I found nothing like it.");
+    last.calls = vec![search()];
+    let model = Script::new(vec![
+        // Four in one round: the fourth is not run.
+        calls(vec![search(), search(), search(), search()]),
+        calls(vec![search()]),
+        calls(vec![search()]),
+        // The fourth call is past the three rounds: its read is not run.
+        last,
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, NOW).await,
+        Outcome::Replied
+    );
+    assert_eq!(model.calls(), 4);
+    assert_eq!(github.asked("/search/issues"), 5);
+    let first = &model.asked()[1];
+    let fourth = first.last().unwrap()["content"].as_str().unwrap();
+    assert!(fourth.contains("not run"), "{fourth}");
+    let lines = store.lines(draft, 0).unwrap();
+    assert_eq!(lines.last().unwrap().text, "I found nothing like it.");
+}
+
+#[tokio::test]
+async fn the_last_round_has_no_reading_tools() {
+    let dir = common::tmp("turn-last");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    let docs = || call("search_docs", json!({"words": "token panel"}));
+    let model = Script::new(vec![
+        calls(vec![docs()]),
+        calls(vec![docs()]),
+        calls(vec![docs()]),
+        says("The Token use panel shows tokens per factory."),
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, NOW).await,
+        Outcome::Replied
+    );
+    let offered = model.offered();
+    assert_eq!(offered.len(), 4);
+    for round in &offered[..3] {
+        assert_eq!(round.len(), 7, "{round:?}");
+    }
+    assert_eq!(offered[3], ["propose_ticket"]);
+    // The docs were read in the rounds that had them.
+    let read = model.asked()[1].last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(read.contains("docs/tokens.md"), "{read}");
+}
+
+#[tokio::test]
+async fn a_model_that_fails_leaves_a_note_and_the_draft() {
+    let dir = common::tmp("turn-fail");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a day view", NOW).unwrap();
+    let model = Script::new(Vec::new());
+    let out = turn::run(&model, &tools, &store, draft, NOW).await;
+    assert!(matches!(out, Outcome::Refused(_)));
+    let lines = store.lines(draft, 0).unwrap();
+    assert_eq!(lines.last().unwrap().who, Who::Note);
+    assert!(store.draft(draft).unwrap().is_some());
+}
