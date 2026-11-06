@@ -50,6 +50,8 @@ struct Gh {
     drop_post: bool,
     /// ... after making the issue (GitHub made it, the client never heard).
     create_on_drop: bool,
+    /// Make the issue, then answer 502.
+    fail_after_create: bool,
 }
 
 fn public_repo(triage: bool) -> Value {
@@ -110,6 +112,7 @@ fn fake() -> Fake {
         created: Vec::new(),
         drop_post: false,
         create_on_drop: false,
+        fail_after_create: false,
     }));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -192,6 +195,19 @@ async fn answer(
         }
         ("GET", r) if r.starts_with("/issues?") => reply(200, Value::Array(g.created.clone())),
         ("POST", "/issues") => {
+            if g.fail_after_create {
+                g.next += 1;
+                let n = g.next;
+                let sent = calls.lock().unwrap().last().unwrap().3.clone();
+                g.created.insert(
+                    0,
+                    json!({"number": n, "html_url": format!("https://github.example/{REPO}/issues/{n}"),
+                           "title": sent["title"], "body": sent["body"],
+                           "created_at": stamp()}),
+                );
+                g.fail_after_create = false;
+                return Some(reply(502, json!({"message": "Bad Gateway"})));
+            }
             if g.drop_post && !g.create_on_drop {
                 g.drop_post = false;
                 return None;
@@ -203,7 +219,8 @@ async fn answer(
             g.created.insert(
                 0,
                 json!({"number": n, "html_url": url, "title": sent["title"],
-                       "body": sent["body"], "user": {"login": "janit"}}),
+                       "body": sent["body"], "user": {"login": "janit"},
+                       "created_at": stamp()}),
             );
             if g.drop_post {
                 g.drop_post = false;
@@ -772,4 +789,44 @@ async fn the_same_draft_id_from_another_person_gets_their_own_issue() {
         json!({"factory": FACTORY, "draft": "d", "title": "Show tokens per panel", "body": "x"})).await;
     assert_eq!(s, 200, "{second}");
     assert_ne!(first["number"], second["number"]);
+}
+
+#[tokio::test]
+async fn a_502_after_the_issue_was_made_keeps_the_press_pending() {
+    let r = rig().await;
+    r.gh.set(|g| g.fail_after_create = true);
+    assert_eq!(r.file("d").await.0, 502);
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["number"], 42);
+    let posts =
+        r.gh.writes()
+            .iter()
+            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+            .count();
+    assert_eq!(posts, 1);
+}
+
+#[tokio::test]
+async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.created = vec![
+            json!({"number": 5, "html_url": "https://github.example/old",
+            "title": "Show tokens per panel",
+            "body": format!("{SHAPED}\n\nThe panel should say."),
+            "created_at": "2020-01-01T00:00:00Z"}),
+        ];
+        g.drop_post = true;
+    });
+    assert_eq!(r.file("d").await.0, 502);
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 409, "{v}");
+}
+
+/// Now, as GitHub writes a time.
+fn stamp() -> String {
+    chrono::DateTime::from_timestamp(now(), 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
