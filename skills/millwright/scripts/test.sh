@@ -663,6 +663,7 @@ cat >"$tmp/bin/ssh" <<'SH'
 # with the factory's settings in front of it, so the stub takes it from there,
 # puts the log under the home it hands back, and lets grep decide.
 case "$*" in
+  *"tehas history"*) cat "$SSH_HISTORY" 2>/dev/null ;;
   *dispatch.log*)
     cmd=
     for a in "$@"; do case "$a" in *dispatch.log*) cmd=$a ;; esac; done
@@ -703,6 +704,23 @@ echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","closedByPullReque
 out=$(sw)
 check "the slot the refresh lane keeps is not free" "free 0" "$(grep '^free' <<<"$out")"
 check "an issue in review is not stopped" "stopped 6 U6" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+# A start the factory refused before any step: issue 6's newest work run.
+# Issue 5's newest run reached a step, and a refused planning turn is not a
+# work run, so neither says refused.
+export SSH_HISTORY=$tmp/history.json
+echo '{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"parked","step":"develop"},
+  {"kind":"work","issue":6,"status":78,"outcome":"refused"},{"kind":"plan","issue":5,"outcome":"refused"},
+  {"kind":"work","issue":5,"outcome":"refused","step":"review"}]}' >"$SSH_HISTORY"
+echo '{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U5","timelineItems":{"nodes":[]}},
+  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}' >"$GH_GRAPHQL"
+out=$(sw)
+check "a refused start says refused" "stopped 5 U5|stopped 6 U6 refused" "$(grep '^stopped' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+check "scripts/industry reads the issue of a refused stop" "6" "$(awk '$1 == "stopped" && $3 > "T" { print $2 }' <<<"$(grep refused <<<"$out")")"
+echo '{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"refused"},{"kind":"work","issue":6,"outcome":"parked","step":"develop"}]}' >"$SSH_HISTORY"
+check "a refusal before a later run is not the stop" "stopped 5 U5|stopped 6 U6" "$(sw | grep '^stopped' | tr '\n' '|' | sed 's/|$//')"
+: >"$SSH_HISTORY"
+check "an unreadable history leaves the stops plain" "stopped 5 U5|stopped 6 U6" "$(sw | grep '^stopped' | tr '\n' '|' | sed 's/|$//')"
+rm -f "$SSH_HISTORY"
 # The log of the cases above again, so that the byte below is the only one in
 # the log the two cases now read.
 printf '%s\n' '2026-01-01T09:00:00Z skip #9: a planning session is open on it' \

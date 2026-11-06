@@ -370,7 +370,19 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
         Command::StatusSweep => {
             let status = call(client, "factory_status", json!({})).await?;
             let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
-            for line in verbs::sweep(&status, &stopped).map_err(Failure::Other)? {
+            // The outcome adds a word to a stop and nothing else: a key the
+            // sessions are closed to, or a read that fails, leaves the stop
+            // as it was, which a pass reads with park-evidence anyway.
+            let mut newest = std::collections::BTreeMap::new();
+            for n in verbs::stopped_issues(&stopped) {
+                let args = json!({"issue": n, "kind": "work", "limit": 1});
+                if let Ok(page) = client.call("factory_sessions", args).await
+                    && let Some(run) = page["sessions"].get(0)
+                {
+                    newest.insert(n, run.clone());
+                }
+            }
+            for line in verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)? {
                 println!("{line}");
             }
         }
