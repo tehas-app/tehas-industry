@@ -187,7 +187,10 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health`, `disk` (a file system under the floor), `stale` (a ticket or an
+`health` (a health warning; `refused:` and the server's answer when the
+factory's server turned the read away; `no status (exit <n>: <why>)` with
+the first line the read wrote on standard error when nothing answered),
+`disk` (a file system under the floor), `stale` (a ticket or an
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
 sweep, but for step 5, which the sweep does not see: run that for each.
