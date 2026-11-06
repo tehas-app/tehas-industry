@@ -5,8 +5,9 @@
 //! cycle runs.
 
 use std::path::Path;
+use std::time::Duration;
 
-use factory_api::{Api, Drain, LimitShow};
+use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
@@ -18,6 +19,15 @@ use crate::edit::{self, FactoryChange};
 /// again until no cycle runs, so a shorter wait means more calls, not a
 /// shorter drain.
 pub const DRAIN_WAIT: u32 = 5;
+
+/// How long a drain waits for its cycles before it gives up waiting. The
+/// bound ends the wait, never a cycle (AGENTS.md rule 3): the drain stays in
+/// place and the cycles run on. Without it a cycle that never ends kept the
+/// command, the gate's request and an upgrade waiting forever.
+pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// How often a drain says it still waits while the same cycles run.
+pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
@@ -132,18 +142,40 @@ enum Held {
     Person(String),
 }
 
-async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
+async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
     let out = tehas(backend, name, &["limit", "--json"]).await?;
     if !out.ok() {
         return Err(format!("tehas limit: {}", out.failure()));
     }
     let shown = LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
         .map_err(|e| format!("tehas limit: {e}"))?;
-    Ok(match shown.limit.reason {
-        _ if !shown.limit.lasts() => Held::No,
+    Ok(shown.limit)
+}
+
+fn held_by(limit: &Limit) -> Held {
+    match &limit.reason {
+        _ if !limit.lasts() => Held::No,
         Some(r) if r == DRAINING => Held::Drain,
-        r => Held::Person(r.unwrap_or_else(|| "no reason".to_owned())),
-    })
+        r => Held::Person(r.clone().unwrap_or_else(|| "no reason".to_owned())),
+    }
+}
+
+async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
+    Ok(held_by(&limit(backend, name).await?))
+}
+
+/// The limit as a line says it: its state, and when it ends if it does.
+fn told(limit: &Limit) -> String {
+    let state = match limit.state {
+        LimitState::None => "none",
+        LimitState::Ok => "ok",
+        LimitState::Expired => "expired",
+        LimitState::Unreadable => "unreadable",
+    };
+    match limit.until {
+        Some(until) => format!("{state} until {}", until.format("%Y-%m-%dT%H:%M:%SZ")),
+        None => state.to_owned(),
+    }
 }
 
 fn person(reason: &str) -> String {
@@ -152,18 +184,22 @@ fn person(reason: &str) -> String {
     )
 }
 
-/// Drain the factory and wait until no cycle runs. The drain lasts until
-/// `undrain`, so stopping this command leaves it in place.
+/// Drain the factory and wait until no cycle runs, for at most `bound`. The
+/// drain lasts until `undrain`, so stopping this command, or the bound
+/// passing, leaves it in place.
 pub async fn drain<B: Backend>(
     backend: &B,
     name: &str,
+    bound: Duration,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Held::Person(reason) = held(backend, name).await? {
         return Err(person(&reason));
     }
     let wait = DRAIN_WAIT.to_string();
+    let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
+    let mut said_at = began;
     loop {
         let out = tehas(backend, name, &["drain", "--wait", &wait, "--json"]).await?;
         // 1 is "cycles still run", with the same answer.
@@ -176,14 +212,37 @@ pub async fn drain<B: Backend>(
             say("drained: no cycle runs, and none starts until undrain");
             return Ok(());
         }
+        let now = tokio::time::Instant::now();
+        let waited = now - began;
+        if waited >= bound {
+            return Err(format!(
+                "{} still running after {}: stopped waiting, but the drain stays in place \
+                 and no cycle was stopped (industry factory undrain {name} clears it)",
+                issues(&d.running),
+                minutes(waited),
+            ));
+        }
         if last.as_ref() != Some(&d.running) {
             say(&format!(
                 "draining; waiting for {} to finish",
                 issues(&d.running)
             ));
             last = Some(d.running);
+            said_at = now;
+        } else if now - said_at >= STILL_EVERY {
+            say(&format!(
+                "still waiting for {} after {}",
+                issues(&d.running),
+                minutes(waited)
+            ));
+            said_at = now;
         }
     }
+}
+
+/// Whole minutes, as `12m`.
+fn minutes(d: Duration) -> String {
+    format!("{}m", d.as_secs() / 60)
 }
 
 /// Clear a drain, so the loop sets the factory's limits again. A limit
@@ -193,9 +252,13 @@ pub async fn undrain<B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    match held(backend, name).await? {
+    let before = limit(backend, name).await?;
+    match held_by(&before) {
         Held::No => {
-            say("not drained");
+            say(&format!(
+                "not drained, nothing to clear; its limit: {}",
+                told(&before)
+            ));
             Ok(())
         }
         Held::Person(reason) => Err(format!(
@@ -206,8 +269,30 @@ pub async fn undrain<B: Backend>(
             if !out.ok() {
                 return Err(format!("tehas limit clear: {}", out.failure()));
             }
-            say("undrained: the loop sets its limits again");
-            Ok(())
+            // The clear's exit alone is not the factory's word: read the
+            // limit again, and fail closed on a limit that still holds or
+            // that the factory cannot read.
+            let after = limit(backend, name)
+                .await
+                .map_err(|e| format!("tehas limit clear ran, but the limit after it: {e}"))?;
+            match held_by(&after) {
+                Held::No if after.state != LimitState::Unreadable => {
+                    say(&format!(
+                        "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
+                        told(&after)
+                    ));
+                    Ok(())
+                }
+                Held::No => Err(
+                    "tehas limit clear ran, but the factory cannot read its limit now, so the clear is not confirmed".to_owned(),
+                ),
+                Held::Drain => Err(
+                    "tehas limit clear ran, but the factory still holds its drain".to_owned(),
+                ),
+                Held::Person(reason) => Err(format!(
+                    "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
+                )),
+            }
         }
     }
 }
@@ -546,7 +631,7 @@ async fn move_at<R: Runner, B: Backend>(
         from.as_deref().unwrap_or("an untagged checkout"),
     ));
     if !no_drain {
-        drain(backend, name, say).await?;
+        drain(backend, name, DRAIN_FOR, say).await?;
         if !persons {
             mark_upgrade_drain(runner, name, true, say);
         }
