@@ -43,6 +43,12 @@ m case outcome "$c1" shipped 34 "merged"
 check "an outcome closes the case" 0 "$(m case open | grep -c ' 12 ')"
 m case outcome 99 shipped >/dev/null 2>&1
 check "an outcome for no case fails" 1 $?
+c9=$(m case add 14 cap-a c a)
+err=$(m case outcome "$c9" shipped owner/repo#5 "note" 2>&1 >/dev/null)
+check "an outcome with a pr as owner/repo#5 exits 64" 64 $?
+check "its message names the pr slot as wanting an integer" 1 "$(grep -c "<pr .*> wants an integer, not 'owner/repo#5'" <<<"$err")"
+m case outcome "$c9" shipped 5 "note"
+check "the same outcome with pr 5 succeeds" 0 $?
 l1=$(m lesson add factory topic-f "rule f" "why f" "$c1")
 l2=$(m lesson add industry topic-i "rule i" "why i")
 m lesson add global topic-g "rule g" "why g" >/dev/null
@@ -113,7 +119,8 @@ done
 out=$(sm lesson stale 14)
 check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
-m act 12 label "tehas:ready" && m observe eras "x"
+out=$(m act 12 label "tehas:ready") && m observe eras "x"
+check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
 check "ask add prints an id" 1 "$a1"
 check "an open ask is listed with its issue" 1 "$(m ask open | awk -F'\t' '$3 == 12 && $4 == "Rust or a reviewed bash raise?"' | wc -l | tr -d ' ')"
@@ -500,7 +507,7 @@ check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$t
 MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
 check "the migrated memory takes a trait lesson" 0 $?
 check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
-check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
+check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x >/dev/null; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
 check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"

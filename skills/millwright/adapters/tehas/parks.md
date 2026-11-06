@@ -42,7 +42,11 @@ Try in this order.
    and the fix is to hold the line, not edit the body.
 2. `ssh ... tehas-tehas 'source ~/tehas/env.sh; ~/tehas/bin/tehas status'`
    and `~/tehas/logs/dispatch.log` (`start #N`, `done #N ... pr=`,
-   `wait #N`, `skip #N: ...`). Silent skips show here only.
+   `wait #N`, `skip #N: ...`). Silent skips show here only. The line
+   `skip <n>: the fixer's answer runs no turn: its reply does not start with
+   <!-- tehas:millwright issue=<n> action=answer -->`
+   starts nothing and harms nothing: do not post a second plain comment,
+   and do not treat the line as a failure.
 3. `grep FAILED: ~/tehas/logs/work-<N>-<stamp>.jsonl*`. The gate prints
    `FAILED: <file>: <case>` since #539. Trust this over a "baseline red"
    verdict.
