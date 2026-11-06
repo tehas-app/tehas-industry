@@ -106,3 +106,13 @@ url = "http://192.0.2.1:8480"
 # repo = "acme/site"
 # dashboard = "https://acme.example.org"
 # mcp_url = "https://acme.example.org/mcp"
+
+# The industries industry-fleet drives from a laptop, one table each, and the
+# factories of each. Optional, and read by nothing on a host. Every factory
+# must be a project under factories/, and under one industry only; tag, when
+# set, is the release the rollout moves to.
+#
+# [fleet]
+# [fleet.acme]
+# factories = ["acme-web"]
+# tag = "v0.10.2"
