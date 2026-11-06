@@ -1081,6 +1081,42 @@ async fn queue_cli_fails_closed() {
     assert_eq!(run(&["nonsense"], None), Some(64));
 }
 
+/// A pass that guessed a verb (`queue next`) is told its argument was read as
+/// a move and shown what a move looks like; JSON of another shape is told
+/// apart from text that is not JSON at all.
+#[test]
+fn queue_cli_names_a_bad_move() {
+    let stderr = |m: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry-foreman"))
+            .args(["queue", FACTORY, m])
+            .env("INDUSTRY_FOREMAN_LISTEN", "127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "{m}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let next = stderr("next");
+    assert!(next.contains("the move is not JSON"), "{next}");
+    let shapes: Vec<&str> = next
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .collect();
+    assert_eq!(shapes.len(), 5, "{next}");
+    for shape in shapes {
+        serde_json::from_str::<queue::Move>(shape).unwrap_or_else(|e| panic!("{shape}: {e}"));
+    }
+    let other = stderr(r#"{"kind":"next"}"#);
+    assert!(
+        other.contains("the move is JSON but not a queue move"),
+        "{other}"
+    );
+    assert!(
+        other.contains(r#"{"kind":"loose","issue":9,"at":0}"#),
+        "{other}"
+    );
+}
+
 // --- Milestones (spec 2026-11-05-ticket-state.md) -----------------------------
 
 const INDUSTRY: &str = "industry.example.org";
