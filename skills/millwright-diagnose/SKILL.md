@@ -81,7 +81,8 @@ own tracker may be public.
 3. `file-issue new <component> <severity> "<title>" body.md`. Severity:
    `critical` breaks a factory, loses data or is a security problem; `high`
    stops work with no workaround; `medium` costs time and has one; `low` is
-   small.
+   small. A finding of the kind the triage skill calls security gets
+   `security` as a fifth word, which adds that label.
 4. `mw-mem act <issue> file <url>` with the factory issue that showed it.
 
 Never `gh issue create` in a component's repository, and never comment a

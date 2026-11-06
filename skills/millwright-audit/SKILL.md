@@ -73,7 +73,9 @@ the newer code.
    for each finding not filed yet, one finding each. The body says the lens,
    the commit, the file and line, how it was shown, and what would fix it.
    A security finding follows the triage skill's rule: it stays private and
-   its verdict is the owner's.
+   its verdict is the owner's. File one of the kind that rule names
+   ("Security findings stay private") with `security` as the last word, so
+   it carries the label from the start.
 5. **End it.** `mw-mem audit end <id> done "<backlog#n ...>"`, naming what
    was filed, or nothing. An audit cut short is `abandoned`, so its lens is
    picked again.
