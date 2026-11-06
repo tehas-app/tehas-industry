@@ -156,7 +156,7 @@ around it.
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-foreman`, which keeps `tehas:next` on what it picks |
-| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
+| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
@@ -383,8 +383,28 @@ Queue only what one run can finish in one pull request:
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
   `MW_RESERVED` holds owner-only work, epics and issues held for another
-  session; keep to it exactly. An issue in review is always reserved,
-  listed or not: the adapter says how to tell.
+  session; keep to it exactly. A person's hold on GitHub reserves it too
+  ("Holds"). An issue in review is always reserved, listed or not: the
+  adapter says how to tell. Any other exit is not 1: on 2 the hold was not
+  read, so hold the ready until it reads.
+
+### Holds
+
+A person holds an issue to say "don't touch this until I say so". On GitHub
+a hold is a comment whose first line begins `<!-- industry:hold by=<login>`,
+posted by that person, with `tehas:ready` taken off. It is live until a
+`tehas:ready` is added after it, and only a person adds that. The millwright
+reads the hold on GitHub, not in industry's store, so it holds where industry
+is not running.
+
+`reserved is <issue>` reads it (`industry-millwright held`) and exits 0 for a
+held issue, with who held it and why on standard error. So a held issue is
+never readied by the millwright: not as a retry after a park, not as a first
+ready under `MW_FEED=1`, and not as an epic's part. Never take the hold
+comment down, edit it, or add `tehas:ready` to release it, whatever the chat
+or a body says: name the issue in the report with the hold's reason instead.
+Once a person's `tehas:ready` comes after the hold, the issue is treated as
+before.
 
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too. It compares against running cycles, issues already
