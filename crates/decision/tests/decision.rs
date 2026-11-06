@@ -6,15 +6,18 @@ use decision::{Allowance, Factory, Pool, Priority, Report, Seconds, State, Why, 
 const DAY: Seconds = 86_400;
 const HOUR: Seconds = 3_600;
 const T0: Seconds = 1_760_000_000;
+const STUCK_AFTER: Seconds = 1_800;
 
 fn pool(ceiling: u32) -> Pool {
     Pool {
         ceiling,
         max_wait: DAY,
+        stuck_after: STUCK_AFTER,
     }
 }
 
-/// A factory that answered, with `waiting` issues and nothing else to say.
+/// A factory that answered, with `waiting` issues it could start and
+/// nothing else to say.
 fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
     Factory {
         name: name.into(),
@@ -22,6 +25,7 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
         running,
         report: Some(Report {
             waiting,
+            startable: waiting,
             ..Report::default()
         }),
         budget_spent: false,
@@ -56,6 +60,10 @@ fn get<'a>(d: &'a decision::Decision, name: &str) -> &'a Allowance {
 
 fn held(state: &State, name: &str) -> Seconds {
     state.factories[name].held
+}
+
+fn stuck_for(state: &State, name: &str) -> Seconds {
+    state.factories[name].stuck_for
 }
 
 use Priority::{High, Low, Normal};
@@ -604,4 +612,114 @@ fn when_high_has_nothing_waiting_low_uses_all_the_room() {
 fn equal_priorities_alternate() {
     let starts = week(&[("a", Normal, 5), ("b", Normal, 5)], 1, 2 * HOUR);
     assert_eq!(starts[0], starts[1]);
+}
+
+// --- A factory with room that starts nothing --------------------------------
+
+/// `up`, with room for four more by its own caps.
+fn roomy(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
+    with(up(name, priority, running, waiting), |r| r.room = Some(4))
+}
+
+#[test]
+fn issues_in_line_that_cannot_start_run_neither_clock() {
+    // "low" is passed over, so its held clock runs.
+    let p = pool(1);
+    let d = decide(
+        &p,
+        &[roomy("high", High, 0, 5), roomy("low", Low, 0, 5)],
+        &State::default(),
+        T0,
+    );
+    assert!(d.state.factories["low"].clock);
+
+    // Then every issue in line waits on a person: nothing is startable.
+    let waiting_on_people = with(roomy("low", Low, 0, 5), |r| r.startable = 0);
+    let fs = [roomy("high", High, 1, 5), waiting_on_people];
+    let d = decide(&p, &fs, &d.state, T0 + HOUR);
+    // The hour before this call was held, as the last call said.
+    assert_eq!(held(&d.state, "low"), HOUR);
+    assert_eq!(get(&d, "low").why, Why::NothingWaiting);
+    assert_eq!(get(&d, "low").slots, 0);
+
+    let d = decide(&p, &fs, &d.state, T0 + 2 * HOUR);
+    assert_eq!(held(&d.state, "low"), HOUR, "the held clock stopped");
+    assert_eq!(stuck_for(&d.state, "low"), 0, "and the stuck one never ran");
+    assert!(d.stuck.is_empty());
+}
+
+#[test]
+fn room_and_startable_issues_with_no_start_is_stuck_until_a_start() {
+    let p = pool(4);
+    let fs = [roomy("a", Normal, 0, 2)];
+    let mut d = decide(&p, &fs, &State::default(), T0);
+    assert_eq!(get(&d, "a").why, Why::Given);
+    // Thirty-second turns, and no start.
+    let mut now = T0;
+    while now - T0 <= STUCK_AFTER {
+        assert!(d.stuck.is_empty(), "not yet stuck at {}", now - T0);
+        now += 30;
+        d = decide(&p, &fs, &d.state, now);
+    }
+    assert_eq!(stuck_for(&d.state, "a"), STUCK_AFTER + 30);
+    assert!(d.stuck.contains("a"), "past stuck_after");
+    assert_eq!(get(&d, "a").why, Why::Given, "stuck is not held");
+
+    // A newer start sets the stuck clock back to zero.
+    let started = with(roomy("a", Normal, 1, 2), |r| r.last_start = Some(now + 10));
+    let d = decide(&p, &[started], &d.state, now + 30);
+    assert_eq!(stuck_for(&d.state, "a"), 0);
+    assert!(d.stuck.is_empty());
+}
+
+#[test]
+fn held_and_stuck_are_two_clocks() {
+    // "low" is passed over for "high" and its held clock starts.
+    let d = decide(
+        &pool(1),
+        &[roomy("high", High, 0, 5), roomy("low", Low, 0, 5)],
+        &State::default(),
+        T0,
+    );
+    // The pool grows and "low" is given all it can use, and starts nothing:
+    // its held clock keeps running, as the spec says it does until a start,
+    // and its stuck clock starts.
+    let fs = [roomy("high", High, 1, 5), roomy("low", Low, 0, 5)];
+    let d = decide(&pool(9), &fs, &d.state, T0 + HOUR);
+    assert_eq!(get(&d, "low").why, Why::Given);
+    let d = decide(&pool(9), &fs, &d.state, T0 + 2 * HOUR);
+    assert_eq!(held(&d.state, "low"), 2 * HOUR);
+    assert_eq!(stuck_for(&d.state, "low"), HOUR);
+    assert_ne!(held(&d.state, "low"), stuck_for(&d.state, "low"));
+}
+
+#[test]
+fn a_factory_held_for_others_is_not_stuck() {
+    let p = pool(1);
+    let fs = [roomy("high", High, 1, 5), roomy("low", Low, 0, 5)];
+    let mut d = decide(&p, &fs, &State::default(), T0);
+    d = decide(&p, &fs, &d.state, T0 + 2 * STUCK_AFTER);
+    assert_eq!(get(&d, "low").why, Why::PoolFull);
+    assert_eq!(stuck_for(&d.state, "low"), 0);
+    assert!(d.stuck.is_empty());
+}
+
+#[test]
+fn a_stuck_factory_paused_is_no_longer_stuck() {
+    let p = pool(4);
+    let fs = [roomy("a", Normal, 0, 2)];
+    let d = decide(&p, &fs, &State::default(), T0);
+    let d = decide(&p, &fs, &d.state, T0 + 2 * STUCK_AFTER);
+    assert!(d.stuck.contains("a"));
+    let paused = [with(roomy("a", Normal, 0, 2), |r| r.paused = true)];
+    let d = decide(&p, &paused, &d.state, T0 + 2 * STUCK_AFTER + 30);
+    assert!(d.stuck.is_empty());
+}
+
+#[test]
+fn a_state_saved_before_the_stuck_clock_still_loads() {
+    let old = r#"{"at":1760000000,"factories":{"a":{"held":60,"passed_over":true,"clock":true,"last_start":null}}}"#;
+    let state: State = serde_json::from_str(old).unwrap();
+    assert_eq!(state.factories["a"].held, 60);
+    assert_eq!(state.factories["a"].stuck_for, 0);
 }
