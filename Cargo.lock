@@ -1476,7 +1476,6 @@ dependencies = [
  "concierge",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "serde",
  "serde_json",

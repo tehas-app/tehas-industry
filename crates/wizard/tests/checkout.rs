@@ -7,11 +7,27 @@ use std::time::Duration;
 use wizard::Secret;
 use wizard::checkout::Checkout;
 
-fn dir(name: &str) -> PathBuf {
+/// A test directory, removed when the test ends.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("wizard-checkout-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
-    d
+    Tmp(d)
 }
 
 /// A `git` that records its arguments and what the askpass program says.
@@ -82,13 +98,66 @@ async fn a_refresh_within_ten_minutes_runs_nothing() {
 async fn a_failed_refresh_is_an_error_without_the_token_and_is_tried_again() {
     let d = dir("fail");
     let git = d.join("git");
-    fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+    let log = d.join("log");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$GIT_ASKPASS\" >> '{}'\nexit 1\n",
+            log.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
     let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
     let token = Secret::new("ghs_secret_token");
     let e = c.refresh(&token).await.unwrap_err();
     assert!(!e.contains("ghs_secret_token"));
     assert!(c.refresh(&token).await.is_err());
+    let logged = fs::read_to_string(&log).unwrap();
+    assert_eq!(logged.lines().count(), 2);
+    for askpass in logged.lines() {
+        assert!(!Path::new(askpass).parent().unwrap().exists());
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_refresh_leaves_no_token_behind() {
+    let d = dir("drop");
+    let log = d.join("log");
+    let git = d.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$GIT_ASKPASS\" >> '{}'\nsleep 30\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
+    let token = Secret::new("t");
+    let r = tokio::time::timeout(Duration::from_millis(500), c.refresh(&token)).await;
+    assert!(r.is_err());
+    let logged = fs::read_to_string(&log).unwrap();
+    let askpass = logged.lines().next().unwrap();
+    assert!(!Path::new(askpass).parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn reads_wait_for_a_refresh_to_end() {
+    let d = dir("lock");
+    let git = d.join("git");
+    fs::write(&git, "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let c = std::sync::Arc::new(
+        Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
+    );
+    let c2 = c.clone();
+    let refresh = tokio::spawn(async move { c2.refresh(&Secret::new("t")).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The read starts mid-refresh and gets the tree after it.
+    assert_eq!(c.file("f.txt", 1, 5).await.unwrap(), "done");
+    refresh.await.unwrap().unwrap();
 }
 
 #[tokio::test]

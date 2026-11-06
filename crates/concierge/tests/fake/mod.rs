@@ -25,6 +25,7 @@ pub struct Answer {
 /// One request the fake saw.
 #[derive(Clone, Debug)]
 pub struct Seen {
+    pub method: String,
     pub path: String,
     pub query: String,
     pub headers: HashMap<String, String>,
@@ -107,6 +108,7 @@ async fn answer(fake: &Fake, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let path = parts.uri.path().to_owned();
     let body = body.collect().await.unwrap().to_bytes();
     fake.seen.lock().unwrap().push(Seen {
+        method: parts.method.to_string(),
         path: path.clone(),
         query: parts.uri.query().unwrap_or("").to_owned(),
         headers: parts

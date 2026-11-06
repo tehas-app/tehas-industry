@@ -79,7 +79,7 @@ pub fn file(root: &Path, path: &str, from: u32, lines: u32) -> Result<String, No
     // Resolved, so a symlink that leaves the checkout is caught here.
     let root = root.canonicalize().map_err(|_| NotHere)?;
     let full = root.join(rel).canonicalize().map_err(|_| NotHere)?;
-    if !full.starts_with(&root) {
+    if !full.starts_with(&root) || full.starts_with(root.join(".git")) {
         return Err(NotHere);
     }
     let text = read_text(&full).ok_or(NotHere)?;
