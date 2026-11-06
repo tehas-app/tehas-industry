@@ -426,8 +426,20 @@ impl Auth {
         };
         sessions.retain(|_, k| k.family != family);
         drop(sessions);
-        lock(&self.frame_codes).retain(|_, c| c.person.login != login);
-        lock(&self.frames).retain(|_, f| f.person.login != login);
+        self.end_frames(&login);
+    }
+
+    /// Ends every session of `login`: GitHub no longer takes its token, so
+    /// the next sign-in has to go through GitHub again.
+    pub fn end_login(&self, login: &str) {
+        lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
+        self.end_frames(login);
+    }
+
+    /// Ends `login`'s frame sessions and the frame codes made for it.
+    fn end_frames(&self, login: &str) {
+        lock(&self.frame_codes).retain(|_, c| !c.person.login.eq_ignore_ascii_case(login));
+        lock(&self.frames).retain(|_, f| !f.person.login.eq_ignore_ascii_case(login));
     }
 
     /// A one-use code for the wizard's frame, for `person`, bound to the

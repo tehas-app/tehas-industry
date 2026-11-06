@@ -235,6 +235,16 @@ async fn the_review_shows_what_is_filed() {
 }
 
 #[tokio::test]
+async fn no_review_chip_or_card_without_a_title() {
+    let (_, js, _) = site().all().await;
+    let talk = function(&js, "renderTalk");
+    // A card walked back clears the title, and with it the review.
+    assert!(talk.contains("else if (d.title) log.append(chips([[\"Review ticket\", review]]));"));
+    assert!(talk.contains("l.who === \"card\" && l === lastCard && d.title"));
+    assert!(function(&js, "canFile").contains("!!S.draft.title"));
+}
+
+#[tokio::test]
 async fn discard_all_asks_with_the_count() {
     let (_, js, _) = site().all().await;
     let ask = function(&js, "askDiscardAll");

@@ -1,5 +1,6 @@
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -45,8 +46,7 @@ fn fake_git(d: &Path, log: &Path) -> String {
          case \"$*\" in *clone*) mkdir -p \"$last/.git\" ;; esac\n",
         log.display()
     );
-    fs::write(&p, body).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_script(&p, &body);
     p.to_string_lossy().into_owned()
 }
 
@@ -99,15 +99,13 @@ async fn a_failed_refresh_is_an_error_without_the_token_and_is_tried_again() {
     let d = dir("fail");
     let git = d.join("git");
     let log = d.join("log");
-    fs::write(
+    common::write_script(
         &git,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$GIT_ASKPASS\" >> '{}'\nexit 1\n",
             log.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
     let token = Secret::new("ghs_secret_token");
     let e = c.refresh(&token).await.unwrap_err();
@@ -125,15 +123,13 @@ async fn a_dropped_refresh_leaves_no_token_behind() {
     let d = dir("drop");
     let log = d.join("log");
     let git = d.join("git");
-    fs::write(
+    common::write_script(
         &git,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$GIT_ASKPASS\" >> '{}'\nsleep 30\n",
             log.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
     let token = Secret::new("t");
     let r = tokio::time::timeout(Duration::from_millis(500), c.refresh(&token)).await;
@@ -147,8 +143,10 @@ async fn a_dropped_refresh_leaves_no_token_behind() {
 async fn reads_wait_for_a_refresh_to_end() {
     let d = dir("lock");
     let git = d.join("git");
-    fs::write(&git, "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n").unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_script(
+        &git,
+        "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n",
+    );
     let c = std::sync::Arc::new(
         Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
     );
@@ -256,8 +254,10 @@ fn git_and_vipune_are_not_given_the_wizards_secrets() {
 async fn a_try_read_during_a_refresh_is_busy_and_does_not_wait() {
     let d = dir("busy");
     let git = d.join("git");
-    fs::write(&git, "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n").unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_script(
+        &git,
+        "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n",
+    );
     let c = std::sync::Arc::new(
         Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
     );
@@ -268,4 +268,67 @@ async fn a_try_read_during_a_refresh_is_busy_and_does_not_wait() {
     assert_eq!(c.try_search("done", false), Err(wizard::checkout::Busy));
     refresh.await.unwrap().unwrap();
     assert_eq!(c.try_file("f.txt", 1, 5), Ok(Ok("done".to_owned())));
+}
+
+/// A `git` that logs its arguments, makes the clone's `.git`, and then
+/// fails on any of `fail` (`clone`, `fetch`).
+fn failing_git(d: &Path, log: &Path, fail: &str) -> String {
+    let p = d.join("git");
+    common::write_script(
+        &p,
+        &format!(
+            "#!/bin/sh\n\
+             echo \"ARGS $*\" >> '{}'\n\
+             for a; do last=$a; done\n\
+             case \"$*\" in *clone*) mkdir -p \"$last/.git\" ;; esac\n\
+             case \"$*\" in *{fail}*) exit 1 ;; esac\n",
+            log.display()
+        ),
+    );
+    p.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn a_clone_that_fails_leaves_no_root() {
+    let d = dir("reclone");
+    let log = d.join("log");
+    let root = d.join("checkout");
+    let c = Checkout::at(&root, "acme/app")
+        .with_git(&failing_git(&d, &log, "clone"))
+        .with_gap(Duration::ZERO);
+    assert!(c.refresh(&Secret::new("t")).await.is_err());
+    // The half clone went to the side, and is gone.
+    assert!(!root.exists());
+    assert!(!d.join("checkout.tmp").exists());
+    let seen = fs::read_to_string(&log).unwrap();
+    assert!(seen.contains("checkout.tmp"), "{seen}");
+    // The next refresh clones again, not fetches.
+    assert!(c.refresh(&Secret::new("t")).await.is_err());
+    let seen = fs::read_to_string(&log).unwrap();
+    assert_eq!(seen.matches(" clone ").count(), 2, "{seen}");
+    assert!(!seen.contains("fetch"), "{seen}");
+}
+
+#[tokio::test]
+async fn a_fetch_that_fails_clones_next_time() {
+    let d = dir("second-pull");
+    let log = d.join("log");
+    let root = d.join("checkout");
+    let c = Checkout::at(&root, "acme/app")
+        .with_git(&failing_git(&d, &log, "fetch"))
+        .with_gap(Duration::ZERO);
+    let token = Secret::new("t");
+    c.refresh(&token).await.unwrap();
+    assert!(root.join(".git").is_dir());
+    assert!(!d.join("checkout.tmp").exists());
+    assert!(c.refresh(&token).await.is_err());
+    assert!(!root.exists());
+    c.refresh(&token).await.unwrap();
+    assert!(root.join(".git").is_dir());
+    let seen = fs::read_to_string(&log).unwrap();
+    let args: Vec<&str> = seen.lines().collect();
+    assert_eq!(args.len(), 3, "{seen}");
+    assert!(args[0].contains(" clone "));
+    assert!(args[1].contains(" fetch "));
+    assert!(args[2].contains(" clone "));
 }

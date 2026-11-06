@@ -3323,6 +3323,18 @@ pub fn is_origin(s: &str) -> bool {
     origin_host(s).is_some_and(|h| h.len() <= 253 && h.split('.').all(is_name))
 }
 
+/// Whether origin `s` names its scheme's own port: `:80` on http, `:443`
+/// on https. An origin has no IPv6 literal and no leading zero in a port.
+fn has_default_port(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    matches!(
+        (scheme, rest.rsplit_once(':').map(|(_, p)| p)),
+        ("http", Some("80")) | ("https", Some("443"))
+    )
+}
+
 /// Where `factory`'s dashboard is if it is where `init` puts it: `url`, the
 /// `[foreman]` one, with its first label `industry` replaced by the factory's
 /// name. None when `url` has no such first label.
@@ -3416,6 +3428,13 @@ fn wizard(
     if !is_origin(&w.url) {
         problems.push(format!(
             "industry.toml: wizard url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+            w.url
+        ));
+    } else if has_default_port(&w.url) {
+        // The browser leaves a default port out of `location.origin`, so
+        // the page's origin would not be the one written here.
+        problems.push(format!(
+            "industry.toml: wizard url {:?} names its scheme's default port: leave the port out",
             w.url
         ));
     }

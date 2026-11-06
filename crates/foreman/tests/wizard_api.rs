@@ -763,20 +763,135 @@ async fn a_press_whose_answer_was_lost_finds_its_issue_on_retry() {
     assert_eq!(posts, 1);
 }
 
+fn posts(r: &Rig) -> usize {
+    r.gh.writes()
+        .iter()
+        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+        .count()
+}
+
 #[tokio::test]
-async fn a_lost_press_with_no_issue_found_is_409_and_files_nothing_more() {
+async fn a_young_lost_press_with_no_issue_found_is_409_and_files_nothing_more() {
     let r = rig().await;
     r.gh.set(|g| g.drop_post = true);
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
-    assert_eq!(v["error"], "Check GitHub before filing again.");
-    let posts =
-        r.gh.writes()
-            .iter()
-            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-            .count();
-    assert_eq!(posts, 1);
+    assert_eq!(v["error"], "Wait a few minutes, then press File again.");
+    assert_eq!(posts(&r), 1);
+}
+
+#[tokio::test]
+async fn an_old_lost_press_with_no_issue_files_again() {
+    let r = rig().await;
+    r.store
+        .set_filed(
+            FACTORY,
+            "janit",
+            "d",
+            &json!({"pending": true, "at": now() - 301}),
+        )
+        .unwrap();
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["number"], 42);
+    assert_eq!(posts(&r), 1);
+    // Recorded: a second press asks GitHub for nothing more.
+    assert_eq!(r.file("d").await.1, v);
+    assert_eq!(posts(&r), 1);
+}
+
+#[tokio::test]
+async fn a_lost_press_with_no_time_counts_as_old() {
+    let r = rig().await;
+    r.store
+        .set_filed(FACTORY, "janit", "d", &json!({"pending": true}))
+        .unwrap();
+    let (s, v) = r.file("d").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(posts(&r), 1);
+}
+
+#[tokio::test]
+async fn a_title_with_a_control_character_files_nothing() {
+    let r = rig().await;
+    for title in ["one\rtwo", "tab\there", "bell\u{7}"] {
+        let (s, _) = r
+            .call(
+                "POST",
+                "/wizard/file",
+                Some(json!({"factory": FACTORY, "draft": "d", "title": title, "body": "b"})),
+            )
+            .await;
+        assert_eq!(s, 400, "{title:?}");
+        let (s, _) = r
+            .call(
+                "POST",
+                "/wizard/change",
+                Some(json!({"factory": FACTORY, "number": 7, "title": title, "body": "b"})),
+            )
+            .await;
+        assert_eq!(s, 400, "{title:?}");
+    }
+    assert!(r.gh.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_withdraw_retried_after_its_close_failed_comments_once() {
+    let r = rig().await;
+    // The first try commented; its close did not reach GitHub.
+    r.gh.set(|g| {
+        g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
+            "body": "Withdrawn by janit: filed twice"})];
+    });
+    let (s, v) = r.withdraw().await;
+    assert_eq!(s, 200, "{v}");
+    let w = r.gh.writes();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].0, "PATCH");
+    // Someone else's withdrawal comment does not count as this person's.
+    let r = rig().await;
+    r.gh.set(|g| {
+        g.timeline = vec![
+            json!({"event": "commented", "user": {"login": "someone-else"},
+            "body": "Withdrawn by janit: forged"}),
+        ];
+    });
+    assert_eq!(r.withdraw().await.0, 200);
+    assert_eq!(r.gh.writes().len(), 2);
+}
+
+#[tokio::test]
+async fn a_401_from_github_ends_the_persons_sessions() {
+    let r = rig().await;
+    // A person whose token GitHub no longer takes.
+    let stale = Person::new("stale".into(), "gho_expired".into());
+    let code = r
+        .auth
+        .frame_code(&stale, &challenge(VERIFIER), now())
+        .unwrap();
+    let frame = r.auth.frame_take(&code, VERIFIER, now()).unwrap();
+    let landing = r.auth.session_for(stale, now()).unwrap();
+    let cookie = format!("{}={landing}", foreman::auth::COOKIE);
+    assert!(r.auth.person(Some(&cookie), now()).is_some());
+    let body = json!({"factory": FACTORY, "draft": "d", "title": "t", "body": "b"});
+    let (s, v) = r
+        .call_as(&frame, "POST", "/wizard/file", body.clone())
+        .await;
+    assert_eq!(s, 401, "{v}");
+    assert_eq!(
+        v["error"],
+        "GitHub does not accept your sign-in. Sign in again."
+    );
+    // The frame session is gone, so the next call is refused before GitHub.
+    let before = r.gh.calls().len();
+    let (s, v) = r.call_as(&frame, "POST", "/wizard/file", body).await;
+    assert_eq!(s, 401, "{v}");
+    assert_eq!(v["error"], "sign in first");
+    assert_eq!(r.gh.calls().len(), before);
+    assert!(r.auth.person(Some(&cookie), now()).is_none());
+    // Another person's session lives on.
+    assert_eq!(r.file("d").await.0, 200);
 }
 
 #[tokio::test]

@@ -36,6 +36,36 @@ pub fn scrubbed(cmd: &mut tokio::process::Command) -> &mut tokio::process::Comma
     cmd
 }
 
+/// Spawns tries made of one `cmd` after the first, when the binary is busy.
+const SPAWN_RETRIES: u32 = 3;
+const SPAWN_GAP: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Starts `cmd`. A binary another process still holds open for writing
+/// (`ETXTBSY`, as just after it was written) is tried again a few times.
+/// A failure logs `what` and the error's kind only: the arguments and the
+/// environment can hold what a person typed.
+pub async fn spawn(
+    cmd: &mut tokio::process::Command,
+    what: &str,
+) -> std::io::Result<tokio::process::Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < SPAWN_RETRIES =>
+            {
+                tries += 1;
+                tokio::time::sleep(SPAWN_GAP).await;
+            }
+            Err(e) => {
+                eprintln!("wizard: {what} could not be started: {:?}", e.kind());
+                return Err(e);
+            }
+        }
+    }
+}
+
 /// A token. No `Debug` and no `Display`, so it does not reach a log by
 /// accident.
 pub struct Secret(String);
@@ -68,7 +98,7 @@ pub fn valid_repo(repo: &str) -> bool {
 }
 
 /// The App's installation token as it is now, which a background task
-/// renews. Empty until the first one is minted, and for a public repository.
+/// renews. Empty until the first one is minted.
 #[derive(Default)]
 pub struct Token(RwLock<Option<Arc<Secret>>>);
 

@@ -310,6 +310,31 @@ impl<M: Model + 'static> App<M> {
             .is_some_and(|l| l.try_lock().is_err())
     }
 
+    /// Runs `f` with those of `drafts` no press is filing, and keeps any
+    /// press from starting on them until it returns: the map stays locked,
+    /// and each free draft's filing lock is held.
+    fn with_unheld<T>(&self, drafts: &[i64], f: impl FnOnce(&[i64]) -> T) -> T {
+        let map = self.filing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = Vec::new();
+        let mut free = Vec::new();
+        for id in drafts {
+            match map.get(id) {
+                Some(l) => {
+                    if let Ok(g) = Arc::clone(l).try_lock_owned() {
+                        held.push(g);
+                        free.push(*id);
+                    }
+                }
+                None => free.push(*id),
+            }
+        }
+        let out = f(&free);
+        // Before the map: a press's entry counts the locks still out.
+        drop(held);
+        drop(map);
+        out
+    }
+
     /// Whether a filing lock of `draft` is in the map. For tests.
     pub fn filing_kept(&self, draft: i64) -> bool {
         self.filing
@@ -415,7 +440,7 @@ impl<M: Model + 'static> App<M> {
                 &json!({"error": SIGN_IN, "sign_in": true}),
             );
         };
-        let person = match self.who(c.site, session, c.factory).await {
+        let person = match self.who(session, c.factory).await {
             Ok(p) => p,
             Err(r) => return *r,
         };
@@ -442,10 +467,15 @@ impl<M: Model + 'static> App<M> {
                     (&Method::DELETE, []) if row.filed_number.is_some() => {
                         error(StatusCode::CONFLICT, FILED)
                     }
-                    (&Method::DELETE, []) => match self.store.discard(row.id) {
-                        Ok(()) => answer(StatusCode::OK, &json!({"discarded": true})),
-                        Err(e) => broken(&e),
-                    },
+                    (&Method::DELETE, []) => self.with_unheld(&[row.id], |free| {
+                        if free.is_empty() {
+                            return error(StatusCode::CONFLICT, BUSY);
+                        }
+                        match self.store.discard(row.id) {
+                            Ok(()) => answer(StatusCode::OK, &json!({"discarded": true})),
+                            Err(e) => broken(&e),
+                        }
+                    }),
                     (&Method::POST, ["say"]) => Arc::clone(&self).say(c, &person, &row),
                     (&Method::POST, ["change"]) => self.change(c, &row),
                     (&Method::POST, ["keep"]) => match self.store.keep(row.id, self.now()) {
@@ -487,12 +517,7 @@ impl<M: Model + 'static> App<M> {
 
     /// Who the session is to this factory, or the answer that ends the call:
     /// signed out, or not allowed to read the repository.
-    async fn who(
-        &self,
-        site: &Site,
-        session: &str,
-        factory: &str,
-    ) -> Result<Person, Box<Response<Out>>> {
+    async fn who(&self, session: &str, factory: &str) -> Result<Person, Box<Response<Out>>> {
         let a = self
             .foreman
             .who(session, factory)
@@ -521,7 +546,6 @@ impl<M: Model + 'static> App<M> {
         } else {
             Visibility::Private
         };
-        site.tools.set_private(visibility == Visibility::Private);
         Ok(Person {
             login: login.to_ascii_lowercase(),
             can_file: b["can_file"].as_bool() == Some(true),
@@ -571,20 +595,28 @@ impl<M: Model + 'static> App<M> {
     }
 
     fn discard_all(&self, c: &Call<'_>, p: &Person) -> Response<Out> {
-        let have = match self.store.drafts(c.factory, &p.login) {
-            Ok(d) => d.len() as u64,
+        let ids: Vec<i64> = match self.store.drafts(c.factory, &p.login) {
+            Ok(d) => d.iter().map(|d| d.id).collect(),
             Err(e) => return broken(&e),
         };
+        let have = ids.len() as u64;
         if c.body["count"].as_u64() != Some(have) {
             return answer(
                 StatusCode::CONFLICT,
                 &json!({"error": COUNT_CHANGED, "count": have}),
             );
         }
-        match self.store.discard_all(c.factory, &p.login) {
-            Ok(n) => answer(StatusCode::OK, &json!({"discarded": n})),
-            Err(e) => broken(&e),
-        }
+        // A draft a press is filing is left to it: it may be on GitHub by
+        // the time the press ends. Only the others are discarded and counted.
+        self.with_unheld(&ids, |free| {
+            match self.store.discard_these(c.factory, &p.login, free) {
+                Ok(n) => answer(
+                    StatusCode::OK,
+                    &json!({"discarded": n, "filing": ids.len() - free.len()}),
+                ),
+                Err(e) => broken(&e),
+            }
+        })
     }
 
     fn show(self: Arc<Self>, c: &Call<'_>, row: &DraftRow) -> Response<Out> {
@@ -644,8 +676,8 @@ impl<M: Model + 'static> App<M> {
             while started.elapsed() < STREAM_LIFE {
                 if asked.elapsed() >= STREAM_WHO {
                     asked = tokio::time::Instant::now();
-                    if let Some(site) = self.sites.get(&factory)
-                        && let Err(r) = self.who(site, &session, &factory).await
+                    if self.sites.contains_key(&factory)
+                        && let Err(r) = self.who(&session, &factory).await
                     {
                         let status = r.status().as_u16();
                         let why = if status == 401 {
@@ -797,17 +829,17 @@ impl<M: Model + 'static> App<M> {
                 "the body needs a step and a version",
             );
         };
-        if self.running().contains(&row.id) {
+        if self.filing_held(row.id) || self.running().contains(&row.id) {
             return error(StatusCode::CONFLICT, BUSY);
         }
-        let version = match self.store.bump(row.id, version) {
-            Ok(v) => v,
-            Err(stale) => return stale_answer(&stale, row.version),
-        };
+        if let Err(stale) = self.store.bump(row.id, version) {
+            return stale_answer(&stale, row.version);
+        }
         match self.store.supersede(row.id, step) {
-            Ok(n) => answer(
+            Ok(w) => answer(
                 StatusCode::OK,
-                &json!({"version": version, "superseded": n}),
+                &json!({"version": w.version, "superseded": w.lines,
+                        "card_cleared": w.card_cleared}),
             ),
             Err(e) => broken(&e),
         }
@@ -897,11 +929,14 @@ impl<M: Model + 'static> App<M> {
         if let Err(why) = decide::may_file(&self.limits, &count) {
             return refused(why, Some(row.version));
         }
+        let key = match self.store.filing_key(row.id) {
+            Ok(k) => k,
+            Err(e) => return broken(&e),
+        };
         let version = match self.store.bump(row.id, version) {
             Ok(v) => v,
             Err(stale) => return stale_answer(&stale, row.version),
         };
-        let key = format!("w{}", row.id);
         let a = match self
             .foreman
             .file(session, &press.factory, &key, title, body)

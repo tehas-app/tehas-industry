@@ -1,7 +1,7 @@
 //! A project's issues, read with GET only.
 //!
-//! A public repository is read as a stranger reads it. A private one is read
-//! with an App installation token the caller hands in, on the same paths.
+//! A repository is read with the App installation token the caller hands
+//! in, on the same paths, and as a stranger reads it when there is none.
 //! Both go through `concierge::github::Anonymous`, which shapes the answers.
 
 use concierge::github::Anonymous;

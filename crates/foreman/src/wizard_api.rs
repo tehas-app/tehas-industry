@@ -24,6 +24,9 @@ pub const SHAPED: &str = "Shaped with the ticket wizard.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
 const KEEP: i64 = 5 * 60;
 const TITLE_MAX: usize = 256;
+/// How long a press with no answer is taken to be still under way, in
+/// seconds. Past it, a press GitHub shows no issue for is taken as lost.
+const PRESS_LOST: i64 = 300;
 const BODY_MAX: usize = 60_000;
 /// Timeline pages read for one issue, a hundred events each.
 const TIMELINE_PAGES: usize = 10;
@@ -108,6 +111,12 @@ pub fn reason_of(raw: &str) -> Result<String, String> {
     } else {
         one
     })
+}
+
+/// A title is one line of 1 to [`TITLE_MAX`] characters with no control
+/// characters, `\r` and tabs included.
+fn title_ok(title: &str) -> bool {
+    !title.is_empty() && title.chars().count() <= TITLE_MAX && !title.chars().any(char::is_control)
 }
 
 /// A draft id is a name: letters, digits, `-` and `_`.
@@ -251,6 +260,8 @@ struct Seen {
     ticket: Ticket,
     has_pr: bool,
     cycle_started: bool,
+    /// Each comment's author and body, oldest first.
+    comments: Vec<(String, String)>,
 }
 
 /// Reads the issue and its timeline, and builds the ticket's state.
@@ -356,6 +367,7 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
         ticket: now,
         has_pr,
         cycle_started,
+        comments: comments.into_iter().map(|(_, by, b)| (by, b)).collect(),
     })
 }
 
@@ -436,7 +448,7 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         return fail(400, "the draft is not a draft id");
     }
     let title = title.trim();
-    if title.is_empty() || title.chars().count() > TITLE_MAX || title.contains('\n') {
+    if !title_ok(title) {
         return fail(400, "the title must be one line of 1 to 256 characters");
     }
     if body.len() > BODY_MAX {
@@ -461,14 +473,23 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Ok(Some(row)) => {
             // A press began and nothing was recorded: GitHub may have made
             // the issue. Look before filing again.
-            return match found(env, person, repo, title, &body, row["at"].as_i64()).await {
-                Ok(Some(row)) => match env.store.set_filed(factory, login, draft, &row) {
-                    Ok(()) => ok(row),
-                    Err(e) => fail(500, &e),
-                },
-                Ok(None) => fail(409, "Check GitHub before filing again."),
-                Err(r) => r,
-            };
+            let at = row["at"].as_i64();
+            match found(env, person, repo, title, &body, at).await {
+                Ok(Some(row)) => {
+                    return match env.store.set_filed(factory, login, draft, &row) {
+                        Ok(()) => ok(row),
+                        Err(e) => fail(500, &e),
+                    };
+                }
+                // GitHub may not list a new issue yet: a young press waits.
+                Ok(None) if at.is_some_and(|at| env.now - at <= PRESS_LOST) => {
+                    return fail(409, "Wait a few minutes, then press File again.");
+                }
+                // Long enough that GitHub would list it: the press was lost,
+                // so it files as new.
+                Ok(None) => {}
+                Err(r) => return r,
+            }
         }
         Ok(None) => {}
         Err(e) => return fail(500, &e),
@@ -611,20 +632,28 @@ async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
             "it is being worked on, so it cannot be withdrawn. Hold it or ask in the chat.",
         );
     }
-    let comment = json!({ "body": format!("Withdrawn by {}: {reason}", person.login) });
-    match env
-        .gh
-        .as_person(
-            Method::POST,
-            &format!("/repos/{repo}/issues/{n}/comments"),
-            person.token(),
-            Some(comment),
-        )
-        .await
-    {
-        Ok((201, _)) => {}
-        Ok((status, _)) => return refused(status, "comment on the issue"),
-        Err(e) => return fail(502, &e),
+    // A retry after a close that failed finds its comment already there.
+    let mine = format!("Withdrawn by {}:", person.login);
+    let commented = t
+        .comments
+        .iter()
+        .any(|(by, b)| by.eq_ignore_ascii_case(&person.login) && b.starts_with(&mine));
+    let comment = json!({ "body": format!("{mine} {reason}") });
+    if !commented {
+        match env
+            .gh
+            .as_person(
+                Method::POST,
+                &format!("/repos/{repo}/issues/{n}/comments"),
+                person.token(),
+                Some(comment),
+            )
+            .await
+        {
+            Ok((201, _)) => {}
+            Ok((status, _)) => return refused(status, "comment on the issue"),
+            Err(e) => return fail(502, &e),
+        }
     }
     match env
         .gh
@@ -647,7 +676,7 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         return fail(400, "the body needs a title and a body");
     };
     let title = title.trim();
-    if title.is_empty() || title.chars().count() > TITLE_MAX || title.contains('\n') {
+    if !title_ok(title) {
         return fail(400, "the title must be one line of 1 to 256 characters");
     }
     if body.len() > BODY_MAX {

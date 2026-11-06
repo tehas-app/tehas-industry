@@ -52,7 +52,7 @@ fn supersede_keeps_the_lines_but_not_for_the_model() {
     assert_eq!(s.say(id, "the token panel", 103).unwrap(), 2);
     s.append(id, Who::Wizard, "What should change?", 104)
         .unwrap();
-    assert_eq!(s.supersede(id, 2).unwrap(), 2);
+    assert_eq!(s.supersede(id, 2).unwrap().lines, 2);
     let all = s.lines(id, 0).unwrap();
     assert_eq!(all.len(), 4);
     assert_eq!(all.iter().filter(|l| l.superseded).count(), 2);
@@ -132,4 +132,80 @@ fn a_ticket_set_moves_the_version_and_a_filed_one_stays() {
     );
     let d = s.draft(id).unwrap().unwrap();
     assert_eq!((d.title.as_deref(), d.version), (Some("T"), 2));
+}
+
+#[test]
+fn a_store_made_again_gives_the_same_id_another_key() {
+    let (d, s) = store();
+    let first = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    let k1 = s.filing_key(first).unwrap();
+    // The key stays the draft's own across opens.
+    drop(s);
+    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    assert_eq!(s.filing_key(first).unwrap(), k1);
+    drop(s);
+    for f in ["wizard.db", "wizard.db-wal", "wizard.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    let again = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    assert_eq!(again, first);
+    let k2 = s.filing_key(again).unwrap();
+    assert!(k1.starts_with(&format!("w{first}-")), "{k1}");
+    assert_ne!(k1, k2);
+}
+
+#[test]
+fn a_store_from_before_tokens_gains_them() {
+    let (d, _s) = store();
+    let path = d.0.join("old.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE drafts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+                login TEXT NOT NULL, kind TEXT NOT NULL, part TEXT, title TEXT, body TEXT,
+                touched INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+                filed_number INTEGER, filed_url TEXT, version INTEGER NOT NULL DEFAULT 1,
+                tokens INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO drafts (factory, login, kind, touched) VALUES ('acme', 'ann', 'bug', 1);",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let k = s.filing_key(1).unwrap();
+    drop(s);
+    // Opened again, nothing changes.
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.filing_key(1).unwrap(), k);
+}
+
+#[test]
+fn walking_back_past_the_card_clears_the_ticket() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    s.say(id, "a panel", 101).unwrap();
+    s.say(id, "the token panel", 102).unwrap();
+    s.set_ticket(id, Kind::Feature, "Token use", "T", "B", 103)
+        .unwrap();
+    let v = s.version(id).unwrap().unwrap();
+    s.say(id, "and per day", 104).unwrap();
+    // After the card: the ticket stands.
+    let w = s.supersede(id, 3).unwrap();
+    assert!(!w.card_cleared);
+    assert_eq!(w.version, v);
+    assert_eq!(s.draft(id).unwrap().unwrap().title.as_deref(), Some("T"));
+    // At the card's step: it goes, and the version moves on.
+    let w = s.supersede(id, 2).unwrap();
+    assert!(w.card_cleared);
+    assert_eq!(w.version, v + 1);
+    let d = s.draft(id).unwrap().unwrap();
+    assert_eq!((d.title, d.body, d.part), (None, None, None));
+    // A filed draft keeps its text.
+    let filed = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.say(filed, "x", 101).unwrap();
+    s.set_ticket(filed, Kind::Bug, "P", "T", "B", 102).unwrap();
+    s.mark_filed(filed, 3, "u").unwrap();
+    assert!(!s.supersede(filed, 1).unwrap().card_cleared);
+    assert_eq!(s.draft(filed).unwrap().unwrap().title.as_deref(), Some("T"));
 }

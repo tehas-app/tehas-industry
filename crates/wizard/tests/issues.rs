@@ -57,7 +57,7 @@ async fn issues_makes_only_get_requests() {
 }
 
 #[tokio::test]
-async fn the_token_goes_only_to_a_private_read() {
+async fn a_read_without_a_token_carries_no_authorization() {
     let g = github();
     let issues = Issues::at(&g.url);
     issues.get("acme/app", 7, None).await.unwrap();

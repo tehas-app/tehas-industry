@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     filed_url TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     tokens INTEGER NOT NULL DEFAULT 0,
-    searched INTEGER NOT NULL DEFAULT 0
+    searched INTEGER NOT NULL DEFAULT 0,
+    token TEXT
 );
 CREATE INDEX IF NOT EXISTS drafts_owner ON drafts (factory, login);
 CREATE TABLE IF NOT EXISTS lines (
@@ -58,6 +59,9 @@ CREATE INDEX IF NOT EXISTS uses_at ON uses (at);
 const DAY_SECS: i64 = 86_400;
 /// What was used is kept two days: the limits read today and ten minutes.
 const USES_KEEP_SECS: i64 = 2 * DAY_SECS;
+/// A new draft's token: random, so a draft's filing key is not that of a
+/// draft with the same id in a store made again.
+const NEW_TOKEN: &str = "lower(hex(randomblob(16)))";
 /// The most one model call may add. A server's figure is not trusted to fit.
 const TOKENS_MAX: u64 = 1 << 40;
 
@@ -121,6 +125,17 @@ pub struct Line {
     pub superseded: bool,
     /// What the wizard offered as buttons with this line, if it did.
     pub choices: Option<Vec<String>>,
+}
+
+/// What walking back to an answer did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Walked {
+    /// The lines set aside.
+    pub lines: u32,
+    /// The draft's version after.
+    pub version: u32,
+    /// The ticket text was set aside with its card, so there is none.
+    pub card_cleared: bool,
 }
 
 /// Why a draft was not bumped.
@@ -200,6 +215,25 @@ impl Store {
             db.execute_batch("ALTER TABLE lines ADD COLUMN choices TEXT")
                 .map_err(sqlerr)?;
         }
+        // A store made before drafts had tokens gains the column, and its
+        // drafts gain tokens.
+        let has_token: bool = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('drafts') WHERE name = 'token'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(sqlerr)?
+            != 0;
+        if !has_token {
+            db.execute_batch("ALTER TABLE drafts ADD COLUMN token TEXT")
+                .map_err(sqlerr)?;
+        }
+        db.execute(
+            &format!("UPDATE drafts SET token = {NEW_TOKEN} WHERE token IS NULL"),
+            [],
+        )
+        .map_err(sqlerr)?;
         Ok(Store { db: Mutex::new(db) })
     }
 
@@ -218,7 +252,10 @@ impl Store {
     ) -> Result<i64, String> {
         let db = self.db();
         db.execute(
-            "INSERT INTO drafts (factory, login, kind, touched) VALUES (?1, ?2, ?3, ?4)",
+            &format!(
+                "INSERT INTO drafts (factory, login, kind, touched, token)
+                 VALUES (?1, ?2, ?3, ?4, {NEW_TOKEN})"
+            ),
             params![factory, login.to_ascii_lowercase(), kind.word(), now],
         )
         .map_err(sqlerr)?;
@@ -236,6 +273,26 @@ impl Store {
             .optional()
             .map_err(sqlerr)?;
         row.map(with_kind).transpose()
+    }
+
+    /// The key foreman files draft `id` under: its id and its token, so a
+    /// store made again does not reuse a key an earlier draft filed with.
+    pub fn filing_key(&self, id: i64) -> Result<String, String> {
+        let token: Option<String> = self
+            .db()
+            .query_row("SELECT token FROM drafts WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sqlerr)?
+            .flatten();
+        // Fail closed: a key without its token could be one filed before.
+        match token {
+            Some(t) if t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Ok(format!("w{id}-{t}"))
+            }
+            _ => Err(format!("store: draft {id} has no token")),
+        }
     }
 
     /// Draft `id` when it is this person's on this factory. Anyone else's
@@ -408,18 +465,53 @@ impl Store {
             .collect())
     }
 
-    /// Marks the lines from the person's answer `step` on as superseded, and
-    /// says how many.
-    pub fn supersede(&self, draft: i64, step: u32) -> Result<u32, String> {
-        let n = self
-            .db()
+    /// Marks the lines from the person's answer `step` on as superseded.
+    /// When that sets aside the latest card, the ticket text goes with it
+    /// and the version moves on, so nothing walked back can be filed.
+    pub fn supersede(&self, draft: i64, step: u32) -> Result<Walked, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let n = tx
             .execute(
                 "UPDATE lines SET superseded = 1
                  WHERE draft = ?1 AND step >= ?2 AND superseded = 0",
                 params![draft, step],
             )
             .map_err(sqlerr)?;
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+        let card_gone = tx
+            .query_row(
+                "SELECT superseded FROM lines WHERE draft = ?1 AND who = 'card'
+                 ORDER BY seq DESC LIMIT 1",
+                params![draft],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(sqlerr)?
+            == Some(1);
+        let cleared = card_gone
+            && tx
+                .execute(
+                    "UPDATE drafts SET title = NULL, body = NULL, part = NULL,
+                                       version = version + 1
+                     WHERE id = ?1 AND filed_number IS NULL
+                       AND (title IS NOT NULL OR body IS NOT NULL OR part IS NOT NULL)",
+                    params![draft],
+                )
+                .map_err(sqlerr)?
+                > 0;
+        let version = tx
+            .query_row(
+                "SELECT version FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(Walked {
+            lines: u32::try_from(n).unwrap_or(u32::MAX),
+            version: small(version),
+            card_cleared: cleared,
+        })
     }
 
     /// Moves the draft to its next version when `seen` is the one it is at.
@@ -546,6 +638,25 @@ impl Store {
             .execute("DELETE FROM drafts WHERE id = ?1", params![draft])
             .map(|_| ())
             .map_err(sqlerr)
+    }
+
+    /// Discards those of `ids` that are the person's unfiled drafts on
+    /// `factory`, and says how many.
+    pub fn discard_these(&self, factory: &str, login: &str, ids: &[i64]) -> Result<u32, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let mut n = 0;
+        for id in ids {
+            n += tx
+                .execute(
+                    "DELETE FROM drafts WHERE id = ?1 AND factory = ?2 AND login = ?3
+                                         AND filed_number IS NULL",
+                    params![id, factory, login.to_ascii_lowercase()],
+                )
+                .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// Discards every unfiled draft of the person on `factory`, and says how

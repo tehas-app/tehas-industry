@@ -539,7 +539,9 @@
       if (l.who === "person") log.append(mine(l.text, () => change(l)));
       else if (l.who === "wizard") log.append(bot(l.text));
       else if (l.who === "note") log.append(el("p", "note", l.text));
-      else if (l.who === "card" && l === lastCard) log.append(cardLine(l));
+      // A card walked back takes the ticket text with it: an older card
+      // that still stands is not the ticket.
+      else if (l.who === "card" && l === lastCard && d.title) log.append(cardLine(l));
       // The buttons the wizard offered, under its latest answer only.
       if (l === latest && l.who === "wizard" && !S.waiting && Array.isArray(l.choices) && l.choices.length) {
         log.append(choiceChips(l.choices));
