@@ -16,6 +16,16 @@
 //! so the code never leaves it, and the chat's nonce cookie ties the code to
 //! the browser that asked, as it does a GitHub sign-in.
 //!
+//! The ticket wizard is shown in a frame on each factory's dashboard, on a
+//! name of its own, where neither site's cookie reaches (spec
+//! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
+//! the landing site's `/auth/frame` in a pop-up with the challenge of a
+//! verifier it made and keeps, as PKCE does. The pop-up, signed in, hands
+//! the frame a one-use code by `postMessage` to the wizard's origin alone.
+//! The wizard trades the code and the verifier for a frame session, which
+//! the frame sends as a header, never as a cookie. A frame session lives in
+//! memory beside the others and ends when its person signs out.
+//!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser.
 
@@ -23,6 +33,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use sha2::{Digest, Sha256};
 
 use crate::github::Gh;
 
@@ -128,6 +141,19 @@ struct Handoff {
     family: String,
 }
 
+/// A code handed to the wizard's frame, until the wizard takes it.
+struct FrameCode {
+    at: i64,
+    challenge: String,
+    person: Person,
+}
+
+/// A session the wizard's frame holds, sent as a header.
+struct Frame {
+    person: Person,
+    last: i64,
+}
+
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
     pub oauth: Oauth,
@@ -135,6 +161,8 @@ pub struct Auth {
     states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
     handoffs: Mutex<HashMap<String, Handoff>>,
+    frame_codes: Mutex<HashMap<String, FrameCode>>,
+    frames: Mutex<HashMap<String, Frame>>,
 }
 
 impl fmt::Debug for Auth {
@@ -165,6 +193,8 @@ impl Auth {
             states: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
+            frame_codes: Mutex::new(HashMap::new()),
+            frames: Mutex::new(HashMap::new()),
         }
     }
 
@@ -373,15 +403,94 @@ impl Auth {
     }
 
     /// Forgets the session the cookie names, and every session of its
-    /// family: the landing one and those handed from it to the chat.
+    /// family: the landing one and those handed from it to the chat. Every
+    /// frame session of its person ends too: a frame's session is not tied
+    /// to one browser's cookie, so it goes with the person.
     pub fn sign_out(&self, cookie_header: Option<&str>) {
         let Some(id) = cookie_header.and_then(session_of) else {
             return;
         };
         let mut sessions = lock(&self.sessions);
-        if let Some(family) = sessions.get(id).map(|k| k.family.clone()) {
-            sessions.retain(|_, k| k.family != family);
+        let Some((family, login)) = sessions
+            .get(id)
+            .map(|k| (k.family.clone(), k.person.login.clone()))
+        else {
+            return;
+        };
+        sessions.retain(|_, k| k.family != family);
+        drop(sessions);
+        lock(&self.frame_codes).retain(|_, c| c.person.login != login);
+        lock(&self.frames).retain(|_, f| f.person.login != login);
+    }
+
+    /// A one-use code for the wizard's frame, for `person`, bound to the
+    /// `challenge` the frame sent: good for [`HANDOFF_TTL`] seconds.
+    pub fn frame_code(&self, person: &Person, challenge: &str, now: i64) -> Result<String, String> {
+        let code = random_id()?;
+        let mut codes = lock(&self.frame_codes);
+        codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
+        while codes.len() >= STATES_MAX {
+            let Some(oldest) = codes
+                .iter()
+                .min_by_key(|(_, c)| c.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            codes.remove(&oldest);
         }
+        codes.insert(
+            code.clone(),
+            FrameCode {
+                at: now,
+                challenge: challenge.to_owned(),
+                person: person.clone(),
+            },
+        );
+        Ok(code)
+    }
+
+    /// The wizard takes a frame's code with the verifier the frame kept:
+    /// once, right or wrong, within [`HANDOFF_TTL`] seconds, and only when
+    /// the verifier's [`challenge`] is the one the code was made for. The
+    /// answer is a new frame session of the same person.
+    pub fn frame_take(&self, code: &str, verifier: &str, now: i64) -> Option<String> {
+        let c = lock(&self.frame_codes).remove(code)?;
+        if now - c.at > HANDOFF_TTL
+            || !is_verifier(verifier)
+            || !same(challenge(verifier).as_bytes(), c.challenge.as_bytes())
+        {
+            return None;
+        }
+        let id = random_id().ok()?;
+        let mut frames = lock(&self.frames);
+        frames.retain(|_, f| now - f.last <= IDLE);
+        frames.insert(
+            id.clone(),
+            Frame {
+                person: c.person,
+                last: now,
+            },
+        );
+        Some(id)
+    }
+
+    /// The person a frame session belongs to, if it is live; a live
+    /// session's clock starts again.
+    pub fn frame_person(&self, id: &str, now: i64) -> Option<Person> {
+        let mut frames = lock(&self.frames);
+        let f = frames.get_mut(id)?;
+        if now - f.last > IDLE {
+            frames.remove(id);
+            return None;
+        }
+        f.last = now;
+        Some(f.person.clone())
+    }
+
+    /// A landing session for `person` without GitHub's web flow: for a test.
+    pub fn session_for(&self, person: Person, now: i64) -> Result<String, String> {
+        self.open(person, None, now)
     }
 
     /// How many sign-ins are kept under way: for a test.
@@ -510,6 +619,66 @@ pub fn unform(s: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// What a frame's verifier must be (RFC 7636, 4.1): 43 to 128 of its
+/// unreserved characters, so it holds at least 256 bits a guess must find.
+fn is_verifier(v: &str) -> bool {
+    (43..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// The challenge of a verifier: its SHA-256 in base64url, unpadded, as
+/// PKCE's S256 makes it.
+pub fn challenge(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// Whether `v` could be a challenge: 32 bytes in base64url, unpadded.
+pub fn is_challenge(v: &str) -> bool {
+    v.len() == 43
+        && base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(v)
+            .is_ok_and(|b| b.len() == 32)
+}
+
+/// Whether two secrets are equal, in a time that does not say where they
+/// differ, or how long either is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let (a, b) = (Sha256::digest(a), Sha256::digest(b));
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// What lets the wizard's service call foreman's `/wizard/` routes, and the
+/// one origin the frame's code may be posted to.
+pub struct WizardAccess {
+    /// `[wizard] url`.
+    pub origin: String,
+    key: String,
+}
+
+impl WizardAccess {
+    pub fn new(origin: String, key: String) -> WizardAccess {
+        WizardAccess { origin, key }
+    }
+
+    /// Whether an `X-Industry-Wizard` header holds the wizard's key.
+    pub fn admits(&self, header: Option<&str>) -> bool {
+        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
+    }
+}
+
+// The key is left out (rule 5).
+impl fmt::Debug for WizardAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WizardAccess")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 32 random bytes as hex, from the kernel.
