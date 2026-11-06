@@ -16,6 +16,7 @@ pub mod hex;
 pub mod keys;
 pub mod layout;
 pub mod plan;
+pub mod push;
 pub mod releases;
 pub mod run;
 pub mod ticket;
