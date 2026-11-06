@@ -188,6 +188,7 @@ fn settings_with(
         concierge: None,
         mcp: None,
         archive: None,
+        fleet: None,
         developers: Default::default(),
     }
 }

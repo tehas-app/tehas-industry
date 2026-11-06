@@ -282,6 +282,8 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// The industries and factories industry-fleet drives, when set.
+    pub fleet: Option<Fleet>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -318,6 +320,39 @@ impl Settings {
         .filter_map(|(name, on)| on.then_some(name))
         .collect()
     }
+}
+
+/// `[fleet]` in industry.toml: the industries industry-fleet drives, and the
+/// factories of each, in one table per industry.
+///
+/// ```toml
+/// [fleet]
+/// [fleet.acme]                 # an industry, by name
+/// factories = ["acme-web"]     # each one a project under factories/
+/// tag = "v0.10.2"              # optional: the release the rollout moves to
+/// ```
+///
+/// An industry is a name and nothing more: every factory of this settings
+/// tree is under one `factories/`, so there is no directory to check an
+/// industry against. Each factory is checked against `factories/`, and a
+/// factory is under one industry only, since two rollouts of one factory are
+/// what the rollout lock exists to prevent. An industry named twice is a toml
+/// error, a table defined twice. Without the section nothing reads it and
+/// nothing else changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fleet {
+    /// The industries, by name. Never empty, or [`load`] refused the file.
+    pub industries: BTreeMap<String, FleetIndustry>,
+}
+
+/// One industry of [`Fleet`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FleetIndustry {
+    /// Its factories, in the order written. Never empty, each a project of
+    /// `factories/`, and none under another industry.
+    pub factories: Vec<String>,
+    /// The release its rollout moves to, when set. [`is_tag`] accepts it.
+    pub tag: Option<String>,
 }
 
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
@@ -1083,6 +1118,24 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    fleet: Option<FleetFile>,
+}
+
+/// `[fleet]` as written: one table per industry, so any other key directly
+/// under `[fleet]` fails to parse as one. [`fleet`] refuses the rest.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct FleetFile {
+    industries: BTreeMap<String, FleetIndustryFile>,
+}
+
+/// `[fleet.<industry>]` as written. Each key is optional so the table can say
+/// what it is malformed about; [`fleet`] is what refuses one that is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FleetIndustryFile {
+    factories: Option<Vec<String>>,
+    tag: Option<String>,
 }
 
 /// `[mcp]` as written. Each key is optional so the section can say what it
@@ -2347,6 +2400,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
+    let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
 
@@ -2362,6 +2416,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             concierge,
             mcp,
             archive,
+            fleet,
             developers,
             notes,
         }),
@@ -3333,6 +3388,89 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// `[fleet]`: see [`Fleet`]. Every problem of the section is listed, and the
+/// section gives nothing back when it has one (AGENTS.md rule 2).
+fn fleet(
+    f: FleetFile,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<Fleet> {
+    let start = problems.len();
+    if f.industries.is_empty() {
+        problems.push(
+            "industry.toml: fleet industries is empty; name the industries industry-fleet drives"
+                .to_owned(),
+        );
+    }
+    // Which industry each factory was first named under.
+    let mut under: BTreeMap<&str, &str> = BTreeMap::new();
+    for (industry, i) in &f.industries {
+        if !is_name(industry) {
+            problems.push(format!(
+                "industry.toml: fleet industry {industry:?} is not a name (lowercase letters, digits and -)"
+            ));
+        }
+        match &i.factories {
+            None => problems.push(format!(
+                "industry.toml: fleet industry {industry:?} needs factories: the factories industry-fleet drives there"
+            )),
+            Some(list) if list.is_empty() => problems.push(format!(
+                "industry.toml: fleet industry {industry:?} factories is empty; name the factories industry-fleet drives there"
+            )),
+            Some(list) => {
+                for name in list {
+                    if !is_name(name) {
+                        problems.push(format!(
+                            "industry.toml: fleet factory {name:?} is not a name (lowercase letters, digits and -)"
+                        ));
+                        continue;
+                    }
+                    if let Some(first) = under.get(name.as_str()) {
+                        problems.push(if first == industry {
+                            format!(
+                                "industry.toml: fleet factory {name:?} is named twice under {industry:?}"
+                            )
+                        } else {
+                            format!(
+                                "industry.toml: fleet factory {name:?} is named twice, under {first:?} and {industry:?}"
+                            )
+                        });
+                        continue;
+                    }
+                    under.insert(name, industry);
+                    if !factories.contains_key(name) {
+                        problems.push(format!(
+                            "industry.toml: fleet factory {name:?} is not in factories/"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(tag) = &i.tag
+            && !is_tag(tag)
+        {
+            problems.push(format!(
+                "industry.toml: fleet industry {industry:?} tag {tag:?} is not a release tag (vX.Y.Z)"
+            ));
+        }
+    }
+    if problems.len() != start {
+        return None;
+    }
+    let industries = f
+        .industries
+        .into_iter()
+        .map(|(name, i)| {
+            let industry = FleetIndustry {
+                factories: i.factories.unwrap_or_default(),
+                tag: i.tag,
+            };
+            (name, industry)
+        })
+        .collect();
+    Some(Fleet { industries })
 }
 
 /// Whether `var` holds the key of one tehas factory's MCP server: the name
