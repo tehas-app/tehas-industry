@@ -33,7 +33,7 @@ use tokio::sync::broadcast;
 
 const USAGE: &str =
     "usage: industry-foreman serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
-                              [--github-api URL] [--github-web URL]
+                              [--relay URL] [--github-api URL] [--github-web URL]
        industry-foreman queue <factory> [<move json>]
        industry-foreman relay --listen ADDRESS --gateway URL --key-file FILE
   serve   run a millwright per factory of [foreman], and the web server
@@ -48,6 +48,8 @@ const USAGE: &str =
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
+          --relay    the relay's URL on this machine, for the assistant in
+                     the ticket chats; without it the chats answer nothing
           --github-api  GitHub's API root (https://api.github.com), for a
                      stand-in in tests
           --github-web  GitHub's sign-in root (https://github.com), for a
@@ -74,6 +76,7 @@ struct Serve {
     secrets: PathBuf,
     pi: PathBuf,
     gate: String,
+    relay: Option<String>,
     github_api: Option<String>,
     github_web: Option<String>,
 }
@@ -100,7 +103,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate"
+                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate" | "--relay"
                     | "--github-api" | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
@@ -123,12 +126,20 @@ fn parse(args: &[String]) -> Result<Command, String> {
             {
                 return Err(format!("--github-api {api:?} is not an http or https URL"));
             }
+            if let Some(relay) = flags.get("--relay")
+                && !relay_url(relay)
+            {
+                return Err(format!(
+                    "--relay {relay:?} is not an http URL of a loopback address and port"
+                ));
+            }
             Ok(Command::Serve(Serve {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
+                relay: flags.get("--relay").map(|r| (*r).to_owned()),
                 github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
                 github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
             }))
@@ -200,6 +211,15 @@ async fn main() -> ExitCode {
 }
 
 // --- relay -------------------------------------------------------------------
+
+/// Whether `url` names the relay as foreman reaches it: plain http to a
+/// loopback address and port, with nothing after. The relay listens on
+/// loopback only, so anything else is not it.
+fn relay_url(url: &str) -> bool {
+    url.strip_prefix("http://")
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+        .is_some_and(|a| a.ip().is_loopback())
+}
 
 async fn relay_command(a: RelayArgs) -> ExitCode {
     let checked = relay::listen_addr(&a.listen).and_then(|at| {
@@ -604,6 +624,19 @@ async fn serve(s: Serve) -> ExitCode {
             .collect(),
         Arc::clone(&gh) as Arc<dyn foreman::ticket_chat::Issues>,
     );
+    if let Some(relay) = &s.relay {
+        let ask = foreman::assistant::through_relay(relay, &r.foreman.pool, &r.foreman.model);
+        app.keep_assistant(
+            Arc::new(ask),
+            watched
+                .iter()
+                .map(|(w, _)| {
+                    let runs: Arc<dyn foreman::assistant::Runs> = Arc::clone(&w.mcp) as _;
+                    (w.name.clone(), runs)
+                })
+                .collect(),
+        );
+    }
     app.set_known(r.known);
     app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
     for setup in r.milestones {
