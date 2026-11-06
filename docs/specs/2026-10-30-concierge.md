@@ -251,13 +251,35 @@ The full proposal, with field limits, is in the proposal draft.
 
 - One CPU, 512 MiB, no nesting, `security.port_isolation=true` as for the chat.
   An unprivileged user `concierge`.
+- `raw.apparmor` allows `signal (send) peer=**` and `ptrace (read) peer=**`, and
+  no more. On a host with `kernel.apparmor_restrict_unprivileged_userns=1`,
+  `images:ubuntu/26.04` otherwise never finishes booting: systemd's helpers get a
+  stacked label that the container's profile denies. Nesting boots it too, but
+  gives far more, and is not used.
+- No file in the container stays setuid: `concierge create` removes the bits on
+  every run. The unit's `NoNewPrivileges=yes` is what holds, and this leaves
+  nothing to win if a change in the image ever undoes it.
 - No pi, node, bun, gh, git, jq, sqlite3 or ssh is installed. The program is
   static and holds SQLite itself.
 - No clone of the settings repository. `concierge create` writes one
   `config.json` holding what the service needs, and only that. A change in
   settings takes another `concierge create`.
-- State in `/var/lib/industry-concierge`: `concierge.db`, `config.json`,
-  `secrets/` (files of mode 600).
+- State in `/var/lib/industry-concierge`: `concierge.db`, the one thing the
+  service writes.
+- `/etc/industry-concierge`: `config.json` and `secrets/`, root's, mode 640 and
+  read through the service's group, so a hole in the service cannot rewrite what
+  it runs on for its next start.
+- The unit gives it `ProtectSystem=strict` with that one `ReadWritePaths`,
+  `PrivateTmp`, `ProtectHome`, `PrivateDevices`, `ProtectProc=invisible` and
+  `SystemCallFilter=@system-service`. `/tmp` and `/var/tmp` are private to the
+  service and go with it. `/run/lock`, `/dev/shm` and `/dev/mqueue` are read only:
+  they are shared mounts, and `ProtectSystem=strict` does not cover them.
+- The image's generator writes `service.d/zzz-lxc-service.conf`, with
+  `NoNewPrivileges=no` and `ProtectProc=default` for every service, which beats a
+  line in the unit. The drop-in `zzzz-sandbox.conf` sorts after it and says both
+  again. After each restart `concierge create` reads the running process: no
+  `NoNewPrivs`, or any capability, and it stops the service, disables it so no
+  boot starts it, and records nothing.
 - It reaches the gateway and the factory's `/mcp` through the bridge, and
   GitHub on the internet.
 - Why a container of its own: the chat's holds the millwright App's key, every
@@ -827,7 +849,7 @@ A real factory's issues and a real gateway have not been measured.
 | | Ask the model | Its context is this conversation alone, and no tool reads the store |
 | | Script on the page | No HTML from anyone is rendered. CSP `default-src 'self'`, no inline script. One origin per service, so an XSS would be read across factories: rendering as text is what holds |
 | | A preview on a sibling name | Another origin. No cookie to set. Cannot frame the page |
-| The millwright | Network | Separate containers, both port isolated, no route, no shared store, no shared key |
+| The millwright | Network | Separate containers, both port isolated, no shared store, no shared key. Port isolation stops only the way between containers. The concierge must reach Caddy on the bridge for `/mcp`, and the chat and the dashboards have no login, so Caddy answers 403 to the concierge's fixed address on every site but its own factories' `/mcp`. The address is pinned and filtered on the container's device, and `concierge create` stops if the container is not at it |
 | | A filed issue the millwright reads | The same path any stranger has on a public repository. The concierge adds no trust: its login is an outsider's. The label says where it came from, and the head says it was not checked |
 | A write | Injection, in the visitor's words or an issue's | The model has no write. `propose_issue` only makes a card |
 | | Trick a visitor into filing | The card shows the exact text and warns. `frame-ancestors` stops other pages framing it |
@@ -914,11 +936,24 @@ keys and restarts the gateway, which reads its callers only at its start.
 the chat's `TEHAS_MCP_KEYS` if it has one, and restarts `tehas-mcp.service`.
 `concierge create` then, for each factory, reads `tehas api --json` and refuses
 one without the features `panels` and `mcp-dashboard-keys` before anything is
-touched; checks the repository is public; makes the container; writes the
-config and secrets; starts the service; makes the label when `app_id` is set; and
-runs `tehas panel set concierge --label <label> --url <url>/f/<project>` as the
-factory's user. `concierge create` after `industry upgrade` brings the program
-up to date, as `chat create` does.
+touched; checks the repository is public; makes the container; forgets the
+digest of the last run; writes the secrets and the config; starts the service and
+sees it answer `/health` on its port, because `systemctl restart` says 0 for a
+service that then refuses its settings; removes the secrets the settings dropped;
+makes the label when `app_id` is set; runs `tehas panel set concierge --label
+<label> --url <url>/f/<project>` as the factory's user; and writes the digest last
+of all. A run that fails on the way leaves the old secrets in place and is done
+again in full by the next run.
+
+A factory taken out of `[concierge]` and `[foreman]`: the next `factory create` writes
+an env with no keys, and restarts a running MCP server, which then stays stopped, so
+the old key stops working at once. A server the factory's own env switches on starts
+again on that env.
+
+A factory made again or adopted has lost its panel, which is in tehas's `live/`.
+`factory adopt` and `factory create` say so for a managed factory, and `concierge
+create` sets it again, as it does on every run. `concierge create` after `industry upgrade` brings the program
+up to date, as `foreman create` does.
 
 For a factory that is not managed, a person puts the key in that host's
 `TEHAS_MCP_DASHBOARD_KEYS` and runs the `tehas panel set` line there.
@@ -934,8 +969,9 @@ caller's.
 To stop it: `incus stop concierge` ends it for every visitor at once, and the
 panel then shows a failed frame until `tehas panel clear concierge`.
 
-Secrets, in industry's secrets, as the chat's are, handed to the container as
-files of mode 600:
+Secrets, in industry's secrets, as foreman's are, handed to the container on
+standard input as root's files of mode 640, in a directory the service cannot
+write:
 
 | Variable | Made by | For |
 | --- | --- | --- |
@@ -946,8 +982,15 @@ files of mode 600:
 ## The name
 
 `host/names.rs` adds a site `concierge.<suffix>`, to the container on the port of
-`listen`, and a `/mcp` route for each managed factory, as it does for `[chat]`. That makes it work on the tailnet, which is how it is
-tried first.
+`listen`, and a `/mcp` route for each managed factory, as it does for `[foreman]`. That makes it work on the tailnet, which is how it is
+tried first. The site sets `address_header` from the peer, overwriting what a client
+sent, as the contract below asks of the public way in.
+
+The container's address is the last of the bridge's prefix (`.254`, or `.253` if the
+bridge has that). The settings fix it, so `init` can name it to Caddy before the
+container exists. Every other site, foreman's included, answers it with 403, and
+factories and the operator reach them as before. A running instance that holds that
+address by DHCP stops `concierge create`, and is moved by hand.
 
 The public way in is **not** built here. The contract is: something public ends
 TLS at `url`'s name, forwards to the container's port, and sets `address_header`
@@ -1004,8 +1047,6 @@ first exposure to the internet happens with nothing to steal that can write.
 - The page's layout, in the chat's look, at 360 px wide and in a panel 420 px wide.
 - Fonts: whichever of the chat's the page uses.
 - SQLite's table shapes.
-- Unit sandboxing directives beyond `NoNewPrivileges=yes`, by what starts in an
-  unprivileged container.
 
 ## Open for the owner
 
