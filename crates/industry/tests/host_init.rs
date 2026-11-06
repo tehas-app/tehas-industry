@@ -443,7 +443,8 @@ fn the_check_init_and_upgrade_end_with_says_millwrights_failed_last_run() {
     let mut said = Vec::new();
     check::run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
     assert!(
-        said.iter().any(|x| x.contains("last run failed: exit-code")),
+        said.iter()
+            .any(|x| x.contains("last run failed: exit-code")),
         "{said:#?}"
     );
     std::fs::remove_dir_all(r).unwrap();
@@ -459,7 +460,10 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     );
     let s = with_millwright(&l, &["acme-web"]);
     let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert!(e.iter().any(|x| x.contains("cannot read the last result")), "{e:#?}");
+    assert!(
+        e.iter().any(|x| x.contains("cannot read the last result")),
+        "{e:#?}"
+    );
     check::run(&h, &l, &s, &mut quiet()).unwrap();
     std::fs::remove_dir_all(r).unwrap();
 }
