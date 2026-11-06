@@ -491,8 +491,18 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         return None;
     }
     let dir = settings_phase::settings_dir(&l, &a);
+    // systemd-run starts the command afresh, so the person who asked is
+    // passed on for a drain's or stop's hold note.
+    let by = std::env::var("SUDO_USER")
+        .or_else(|_| std::env::var("USER"))
+        .ok();
+    let mut args = vec![format!(
+        "--setenv=INDUSTRY_BY={}",
+        crate::hold::who(by.as_deref())
+    )];
+    args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
-        .args(elevate(&l, &dir, rest))
+        .args(args)
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),

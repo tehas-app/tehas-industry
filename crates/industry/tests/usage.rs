@@ -440,6 +440,38 @@ fn the_totals_are_rendered_below_the_snapshot() {
 /// to be.
 const T: i64 = 1_763_000_000;
 
+#[test]
+fn a_held_factory_shows_its_note_under_its_line() {
+    let mut snap = snapshot();
+    snap.set_holds(|name| {
+        (name == "beta").then(|| industry::hold::Hold {
+            since: "2026-11-01T10:00:00Z".to_owned(),
+            by: "tehas".to_owned(),
+            reason: Some("down for the move".to_owned()),
+            stopped: true,
+        })
+    });
+    let shown = industry::status::render(&snap, T + 5, None);
+    let lines: Vec<&str> = shown.lines().collect();
+    let beta = lines.iter().position(|l| l.contains("beta")).unwrap();
+    assert_eq!(
+        lines[beta + 1].trim(),
+        "held: stopped since 2026-11-01T10:00:00Z by tehas: down for the move"
+    );
+    assert_eq!(shown.matches("held:").count(), 1, "{shown}");
+}
+
+#[test]
+fn a_snapshot_from_before_the_note_still_reads() {
+    let mut v = serde_json::to_value(snapshot()).unwrap();
+    v["pools"][0]["factories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("hold");
+    let back: industry::status::Snapshot = serde_json::from_value(v).unwrap();
+    assert_eq!(back.pools[0].factories[0].hold, None);
+}
+
 fn snapshot() -> industry::status::Snapshot {
     industry::status::Snapshot {
         at: T,
@@ -472,6 +504,7 @@ fn factory(name: &str) -> industry::status::Factory {
         blockers: Vec::new(),
         problem: None,
         limit_at: Some(T),
+        hold: None,
     }
 }
 

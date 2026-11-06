@@ -11,6 +11,7 @@ pub mod foreman;
 pub mod gate;
 pub mod github_app;
 pub mod history;
+pub mod hold;
 pub mod host;
 pub mod journal;
 pub mod lifecycle;
