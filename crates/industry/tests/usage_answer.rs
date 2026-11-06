@@ -169,7 +169,12 @@ fn a_line_without_ended_falls_back_to_its_time() {
 
 #[test]
 fn a_record_with_no_model_is_a_dash_and_unknown_is_not_zero() {
-    let r = record("2026-11-01T11:58:00Z", None, None, Tokens::Unknown);
+    let r = record(
+        "2026-11-01T11:58:00Z",
+        None,
+        None,
+        Tokens::Unknown { reason: None },
+    );
     let (_, key, _, _, total) = &usage::rows_of(&r)[0];
     assert_eq!(key.model, "-");
     assert_eq!((total.requests, total.unknown), (1, 1));
@@ -685,7 +690,12 @@ fn only_a_streamed_answer_with_output_and_time_has_a_speed() {
         counted(10, 0, None),
     );
     assert_eq!(speed(&no_output), 0);
-    let unknown = record("2026-11-01T12:00:00Z", ended, Some("m"), Tokens::Unknown);
+    let unknown = record(
+        "2026-11-01T12:00:00Z",
+        ended,
+        Some("m"),
+        Tokens::Unknown { reason: None },
+    );
     assert_eq!(speed(&unknown), 0);
 }
 
