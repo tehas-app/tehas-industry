@@ -87,3 +87,17 @@ fn millwright_loads_its_factories_layers() {
         "{m}"
     );
 }
+
+#[test]
+fn a_pull_rewrites_the_units_as_root() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let units = units(&l, &l.settings(), None);
+    let (_, pull) = units
+        .iter()
+        .find(|(n, _)| n == "industry-pull.service")
+        .unwrap();
+    assert!(
+        pull.contains("\nExecStartPost=+/tmp/x/usr/local/bin/industry init --units-only\n"),
+        "{pull}"
+    );
+}
