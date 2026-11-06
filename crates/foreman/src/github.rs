@@ -96,14 +96,18 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!)
 
 /// The achievements read: the issues closed since `$since`, with what a card
 /// needs and the merged pull requests that closed each. One query a factory,
-/// paged, as `issues` is. 25 issues a page is the node budget of this read:
+/// paged, as `issues` is. GitHub can neither order issues by their close nor
+/// filter on it: this asks for the closed issues updated since `$since`, the
+/// newest update first. A close is an update, so every close in the window is
+/// in the answer, and [`Github::closed_issues`] drops the issues updated in it
+/// but closed before it. 25 issues a page is the node budget of this read:
 /// 25 issues with 50 labels, 50 sub-issues and 2 pull requests apiece is
 /// around 2600 nodes, where the queue's read asks 50 of a selection that
 /// carries none of those three. A page is also capped by `ANSWER_MAX`, and a
 /// repository whose bodies fill it is a failed read, not a partial one.
-const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: GitTimestamp!, $after: String) {
+const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: DateTime!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: CLOSED_AT, direction: DESC}, filter: {closedSince: $since}) {
+    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: UPDATED_AT, direction: DESC}, filterBy: {since: $since}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state body closedAt stateReason
         labels(first: 50) { nodes { name } }
@@ -494,7 +498,7 @@ pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), String> {
 }
 
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
-/// form `closedSince` takes, and the form [`epoch_of`] reads back. The two are
+/// form `since` takes, and the form [`epoch_of`] reads back. The two are
 /// each other's inverse, so a change to the shape is made in both. None for a
 /// second no UTC date names - a negative window, or a clock past the last
 /// year chrono can stamp.
@@ -903,21 +907,36 @@ impl Gh {
         let (owner, name) = split_repo(repo)?;
         // Checked before the token is minted: a window no date names asks
         // nothing of GitHub at all.
+        let start = since;
         let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
         let token = self.token().await?;
-        self.connection(
-            &token,
-            |after| {
-                json!({
-                    "query": CLOSED_QUERY,
-                    "variables": {"owner": owner, "name": name, "since": since, "after": after},
-                })
-            },
-            "closed issues query",
-            CLOSED_PAGES_MAX,
-            true,
-        )
-        .await
+        let updated = self
+            .connection(
+                &token,
+                |after| {
+                    json!({
+                        "query": CLOSED_QUERY,
+                        "variables": {"owner": owner, "name": name, "since": since, "after": after},
+                    })
+                },
+                "closed issues query",
+                CLOSED_PAGES_MAX,
+                true,
+            )
+            .await?;
+        // The query reads updates, not closes: keep the issues closed in the
+        // window. One with no close time it can read is dropped too, as one
+        // closed before the window is.
+        Ok(updated
+            .into_iter()
+            .filter(|i| {
+                i["closedAt"]
+                    .as_str()
+                    .and_then(epoch_of)
+                    .and_then(|t| i64::try_from(t).ok())
+                    .is_some_and(|t| t >= start)
+            })
+            .collect())
     }
 
     /// The open issues that carry `tehas:next`.
@@ -1837,7 +1856,7 @@ mod tests {
         assert_eq!(marker("no marker"), None);
     }
 
-    /// The window's start as `closedSince` takes it, and the reading back of
+    /// The window's start as `since` takes it, and the reading back of
     /// GitHub's own times: the two must be the same shape, and each is the
     /// inverse of the other. The strings themselves are fixed once by
     /// `epoch_of` above, so this test only asks that writing reads back and
