@@ -1022,7 +1022,7 @@ fn an_answer_names_no_factory_the_caller_did_not_ask_about() {
 fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
     let d = dir();
     let unknown = serde_json::to_string(&Record {
-        tokens: Tokens::Unknown,
+        tokens: Tokens::Unknown { reason: None },
         ..serde_json::from_str(line(0).trim()).unwrap()
     })
     .unwrap();

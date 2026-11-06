@@ -476,7 +476,7 @@ pub fn rows_of(r: &Record) -> [(Span, Key, String, Option<u64>, Total); 3] {
             total.output = u.output;
             total.cached = u.cached.unwrap_or(0);
         }
-        Tokens::Unknown => total.unknown = 1,
+        Tokens::Unknown { .. } => total.unknown = 1,
         Tokens::None => {}
     }
     if let Some(rate) = r.rate() {

@@ -22,7 +22,7 @@ fn now() -> DateTime<Utc> {
 
 /// The tokens of a record whose usage the gateway could not read, or had
 /// nothing to count.
-const UNKNOWN: Tokens = Tokens::Unknown;
+const UNKNOWN: Tokens = Tokens::Unknown { reason: None };
 const NONE: Tokens = Tokens::None;
 
 /// One line of the gateway's records file, as the gateway writes it.
