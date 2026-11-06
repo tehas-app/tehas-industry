@@ -29,11 +29,14 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
 }
 
 /// Answers by the start of the command line. Several answers for one start
-/// are given in turn, the last one again once the rest are used.
+/// are given in turn, the last one again once the rest are used. A
+/// `tehas limit clear` that succeeds clears the limit, as tehas does, so
+/// `limit --json` reads no limit after it unless `clear_keeps` is set.
 #[derive(Default)]
 struct Fake {
     answers: Mutex<BTreeMap<String, VecDeque<Output>>>,
     calls: Mutex<Vec<String>>,
+    clear_keeps: bool,
 }
 
 impl Fake {
@@ -64,12 +67,30 @@ impl Fake {
                 .iter()
                 .find(|(starts, _)| line.starts_with(starts))
                 .map_or("", |(_, o)| o);
-            return out(0, stdout, "");
+            let answer = out(0, stdout, "");
+            Self::clear(&mut answers, &line, &answer, self.clear_keeps);
+            return answer;
         };
-        if queue.len() > 1 {
+        let answer = if queue.len() > 1 {
             queue.pop_front().unwrap()
         } else {
             queue[0].clone()
+        };
+        Self::clear(&mut answers, &line, &answer, self.clear_keeps);
+        answer
+    }
+
+    fn clear(
+        answers: &mut BTreeMap<String, VecDeque<Output>>,
+        line: &str,
+        answer: &Output,
+        keeps: bool,
+    ) {
+        if let Some(factory) = line.strip_suffix(" limit clear")
+            && answer.ok()
+            && !keeps
+        {
+            answers.insert(format!("{factory} limit --json"), [no_limit()].into());
         }
     }
 
@@ -275,6 +296,85 @@ async fn undrain_leaves_an_expiring_limit_to_the_loop() {
     );
     undrain(&f, "a", &mut quiet()).await.unwrap();
     assert!(!f.ran("tehas@a limit clear"));
+}
+
+#[tokio::test]
+async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
+
+    let f = Fake::default();
+    f.answer(
+        "tehas@a limit --json",
+        &[limit_shown(
+            r#"{"api":1,"state":"ok","cycles":1,"plan":true,"until":"2026-10-17T14:05:00Z","reason":"industry: room given"}"#,
+        )],
+    );
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        said,
+        ["not drained, nothing to clear; its limit: ok until 2026-10-17T14:05:00Z"]
+    );
+
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls(),
+        [
+            "tehas@a limit --json",
+            "tehas@a limit clear",
+            "tehas@a limit --json"
+        ],
+        "the limit is read again after the clear"
+    );
+    assert_eq!(
+        said,
+        ["undrained: the drain is cleared and the loop sets its limits again; its limit: none"]
+    );
+}
+
+#[tokio::test]
+async fn an_undrain_whose_clear_did_not_take_fails() {
+    let f = Fake {
+        clear_keeps: true,
+        ..Fake::default()
+    };
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(e.contains("still holds its drain"), "{e}");
+    assert!(said.is_empty(), "no undrained line: {said:?}");
+}
+
+#[tokio::test]
+async fn an_undrain_that_cannot_read_the_limit_after_the_clear_fails() {
+    for after in [
+        out(1, "", "tehas: limit file unreadable"),
+        limit_shown(r#"{"api":1,"state":"unreadable"}"#),
+        a_persons_limit(),
+    ] {
+        let f = Fake {
+            clear_keeps: true,
+            ..Fake::default()
+        };
+        f.answer("tehas@a limit --json", &[a_drain(), after]);
+        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        assert!(e.starts_with("tehas limit clear ran, but"), "{e}");
+    }
 }
 
 // --- Start ------------------------------------------------------------------
