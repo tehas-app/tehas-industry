@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wizard page test</title>
+<link rel="stylesheet" href="wizard.css">
+<!--
+  The wizard's page in a browser, against a stand-in for its API. It is not
+  served. It reads wizard.html next to it, so open it with file access:
+
+    chrome --headless --allow-file-access-from-files --window-size=420,720 \
+      --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
+
+  ?state= is one of: signin, opening, drafts, discard-all, talking, close,
+  review, filed, cannot, busy. ?theme= is light or dark. The page drives the
+  wizard to that state, checks it, and checks the layout: the dock fills
+  the width and nothing reaches past it, so there is no sideways scroll.
+  The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
+-->
+</head>
+<body>
+<iframe id="popup" title="stand-in for the sign-in window" hidden></iframe>
+<pre id="result" hidden></pre>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const state = params.get("state") || "signin";
+document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
+
+const LANDING = "http://landing.test";
+const NOW = Math.floor(Date.now() / 1000);
+const DAY = 86400;
+const problems = [];
+const calls = [];
+let opened = null;
+
+function check(ok, what) {
+  if (!ok) problems.push(what);
+}
+
+const lists = {
+  three: [
+    { id: 8, kind: "feature", title: "Tokens per person", part: null, body: null, touched: NOW - DAY, kept: true, filed_number: null, version: 3, expiry: { state: "fresh" } },
+    { id: 5, kind: "bug", title: "Chat loses scroll place", part: null, body: null, touched: NOW - 3 * DAY, kept: true, filed_number: null, version: 2, expiry: { state: "fresh" } },
+    { id: 2, kind: "feature", title: null, part: null, body: null, touched: NOW - 28 * DAY, kept: true, filed_number: null, version: 1, expiry: { state: "soon", days_left: 2 } },
+  ],
+};
+
+const drafts = {
+  7: {
+    draft: { id: 7, kind: "feature", title: null, part: null, body: null, touched: NOW, kept: false, filed_number: null, version: 2, expiry: { state: "fresh" } },
+    lines: [
+      { seq: 1, at: NOW, who: "person", text: "Tokens per person, not only per factory", step: 1, superseded: false },
+      { seq: 2, at: NOW, who: "wizard", text: "That sounds close to the Token use panel. It shows tokens per factory and per model today. Is this a change to it?", step: 1, superseded: false },
+    ],
+    busy: false,
+  },
+  8: {
+    draft: {
+      id: 8, kind: "feature", title: "Token use per person", part: "Token use panel",
+      body: "Add a \"By person\" tab to the Token use panel that sums the tokens of each person's tickets.\n\n## Acceptance criteria\n- The tab lists each person with their tokens today.\n- A person with no tokens is not listed.",
+      touched: NOW - DAY, kept: true, filed_number: null, version: 3, expiry: { state: "fresh" },
+    },
+    lines: [
+      { seq: 1, at: NOW, who: "person", text: "Tokens per person, not only per factory", step: 1, superseded: false },
+      { seq: 2, at: NOW, who: "wizard", text: "That sounds close to the Token use panel. Is this a change to it?", step: 1, superseded: false },
+      { seq: 3, at: NOW, who: "person", text: "Yes, change that panel", step: 2, superseded: false },
+      { seq: 4, at: NOW, who: "card", text: "Token use per person", step: 2, superseded: false },
+      { seq: 5, at: NOW, who: "wizard", text: "I wrote it up as \"Token use per person\": a By person tab on the Token use panel. Review it and file it with the button, or tell me what to change.", step: 2, superseded: false },
+    ],
+    busy: false,
+  },
+};
+
+function json(status, body) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
+}
+
+// The API, as web.rs answers it, for the one person "ann" on "acme".
+const realFetch = window.fetch.bind(window);
+window.fetch = function (url, init) {
+  init = init || {};
+  const method = init.method || "GET";
+  const path = String(url).replace(/^.*\/api\/acme\//, "");
+  const body = init.body ? JSON.parse(init.body) : null;
+  const session = init.headers && init.headers["X-Industry-Session"];
+  calls.push({ method, path, body, session });
+  if (path === "session") return json(200, { session: "frame-session-1" });
+  if (!session) return json(401, { error: "Sign in to carry on. Your drafts are kept.", sign_in: true });
+  const can_file = state !== "cannot";
+  if (path === "drafts" && method === "GET") {
+    const list = ["drafts", "discard-all", "review", "filed", "busy"].includes(state) ? lists.three : [];
+    const out = { login: "ann", can_file, audience: "This will be public on GitHub.", drafts: list };
+    if (!can_file) out.notice = "You can't open issues on acme/app, so a ticket can't be filed from here.";
+    return json(200, out);
+  }
+  if (path === "drafts" && method === "POST") return json(201, { id: 7, version: 1 });
+  const m = path.match(/^drafts\/(\d+)(\/[a-z-]+)?(\?after=\d+)?$/);
+  if (!m) return json(404, { error: "There is no such call." });
+  const d = drafts[m[1]];
+  if (!d) return json(404, { error: "There is no such draft." });
+  if (m[3]) {
+    // The stream: the version now, then it stays open.
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(enc.encode(JSON.stringify({ version: d.draft.version }) + "\n"));
+      },
+    });
+    return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "application/x-ndjson" } }));
+  }
+  if (!m[2] && method === "GET") return json(200, d);
+  if (m[2] === "/say") {
+    if (state === "busy") return json(409, { error: "Wait for the answer first." });
+    return json(202, { version: d.draft.version + 1, step: 3 });
+  }
+  if (m[2] === "/file") return json(200, { number: 470, url: "https://github.com/acme/app/issues/470" });
+  if (m[2] === "/keep") return json(200, { kept: true });
+  return json(404, { error: "There is no such call." });
+};
+
+const popup = document.getElementById("popup");
+window.open = function (url) {
+  opened = String(url);
+  return popup.contentWindow;
+};
+
+const tick = (ms) => new Promise((r) => setTimeout(r, ms || 20));
+
+async function until(what, find) {
+  for (let i = 0; i < 100; i++) {
+    const got = find();
+    if (got) return got;
+    await tick();
+  }
+  problems.push("never saw " + what);
+  return null;
+}
+
+function buttonNamed(text) {
+  return [...document.querySelectorAll("button, a")].find((b) => !b.closest("[hidden]") && b.textContent.trim() === text);
+}
+
+function shows(text) {
+  const main = document.getElementById("wizard");
+  return main && [...main.querySelectorAll("*")].some((e) => !e.closest("[hidden]") && e.textContent.includes(text));
+}
+
+async function press(text) {
+  const b = await until("the button " + text, () => buttonNamed(text));
+  if (b) b.click();
+  await tick();
+}
+
+function b64url(buf) {
+  return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function signIn() {
+  await press("Sign in");
+  check(opened && opened.startsWith(LANDING + "/auth/frame?origin="), "the pop-up is not the landing site's: " + opened);
+  const challenge = opened ? new URL(opened).searchParams.get("challenge") : "";
+  check(challenge && challenge.length === 43, "the challenge is not 43 characters");
+  const sessions = () => calls.filter((c) => c.path === "session");
+  // Not from another origin, and not from another window.
+  window.dispatchEvent(new MessageEvent("message", { data: { code: "c1" }, origin: "http://elsewhere.test", source: popup.contentWindow }));
+  window.dispatchEvent(new MessageEvent("message", { data: { code: "c1" }, origin: LANDING, source: window }));
+  await tick(50);
+  check(sessions().length === 0, "a code was taken from the wrong origin or window");
+  window.dispatchEvent(new MessageEvent("message", { data: { code: "c1" }, origin: LANDING, source: popup.contentWindow }));
+  await until("the session call", () => sessions().length === 1);
+  const sent = sessions()[0];
+  if (sent) {
+    check(sent.body.code === "c1", "the code was not sent");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sent.body.verifier));
+    check(b64url(digest) === challenge, "the challenge is not the verifier's S256");
+  }
+  // A second message, even a good one, opens nothing more.
+  window.dispatchEvent(new MessageEvent("message", { data: { code: "c2" }, origin: LANDING, source: popup.contentWindow }));
+  await tick(50);
+  check(sessions().length === 1, "a second code was taken");
+}
+
+const filed = () => calls.some((c) => /\/file$/.test(c.path));
+
+const drive = {
+  async signin() {
+    await until("the sign-in button", () => buttonNamed("Sign in"));
+  },
+  async opening() {
+    await signIn();
+    await until("the kind chips", () => buttonNamed("Something new or better") && buttonNamed("Something is broken"));
+  },
+  async drafts() {
+    await signIn();
+    await until("the drafts", () => shows("You have 3 drafts here"));
+    check(shows("(not named yet)"), "an unnamed draft is not shown as such");
+    check(shows("goes in 2 days"), "a draft close to going does not say so");
+    check(!!buttonNamed("Start a new ticket"), "no Start a new ticket");
+  },
+  async "discard-all"() {
+    await this.drafts();
+    await press("Discard all");
+    await until("the question", () => shows("Discard all 3 drafts?"));
+    check(!!buttonNamed("Keep them") && !!buttonNamed("Discard all 3"), "the answers are missing");
+  },
+  async talking() {
+    await this.opening();
+    await press("Something new or better");
+    await until("the talk", () => shows("That sounds close to the Token use panel"));
+    check(document.querySelectorAll("#log .chg").length === 2, "each of the person's answers has a change link");
+  },
+  async close() {
+    await this.talking();
+    await press("Close");
+    await until("the question", () => shows("Nothing has been filed. Nothing goes to GitHub."));
+    for (const b of ["Throw it away", "Keep it for later", "Stay"]) check(!!buttonNamed(b), "no " + b);
+  },
+  async review() {
+    await this.drafts();
+    const carry = [...document.querySelectorAll("#log .card")][0].querySelector("button");
+    carry.click();
+    await press("Review ticket");
+    await until("the review", () => shows("This is exactly what would go on GitHub. This will be public on GitHub."));
+    const bar = document.getElementById("filebar");
+    check(!bar.hidden, "the file bar is hidden");
+    check(!document.querySelector("#log .chips"), "chips are shown with the file button");
+    check(!filed(), "it filed before the press");
+  },
+  async filed() {
+    await this.review();
+    await press("File it on GitHub");
+    await until("the filed ticket", () => shows("Filed as #470. Nothing is being worked on yet."));
+    check(calls.filter((c) => /\/file$/.test(c.path)).length === 1, "it did not file once");
+  },
+  async cannot() {
+    await signIn();
+    await until("the notice", () => shows("You can't open issues on acme/app"));
+    check(!buttonNamed("Something new or better"), "a person who cannot file is offered a start");
+  },
+  async busy() {
+    await this.drafts();
+    [...document.querySelectorAll("#log .card")][0].querySelector("button").click();
+    await until("the talk", () => shows("Is this a change to it?"));
+    const box = document.getElementById("text");
+    box.value = "yes";
+    document.getElementById("send").click();
+    await until("the busy answer", () => shows("Wait for the answer first."));
+    check(box.value === "yes", "the typed text was lost");
+    check(!box.disabled, "the typing box is not usable");
+    check(calls.some((c) => /\/say$/.test(c.path)), "yes was not said");
+    check(!filed(), "typing yes filed");
+  },
+};
+
+function layout() {
+  const w = window.innerWidth;
+  const doc = document.documentElement;
+  check(doc.scrollWidth <= w, `the page scrolls sideways: ${doc.scrollWidth} > ${w}`);
+  const dock = document.getElementById("wizard");
+  const box = dock.getBoundingClientRect();
+  check(Math.abs(box.width - w) < 1, `the dock is ${box.width}px wide in ${w}px`);
+  for (const e of dock.querySelectorAll("*")) {
+    if (e.closest("[hidden]") || e.classList.contains("sr")) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width && r.right > w + 0.5) problems.push(`${e.tagName.toLowerCase()}.${e.className} reaches ${Math.round(r.right)}px`);
+  }
+}
+
+async function run() {
+  const page = await (await realFetch("wizard.html")).text();
+  const parsed = new DOMParser().parseFromString(page, "text/html");
+  const main = document.importNode(parsed.getElementById("wizard"), true);
+  main.dataset.factory = "acme";
+  main.dataset.landing = LANDING;
+  document.body.prepend(main);
+  const script = document.createElement("script");
+  script.src = "wizard.js";
+  await new Promise((ok) => {
+    script.onload = ok;
+    document.body.append(script);
+  });
+  if (!drive[state]) problems.push("no such state");
+  else await drive[state]();
+  await tick(50);
+  layout();
+  const out = document.getElementById("result");
+  out.textContent = problems.length ? `FAIL ${state}: ${problems.join("; ")}` : `PASS ${state}`;
+  document.title = out.textContent;
+}
+
+run().catch((e) => {
+  const out = document.getElementById("result");
+  out.textContent = `FAIL ${state}: ${e}`;
+  document.title = out.textContent;
+});
+</script>
+</body>
+</html>

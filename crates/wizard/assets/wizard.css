@@ -1,0 +1,356 @@
+/* The ticket wizard, as the dock on a factory's dashboard shows it: about
+   420px wide, or a phone's width, never wider than the frame. */
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-2: #f1f3f2;
+  --text: #1b1f1d;
+  --muted: #59625e;
+  --border: #d3d8d5;
+  --accent: #1d7a4c;
+  --accent-text: #ffffff;
+  --accent-soft: #1d7a4c;
+  --danger: #b3261e;
+  --me: #1d7a4c;
+  --me-text: #ffffff;
+  --focus: #1a5fb4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #161a18;
+    --bg-2: #232926;
+    --text: #e6ebe8;
+    --muted: #a3ada8;
+    --border: #3a423e;
+    --accent: #2f9e66;
+    --accent-text: #08130d;
+    --accent-soft: #5fd196;
+    --danger: #ff8a80;
+    --me: #2f7d55;
+    --me-text: #ffffff;
+    --focus: #8ab4f8;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #161a18;
+  --bg-2: #232926;
+  --text: #e6ebe8;
+  --muted: #a3ada8;
+  --border: #3a423e;
+  --accent: #2f9e66;
+  --accent-text: #08130d;
+  --accent-soft: #5fd196;
+  --danger: #ff8a80;
+  --me: #2f7d55;
+  --me-text: #ffffff;
+  --focus: #8ab4f8;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.top h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill {
+  flex: none;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.log,
+.modal {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.modal {
+  flex: none;
+  margin: 12px;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+
+.modal > * {
+  margin: 0;
+}
+
+.modal-title {
+  font-size: 15px;
+}
+
+.b {
+  max-width: 85%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bot {
+  background: var(--bg-2);
+  align-self: flex-start;
+}
+
+.me {
+  background: var(--me);
+  color: var(--me-text);
+  align-self: flex-end;
+}
+
+.thinking {
+  color: var(--muted);
+}
+
+.chg {
+  display: block;
+  margin: 2px 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 0.9;
+}
+
+.note {
+  margin: 0;
+  align-self: center;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  border: 1px solid var(--accent-soft);
+  color: var(--accent-soft);
+  background: transparent;
+  border-radius: 16px;
+  padding: 6px 12px;
+  min-height: 32px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.card > p {
+  margin: 0;
+}
+
+.card.small {
+  gap: 2px;
+}
+
+.card-body {
+  white-space: pre-wrap;
+}
+
+.muted {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.row.spread {
+  justify-content: space-between;
+}
+
+.btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn.p {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn.d {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.x {
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  min-height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.foot {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.said {
+  margin: 0;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-2);
+  overflow-wrap: anywhere;
+}
+
+/* "File it on GitHub" sits in a bar of its own, apart from the chat. */
+.file {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.box {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.box textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.box textarea::placeholder {
+  color: var(--muted);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

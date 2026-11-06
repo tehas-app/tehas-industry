@@ -132,24 +132,40 @@ fn broken(e: &str) -> Response<Out> {
     )
 }
 
-/// The page of one factory. Task 6 writes the real one; this is its frame.
-const PAGE: &str = "<!doctype html>
-<html lang=\"en\">
-<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">
-<title>New ticket</title></head>
-<body><main><h1>New ticket</h1><p>The ticket wizard is loading.</p></main></body>
-</html>
-";
+/// The page of one factory, with `{{factory}}` and `{{landing}}` to fill.
+const PAGE: &str = include_str!("../assets/wizard.html");
+const SCRIPT: &str = include_str!("../assets/wizard.js");
+const STYLE: &str = include_str!("../assets/wizard.css");
 
-/// A factory's page: its scripts and styles from here alone, and framed
-/// only by its own dashboard. Without one, by nothing.
-fn page(dashboard: Option<&str>) -> Response<Out> {
+/// `s` as it may stand in an HTML attribute.
+fn escaped(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A factory's page: its script and styles from here alone, and framed
+/// only by its own dashboard. Without one, by nothing. The page is told
+/// the landing site's origin, the one its sign-in code may come from.
+fn page(factory: &str, dashboard: Option<&str>, landing: &str) -> Response<Out> {
     let ancestors = dashboard.unwrap_or("'none'");
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
          connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
     );
-    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", PAGE);
+    let html = PAGE
+        .replace("{{factory}}", &escaped(factory))
+        .replace("{{landing}}", &escaped(landing));
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
     match HeaderValue::from_str(&csp) {
         Ok(v) => {
             r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
@@ -338,9 +354,15 @@ impl<M: Model + 'static> App<M> {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
-                Some(site) => page(site.dashboard.as_deref()),
+                Some(site) => page(factory, site.dashboard.as_deref(), self.foreman.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
+            ["assets", "wizard.js"] if method == Method::GET => {
+                full(StatusCode::OK, "text/javascript; charset=utf-8", SCRIPT)
+            }
+            ["assets", "wizard.css"] if method == Method::GET => {
+                full(StatusCode::OK, "text/css; charset=utf-8", STYLE)
+            }
             ["api", factory, rest @ ..] => {
                 let Some(site) = self.sites.get(*factory) else {
                     return error(StatusCode::NOT_FOUND, "There is no wizard here.");
