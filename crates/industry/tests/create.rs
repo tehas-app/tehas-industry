@@ -3134,3 +3134,54 @@ fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
         "{said:?}"
     );
 }
+
+// --- Industry's version in the factory's tokens ------------------------------
+
+#[test]
+fn a_factory_on_a_tehas_that_reads_it_is_given_industrys_version() {
+    use industry::create::{reads_industry_version, with_industry_version};
+    for tag in ["v0.25.0", "v0.25.1", "v1.0.0"] {
+        assert!(reads_industry_version(tag), "{tag}");
+        assert_eq!(
+            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
+            "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
+             TEHAS_INDUSTRY_VERSION=v0.9.4\n",
+            "industry's line alone, whatever the secrets set"
+        );
+    }
+}
+
+#[test]
+fn a_factory_on_an_older_or_untagged_tehas_is_not_given_the_name() {
+    use industry::create::{reads_industry_version, with_industry_version};
+    for tag in ["v0.24.7", "v0.25.0-rc.1", "v0.8.0", "main", "feature/x"] {
+        assert!(!reads_industry_version(tag), "{tag}");
+        assert_eq!(
+            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
+            "GH_TOKEN=gh\n",
+            "{tag}: a tehas that does not read the name is not given it"
+        );
+    }
+}
+
+#[test]
+fn create_hands_the_factory_industrys_version_only_when_its_tehas_reads_it() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains("TEHAS_INDUSTRY_VERSION"), "{env}");
+
+    let mut s = d.release();
+    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.0".to_owned();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!(
+            "TEHAS_INDUSTRY_VERSION=v{}\n",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{env}"
+    );
+}
