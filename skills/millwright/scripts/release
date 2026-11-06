@@ -192,7 +192,7 @@ case "$verb" in
       insert_after "## Parts" "- [ ] #$n $t" >"$f"
     edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
     rm -f "$f"
-    "$here/mw-mem" act "$n" release-take "#$tracker: $reason" || true
+    "$here/mw-mem" act "$n" release-take "#$tracker: $reason" >/dev/null || true
     echo "took #$n into #$tracker"
     ;;
   drop)
@@ -209,7 +209,7 @@ case "$verb" in
       insert_after "## Moved out" "$note" >"$f"
     edit_body "$tracker" "$f" || { rm -f "$f"; exit 1; }
     rm -f "$f"
-    "$here/mw-mem" act "$n" release-drop "#$tracker: $reason" || true
+    "$here/mw-mem" act "$n" release-drop "#$tracker: $reason" >/dev/null || true
     echo "moved #$n out of #$tracker"
     ;;
   tick)
@@ -249,7 +249,7 @@ case "$verb" in
     rm -f "$f"
     old=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$title" | head -1)
     gh issue edit "$tracker" -R "$MW_REPO" --title "${title/$old/$next}" >/dev/null || exit 1
-    "$here/mw-mem" act "$tracker" release-shipped "$tag shipped; tracker is now $next" || true
+    "$here/mw-mem" act "$tracker" release-shipped "$tag shipped; tracker is now $next" >/dev/null || true
     echo "#$tracker: done parts under Shipped in $tag; renamed to $next"
     ;;
   *) usage ;;
