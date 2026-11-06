@@ -2302,6 +2302,19 @@ fn a_foreman_factory_with_a_bad_schedule_is_refused() {
 }
 
 #[test]
+fn a_foreman_factory_with_a_bad_pass_max_age_is_refused() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_ADAPTER=tehas\nMW_PASS_MAX_AGE=60\n",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/millwright.env: MW_PASS_MAX_AGE \"60\"",
+    );
+}
+
+#[test]
 fn schedule_defaults_and_pass_from_foreman() {
     use settings::{Schedule, schedule};
     assert_eq!(
@@ -3624,5 +3637,41 @@ fn a_bad_release_setting_stops_loading() {
             &format!("{FACTORY}\n[release]\n{release}\n"),
         );
         refused(&repo, why);
+    }
+}
+
+#[test]
+fn pass_max_age_is_three_of_the_factory_s_own_intervals_unless_set() {
+    use settings::{Schedule, pass_max_age};
+    let s = Schedule {
+        pass_minutes: 20,
+        ..Schedule::default()
+    };
+    assert_eq!(
+        pass_max_age("acme-web", "MW_REPO=acme/acme-web\n", &s),
+        Ok(3600)
+    );
+    assert_eq!(pass_max_age("acme-web", "MW_PASS_MAX_AGE=\n", &s), Ok(3600));
+    assert_eq!(
+        pass_max_age("acme-web", "MW_PASS_MAX_AGE=1200\n", &s),
+        Ok(1200)
+    );
+    assert_eq!(
+        pass_max_age("acme-web", "MW_PASS_MAX_AGE=\"86400\"\n", &s),
+        Ok(86400)
+    );
+}
+
+#[test]
+fn pass_max_age_fails_closed() {
+    use settings::{Schedule, pass_max_age};
+    let s = Schedule::default();
+    // Shorter than one ten-minute interval, past a day, or not a number.
+    for bad in ["599", "86401", "0", "06000", "1h", "-600", "99999999"] {
+        let p = pass_max_age("acme-web", &format!("MW_PASS_MAX_AGE={bad}\n"), &s).unwrap_err();
+        assert!(
+            p.starts_with("factories/acme-web/millwright.env: MW_PASS_MAX_AGE"),
+            "{bad}: {p}"
+        );
     }
 }
