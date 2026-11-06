@@ -390,7 +390,7 @@ fn a_comment_with_only_a_bare_marker_does_not_hold() {
 /// Refused by both readers: the epic takes no parts from it, and the hold
 /// neither names numbers nor says it waits on nothing.
 fn refused(body: &str) {
-    assert_eq!(both(body), (vec![], State::NeedsApproval), "{body}");
+    assert_eq!(both(body), (vec![], State::Unreadable), "{body}");
 }
 
 #[test]
@@ -437,8 +437,59 @@ fn an_unreadable_marker_is_not_a_wait_on_nothing() {
         &set(&[2]),
         &markers(),
     );
-    assert_eq!(unreadable, State::NeedsApproval);
+    assert_eq!(unreadable, State::Unreadable);
     assert_ne!(unreadable, no_marker);
+}
+
+#[test]
+fn a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read() {
+    // As the dispatcher's `blockers`: bare text in the comment is never read,
+    // a wrapped marker that does not read is skipped, and the first wrapped
+    // one that reads holds.
+    let open: BTreeSet<u64> = (1..=1000).collect();
+    for (body, on) in [
+        (
+            "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->",
+            vec![712],
+        ),
+        (
+            "Waits on 3 (tehas:blocked by=3, then more).\n<!-- tehas:blocked by=3 -->",
+            vec![3],
+        ),
+        (
+            "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->",
+            vec![6],
+        ),
+        (
+            "<!-- tehas:blocked by=2 and 3 --> fixed: <!-- tehas:blocked by=4 -->",
+            vec![4],
+        ),
+    ] {
+        assert_eq!(
+            github::state(&held(body), &none(), &open, &markers()),
+            State::Waits(on),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read() {
+    let body = "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->";
+    assert_eq!(github::parts(&epic_marked(body)), vec![712]);
+    // A wrapped marker that reads is taken before a bare one, so the epic
+    // and the hold name the same numbers.
+    let body = "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->";
+    assert_eq!(github::parts(&epic_marked(body)), vec![6]);
+}
+
+#[test]
+fn a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text() {
+    let body = "tehas:blocked by=7\n<!-- tehas:blocked by=07 -->";
+    assert_eq!(
+        github::state(&held(body), &none(), &set(&[2, 7]), &markers()),
+        State::Unreadable
+    );
 }
 
 #[test]
@@ -457,6 +508,13 @@ fn a_real_empty_wait_reads_as_it_did() {
     assert_eq!(
         queue::held_back(&Pin::Issue(11), &v).as_deref(),
         Some("it waits on other issues")
+    );
+    // A hold that does not read says so, not that it waits on others.
+    let mut v = v;
+    v.loose.get_mut(&11).unwrap().state = State::Unreadable;
+    assert_eq!(
+        queue::held_back(&Pin::Issue(11), &v).as_deref(),
+        Some("its blocked marker does not read")
     );
 }
 
@@ -484,7 +542,7 @@ fn newest_marker_that_does_not_read_holds() {
         });
         assert_eq!(
             github::state(&i, &none(), &set(&[2]), &markers()),
-            State::NeedsApproval,
+            State::Unreadable,
             "{bad}"
         );
     }
