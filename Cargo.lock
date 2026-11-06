@@ -226,6 +226,7 @@ name = "decision"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -343,6 +344,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "concierge",
  "factory-api",
  "github-app",
  "http-body-util",

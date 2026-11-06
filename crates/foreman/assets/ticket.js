@@ -141,17 +141,48 @@ const Ticket = (() => {
       return el("div", { class: "tk-msg me" }, el("div", { class: "tk-who", text: row.who }), el("p", {}, linked(row.text, factory)), meta);
     }
 
+    // The assistant's answer, and each press it proposed as a button. The
+    // button sends the same press a quick action would, and the server
+    // checks it the same way.
+    function reply(row) {
+      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("p", {}, linked(row.text, factory)), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
+    }
+
+    function proposed(row) {
+      return el(
+        "div",
+        { class: "tk-propose" },
+        el("button", {
+          type: "button",
+          class: "tk-choice",
+          disabled: !row.enabled,
+          title: row.why || null,
+          text: row.text,
+          on: { click: () => press(row.press) },
+        }),
+        el("div", { class: "tk-note", text: row.why || "Proposed by the assistant. Pressing writes it in the logbook as you." }),
+      );
+    }
+
     function thread(v) {
       const box = el("div", { class: "tk-thread", "aria-live": "polite" });
       if (!v.chat.length && !v.question) {
-        box.append(el("p", { class: "tk-empty", text: "Only you see this chat. Write a note, then press \"Add to logbook\" on it to post it to #" + v.issue + " as you." }));
+        const ask = v.assistant && v.assistant.on ? " Ask the assistant anything about it." : "";
+        box.append(el("p", { class: "tk-empty", text: "Only you see this chat." + ask + " Write a note, then press \"Add to logbook\" on it to post it to #" + v.issue + " as you." }));
       }
       for (const row of v.chat) {
         if (row.kind === "line") {
           box.append(el("div", { class: "tk-ev" }, linked(row.text, factory), row.logged ? " · in the logbook" : "", " · " + when(row.at)));
+        } else if (row.kind === "assistant") {
+          box.append(reply(row));
+        } else if (row.kind === "propose") {
+          box.append(proposed(row));
         } else {
           box.append(bubble(row, v));
         }
+      }
+      if (v.assistant && v.assistant.thinking) {
+        box.append(el("div", { class: "tk-thinking", role: "status", text: "The assistant is reading the ticket\u2026" }));
       }
       if (v.question) {
         const q = el("div", { class: "tk-question" }, el("p", { text: "A question waits for an answer." }));

@@ -8,7 +8,7 @@
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
@@ -30,6 +30,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
+use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth};
 use crate::github::Gh;
 use crate::line::{Kind, Line};
@@ -39,7 +40,7 @@ use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
 use crate::session::Session;
 use crate::store::{ChatKind, Store};
-use crate::ticket_chat::{self, Issues, Setup as TicketSetup};
+use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
 use crate::usage::{self, Book, Live, Panel, Usage};
 
 /// The largest request body taken: a message or a move is far smaller.
@@ -123,6 +124,51 @@ struct Tickets {
     read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
 }
 
+/// How many assistant turns run at once, across every chat.
+const ASSISTANT_PLACES: usize = 2;
+/// How many turns one person's chat about a ticket gets in a row, for
+/// messages sent while one ran. A message past them waits for the next.
+const ASSISTANT_TURNS: usize = 3;
+
+/// The assistant in the ticket chats: the model, each factory's status, and
+/// the chats it is answering now, by factory, ticket and person.
+struct Helper {
+    ask: Arc<dyn Ask>,
+    runs: BTreeMap<String, Arc<dyn Runs>>,
+    busy: Mutex<BTreeSet<(String, u64, String)>>,
+    places: tokio::sync::Semaphore,
+}
+
+/// What the assistant's tools reach for one page: its factory's tickets,
+/// read as the App reads them, its status, and its tokens. Reads only.
+struct PageReads<'a> {
+    app: &'a App,
+    t: &'a Tickets,
+    setup: &'a TicketSetup,
+    runs: Option<&'a Arc<dyn Runs>>,
+}
+
+impl Reads for PageReads<'_> {
+    fn ticket(&self, n: u64) -> Fut<'_, Option<Value>> {
+        Box::pin(self.app.read_issue(self.t, self.setup, n, false))
+    }
+
+    fn status(&self) -> Fut<'_, Value> {
+        match self.runs {
+            Some(r) => r.status(),
+            None => Box::pin(async { Err("no status for this factory".to_owned()) }),
+        }
+    }
+
+    fn tokens(&self, n: u64) -> Option<(u64, u64)> {
+        let usage = lock(&self.app.usage);
+        let (answer, _, _) = usage.last.as_ref()?;
+        let rows = answer.get("by_issue")?.get(&self.setup.factory)?;
+        let one = achievements::read_tokens(rows).ok()?;
+        one.get(&n).map(|t| (t.input, t.output))
+    }
+}
+
 /// The managed factories' milestones: each one's setup, the last view its
 /// pass read, and what wakes the pass after a press.
 struct Milestones {
@@ -178,6 +224,9 @@ pub struct App {
     auth: OnceLock<Arc<Auth>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// The assistant in their chats, once `serve` sets it. Without it the
+    /// chats keep messages and answer nothing.
+    assistant: OnceLock<Helper>,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
 }
@@ -416,6 +465,7 @@ impl App {
             achievements: Mutex::new(Achievements::default()),
             auth: OnceLock::new(),
             tickets: OnceLock::new(),
+            assistant: OnceLock::new(),
             milestones: OnceLock::new(),
         })
     }
@@ -427,6 +477,17 @@ impl App {
             issues,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Mutex::new(BTreeMap::new()),
+        });
+    }
+
+    /// The assistant in the ticket chats: the model, and each factory's
+    /// status through its MCP server.
+    pub fn keep_assistant(&self, ask: Arc<dyn Ask>, runs: BTreeMap<String, Arc<dyn Runs>>) {
+        let _ = self.assistant.set(Helper {
+            ask,
+            runs,
+            busy: Mutex::new(BTreeSet::new()),
+            places: tokio::sync::Semaphore::new(ASSISTANT_PLACES),
         });
     }
 
@@ -1030,7 +1091,7 @@ impl App {
                 let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
                 match (&method, rest) {
                     (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
-                    (&Method::POST, "say") => self.ticket_say(&f, &n, req).await,
+                    (&Method::POST, "say") => Arc::clone(&self).ticket_say(&f, &n, req).await,
                     (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
                     _ => not_found(),
                 }
@@ -1205,6 +1266,11 @@ impl App {
             own: &own,
             presses: &presses,
             history: &history,
+            assistant: self.assistant.get().is_some(),
+            thinking: self
+                .assistant
+                .get()
+                .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
         }))
     }
 
@@ -1231,7 +1297,12 @@ impl App {
 
     /// A message in the person's own chat about the ticket. It stays there
     /// until they press "Add to logbook" on it.
-    async fn ticket_say(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn ticket_say(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
@@ -1270,12 +1341,124 @@ impl App {
         {
             return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
+        self.wake_assistant(f, n, &person.login);
         let _ = self
             .changes
             .send(Change::Chat(f.to_owned(), n, person.login.clone()));
         match self.ticket_view(t, setup, n, &person.login).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
+        }
+    }
+
+    /// Starts the assistant on `login`'s chat about `n`, unless it is
+    /// answering there already: then that run sees the new message when its
+    /// turn ends.
+    fn wake_assistant(self: &Arc<Self>, f: &str, n: u64, login: &str) {
+        let Some(h) = self.assistant.get() else {
+            return;
+        };
+        let key = (f.to_owned(), n, login.to_owned());
+        if !lock(&h.busy).insert(key.clone()) {
+            return;
+        }
+        let app = Arc::clone(self);
+        tokio::spawn(async move { app.assistant_turns(key).await });
+    }
+
+    /// The newest message `login` wrote in their chat about `n`.
+    fn newest_say(&self, f: &str, n: u64, login: &str) -> Option<i64> {
+        let rows = self.store.chat(f, n, login).ok()?;
+        rows.iter()
+            .filter(|r| r.kind == ChatKind::Say)
+            .map(|r| r.id)
+            .max()
+    }
+
+    /// The assistant's turns in one chat: one, and another for a message
+    /// sent while it ran, up to [`ASSISTANT_TURNS`]. The chat is let go
+    /// under the same lock a new message takes, so none is missed.
+    async fn assistant_turns(self: Arc<Self>, key: (String, u64, String)) {
+        let Some(h) = self.assistant.get() else {
+            return;
+        };
+        let (f, n, login) = (key.0.as_str(), key.1, key.2.as_str());
+        for _ in 0..ASSISTANT_TURNS {
+            let answered = self.newest_say(f, n, login);
+            self.assistant_turn(h, f, n, login).await;
+            let mut busy = lock(&h.busy);
+            if self.newest_say(f, n, login) == answered {
+                busy.remove(&key);
+                drop(busy);
+                let _ = self
+                    .changes
+                    .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+                return;
+            }
+            drop(busy);
+            let _ = self
+                .changes
+                .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+        }
+        lock(&h.busy).remove(&key);
+        let _ = self
+            .changes
+            .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+    }
+
+    /// One turn of the assistant, kept as rows of the person's own chat:
+    /// its answer and the presses it proposed. Nothing else is written.
+    async fn assistant_turn(&self, h: &Helper, f: &str, n: u64, login: &str) {
+        let Ok(_place) = h.places.acquire().await else {
+            return;
+        };
+        let Some(t) = self.tickets.get() else {
+            return;
+        };
+        let Some(setup) = t.setups.get(f) else {
+            return;
+        };
+        let reply = match self.ticket_view(t, setup, n, login).await {
+            Ok(view) => {
+                let reads = PageReads {
+                    app: self,
+                    t,
+                    setup,
+                    runs: h.runs.get(f),
+                };
+                let scope = assistant::Scope {
+                    number: n,
+                    now: now(),
+                };
+                assistant::turn(&*h.ask, &reads, &scope, &view).await
+            }
+            Err(_) => Err("the ticket could not be read".to_owned()),
+        };
+        let reply = reply.unwrap_or_else(|e| {
+            eprintln!("industry-foreman: {f}: #{n}: assistant: {e}");
+            assistant::Reply {
+                text: assistant::NO_ANSWER.to_owned(),
+                proposals: Vec::new(),
+            }
+        });
+        let at = now();
+        let mut kept = Ok(0);
+        if !reply.text.is_empty() {
+            kept = self
+                .store
+                .chat_add(f, n, login, at, ChatKind::Assistant, &reply.text);
+        }
+        for a in &reply.proposals {
+            let Ok(json) = serde_json::to_string(a) else {
+                continue;
+            };
+            kept = kept.and_then(|_| {
+                self.store
+                    .chat_add(f, n, login, at, ChatKind::Propose, &json)
+            });
+        }
+        if let Err(e) = kept {
+            eprintln!("industry-foreman: {f}: #{n}: assistant: {e}");
         }
     }
 
@@ -1351,10 +1534,7 @@ impl App {
                 .iter()
                 .any(|c| c == choice.trim())
         {
-            return error(
-                StatusCode::CONFLICT,
-                "That is not one of the question's answers.",
-            );
+            return error(StatusCode::CONFLICT, ticket_chat::NOT_A_CHOICE);
         }
         let step = match queue::ticket::act(&now_is, &action, login) {
             Ok(s) => s,

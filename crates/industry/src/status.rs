@@ -50,6 +50,19 @@ pub struct Factory {
     pub why: Option<String>,
     /// Seconds held for priority.
     pub held: Seconds,
+    /// Reported stuck: room, issues in line and every slot it could use,
+    /// and no start for longer than the pool's `stuck_after`. Not held:
+    /// nothing industry decides keeps it from starting. Default, so a
+    /// snapshot written before this existed still reads.
+    #[serde(default)]
+    pub stuck: bool,
+    /// Seconds with room and issues in line and no start.
+    #[serde(default)]
+    pub stuck_for: Seconds,
+    /// What each issue in line waits on, as the factory says it. Empty
+    /// while its tehas does not say: a stuck factory is still reported.
+    #[serde(default)]
+    pub blockers: Vec<String>,
     /// The last problem logged, while it lasts.
     pub problem: Option<String>,
     /// When its limit was last set.
@@ -77,6 +90,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                 .filter(|f| &f.pool == name)
                 .map(|f| {
                     let allowed = memory.allowed.get(&f.name);
+                    let kept = state.and_then(|s| s.factories.get(&f.name));
                     Factory {
                         name: f.name.clone(),
                         priority: priority_word(f.priority).to_owned(),
@@ -86,9 +100,10 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         cycles: allowed.map(|a| a.cycles),
                         plan: allowed.map(|a| a.plan),
                         why: allowed.map(|a| why_text(a.why).to_owned()),
-                        held: state
-                            .and_then(|s| s.factories.get(&f.name))
-                            .map_or(0, |s| s.held),
+                        held: kept.map_or(0, |s| s.held),
+                        stuck: memory.stuck.contains(&f.name),
+                        stuck_for: kept.map_or(0, |s| s.stuck_for),
+                        blockers: Vec::new(),
                         problem: memory.problem.get(&f.name).cloned(),
                         limit_at: memory.sent.get(&f.name).map(|s| s.at),
                     }
@@ -139,7 +154,11 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 ),
                 _ => "not decided yet".to_owned(),
             };
-            let held = if f.held > 0 {
+            // A stuck factory is not held for anyone, whatever its held
+            // clock kept from before.
+            let held = if f.stuck {
+                format!(" (stuck {} s: nothing started)", f.stuck_for)
+            } else if f.held > 0 {
                 format!(" (held {} s)", f.held)
             } else {
                 String::new()
@@ -160,6 +179,17 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
             }
             if let Some(problem) = &f.problem {
                 out.push(format!("  {:width$}  {problem}", ""));
+            }
+            if f.stuck {
+                if f.blockers.is_empty() {
+                    out.push(format!(
+                        "  {:width$}  its tehas does not say what each issue waits on: tehas dispatch --dry-run does",
+                        ""
+                    ));
+                }
+                for b in &f.blockers {
+                    out.push(format!("  {:width$}  {b}", ""));
+                }
             }
         }
     }

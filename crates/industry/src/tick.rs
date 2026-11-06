@@ -72,6 +72,11 @@ pub struct Memory {
     /// which one to look at. It is not a problem of the factory: that is the
     /// status read's, which would clear it and say it again every turn.
     pub pool_held: BTreeSet<String>,
+    /// The factories reported stuck, said once: room, issues in line and
+    /// every slot they could use, and no start for longer than their pool's
+    /// `stuck_after`. Kept apart from `problem` for the same reason as
+    /// `pool_held`.
+    pub stuck: BTreeSet<String>,
 }
 
 /// What survives a restart of the loop.
@@ -290,6 +295,19 @@ pub async fn tick<B: Backend + Sync>(
             .cloned()
             .unwrap_or_default();
         let decision = decision::decide(&pool.decision(), &factories, &previous, now);
+        for f in &factories {
+            let stuck_for = decision
+                .state
+                .factories
+                .get(&f.name)
+                .map_or(0, |s| s.stuck_for);
+            stuck_says(
+                &mut log,
+                memory,
+                &f.name,
+                decision.stuck.contains(&f.name).then_some(stuck_for),
+            );
+        }
         memory.saved.pools.insert(pool_name.clone(), decision.state);
         allowances.extend(decision.allowances);
     }
@@ -309,6 +327,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
     memory.pool_held.retain(|n| known(n));
+    memory.stuck.retain(|n| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -484,6 +503,20 @@ fn pool_holds(log: &mut Vec<String>, memory: &mut Memory, name: &str, pool: &str
         log.push(format!("{name}: {pool}'s token budget spent: no new cycle"));
     } else if !holds && memory.pool_held.remove(name) {
         log.push(format!("{name}: {pool}'s token budget no longer holds it"));
+    }
+}
+
+/// Say once that a factory is stuck, `Some` with how long it has started
+/// nothing, and when it no longer is. Its tehas does not say what holds each
+/// issue in line, so the line names the command that does.
+fn stuck_says(log: &mut Vec<String>, memory: &mut Memory, name: &str, stuck_for: Option<Seconds>) {
+    match stuck_for {
+        Some(secs) if memory.stuck.insert(name.to_owned()) => log.push(format!(
+            "{name}: stuck: room and issues in line, and nothing started in {secs} s; \
+             tehas dispatch --dry-run on it says what each issue waits on"
+        )),
+        None if memory.stuck.remove(name) => log.push(format!("{name}: no longer stuck")),
+        _ => {}
     }
 }
 
