@@ -2,27 +2,17 @@
 //! passes everything else through as it comes.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use foreman::relay::{self, Relay};
+use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 
-fn scratch() -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "relay-test-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn scratch() -> TestDir {
+    TestDir::new("relay-test")
 }
 
 /// Reads one request: its head, and a body of `content-length` bytes.

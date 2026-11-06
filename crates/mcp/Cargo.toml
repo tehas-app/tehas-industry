@@ -28,5 +28,8 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"]
 # would leave this crate implementing a trait the client does not ask for.
 tower-service = "0.3"
 
+[dev-dependencies]
+testing = { path = "../testing" }
+
 [lints]
 workspace = true

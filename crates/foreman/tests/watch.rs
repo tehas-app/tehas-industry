@@ -402,13 +402,8 @@ fn gate_running(script: &str) -> Gate {
 /// shell, and a shell would take `{"a":1,"b":2}` apart as brace expansion
 /// before it reached foreman.
 async fn pass_of(s: &Setup, answer: &str) -> Result<(), String> {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "foreman-history-{}-{}-{}.json",
-        process::id(),
-        std::thread::current().name().unwrap_or("t"),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
+    let dir = testing::TestDir::new("foreman-history");
+    let path = dir.join("answer.json");
     std::fs::write(&path, answer).expect("the answer is written");
     let gate = gate_running(&format!("cat {}", shell_quote(&path.display().to_string())));
     // The read of a pass, so what a test asserts is what the pass keeps.
