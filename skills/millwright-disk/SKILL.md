@@ -30,6 +30,8 @@ is for a person, or for a finding. Never delete on a host yourself.
 | A run was aborted, killed, or the host restarted | Read `factory disk`; clean when under twice the floor |
 | Free fell by a third or more since the last reading (`mw-mem observed disk 5`) | "A pass": something new is filling it |
 | Once a day on each factory, whatever the reading | "A pass" with `--full`, to keep the map true |
+| The factory's health line (`factory status`) names a maintenance command, its own cleaner or its backup | `factory clean` whatever the free space, and read its closing lines. The cleaner's last step is the factory's only queue backup, so a factory whose cleaner never runs has none |
+| The factory has no `disk-clean` observation yet (`mw-mem observed disk-clean` prints nothing) | `factory clean` there once, and read the backup line it closes with |
 
 The floor is `MW_DISK_FLOOR` in `millwright.env`, a size like `30g` or `800m`,
 `30g` when unset. Every `industry status` records each factory's free bytes, so
@@ -45,6 +47,9 @@ sweep records it by hand: `mw-mem observe disk "<mount>=<free bytes>"`.
    another run holds the cleaner's lock: it is already cleaning, so read the
    disk again next pass. The dry run names what would go but counts no bytes,
    so judge what was freed from `freed <n> bytes` and a fresh `factory disk`.
+   Say in the report which of the two ran. A dry run is never the clean: its
+   "would free 0 bytes" leaves out the build cache, image tags and the store's
+   upkeep, and it makes no queue backup.
 3. **Read why it kept what it kept.** The cleaner names a reason per issue:
    read each line. A held lock is a running cycle and is right. Any other
    reason, repeated, is a finding.
@@ -67,9 +72,12 @@ sweep records it by hand: `mw-mem observe disk "<mount>=<free bytes>"`.
    says, naming the disk, and queue it. Compare with `factory park-evidence`,
    which shows the disk now, not at the stop: check the run's log for
    `No space left on device` before you blame it.
-7. **Record.** `mw-mem observe disk-clean "<free before> -> <free after>, freed
-   <n>, left <what>"`, and `mw-mem act` against each issue the disk stalled, so
-   the clean can be compared with what came of those issues later.
+7. **Record.** With `MW_FACTORY` set to the factory that was cleaned, not the
+   one the session is aimed at: `mw-mem observe disk-clean "<free before> ->
+   <free after>, freed <n>, left <what>"`, and `mw-mem act` against each issue
+   the disk stalled, so the clean can be compared with what came of those
+   issues later. An action on the host and no issue uses issue `0`:
+   `mw-mem act 0 clean "<what>"`. Record only a clean that ran, never a dry run.
 8. **Report** one line: free before and after, what is left and why.
 
 ## Learning where it goes
