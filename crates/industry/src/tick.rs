@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
-use factory_api::{Api, Status};
+use factory_api::{Api, Limit, LimitShow, Status};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
@@ -198,10 +198,43 @@ pub async fn tick<B: Backend + Sync>(
         .filter(|n| memory.managed.get(*n) == Some(&true))
         .collect();
     let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
+    // The status is a file the factory's poll publishes, so it shows a drain
+    // only after the next poll. Whether a factory is held is read from the
+    // limit itself, as drain and undrain read it, or the loop would overwrite
+    // a drain made since the last poll (AGENTS.md rule 2). Only a factory
+    // the status says is free is asked: one stale or held gets no limit
+    // anyway.
+    let free = |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !s.limit.lasts());
+    let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
+        if free(a) {
+            Some(read_limit(backend, n).await)
+        } else {
+            None
+        }
+    }))
+    .await;
     let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
-    for (name, answer) in managed.iter().zip(answers) {
+    for ((name, answer), limit) in managed.iter().zip(answers).zip(limits) {
         match answer {
-            Ok(s) => {
+            Ok(mut s) => {
+                match limit {
+                    // The limit read is newer than the status's copy of it,
+                    // and the decision and the send both go by it.
+                    Some(Ok(l)) => s.limit = l,
+                    // A factory whose hold cannot be read may hold a drain:
+                    // it counts as down, gets no limit, and its last one
+                    // expires.
+                    Some(Err(e)) => {
+                        note(
+                            &mut log,
+                            memory,
+                            name,
+                            format!("no limit read: {e}; no limit sent"),
+                        );
+                        continue;
+                    }
+                    None => {}
+                }
                 if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
                 } else if s.limit.lasts() {
@@ -410,6 +443,19 @@ async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, Stri
         .await
         .map_err(|e| e.to_string())?
         .status()
+}
+
+/// The factory's limit as `tehas limit --json` shows it.
+async fn read_limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
+    let args = ["limit", "--json"].map(str::to_owned);
+    let out = backend.run(name, &args).await.map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(out.failure());
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())?;
+    LimitShow::parse(&text)
+        .map(|shown| shown.limit)
+        .map_err(|e| e.to_string())
 }
 
 /// What a problem of the gateway's records file begins with. The status
