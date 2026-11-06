@@ -39,7 +39,13 @@ The targets are the components named in `MW_AUDIT_TARGETS` (words of
 2. `mw-mem audit next <target>` names the lens to run: one never run first,
    then the one whose last run is oldest. It skips a lens that runs, and
    exits 1 when all six run.
-3. `mw-mem audit start <target> <lens> <commit>` records the start and
+3. **Search first.** Before the row, `file-issue search <words>` on its
+   own, with words for the findings the lens expects on this target (its
+   "Looks for" column), and read the result: what is already filed, under
+   any lens and by any factory's session. GitHub's search needs every word,
+   so search a few short queries rather than one long one. A finding filed there is
+   not filed again, whatever lens finds it.
+4. `mw-mem audit start <target> <lens> <commit>` records the start and
    prints its id. It exits 1 when that lens already runs on that target:
    never two audits of one lens at once. Audits of other lenses may run
    beside it, each with its own agent.
@@ -61,8 +67,9 @@ the newer code.
    and line, the input that reaches it, what happens. Run it when the claim
    is about behaviour. A finding that cannot be shown is dropped, not filed
    as a maybe.
-4. **Search, then file.** `file-issue search <words>` on its own, read the
-   result, then `file-issue new <component> <severity> <title> <body-file>`
+4. **Search, then file.** `file-issue search <words>` on its own again for
+   each finding, read the result against what step 3 of "Which audit next"
+   found, then `file-issue new <component> <severity> <title> <body-file>`
    for each finding not filed yet, one finding each. The body says the lens,
    the commit, the file and line, how it was shown, and what would fix it.
    A security finding follows the triage skill's rule: it stays private and
