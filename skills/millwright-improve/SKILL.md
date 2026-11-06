@@ -76,10 +76,12 @@ The chat never pushes, and its memory stays in its container, so there:
   item and what was added to it, or one line if nothing was.
 - Run `mw-mem lesson stale 14`. For each lesson listed, retire it only when
   you can name the evidence that its cause is gone: a fix merged, a version
-  moved on. That is `mw-mem lesson set <id> retired`, then
-  `mw-mem act 0 lesson-retired "#<id>: <the evidence>"`. Otherwise
-  `mw-mem lesson keep <id>`. When unsure, keep. Never delete, and do not edit
-  the skill for this.
+  moved on, the setting it was written under changed. That is
+  `mw-mem lesson set <id> retired <who> "<the evidence>"`, which logs the
+  act too. A lesson listed as naming a setting with no source is retired:
+  re-add it with `--source` if a settings read still bears it out.
+  Otherwise `mw-mem lesson keep <id>`. When unsure, keep. Never delete, and
+  do not edit the skill for this.
 
 Eras are not run in the chat: over MCP `factory eras` exits 69 until
 tehas's `factory_sessions` carries the agent image, so they stay in a
