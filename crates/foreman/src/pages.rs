@@ -14,6 +14,7 @@ const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
 const FACTORY_HTML: &str = include_str!("../assets/factory.html");
 const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
+const TICKET_HTML: &str = include_str!("../assets/ticket.html");
 const MILESTONES_HTML: &str = include_str!("../assets/milestones.html");
 
 /// What the settings say of the factories, for the pages: which names are
@@ -46,6 +47,17 @@ pub fn chat(login: Option<&str>) -> String {
         .replace("{{foot}}", &foot())
 }
 
+/// The ticket page of `factory`'s issue `issue`. Its script draws the chat
+/// and the logbook from the page's JSON; `login` is who is signed in.
+pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
+    TICKET_HTML
+        .replace("{{factory}}", &escape(factory))
+        .replace("{{issue}}", &issue.to_string())
+        .replace("{{login}}", &escape(login.unwrap_or("")))
+        .replace("{{who}}", &who(login))
+        .replace("{{foot}}", &foot())
+}
+
 /// Who is signed in, for the top bar, before the Sign out button.
 fn who(login: Option<&str>) -> String {
     match login {
@@ -71,6 +83,11 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/chat.js"),
         ),
+        "/ticket.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/ticket.js"),
+        ),
+        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
         "/milestones.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/milestones.js"),

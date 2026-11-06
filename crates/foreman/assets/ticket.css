@@ -1,0 +1,97 @@
+/* The ticket page, on the beesknees26 tokens of theme.css, after the
+   agreed mockups in docs/specs/2026-11-05-ticket-state/ (ticket-page.html,
+   ticket-page-locked.html, ticket-page-waits.html). chat.css gives the base,
+   the top bar and the foot; every class here is tk- so nothing of the chat
+   page applies by accident. */
+
+a.mark { color: inherit; text-decoration: none; }
+.tk-links { margin-left: auto; }
+
+.tk { max-width: 1280px; margin: 0 auto; padding: 20px clamp(16px, 2.4vw, 32px) 24px; }
+.tk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }
+.tk-head h1 { font-size: clamp(18px, 2.2vw, 24px); font-weight: 600; letter-spacing: -0.03em; flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.tk-head h1 a { color: var(--text-quiet); font-weight: 500; text-decoration: none; }
+.tk-head h1 a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tk-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 3px 10px; border: var(--edge) solid currentColor; max-width: 100%; overflow-wrap: anywhere; }
+.tk-state[data-tone="run"] { background: var(--stage-build-soft); color: var(--stage-build); }
+.tk-state[data-tone="ask"] { background: var(--stage-stop-soft); color: var(--stage-stop); }
+.tk-state[data-tone="wait"] { background: var(--stage-review-soft); color: var(--stage-review); }
+.tk-state[data-tone="go"] { background: var(--stage-line-soft); color: var(--stage-line); }
+.tk-state[data-tone="idle"] { background: var(--surface-quiet); color: var(--text-quiet); }
+.tk-error { padding: 12px 16px; border: var(--edge) solid var(--bad); border-radius: var(--radius); background: var(--stage-stop-soft); color: var(--text); margin-bottom: 16px; }
+
+.tk-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+.tk-switch { display: none; }
+.tk-pane { display: flex; flex-direction: column; height: min(78vh, 760px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; }
+.tk-ph { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 14px 18px 12px; border-bottom: var(--edge) solid var(--rule); }
+.tk-ph h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+.tk-ph span { font-size: 12px; color: var(--text-quiet); }
+
+/* The lines above the chat: worked on, or waits. */
+.tk-banner { padding: 10px 18px; border-bottom: var(--edge) solid var(--rule); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.tk-banner b { font-weight: 600; }
+.tk-banner.lock { background: var(--stage-build-soft); }
+.tk-banner.lock b { color: var(--stage-build); }
+.tk-banner.waits { background: var(--stage-line-soft); }
+.tk-banner.waits b { color: var(--stage-line); }
+.tk-banner a { color: var(--text-cool); font-weight: 600; }
+
+/* The chat: the one place to act. */
+.tk-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }
+.tk-thread > :first-child { margin-top: auto; }
+.tk-empty { align-self: center; font-size: 13px; color: var(--text-quiet); text-align: center; max-width: 420px; }
+.tk-ev { align-self: center; max-width: 100%; text-align: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; overflow-wrap: anywhere; }
+.tk-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); overflow-wrap: anywhere; }
+.tk-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }
+.tk-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }
+.tk-msg p { font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+.tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
+.tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+.tk-log:disabled { opacity: 0.45; cursor: default; }
+.tk-filed { color: var(--text-cool); font-weight: 600; }
+.tk-filed a { color: inherit; }
+
+/* The question that waits, as buttons. */
+.tk-question { align-self: flex-start; max-width: min(80%, 560px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2); border-top-left-radius: 3px; padding: 8px 12px; }
+.tk-question p { font-size: 14px; }
+.tk-choices { display: grid; gap: 6px; margin-top: 10px; }
+.tk-choice { font: inherit; font-size: 13px; font-weight: 600; text-align: center; padding: 8px 10px; border-radius: var(--radius); border: var(--edge) solid var(--good); background: var(--surface); color: var(--text-cool); cursor: pointer; overflow-wrap: anywhere; }
+.tk-choice:hover:not(:disabled) { background: var(--accent-soft); }
+.tk-choice:disabled { opacity: 0.5; cursor: default; }
+.tk-note { font-size: 11px; color: var(--text-quiet); text-align: center; margin-top: 4px; }
+
+.tk-compose { border-top: var(--edge) solid var(--rule); background: var(--surface); padding: 10px 12px; display: grid; gap: 8px; }
+.tk-quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.tk-quick button { font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; border: var(--frame); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+.tk-quick button:hover:not(:disabled) { border-color: var(--good); color: var(--text-cool); }
+.tk-quick button:disabled { opacity: 0.45; cursor: default; }
+.tk-reason { display: flex; gap: 8px; flex-wrap: wrap; }
+.tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }
+.tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
+.tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
+.tk-row { display: flex; gap: 8px; align-items: flex-end; }
+.tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+.tk-row textarea::placeholder { color: var(--text-quiet); }
+.tk-hint { font-size: 11px; color: var(--text-quiet); }
+.tk-said { font-size: 12px; color: var(--text-warm); }
+
+/* The logbook: a plain read-only list, no bubbles, no buttons. */
+.tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }
+.tk-line1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }
+.tk-line1 b { color: var(--text); font-weight: 600; }
+.tk-line1 a { color: inherit; }
+.tk-book p { font-size: 13px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
+.tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
+
+@media (max-width: 900px) {
+  .tk-grid { grid-template-columns: minmax(0, 1fr); }
+  .tk-switch { display: flex; gap: 4px; background: var(--surface); border: var(--frame); border-radius: 999px; padding: 3px; margin-bottom: 12px; }
+  .tk-switch button { flex: 1; font: inherit; font-size: 13px; font-weight: 600; border: 0; border-radius: 999px; padding: 7px; background: none; color: var(--text-quiet); cursor: pointer; }
+  .tk-switch button[aria-selected="true"] { background: var(--accent); color: var(--text-cool); }
+  .tk-grid[data-show="chat"] .tk-logbook, .tk-grid[data-show="logbook"] .tk-chat { display: none; }
+  .tk-pane { height: calc(100dvh - 230px); min-height: 360px; }
+  .tk-msg, .tk-question { max-width: 88%; }
+  .topbar .mark small, .tk-links .who { display: none; }
+}
