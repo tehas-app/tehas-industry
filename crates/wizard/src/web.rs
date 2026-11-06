@@ -276,6 +276,23 @@ impl<M: Model + 'static> App<M> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a press holds `draft`'s filing lock just now.
+    fn filing_held(&self, draft: i64) -> bool {
+        self.filing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&draft)
+            .is_some_and(|l| l.try_lock().is_err())
+    }
+
+    /// Whether a filing lock of `draft` is in the map. For tests.
+    pub fn filing_kept(&self, draft: i64) -> bool {
+        self.filing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&draft)
+    }
+
     /// Waits until no turn runs. For tests and for a clean stop.
     pub async fn settled(&self) {
         while !self.running().is_empty() {
@@ -404,7 +421,9 @@ impl<M: Model + 'static> App<M> {
                         Ok(()) => answer(StatusCode::OK, &json!({"kept": true})),
                         Err(e) => broken(&e),
                     },
-                    (&Method::POST, ["file"]) => self.file(c, session, &person, &row).await,
+                    (&Method::POST, ["file"]) => {
+                        Arc::clone(&self).file(c, session, &person, &row).await
+                    }
                     _ => error(StatusCode::NOT_FOUND, "There is no such call."),
                 }
             }
@@ -677,6 +696,12 @@ impl<M: Model + 'static> App<M> {
                 "the body needs the draft's version",
             );
         };
+        // Not while a turn runs, nor while a press files it: the ticket
+        // filed is the one reviewed. Checked first, so a busy draft gets no
+        // note.
+        if self.filing_held(row.id) || self.running().contains(&row.id) {
+            return error(StatusCode::CONFLICT, BUSY);
+        }
         let now = self.now();
         let count = match self.store.count(c.factory, &p.login, Some(row.id), now) {
             Ok(n) => n,
@@ -688,13 +713,7 @@ impl<M: Model + 'static> App<M> {
             }
             return refused(why, Some(row.version));
         }
-        // Not while a press files it: the ticket filed is the one reviewed.
-        let filing = self
-            .filing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&row.id);
-        if filing || !self.running().insert(row.id) {
+        if self.filing_held(row.id) || !self.running().insert(row.id) {
             return error(StatusCode::CONFLICT, BUSY);
         }
         let version = match self.store.bump(row.id, version) {
@@ -759,41 +778,56 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    async fn file(&self, c: &Call<'_>, session: &str, p: &Person, row: &DraftRow) -> Response<Out> {
+    /// Files the draft. The work runs in a task of its own, which the
+    /// request only waits for: a page that goes away cannot cut it between
+    /// foreman's answer and marking the draft filed.
+    async fn file(
+        self: Arc<Self>,
+        c: &Call<'_>,
+        session: &str,
+        p: &Person,
+        row: &DraftRow,
+    ) -> Response<Out> {
         let Some(version) = version_of(c.body) else {
             return error(
                 StatusCode::BAD_REQUEST,
                 "the body needs the draft's version",
             );
         };
-        let lock = Arc::clone(
-            self.filing
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(row.id)
-                .or_default(),
-        );
-        let answer = {
-            let _filing = lock.lock().await;
-            self.file_held(c, session, p, row.id, version).await
+        let press = Press {
+            factory: c.factory.to_owned(),
+            repo: c.site.tools.repo.clone(),
+            session: session.to_owned(),
+            login: p.login.clone(),
+            can_file: p.can_file,
+            draft: row.id,
+            version,
         };
-        // The last press on this draft takes its lock out of the map.
-        let mut locks = self.filing.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::strong_count(&lock) == 2 {
-            locks.remove(&row.id);
-        }
-        answer
+        let task = tokio::spawn(async move {
+            let lock = Arc::clone(
+                self.filing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(press.draft)
+                    .or_default(),
+            );
+            // Takes the entry out when this press is the last, however the
+            // task ends.
+            let _entry = Entry {
+                app: &self,
+                draft: press.draft,
+                lock: &lock,
+            };
+            let _filing = lock.lock().await;
+            self.file_held(&press).await
+        });
+        task.await
+            .unwrap_or_else(|_| broken("store: a filing task ended early"))
     }
 
     /// `file` under the draft's lock.
-    async fn file_held(
-        &self,
-        c: &Call<'_>,
-        session: &str,
-        p: &Person,
-        draft: i64,
-        version: u32,
-    ) -> Response<Out> {
+    async fn file_held(&self, press: &Press) -> Response<Out> {
+        let (session, draft, version) = (press.session.as_str(), press.draft, press.version);
         // Read again under the lock: a press before this one may have filed.
         let row = match self.store.draft(draft) {
             Ok(Some(r)) => r,
@@ -814,11 +848,14 @@ impl<M: Model + 'static> App<M> {
         let (Some(title), Some(body)) = (&row.title, &row.body) else {
             return error(StatusCode::CONFLICT, NOTHING_TO_FILE);
         };
-        if !p.can_file {
-            return error(StatusCode::FORBIDDEN, &cannot_file(&c.site.tools.repo));
+        if !press.can_file {
+            return error(StatusCode::FORBIDDEN, &cannot_file(&press.repo));
         }
         let now = self.now();
-        let count = match self.store.count(c.factory, &p.login, Some(row.id), now) {
+        let count = match self
+            .store
+            .count(&press.factory, &press.login, Some(row.id), now)
+        {
             Ok(n) => n,
             Err(e) => return broken(&e),
         };
@@ -832,7 +869,7 @@ impl<M: Model + 'static> App<M> {
         let key = format!("w{}", row.id);
         let a = match self
             .foreman
-            .file(session, c.factory, &key, title, body)
+            .file(session, &press.factory, &key, title, body)
             .await
         {
             Ok(a) => a,
@@ -850,7 +887,7 @@ impl<M: Model + 'static> App<M> {
                 if let Err(e) = self.store.mark_filed(row.id, number, url) {
                     return broken(&e);
                 }
-                let _ = self.store.note_filed(c.factory, &p.login, now);
+                let _ = self.store.note_filed(&press.factory, &press.login, now);
                 let _ = self
                     .store
                     .append(row.id, Who::Note, &format!("Filed as #{number}."), now);
@@ -870,6 +907,34 @@ impl<M: Model + 'static> App<M> {
                 let why = a.error().unwrap_or(FOREMAN_DOWN);
                 answer(status, &json!({"error": why, "version": version}))
             }
+        }
+    }
+}
+
+/// A press of "File it on GitHub", owned, so its task outlives the request.
+struct Press {
+    factory: String,
+    repo: String,
+    session: String,
+    login: String,
+    can_file: bool,
+    draft: i64,
+    version: u32,
+}
+
+/// Removes a draft's filing lock from the map when its last press ends.
+struct Entry<'a, M: Model + 'static> {
+    app: &'a App<M>,
+    draft: i64,
+    lock: &'a Arc<tokio::sync::Mutex<()>>,
+}
+
+impl<M: Model + 'static> Drop for Entry<'_, M> {
+    fn drop(&mut self) {
+        let mut locks = self.app.filing.lock().unwrap_or_else(|e| e.into_inner());
+        // The map's and this press's: no other press waits on it.
+        if Arc::strong_count(self.lock) == 2 {
+            locks.remove(&self.draft);
         }
     }
 }
