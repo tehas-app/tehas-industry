@@ -48,6 +48,17 @@ fn gate_allows_three_commands() {
 }
 
 #[test]
+fn gate_allows_the_hold_note_of_a_factory_of_foreman_only() {
+    let c = chat();
+    assert_eq!(
+        parse("factory hold acme-web", &c),
+        Ok(Gated::Hold("acme-web".to_owned()))
+    );
+    assert!(parse("factory hold other", &c).is_err());
+    assert!(parse("factory hold acme-web --all", &c).is_err());
+}
+
+#[test]
 fn gate_allows_the_token_totals() {
     assert_eq!(
         parse("usage --json acme-web", &chat()),

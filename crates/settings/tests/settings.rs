@@ -2183,6 +2183,40 @@ fn foreman_model_needs_a_context_window_under_every_provider() {
     refused(&repo, "has no contextWindow");
 }
 
+/// A `models.json` that does not parse is its own problem: the models
+/// industry.toml names in it are not blamed beside it.
+#[test]
+fn models_json_that_is_not_json_is_the_only_problem() {
+    let repo = foreman_repo();
+    repo.write("models.json", "{\"providers\": {");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].starts_with("models.json: "), "{problems:#?}");
+    assert!(!problems[0].contains("foreman model"), "{problems:#?}");
+}
+
+#[test]
+fn models_json_with_providers_as_a_list_names_the_file() {
+    let repo = foreman_repo();
+    repo.write(
+        "models.json",
+        r#"{"providers":[{"baseUrl":"http://x/v1","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}]}"#,
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].starts_with("models.json: "), "{problems:#?}");
+    assert!(!problems[0].contains("foreman model"), "{problems:#?}");
+}
+
+#[test]
+fn models_json_that_cannot_be_read_is_the_only_problem() {
+    let repo = foreman_repo();
+    std::fs::remove_file(repo.path().join("models.json")).unwrap();
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].starts_with("models.json: "), "{problems:#?}");
+}
+
 #[test]
 fn foreman_keys_are_still_exact() {
     let repo = foreman_repo();
@@ -3850,4 +3884,22 @@ fn archive_is_on_while_the_archive_field_is_some() {
 fn features_keep_the_order_of_the_settings() {
     let s = foreman_and_millwright_repo().load().unwrap();
     assert_eq!(s.features(), ["gateway", "millwright", "foreman"]);
+}
+
+#[test]
+fn the_hop_by_hop_headers_are_these_nine() {
+    assert_eq!(
+        settings::HOP,
+        [
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+        ]
+    );
 }

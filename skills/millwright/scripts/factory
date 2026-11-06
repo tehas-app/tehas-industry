@@ -11,6 +11,9 @@
 #                          stopped <issue> <ISO time of the stop> [refused]
 #                          disk <mount> <free> <total> <floor>  in bytes
 #                          disk unknown        the disk could not be read
+#                          held <note>         a person drained or stopped
+#                                              it on purpose: since when, by
+#                                              whom and why
 #   decisions [n]        its scheduler's last n decisions (start, skip, wait)
 #   history [issue]      runs that ended, one JSON object a line
 #   park-evidence <n>    why issue n's last run stopped: the failing checks
@@ -117,7 +120,7 @@ set -uo pipefail
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | stale | merges | disk | clean) ;;
-  *) sed -n '2,113p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,116p' "$0" >&2; exit 64 ;;
 esac
 # The chat reads the factory's events itself, and a watch started in the
 # background outlives the agent at every shift change.
