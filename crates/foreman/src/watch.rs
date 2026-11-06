@@ -349,10 +349,29 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
 /// failed read keeps the last one.
-pub async fn keep_status(app: Arc<App>, gate: Gate) {
+///
+/// Each change the loop's liveness check reports goes into the chat of
+/// `factories` it is about as it is read, once: the time of the last one
+/// put there is kept in `state`, so a restart does not say it again.
+pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: Vec<String>) {
+    let noted = crate::liveness::noted_path(&state);
+    let mut mark =
+        crate::liveness::read_mark(&noted, i64::try_from(github_app::now()).unwrap_or(i64::MAX));
     loop {
         match status_once(&gate).await {
-            Ok(v) => app.set_status(v),
+            Ok(v) => {
+                let (notes, latest) = crate::liveness::due(&v, mark, &factories);
+                for (factory, text) in notes {
+                    app.note(&factory, &text);
+                }
+                if latest != mark {
+                    mark = latest;
+                    if let Err(e) = crate::liveness::write_mark(&noted, mark) {
+                        eprintln!("industry-foreman: {}: {e}", noted.display());
+                    }
+                }
+                app.set_status(v);
+            }
             Err(e) => eprintln!("industry-foreman: industry status: {e}"),
         }
         tokio::time::sleep(STATUS_EVERY).await;

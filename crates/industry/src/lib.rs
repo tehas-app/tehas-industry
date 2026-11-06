@@ -12,6 +12,7 @@ pub mod github_app;
 pub mod history;
 pub mod host;
 pub mod lifecycle;
+pub mod liveness;
 pub mod millwright;
 /// The factory commands, as `industry factory <op>` names them. Lives here
 /// rather than in `main.rs` so `host::cli` can take its host command set from
@@ -92,6 +93,11 @@ pub fn save(dir: &Path, saved: &Saved) -> io::Result<()> {
 /// Save the turn's snapshot for `industry status`.
 pub fn save_status(dir: &Path, snapshot: &status::Snapshot) -> io::Result<()> {
     write_whole(dir, status::STATUS, snapshot)
+}
+
+/// Save the liveness check's state.
+pub fn save_liveness(dir: &Path, state: &liveness::State) -> io::Result<()> {
+    write_whole(dir, liveness::LIVENESS, state)
 }
 
 /// The last snapshot the loop saved in `dir`.
