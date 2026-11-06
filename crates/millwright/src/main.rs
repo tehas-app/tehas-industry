@@ -6,12 +6,14 @@
 //! issues and the factory's pull requests nobody has touched for some hours.
 //! `merges` reads the factory's pull requests waiting for a person and those
 //! GitHub says it merged within some hours, for "Stop feeding when the line
-//! waits on merges".
+//! waits on merges". `held` reads whether a person holds an issue on GitHub,
+//! for `scripts/reserved is`.
 
 use std::io::Read;
 use std::process::ExitCode;
 
-use millwright::github::Gh;
+use millwright::github::{Gh, GitHub};
+use millwright::hold;
 use millwright::merge;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
@@ -24,6 +26,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
        industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
+       industry-millwright held --repo OWNER/NAME <issue>
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -93,9 +96,15 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            merged counts as a merge only on a mergedAt that reads. A pull
            request whose state was not read is a left line and counts nowhere.
   exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
-        the hours are not one";
+        the hours are not one
+  held     whether a person holds the issue on GitHub: a hold comment with
+           no tehas:ready added after it. When it is held, one line:
+             held #<n> by=<login> <reason>
+  exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
+        there or a hold's time does not read, 64 bad argument";
 
-struct Overlap {
+/// A verb on one issue of one repository.
+struct OneIssue {
     repo: String,
     issue: u64,
 }
@@ -106,7 +115,8 @@ struct Factory {
 }
 
 enum Verb {
-    Overlap(Overlap),
+    Overlap(OneIssue),
+    Held(OneIssue),
     Takeover(Request),
     Stuck(Factory),
     Titles(Factory),
@@ -142,7 +152,7 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
     }
-    if verb != "overlap" && verb != "takeover" {
+    if verb != "overlap" && verb != "takeover" && verb != "held" {
         return Err(USAGE.into());
     }
     let takeover = verb == "takeover";
@@ -170,8 +180,10 @@ fn parse(args: &[String]) -> Result<Verb, String> {
             issue,
             red_on,
         })
+    } else if verb == "held" {
+        Verb::Held(OneIssue { repo, issue })
     } else {
-        Verb::Overlap(Overlap { repo, issue })
+        Verb::Overlap(OneIssue { repo, issue })
     })
 }
 
@@ -268,6 +280,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
+        Ok(Verb::Held(o)) => held_verb(&o),
         Ok(Verb::Takeover(r)) => takeover_verb(&r),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f),
@@ -445,7 +458,24 @@ fn takeover_verb(req: &Request) -> ExitCode {
     }
 }
 
-fn overlap_verb(o: &Overlap) -> ExitCode {
+fn held_verb(o: &OneIssue) -> ExitCode {
+    let found = Gh::ambient()
+        .issue(&o.repo, o.issue)
+        .and_then(|i| hold::live(&i));
+    match found {
+        Ok(Some(h)) => {
+            println!("{}", hold::line(o.issue, &h));
+            ExitCode::SUCCESS
+        }
+        Ok(None) => ExitCode::from(1),
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn overlap_verb(o: &OneIssue) -> ExitCode {
     let line = match Gh::ambient().line(&o.repo, o.issue) {
         Ok(l) => l,
         Err(why) => {
