@@ -227,16 +227,8 @@ fn industry_env(var: &str) -> Option<String> {
     }
 }
 
-fn scratch() -> std::path::PathBuf {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "gateway-settings-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+fn scratch() -> testing::TestDir {
+    testing::TestDir::new("gateway-settings")
 }
 
 #[test]

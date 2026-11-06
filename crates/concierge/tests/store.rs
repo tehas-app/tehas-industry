@@ -1,25 +1,19 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use concierge::limits::Count;
 use concierge::store::{self, Kind, Secret, Store};
+use testing::TestDir;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
 const DAY: i64 = 86_400;
 const NOW: i64 = 20_000 * DAY + 100;
 
-fn dir() -> PathBuf {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("concierge-store-{}-{n}", std::process::id()));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> TestDir {
+    TestDir::new("concierge-store")
 }
 
-fn open() -> (Store, PathBuf) {
+fn open() -> (Store, TestDir) {
     let d = dir();
     (Store::open(&d.join("concierge.db")).unwrap(), d)
 }
