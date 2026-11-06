@@ -7,7 +7,9 @@ use std::path::Path;
 
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::creds::{layer, names, set, set_value};
+use industry::host::creds::{
+    DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value,
+};
 use industry::host::layout::Layout;
 
 #[derive(Default)]
@@ -226,4 +228,162 @@ fn a_key_for_someone_the_settings_do_not_name_is_not_made() {
         .unwrap_err();
     assert!(e.contains("not a developer"), "{e}");
     assert!(r.argv.borrow().is_empty(), "nothing touched");
+}
+
+/// Layers by file name, each decrypted as it is stored, and every command
+/// line asked.
+#[derive(Default)]
+struct Layers {
+    stored: std::collections::BTreeMap<String, String>,
+    argv: RefCell<Vec<String>>,
+}
+
+impl Layers {
+    fn with(mut self, layer: &str, text: &str) -> Layers {
+        self.stored.insert(layer.to_owned(), text.to_owned());
+        self
+    }
+
+    fn of(&self, args: &[String], at: usize) -> Option<&String> {
+        let file = Path::new(args.get(at)?).file_name()?.to_str()?;
+        self.stored.get(file)
+    }
+
+    fn argv(&self) -> String {
+        self.argv.borrow().join("\n")
+    }
+}
+
+impl Runner for Layers {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.argv
+            .borrow_mut()
+            .push(format!("{program} {}", args.join(" ")));
+        let (status, stdout) = match (program, args.first().map(String::as_str)) {
+            ("test", _) => (i32::from(self.of(args, 1).is_none()), Vec::new()),
+            ("systemd-creds", Some("decrypt")) => (
+                0,
+                self.of(args, 1).cloned().unwrap_or_default().into_bytes(),
+            ),
+            _ => (0, Vec::new()),
+        };
+        Ok(Output {
+            status: Some(status),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.ask(program, args)
+    }
+}
+
+/// Everything the shared layer could offer an app: a token, the GitHub
+/// App's credentials, and a deploy token of its own.
+const SHARED: &str = "GH_TOKEN=ghp_shared_not_real\n\
+INDUSTRY_GITHUB_APP_ID=1\n\
+INDUSTRY_GITHUB_APP_INSTALLATION=2\n\
+INDUSTRY_GITHUB_APP_KEY=not-a-key\n\
+INDUSTRY_DEPLOY_TOKEN=ghs_shared_not_real\n";
+
+#[test]
+fn the_deploy_token_is_read_from_the_apps_own_layer() {
+    let r = Layers::default()
+        .with("industry.env", SHARED)
+        .with("acme-web.env", &format!("INDUSTRY_DEPLOY_TOKEN={SECRET}\n"));
+    assert_eq!(deploy_token(&r, &host(), "acme-web").unwrap(), SECRET);
+    assert_eq!(DEPLOY_TOKEN, "INDUSTRY_DEPLOY_TOKEN");
+    let argv = r.argv();
+    assert!(
+        argv.contains(
+            "systemd-creds decrypt /nonexistent-host/etc/credstore.encrypted/acme-web.env -"
+        ),
+        "{argv}"
+    );
+    assert!(!argv.contains("industry.env"), "{argv}");
+}
+
+#[test]
+fn a_missing_deploy_token_stops_that_app_and_names_its_layer() {
+    for r in [
+        // No layer of its own at all.
+        Layers::default().with("industry.env", SHARED),
+        // A layer, without the token.
+        Layers::default()
+            .with("industry.env", SHARED)
+            .with("acme-web.env", "GH_TOKEN=ghp_factory_not_real\n"),
+        // A layer whose token is empty.
+        Layers::default()
+            .with("industry.env", SHARED)
+            .with("acme-web.env", "INDUSTRY_DEPLOY_TOKEN=''\n"),
+    ] {
+        let e = deploy_token(&r, &host(), "acme-web").unwrap_err();
+        assert!(e.starts_with("acme-web:"), "{e}");
+        assert!(e.contains("acme-web.env"), "{e}");
+        assert!(e.contains(DEPLOY_TOKEN), "{e}");
+        assert!(deploy_reader(&r, &host(), "acme-web").is_err());
+        let argv = r.argv();
+        assert!(
+            !argv.contains("industry.env"),
+            "the shared layer is never read: {argv}"
+        );
+    }
+}
+
+#[test]
+fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
+    let r = Layers::default().with("industry.env", SHARED);
+    let e = deploy_token(&r, &host(), "acme-web").unwrap_err();
+    for leaked in ["ghp_shared_not_real", "ghs_shared_not_real", "not-a-key"] {
+        assert!(!e.contains(leaked), "{e}");
+    }
+    let e = deploy_token(&r, &host(), "industry").unwrap_err();
+    assert!(e.contains("not an app name"), "{e}");
+    assert!(deploy_token(&r, &host(), "../industry").is_err());
+    assert!(!r.argv().contains("industry.env"), "{}", r.argv());
+
+    // The deploy path's source names neither the GitHub App's credentials nor
+    // the ambient login.
+    let src = include_str!("../src/host/creds.rs");
+    let deploy = &src[src.find("pub const DEPLOY_TOKEN").unwrap()..];
+    for name in [
+        github_app::ID,
+        github_app::INSTALLATION,
+        github_app::KEY,
+        "github_app::",
+        "ambient",
+        "GH_TOKEN\"",
+    ] {
+        assert!(!deploy.contains(name), "the deploy path names {name}");
+    }
+}
+
+#[test]
+fn the_deploy_token_travels_only_in_gh_s_environment() {
+    let r = Layers::default()
+        .with("industry.env", SHARED)
+        .with("acme-web.env", &format!("INDUSTRY_DEPLOY_TOKEN={SECRET}\n"));
+    let dir = testing::TestDir::new("host-creds-deploy");
+    let gh = dir.join("gh");
+    testing::write_exe(
+        &gh,
+        &format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$@\" >'{args}'\nprintf '%s' \"$GH_TOKEN\" >'{env}'\necho '[[{{\"name\":\"v1.0.0\"}}]]'\n",
+            args = dir.join("args").display(),
+            env = dir.join("env").display(),
+        ),
+    );
+    let reader = deploy_reader(&r, &host(), "acme-web")
+        .unwrap()
+        .with_program(gh, std::time::Duration::from_secs(10));
+    assert_eq!(reader.tags("acme/web").unwrap(), ["v1.0.0"]);
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    assert!(!args.contains(SECRET), "{args}");
+    assert!(
+        r.argv.borrow().iter().all(|a| !a.contains(SECRET)),
+        "{}",
+        r.argv()
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("env")).unwrap(), SECRET);
 }

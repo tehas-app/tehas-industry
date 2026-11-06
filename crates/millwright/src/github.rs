@@ -57,6 +57,29 @@ fn last_lines(bytes: &[u8], n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("; ")
 }
 
+/// Why an answer that should be a list is not: GitHub's own message when it
+/// gave one, as a rate limit does.
+fn not_a_list(v: &Value) -> String {
+    match v.get("message").and_then(Value::as_str) {
+        Some(m) => format!("not a list: {m}"),
+        None => "not a list".to_owned(),
+    }
+}
+
+/// `s` percent-encoded for a URL: every byte but the unreserved ones, and
+/// `/` kept as it is when `slash`.
+fn escape(s: &str, slash: bool) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (slash && b == b'/') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $n) {
     number state title body lastEditedAt
@@ -186,6 +209,75 @@ impl Gh {
                 .collect()),
             _ => Err(format!("gh api {path}: not a list")),
         }
+    }
+
+    /// A deploy's reads go only as the app's own token. The ambient `gh` is
+    /// the caller's own login, so a reader without a token, or with an empty
+    /// one, is refused before `gh` runs.
+    fn own_token(&self, repo: &str) -> Result<(), String> {
+        if self.token.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return Err(format!("{repo}: a deploy read needs the app's own token"));
+        }
+        if !settings::is_repo(repo) {
+            return Err(format!("{repo:?} is not owner/name"));
+        }
+        Ok(())
+    }
+
+    /// The tag names of `repo`, verbatim and in GitHub's order: the caller
+    /// checks and orders them. An answer that is not a list of tags is an
+    /// error, never an empty list, since "no tags" would read as nothing to
+    /// roll back to.
+    pub fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
+        self.own_token(repo)?;
+        let of = |e: String| format!("the tags of {repo}: {e}");
+        let v = self
+            .json(&[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("repos/{repo}/tags?per_page=100"),
+            ])
+            .map_err(of)?;
+        let Value::Array(pages) = v else {
+            return Err(of(not_a_list(&v)));
+        };
+        let mut names = Vec::new();
+        for page in pages {
+            let Value::Array(items) = page else {
+                return Err(of(not_a_list(&page)));
+            };
+            for item in items {
+                match item.get("name").and_then(Value::as_str) {
+                    Some(name) => names.push(name.to_owned()),
+                    None => return Err(of("a tag without a name".to_owned())),
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    /// The text of `path` in `repo` at `tag`, read through the contents API
+    /// as raw bytes. An answer that is not UTF-8 is an error.
+    pub fn file_at(&self, repo: &str, tag: &str, path: &str) -> Result<String, String> {
+        self.own_token(repo)?;
+        let of = |e: String| format!("{path} at {tag} of {repo}: {e}");
+        if !settings::is_repo_path(path) {
+            return Err(of("not a path in a repository".to_owned()));
+        }
+        if tag.is_empty() {
+            return Err(of("no tag".to_owned()));
+        }
+        let at = format!(
+            "repos/{repo}/contents/{}?ref={}",
+            escape(path, true),
+            escape(tag, false)
+        );
+        self.run(
+            &["api", "-H", "Accept: application/vnd.github.raw", &at],
+            None,
+        )
+        .map_err(of)
     }
 
     /// What [`crate::overlap::overlap`] reads: the issue's body, the running
