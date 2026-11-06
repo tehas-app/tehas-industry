@@ -108,6 +108,9 @@ enum Change {
     Ticket(String, u64),
     /// A message in one person's chat about a ticket: only theirs hears.
     Chat(String, u64, String),
+    /// A new answer of the gate's `usage --json`, which holds every
+    /// factory's tokens: every stream hears.
+    Usage,
 }
 
 /// How long an issue read for a ticket page is used again, in seconds. A
@@ -793,6 +796,8 @@ impl App {
         }
         k.last = Some((answer, read, at));
         k.failed = false;
+        drop(k);
+        let _ = self.changes.send(Change::Usage);
         Ok(())
     }
 
@@ -1935,6 +1940,50 @@ impl App {
         }))
     }
 
+    /// The tokens of each issue `f`'s queue shows as work going on, as the
+    /// gate's `by_issue` counts them from the gateway's records, keyed by
+    /// issue: `{"issues": {"31": {"input": 1200, "output": 300}, "32":
+    /// null}}`. Null is "not known": no answer of the gate yet, none for this
+    /// factory, rows that do not read, or no row for the issue yet. It is
+    /// never a 0, which would say a run that never reported is a stalled one.
+    /// Tokens of the factory only, so no page shows another's issues.
+    fn activity_json(&self, f: &str) -> Option<Value> {
+        let tab = self.tabs.get(f)?;
+        let working: Vec<u64> = {
+            let s = lock(&tab.synced);
+            let Some(v) = &s.view else {
+                return Some(json!({"issues": {}}));
+            };
+            v.epics
+                .values()
+                .flat_map(|e| &e.parts)
+                .chain(v.loose.values())
+                .filter(|i| matches!(i.state, queue::State::Running | queue::State::Planning))
+                .map(|i| i.issue)
+                .collect()
+        };
+        let tokens = {
+            let usage = lock(&self.usage);
+            usage
+                .last
+                .as_ref()
+                .and_then(|(answer, _, _)| answer.get("by_issue")?.get(f))
+                .and_then(|rows| achievements::read_tokens(rows).ok())
+        };
+        let issues: serde_json::Map<String, Value> = working
+            .into_iter()
+            .map(|n| {
+                let t = tokens.as_ref().and_then(|t| t.get(&n));
+                let v = t.map_or(
+                    Value::Null,
+                    |t| json!({"input": t.input, "output": t.output}),
+                );
+                (n.to_string(), v)
+            })
+            .collect();
+        Some(json!({"issues": issues}))
+    }
+
     fn presence_json(&self, f: &str, you: &str) -> Value {
         let Some(tab) = self.tabs.get(f) else {
             return Value::Null;
@@ -2175,6 +2224,7 @@ impl App {
             name,
             last: start,
             presence: Value::Null,
+            activity: Value::Null,
             tx,
         };
         tokio::spawn(stream.run(lines, changes));
@@ -2221,6 +2271,8 @@ struct Stream {
     last: i64,
     /// The presence last sent, so an unchanged one is not sent again.
     presence: Value,
+    /// The activity last sent, for the same reason.
+    activity: Value,
     tx: mpsc::Sender<Bytes>,
 }
 
@@ -2248,6 +2300,7 @@ impl Stream {
     ) -> Result<(), ()> {
         self.presence().await?;
         self.queue().await?;
+        self.activity().await?;
         self.waits().await?;
         self.lines().await?;
         let mut tick =
@@ -2262,12 +2315,17 @@ impl Stream {
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 r = changes.recv() => match r {
-                    Ok(Change::Queue(f)) if f == self.factory => self.queue().await?,
+                    Ok(Change::Queue(f)) if f == self.factory => {
+                        self.queue().await?;
+                        self.activity().await?;
+                    }
                     Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
                     Ok(Change::Waits(f)) if f == self.factory => self.waits().await?,
+                    Ok(Change::Usage) => self.activity().await?,
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.queue().await?;
+                        self.activity().await?;
                         self.presence().await?;
                         self.waits().await?;
                     }
@@ -2305,6 +2363,17 @@ impl Stream {
                 Ok(())
             }
         }
+    }
+
+    async fn activity(&mut self) -> Result<(), ()> {
+        let Some(a) = self.app.activity_json(&self.factory) else {
+            return Ok(());
+        };
+        if a == self.activity {
+            return Ok(());
+        }
+        self.activity = a.clone();
+        self.send(event("activity", None, &a)).await
     }
 
     async fn waits(&self) -> Result<(), ()> {
