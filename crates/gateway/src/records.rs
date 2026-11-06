@@ -56,9 +56,38 @@ pub enum Tokens {
     /// As the server reported them.
     Counted(Usage),
     /// An answer that should have said and did not, or was cut off. Not zero.
-    Unknown,
+    Unknown {
+        /// Why the usage could not be read. Absent in lines an older gateway
+        /// wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Unread>,
+    },
     /// No answer to count: a busy answer or an error.
     None,
+}
+
+impl Tokens {
+    /// Usage unknown, for `reason`.
+    pub fn unknown(reason: Unread) -> Self {
+        Tokens::Unknown {
+            reason: Some(reason),
+        }
+    }
+}
+
+/// Why a request that may have reached a model has no usage in its record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unread {
+    /// The caller hung up, before the answer's headers or during its body.
+    Gone,
+    /// A JSON answer longer than the gateway reads on the side for usage.
+    /// The caller still got all of it.
+    TooBig,
+    /// The whole answer came and said no usage.
+    NoUsage,
+    /// The model server's answer broke off with an error.
+    Broken,
 }
 
 /// The size past which the records file is rotated. The readers of the raw
@@ -288,7 +317,7 @@ pub fn totals<'a>(
                 t.output += u.output;
                 t.cached += u.cached.unwrap_or(0);
             }
-            Tokens::Unknown => t.unknown += 1,
+            Tokens::Unknown { .. } => t.unknown += 1,
             Tokens::None => {}
         }
         if let Some(rate) = r.rate() {
