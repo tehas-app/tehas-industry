@@ -99,6 +99,15 @@ MW_MCP_KEY_FILE=~/.config/millwright/<factory>.mcp-key   # mode 600
 MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
 ```
 
+The key file's name says which factory it is for: `<factory>.mcp-key`, or
+`INDUSTRY_MCP_KEY_<FACTORY>` as industry's secrets name it. A key file named
+for another factory stops the verb with 78 before anything is sent, naming the
+key file by its basename. A pair inherited from the environment, as the chat
+exports for its own factory, is used only for that factory; for another, that
+factory's own `INDUSTRY_MCP_KEY_` file beside it is used, and the URL must come
+from its settings. `industry-mcp` names the URL and the key file's basename
+when the server refuses a request.
+
 | Verb | Over MCP |
 | --- | --- |
 | `status` | `factory_status`, as JSON |

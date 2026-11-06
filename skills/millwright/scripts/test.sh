@@ -571,7 +571,7 @@ if [ "$*" = stale ]; then
   [ -r "$STUB/$n.stale" ] && cat "$STUB/$n.stale"
   exit "${STALE_RC:-0}"
 fi
-[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || exit 1
+[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || { [ -z "${SWEEP_ERR:-}" ] || printf '%s\n' "$SWEEP_ERR" >&2; exit 1; }
 cat "$STUB/$n.sweep"
 SH
 chmod +x "$tmp/stub/factory"
@@ -600,6 +600,10 @@ check "a held factory is not recorded as swept" "$swept" \
 cp "$tmp/f2.sweep" "$STUB/f2.sweep"
 rm "$STUB/f2.sweep"
 check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
+check "and the first line it wrote, without the millwright prefix" "f2 health | no status (exit 1: no status from the factory)" \
+  "$(SWEEP_ERR=$'millwright: no status from the factory\nsecond line' ind status | grep '^f2')"
+check "a refusal after another line is still a refusal" "f2 health | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
+  "$(SWEEP_ERR=$'warning: x\nindustry-mcp: factory_status: the MCP server refused the request: 403' ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
 echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
@@ -903,10 +907,18 @@ check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
+[ -z "${MCP_ENV_LOG:-}" ] || echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$MCP_ENV_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
   call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
-  status-sweep) [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"; echo "mcp $*" ;;
+  status-sweep)
+    [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
+    # The refusal as industry-mcp writes it, and a factory's answer.
+    if [ -n "${MCP_REFUSE:-}" ]; then
+      echo "industry-mcp: factory_status: the MCP server refused the request: $MCP_REFUSE (MW_MCP_URL $MW_MCP_URL, MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/})" >&2
+      exit 1
+    fi
+    if [ -n "${MCP_SWEEP:-}" ]; then printf '%s\n' "$MCP_SWEEP"; else echo "mcp $*"; fi ;;
   *) echo "mcp $*" ;;
 esac
 SH
@@ -941,6 +953,76 @@ mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
 check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+# The chat exports its own factory's MCP pair, and a session loads the others
+# with it still set. Each read goes to the loaded factory's URL with that
+# factory's own key file, taken from beside the inherited one, or stops with
+# 78: the inherited pair is never sent.
+mkdir -p "$tmp/secrets"
+echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
+echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+export MCP_ENV_LOG=$tmp/mcp-env.log
+inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair: status dials this factory with its own key" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+# The pair the chat exports for the factory it was started for is that
+# factory's own, and is used as it is.
+: >"$MCP_ENV_LOG"
+MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_M1" mf status >/dev/null 2>&1
+check "this factory's own inherited pair is used" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+# A URL of one factory and a key file of another stop at the load, before the
+# request: the server would answer with the caller's name attached.
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+: >"$MCP_ENV_LOG"
+out=$(mf status 2>&1)
+check "a key file of another factory exits 78" 78 $?
+check "and names the URL's factory and the key file's basename only" \
+  "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+mf status >/dev/null 2>&1
+check "a <factory>.mcp-key of another factory exits 78" 78 $?
+# A pair that agrees is sent, so the refusal cannot fire on a correct one.
+for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
+  m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  : >"$MCP_ENV_LOG"
+  mf status >/dev/null 2>&1
+  check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
+done
+# The sweep through the adapter itself, with the chat's environment: another
+# factory's pair exported, which the sweep clears for each factory. A read
+# that gives no status says why in the sweep's own line.
+mkdir -p "$tmp/sweep-mcp"
+w1() { printf '%s\n' MW_INDUSTRY=i9 MW_FACTORY=w1 MW_REPO=o/r MW_ADAPTER=tehas MW_REACH=mcp "$@" >"$tmp/sweep-mcp/w1.env"; }
+sweep() {
+  MW_FACTORY='' MW_CONFIG_DIR=$tmp/sweep-mcp MW_FACTORY_CMD=$here/factory \
+    MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" "$here/industry" status i9 2>/dev/null
+}
+w1 MW_MCP_URL=http://w1
+check "a sweep the adapter stops for a missing setting says which" \
+  "w1 health | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
+echo key-w1 >"$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+w1 MW_MCP_URL=http://w1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_W1"
+out=$(MCP_REFUSE=401 sweep)
+check "a sweep the server refuses: health with the reason" \
+  "w1 health | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
+check "and not no status" 0 "$(grep -c 'no status' <<<"$out")"
+check "a refused factory is not recorded as swept" 0 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
+out=$(MCP_SWEEP=$'health pass\nfree 1\nqueued 2' sweep)
+check "a sweep of a factory that answers is as before" "w1 ok | free 1, queued 2" "${out%%;*}"
+check "and is recorded as swept" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
+unset MCP_ENV_LOG
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 # The disk goes through the gate: the probe is on the machine, and the read-only
 # server has no tool for it.
 for v in disk "clean --dry-run"; do
@@ -1056,8 +1138,8 @@ check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
 chmod +x "$tmp/bin/industry-foreman"
-check "queue hands its arguments to industry-foreman, with the factory" "chat queue m1 move 12 1" \
-  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
+check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
 check "queue with no move is the read, with the factory alone" "chat queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
@@ -1311,5 +1393,18 @@ check "another salt gives another pick (or the same by chance, never the name)" 
 pick=$(MW_PSEUDONYMS=$tmp/probe.tsv ps "Clash Source")
 printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.tsv"
 check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
+
+# The queue takes no argument (the read) or one move as JSON; anything else
+# is a wrong call, stopped before settings or industry-foreman are looked at,
+# with both forms named.
+q() { MW_FACTORY=f1 "$here/queue" "$@"; }
+err=$(q next 2>&1 >/dev/null)
+check "queue next is not a move: 64" 64 $?
+check "and the usage names the read form" 1 "$(grep -c '^usage: queue  ' <<<"$err")"
+check "and the move's shape" 1 "$(grep -c '{"kind":"loose","issue":9,"at":0}' <<<"$err")"
+check "and says the argument was taken as a move" 1 "$(grep -c "takes a move as JSON, not 'next'" <<<"$err")"
+q '{}' '{}' >/dev/null 2>&1
+check "two arguments: 64" 64 $?
+check "queue --help prints the usage and exits 0" "1" "$("$here/queue" --help | grep -c '^usage: queue  ')"
 
 exit "$fails"
