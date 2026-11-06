@@ -145,9 +145,8 @@ pub fn run<R: Runner, P: Prompt>(
     }
     if let Some(domain) = &a.names {
         let bridge = settings_phase::bridge(&s).map_err(Stop::Settings)?;
-        let chat = s.foreman.as_ref().map(names::ForemanNames::from);
-        let gateway = names::gateway_site(&s);
-        names::apply(r, l, domain, bridge, chat.as_ref(), gateway, say).map_err(Stop::Failed)?;
+        let sites = names::Sites::of(&s, bridge.0);
+        names::apply(r, l, domain, bridge, &sites, say).map_err(Stop::Failed)?;
     } else if !s.developers.is_empty() {
         say(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",

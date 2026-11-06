@@ -16,8 +16,8 @@ use industry::create::{
     Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, slice_check,
-    tokens, upgrade_files, with_mcp,
+    merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
+    slice_check, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -720,7 +720,7 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
         )
     );
     let order: Vec<&str> = steps.iter().map(|s| s.what.as_str()).collect();
-    let tail = &order[order.len() - 6..];
+    let tail = &order[order.len() - 7..];
     assert_eq!(
         tail,
         [
@@ -729,7 +729,8 @@ fn the_install_puts_files_in_place_then_runs_tehas_own_commands() {
             "install.sh",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
-            "install.sh --check"
+            "install.sh --check",
+            "restart a running MCP server on the new env"
         ],
         "tehas's order"
     );
@@ -762,6 +763,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
             "install.sh --check",
+            "restart a running MCP server on the new env",
         ],
         "no checkout; bootstrap.sh user only when the check does not pass"
     );
@@ -778,7 +780,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
         "the release's own command, as a person would run it, with the token already in ~/.config/tehas/env"
     );
     assert_eq!(
-        args(steps.last().unwrap()),
+        args(&steps[steps.len() - 2]),
         format!(
             "exec acme-web --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
              --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
@@ -1007,7 +1009,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         "{}",
         calls[0]
     );
-    let last = calls.last().unwrap();
+    let last = calls.iter().rev().nth(1).unwrap();
     assert!(
         last.ends_with("runuser -u tehas -- ./install.sh --check"),
         "{last}"
@@ -1021,7 +1023,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         !calls.iter().any(|c| c.contains(TOKEN)),
         "the token is pushed as a file, never on a command line"
     );
-    assert_eq!(ran.last().unwrap(), "install.sh --check");
+    assert_eq!(ran[ran.len() - 2], "install.sh --check");
 }
 
 #[test]
@@ -1213,7 +1215,14 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         "the copy with the size's concurrency: {pushed}"
     );
     assert!(calls.iter().any(|c| c.contains(".config/tehas/env --uid")));
-    assert!(calls.last().unwrap().ends_with("./install.sh --check"));
+    assert!(
+        calls
+            .iter()
+            .rev()
+            .nth(1)
+            .unwrap()
+            .ends_with("./install.sh --check")
+    );
 }
 
 #[test]
@@ -1529,20 +1538,12 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
         "the installer runs it"
     );
+    let check = calls.iter().rev().nth(1).unwrap();
     assert!(
-        calls.last().unwrap().ends_with(
-            "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
-        --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env "
-                .to_owned()
-                .trim_end()
-        ) || calls
-            .last()
-            .unwrap()
-            .ends_with("runuser -u tehas -- ./install.sh --check"),
-        "{}",
-        calls.last().unwrap()
+        check.ends_with("runuser -u tehas -- ./install.sh --check"),
+        "{check}"
     );
-    assert_eq!(said.last().unwrap(), "install.sh --check");
+    assert_eq!(said[said.len() - 2], "install.sh --check");
 }
 
 #[test]
@@ -1573,7 +1574,14 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
         calls.iter().any(|c| c.contains("/bin/tehas setup ")),
         "and setup, which changes nothing that is right"
     );
-    assert!(calls.last().unwrap().ends_with("./install.sh --check"));
+    assert!(
+        calls
+            .iter()
+            .rev()
+            .nth(1)
+            .unwrap()
+            .ends_with("./install.sh --check")
+    );
 }
 
 #[test]
@@ -1756,6 +1764,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "start the edge router where it is wanted",
             LEVEL_TOOLS,
             "install.sh --check",
+            "restart a running MCP server on the new env",
         ]
     );
     let push = steps
@@ -1941,6 +1950,9 @@ impl Dirs {
 const ENV_AT: &str = "acme-web/home/tehas/.config/tehas/env";
 const ENABLE: &str = "runuser -u tehas -- systemctl --user enable tehas-mcp.service";
 const RESTART: &str = "runuser -u tehas -- systemctl --user restart tehas-mcp.service";
+const TRY_RESTART: &str = "runuser -u tehas -- sh -c systemctl --user is-active --quiet \
+                           tehas-mcp.service || exit 0; exec systemctl --user try-restart \
+                           tehas-mcp.service";
 
 #[test]
 fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
@@ -1949,7 +1961,9 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
         with_mcp(
             "GH_TOKEN=gh\nTEHAS_MCP=0\nexport TEHAS_MCP_KEYS=\"old\"\n",
             &all,
-            "acme-web"
+            "acme-web",
+            true,
+            false
         )
         .unwrap(),
         format!(
@@ -1962,7 +1976,7 @@ fn a_chat_factory_gets_the_switch_and_industrys_key_in_its_tokens() {
 
 #[test]
 fn a_chat_factory_needs_a_good_mcp_key() {
-    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web").unwrap_err();
+    let e = with_mcp("GH_TOKEN=gh\n", "GH_TOKEN=gh\n", "acme-web", true, false).unwrap_err();
     assert!(
         e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("init"),
         "{e}"
@@ -1973,7 +1987,7 @@ fn a_chat_factory_needs_a_good_mcp_key() {
         "quote\"0123456789abcdefghijklmnopqrstu",
     ] {
         let all = format!("INDUSTRY_MCP_KEY_ACME_WEB={bad}\n");
-        let e = with_mcp("", &all, "acme-web").unwrap_err();
+        let e = with_mcp("", &all, "acme-web", true, false).unwrap_err();
         assert!(
             e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
             "{bad:?}: {e}"
@@ -2032,7 +2046,35 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
         },
         &sources(&files, checkout()),
     );
-    assert!(!steps.iter().any(|s| s.what.contains("MCP")));
+    assert!(!steps.iter().any(|s| s.what.contains("switch the MCP")));
+    assert!(!steps.iter().any(|s| s.what.contains("start the MCP")));
+}
+
+/// A factory that left `[chat]` and `[concierge]` has an env with no keys, and
+/// tehas's server stays stopped on that, but only once something restarts it.
+#[test]
+fn an_install_with_no_mcp_ends_a_running_server_and_its_old_keys() {
+    let files = ["instance.env".to_owned()];
+    let setup = setup();
+    for from in [checkout(), From::Release { setup: &setup }] {
+        let steps = install_steps(
+            &machine(),
+            Ids {
+                uid: 1001,
+                gid: 1002,
+            },
+            &sources(&files, from),
+        );
+        let last = steps.last().unwrap();
+        assert_eq!(last.what, "restart a running MCP server on the new env");
+        assert!(
+            args(last).ends_with(TRY_RESTART),
+            "it starts nothing that is off: {}",
+            args(last)
+        );
+        let at = |what: &str| steps.iter().position(|s| s.what == what).unwrap();
+        assert!(at("install.sh --check") < at(&last.what));
+    }
 }
 
 #[test]
@@ -2085,6 +2127,175 @@ fn a_chat_factory_without_a_good_mcp_key_touches_nothing() {
     }
 }
 
+const DASHBOARD_KEY: &str = "dashkey0123456789abcdefghijklmnopqrstuv";
+
+#[test]
+fn with_mcp_concierge_alone() {
+    let all = format!("GH_TOKEN=gh\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n");
+    let env = with_mcp(
+        "GH_TOKEN=gh\nTEHAS_MCP_DASHBOARD_KEYS=old\n",
+        &all,
+        "acme-web",
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        env,
+        format!(
+            "GH_TOKEN=gh\n# Set by industry: the concierge reads this factory through its MCP server.\n\
+             TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
+        )
+    );
+    assert!(!env.contains("TEHAS_MCP_KEYS"), "no full key: {env}");
+}
+
+#[test]
+fn with_mcp_both() {
+    let all = format!(
+        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={DASHBOARD_KEY}\n"
+    );
+    let env = with_mcp("", &all, "acme-web", true, true).unwrap();
+    assert_eq!(env.matches("TEHAS_MCP=1\n").count(), 1, "{env}");
+    assert!(
+        env.contains(&format!("\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
+        "{env}"
+    );
+    assert!(
+        env.contains(&format!("\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n")),
+        "{env}"
+    );
+}
+
+#[test]
+fn with_mcp_refuses_a_bad_key() {
+    let e = with_mcp("", "GH_TOKEN=gh\n", "acme-web", false, true).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB") && e.contains("init"),
+        "{e}"
+    );
+    let bad = "has a space 0123456789abcdefghijklmnop";
+    let all = format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={bad}\n");
+    let e = with_mcp("", &all, "acme-web", false, true).unwrap_err();
+    assert!(e.contains("at least 32") && !e.contains(bad), "{e}");
+}
+
+#[test]
+fn with_mcp_refuses_one_key_in_both_lists() {
+    // tehas stops its server on it: a key's scope must not be a guess.
+    let all = format!(
+        "INDUSTRY_MCP_KEY_ACME_WEB={MCP_KEY}\nINDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={MCP_KEY}\n"
+    );
+    let e = with_mcp("", &all, "acme-web", true, true).unwrap_err();
+    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
+    assert!(!e.contains(MCP_KEY), "{e}");
+}
+
+fn concierge_of(name: &str, managed: bool) -> settings::Concierge {
+    settings::Concierge {
+        listen: "0.0.0.0:8491".parse().unwrap(),
+        url: "https://concierge.example.org".into(),
+        address_header: "cf-connecting-ip".into(),
+        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
+        model: "qwen3.8-flash-next".into(),
+        pool: "main".into(),
+        app: None,
+        limits: settings::Limits::default(),
+        factories: [(
+            name.to_owned(),
+            settings::ConciergeFactory {
+                repo: "acme/web".into(),
+                dashboard: "https://acme-web.example.org".into(),
+                mcp_url: "http://acme-web.example.org/mcp".into(),
+                managed,
+            },
+        )]
+        .into(),
+    }
+}
+
+impl Dirs {
+    fn dashboard_key(&self, key: &str) {
+        let shared = self.secrets.join(SHARED);
+        std::fs::write(
+            &shared,
+            format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={key}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn create_turns_the_server_on_for_a_concierge_factory() {
+    let d = Dirs::new();
+    d.dashboard_key(DASHBOARD_KEY);
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", true));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!(
+            "TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
+        )),
+        "{env}"
+    );
+    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
+    assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
+}
+
+#[test]
+fn a_concierge_factory_without_its_key_touches_nothing() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", true));
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_factory_the_concierge_manages_is_told_of_its_panel() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    assert_eq!(panel_note(&s, "acme-web"), None);
+    s.concierge = Some(concierge_of("acme-web", false));
+    assert_eq!(panel_note(&s, "acme-web"), None, "not managed: not ours");
+    s.concierge = Some(concierge_of("acme-web", true));
+    let note = panel_note(&s, "acme-web").unwrap();
+    assert!(note.contains("sudo industry concierge create"), "{note}");
+    assert_eq!(panel_note(&s, "acme-api"), None);
+}
+
+#[test]
+fn a_factory_the_concierge_does_not_manage_is_left_alone() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.concierge = Some(concierge_of("acme-web", false));
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains("TEHAS_MCP"), "{env}");
+    assert!(!fake.calls().iter().any(|c| c.ends_with(ENABLE)));
+    assert!(!fake.calls().iter().any(|c| c.ends_with(RESTART)));
+}
+
+#[test]
+fn a_factory_taken_out_of_both_has_its_server_restarted_without_the_keys() {
+    let d = Dirs::new();
+    d.mcp_key(MCP_KEY);
+    let s = d.release();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(!env.contains(MCP_KEY), "{env}");
+    assert!(fake.calls().iter().any(|c| c.ends_with(TRY_RESTART)));
+}
+
 #[test]
 fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
     let d = Dirs::new();
@@ -2095,7 +2306,8 @@ fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
     run_create(&fake, &d, &s).unwrap();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(!env.contains("TEHAS_MCP"), "{env}");
-    assert!(!fake.calls().iter().any(|c| c.contains("tehas-mcp")));
+    assert!(!fake.calls().iter().any(|c| c.ends_with(ENABLE)));
+    assert!(!fake.calls().iter().any(|c| c.ends_with(RESTART)));
 }
 
 // --- A refused setup puts the previous files back ---------------------------

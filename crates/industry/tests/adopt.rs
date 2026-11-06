@@ -348,7 +348,8 @@ fn after_the_move_the_tools_docs_and_units_follow() {
         "{enable}"
     );
     assert!(
-        said.iter().any(|l| l.contains("tehas-mcp.service")),
+        said.iter()
+            .any(|l| l.contains("tehas-mcp.service") && l.contains("[concierge]")),
         "{said:?}"
     );
     assert!(
