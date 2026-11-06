@@ -53,10 +53,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
         (the worktree stays), 64 bad argument, 78 a setting missing or the
         checkout is of another repository
   stuck    the factory's open pull requests that are stopped, one a line:
-             stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> since=<ISO> for=<age> <title>
+             stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
            cap, since and for are - when GitHub does not say. since is when
-           needs-human-attention last went on the issue.
+           needs-human-attention last went on the issue. checks is ok,
+           failing, pending, none (no check on the head) or unreadable (the
+           read failed or was cut short), never a pass it did not read.
   titles   with the output of `tehas api --json` on standard input, keeps
            the title rule of the factory's pull requests through REST, unless
            the factory lists pr-title, one a line:
@@ -309,7 +311,8 @@ fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    let found = match Gh::ambient().pulls(&f.repo) {
+    let gh = Gh::ambient();
+    let found = match gh.pulls(&f.repo) {
         Ok(p) => p,
         Err(why) => {
             eprintln!("industry-millwright: {why}");
@@ -320,7 +323,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    for line in pulls::stuck(&found, &f.login, now) {
+    for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
         println!("{line}");
     }
     ExitCode::SUCCESS

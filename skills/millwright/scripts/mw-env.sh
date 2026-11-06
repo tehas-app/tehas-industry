@@ -65,6 +65,16 @@ mw_trait_ok() {
   esac
 }
 
+# Prints the words of MW_TRAITS that have no traits/<key>-<value>.md, one a
+# line. Such a word is allowed, but step 0 of a pass reads nothing for it.
+mw_traits_unread() {
+  local d w
+  d="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/traits"
+  for w in ${MW_TRAITS:-}; do
+    [ -r "$d/${w%%=*}-${w#*=}.md" ] || echo "$w"
+  done
+}
+
 # Prints MW_RESERVED expanded, one number a line. Exit 1 on a word that is
 # not a number or a range a-b with a <= b. A range is capped at 10000
 # numbers: a typo should fail, not print millions of lines.
