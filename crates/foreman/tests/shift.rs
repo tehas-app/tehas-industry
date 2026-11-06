@@ -1,5 +1,8 @@
 use foreman::session::SYSTEM;
-use foreman::shift::{HANDOVER_MAX, ShiftEnd, Why, cut, millwright, record, skills_commit};
+use foreman::shift::{
+    FIRST_TOOLS, HANDOVER_MAX, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright, record,
+    skills_commit,
+};
 use serde_json::Value;
 
 fn end() -> ShiftEnd {
@@ -8,6 +11,27 @@ fn end() -> ShiftEnd {
         minutes: 480,
         peak: 54210,
         start_size: Some(19450),
+        first_size: Some(15200),
+        first_tools: vec![
+            ToolSize {
+                tool: "bash".into(),
+                head: "factory status --json".into(),
+                bytes: 41000,
+            },
+            ToolSize {
+                tool: "read".into(),
+                head: "/skills/millwright/references/parks.md".into(),
+                bytes: 23000,
+            },
+        ],
+    }
+}
+
+fn size(bytes: u64) -> ToolSize {
+    ToolSize {
+        tool: "bash".into(),
+        head: format!("cat {bytes}"),
+        bytes,
     }
 }
 
@@ -44,15 +68,52 @@ fn a_record_is_one_line_of_json() {
 }
 
 #[test]
+fn a_record_names_what_filled_the_context_before_the_first_pass_ended() {
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, None)).unwrap();
+    assert_eq!(v["first_size"], 15200);
+    assert_eq!(
+        v["first_tools"],
+        serde_json::json!([
+            {"tool": "bash", "head": "factory status --json", "bytes": 41000},
+            {"tool": "read", "head": "/skills/millwright/references/parks.md", "bytes": 23000},
+        ])
+    );
+}
+
+#[test]
+fn keep_largest_keeps_the_largest_in_order() {
+    let mut kept = Vec::new();
+    for bytes in [5, 90, 1, 40, 90, 7, 60, 2] {
+        keep_largest(&mut kept, size(bytes));
+    }
+    let bytes: Vec<u64> = kept.iter().map(|t| t.bytes).collect();
+    assert_eq!(bytes, vec![90, 90, 60, 40, 7]);
+    assert_eq!(kept.len(), FIRST_TOOLS);
+}
+
+#[test]
+fn keep_largest_drops_one_smaller_than_all_kept() {
+    let mut kept: Vec<ToolSize> = (10..15).map(size).collect::<Vec<_>>();
+    kept.reverse();
+    let before = kept.clone();
+    keep_largest(&mut kept, size(3));
+    assert_eq!(kept, before);
+}
+
+#[test]
 fn a_record_without_a_handover_says_null() {
     let shift_end = ShiftEnd {
         why: Why::Context,
         start_size: None,
+        first_size: None,
+        first_tools: Vec::new(),
         ..end()
     };
     let v: Value = serde_json::from_str(&record(&shift_end, 1, None, None)).unwrap();
     assert_eq!(v["why"], "context");
     assert_eq!(v["start_size"], Value::Null);
+    assert_eq!(v["first_size"], Value::Null);
+    assert_eq!(v["first_tools"], serde_json::json!([]));
     assert_eq!(v["handover"], Value::Null);
 }
 

@@ -9,7 +9,7 @@
 //! The session also carries out a shift change, once the pacer asks for one:
 //! the handover turn gives no lines, and the next pi starts from it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
@@ -29,7 +29,7 @@ use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scrub::Scrub;
-use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd};
+use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use crate::store::Store;
 
 /// The rules and the voice pi is given, beside the skill.
@@ -191,6 +191,7 @@ impl Session {
             turn: Turn::default(),
             shift_id: None,
             skills_commit: None,
+            calls: HashMap::new(),
             transcript: None,
             pi_tx,
             pi_rx,
@@ -254,6 +255,8 @@ struct Keeper {
     shift_id: Option<i64>,
     /// The skills this pi started with, if the commit is known.
     skills_commit: Option<String>,
+    /// The head of each tool call this pi started and has not ended, by id.
+    calls: HashMap<String, String>,
     /// Counts the processes started, so a record of an earlier one is not
     /// taken for the current one's.
     generation: u64,
@@ -417,6 +420,7 @@ impl Keeper {
         };
         self.generation += 1;
         let generation = self.generation;
+        self.calls.clear();
         let tx = self.pi_tx.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -561,6 +565,19 @@ impl Keeper {
         }
     }
 
+    /// The size of the tool result this record ends, with the head of the
+    /// call it ends. For the shift record only, so a call never seen starting
+    /// still counts, with no head.
+    fn tool_size(&mut self, raw: &str) -> Option<ToolSize> {
+        if let Some((id, head)) = rpc::tool_call(raw) {
+            self.calls.insert(id, head);
+            return None;
+        }
+        let (id, tool, bytes) = rpc::tool_result(raw)?;
+        let head = self.calls.remove(&id).unwrap_or_default();
+        Some(ToolSize { tool, head, bytes })
+    }
+
     /// Appends to `<state>/shifts/<factory>.jsonl`. It is for watching growth
     /// over weeks, so a failure changes nothing else.
     fn keep_record(&self, end: &ShiftEnd, handover: Option<&str>) {
@@ -666,6 +683,9 @@ impl Keeper {
         };
         self.raw(&raw);
         self.count_skill_read(&raw);
+        if let Some(t) = self.tool_size(&raw) {
+            self.feed(Input::Tool(t)).await;
+        }
         if took(&raw) {
             self.heard = true;
         }

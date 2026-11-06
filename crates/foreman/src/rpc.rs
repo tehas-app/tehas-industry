@@ -313,3 +313,53 @@ pub fn skill_read(raw: &str, skills: &Path) -> Option<String> {
     let inside = path.strip_prefix(skills).ok()?.to_str()?;
     (!inside.is_empty()).then(|| inside.to_string())
 }
+
+/// A tool call this record of pi's stream starts: its id, and the start of
+/// what it was asked, at most `HEAD_MAX` characters. A shell command's head
+/// is its first line, a read's its path, anything else its arguments.
+pub fn tool_call(raw: &str) -> Option<(String, String)> {
+    if !raw.contains("tool_execution_start") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(raw).ok()?;
+    if record["type"] != "tool_execution_start" {
+        return None;
+    }
+    let id = record["toolCallId"].as_str()?.to_string();
+    let args = &record["args"];
+    let head = match (args["command"].as_str(), args["path"].as_str()) {
+        (Some(c), _) => c.lines().next().unwrap_or_default().to_string(),
+        (None, Some(p)) => p.to_string(),
+        (None, None) => args.to_string(),
+    };
+    let head = match head.char_indices().nth(crate::shift::HEAD_MAX) {
+        Some((at, _)) => head[..at].to_string(),
+        None => head,
+    };
+    Some((id, head))
+}
+
+/// A tool call this record of pi's stream ends: its id, the tool's name, and
+/// the bytes of text in its result, which is what reaches the context.
+pub fn tool_result(raw: &str) -> Option<(String, String, u64)> {
+    if !raw.contains("tool_execution_end") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(raw).ok()?;
+    if record["type"] != "tool_execution_end" {
+        return None;
+    }
+    let id = record["toolCallId"].as_str()?.to_string();
+    let tool = record["toolName"].as_str().unwrap_or_default().to_string();
+    let bytes = record["result"]["content"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .map(|t| t.len() as u64)
+                .sum()
+        })
+        .unwrap_or(0);
+    Some((id, tool, bytes))
+}
