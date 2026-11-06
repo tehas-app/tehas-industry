@@ -206,6 +206,7 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .endpoints dt { font-weight: 600; }
 .endpoints dd { margin: 2px 0 12px; color: var(--text-quiet); }
 .endpoints dd code { color: var(--text); overflow-wrap: anywhere; }
+.features ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; list-style: none; }
 .landing table { width: 100%; border-collapse: collapse; }
 .landing th { text-align: left; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding: 11px 20px; border-bottom: var(--edge) solid var(--rule); }
 .landing td { padding: 12px 20px; font-size: max(var(--type-small), 13px); border-bottom: var(--edge) solid var(--rule); vertical-align: top; }

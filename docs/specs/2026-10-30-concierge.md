@@ -448,7 +448,9 @@ Four. The repository is never an argument.
   does not reach the factory or GitHub.
 - `issue` asks `factory_issues` with no stage, and looks the number up in
   `queued`, `planning.issues`, `running`, `awaiting`, `stopped` and `completed`, in
-  that order. It is a pull request when GitHub's answer has `pull_request`, and the
+  that order. An issue listed only under a key that is not one of these, a
+  stage tehas added later, has the stage `unknown`, and one listed nowhere
+  has none. It is a pull request when GitHub's answer has `pull_request`, and the
   result says so. A 404 is "no such issue".
 - `propose_issue` makes at most 5 drafts in a conversation. The sixth is a tool
   error.
