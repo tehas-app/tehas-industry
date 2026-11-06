@@ -432,7 +432,8 @@ pub fn tabs(body: &str) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the pools
-/// with their factories, then the panels of `opts`, each drawn already: the
+/// with their factories, then foreman's liveness, then the panels of `opts`,
+/// each drawn already: the
 /// tokens, millwright's activity and the achievements. The endpoints come last.
 pub struct Landing {
     /// When the page is drawn, in seconds since the epoch.
@@ -471,6 +472,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
             }
         }
     }
+    body.push_str(&crate::liveness::panel(status, opts.now));
     body.push_str(&opts.usage);
     body.push_str(&opts.activity);
     body.push_str(&opts.achievements);

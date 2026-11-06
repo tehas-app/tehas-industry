@@ -88,6 +88,10 @@ A factory's settings come from two places. Run every script with
      review and triage (10 minutes, 3 and 24 hours when unset). The
      scripts do not read them; `industry settings check` and
      `industry-foreman` refuse one that is not a whole number in range.
+   - `MW_PASS_MAX_AGE`, optional: the seconds after which the industry
+     loop reports this factory's millwright stopped, with no pass finished
+     (three pass intervals when unset, from one interval to 86400). The
+     scripts do not read it either.
 
    Beside it, `millwright.md` holds notes about this factory only, in prose:
    who decides what, what is held and why, quirks of its product. Every pass
