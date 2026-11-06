@@ -19,6 +19,7 @@ pub mod scrub;
 pub mod session;
 pub mod shift;
 pub mod store;
+pub mod ticket_chat;
 pub mod tickets;
 pub mod usage;
 pub mod watch;

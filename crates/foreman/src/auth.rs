@@ -312,6 +312,13 @@ impl Auth {
         Ok((id, handoff.path))
     }
 
+    /// A session for `person`, whose token was had some other way than this
+    /// server's web flow, as a test has it: what `finish` opens once GitHub
+    /// answered. Returns the session id the cookie carries.
+    pub fn open_session(&self, person: Person, now: i64) -> Result<String, String> {
+        self.open(person, None, now)
+    }
+
     /// A new session for `person`, of `family` or a family of its own.
     fn open(&self, person: Person, family: Option<String>, now: i64) -> Result<String, String> {
         let id = random_id()?;

@@ -581,6 +581,18 @@ async fn serve(s: Serve) -> ExitCode {
     }
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
+    app.keep_tickets(
+        watched
+            .iter()
+            .map(|(w, _)| foreman::ticket_chat::Setup {
+                factory: w.name.clone(),
+                repo: w.repo.clone(),
+                tickets: w.tickets,
+                markers: w.markers.clone(),
+            })
+            .collect(),
+        Arc::clone(&gh) as Arc<dyn foreman::ticket_chat::Issues>,
+    );
     app.set_known(r.known);
     for (w, session) in watched {
         tokio::spawn(watch::watch(

@@ -36,7 +36,8 @@ use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
 use crate::session::Session;
-use crate::store::Store;
+use crate::store::{ChatKind, Store};
+use crate::ticket_chat::{self, Issues, Setup as TicketSetup};
 use crate::usage::{self, Book, Live, Panel, Usage};
 
 /// The largest request body taken: a message or a move is far smaller.
@@ -100,6 +101,24 @@ enum Change {
     Queue(String),
     Presence(String),
     Waits(String),
+    /// A press on a ticket of a factory: every chat about it hears.
+    Ticket(String, u64),
+    /// A message in one person's chat about a ticket: only theirs hears.
+    Chat(String, u64, String),
+}
+
+/// How long an issue read for a ticket page is used again, in seconds. A
+/// press reads it afresh.
+const ISSUE_FRESH: i64 = 15;
+/// The most issues kept read for ticket pages.
+const ISSUES_KEPT: usize = 256;
+
+/// The ticket pages of the factories of `[foreman]`: what each needs, GitHub
+/// to read and write a ticket, and the issues read lately.
+struct Tickets {
+    issues: Arc<dyn Issues>,
+    setups: BTreeMap<String, TicketSetup>,
+    read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
 }
 
 /// The token use the landing page shows.
@@ -145,6 +164,8 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<Arc<Auth>>,
+    /// The ticket pages, once `serve` sets them.
+    tickets: OnceLock<Tickets>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -380,7 +401,18 @@ impl App {
             activity: Mutex::new(activity::Kept::default()),
             achievements: Mutex::new(Achievements::default()),
             auth: OnceLock::new(),
+            tickets: OnceLock::new(),
         })
+    }
+
+    /// The factories whose ticket pages this serves, and GitHub to read and
+    /// write their tickets.
+    pub fn keep_tickets(&self, setups: Vec<TicketSetup>, issues: Arc<dyn Issues>) {
+        let _ = self.tickets.set(Tickets {
+            issues,
+            setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
+            read: Mutex::new(BTreeMap::new()),
+        });
     }
 
     /// From now on nothing is served without a GitHub sign-in.
@@ -931,6 +963,20 @@ impl App {
         Ok(match (&method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
+            (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
+            (&Method::GET, ["api", f, "ticket", n]) => {
+                let (f, n) = ((*f).to_owned(), (*n).to_owned());
+                self.ticket_json(&f, &n, &req).await
+            }
+            (_, ["api", f, "ticket", n, rest]) => {
+                let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
+                match (&method, rest) {
+                    (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
+                    (&Method::POST, "say") => self.ticket_say(&f, &n, req).await,
+                    (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
+                    _ => not_found(),
+                }
+            }
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.tabs.get(*f) else {
                     return Ok(not_found());
@@ -961,9 +1007,412 @@ impl App {
     /// The GitHub login of who signed in with `req`'s cookie, when the site
     /// has a sign-in.
     fn login(&self, req: &Request<Incoming>) -> Option<String> {
+        self.person(req).map(|p| p.login)
+    }
+
+    /// Who signed in with `req`'s cookie, when the site has a sign-in.
+    fn person(&self, req: &Request<Incoming>) -> Option<auth::Person> {
         let cookie = req.headers().get(header::COOKIE)?.to_str().ok();
-        let person = self.auth.get()?.person(cookie, now())?;
-        Some(person.login)
+        self.auth.get()?.person(cookie, now())
+    }
+
+    /// The ticket pages' setup of `f` and the issue `n` names, or the
+    /// answer: 404 for a factory with no ticket pages, 400 for a number
+    /// that is not an issue's.
+    fn ticket_of(
+        &self,
+        f: &str,
+        n: &str,
+    ) -> Result<(&Tickets, &TicketSetup, u64), Box<Response<Out>>> {
+        let t = self.tickets.get().ok_or_else(|| Box::new(not_found()))?;
+        let setup = t
+            .setups
+            .get(f)
+            .filter(|_| self.tabs.contains_key(f))
+            .ok_or_else(|| Box::new(not_found()))?;
+        let n = ticket_chat::issue_number(n).ok_or_else(|| {
+            refuse(
+                StatusCode::BAD_REQUEST,
+                "the issue number is not a number from 1 to 999999999",
+            )
+        })?;
+        Ok((t, setup, n))
+    }
+
+    /// Issue `n` of `setup`'s repository: the one read in the last
+    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now.
+    async fn read_issue(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        fresh: bool,
+    ) -> Result<Option<Value>, String> {
+        let key = (setup.factory.clone(), n);
+        let at = now();
+        if !fresh
+            && let Some((when, v)) = lock(&t.read).get(&key)
+            && at - when < ISSUE_FRESH
+        {
+            return Ok(Some(v.clone()));
+        }
+        let got = t.issues.issue(&setup.repo, n).await?;
+        let mut read = lock(&t.read);
+        match &got {
+            Some(v) => {
+                if read.len() >= ISSUES_KEPT
+                    && let Some(oldest) = read
+                        .iter()
+                        .min_by_key(|(_, (w, _))| *w)
+                        .map(|(k, _)| k.clone())
+                {
+                    read.remove(&oldest);
+                }
+                read.insert(key, (at, v.clone()));
+            }
+            None => {
+                read.remove(&key);
+            }
+        }
+        Ok(got)
+    }
+
+    /// What `n` waits on and where it sits in an epic, as the last sync saw.
+    fn waits_of(&self, f: &str, n: u64) -> (Vec<u64>, Option<(u64, usize)>) {
+        let Some(tab) = self.tabs.get(f) else {
+            return (Vec::new(), None);
+        };
+        let s = lock(&tab.synced);
+        match &s.view {
+            Some(v) => (ticket_chat::waits_of(v, n), ticket_chat::epic_of(v, n)),
+            None => (Vec::new(), None),
+        }
+    }
+
+    /// `login`'s view of ticket `n`: its state, what may be pressed, their
+    /// chat and the logbook. 404 when GitHub has no such issue.
+    async fn ticket_view(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        login: &str,
+    ) -> Result<Value, Box<Response<Out>>> {
+        let issue = match self.read_issue(t, setup, n, false).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return Err(Box::new(not_found())),
+            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+        };
+        let f = setup.factory.as_str();
+        let (waits, epic) = self.waits_of(f, n);
+        let managed = setup.managed();
+        let now_is = ticket_chat::state(&issue, managed, &waits);
+        let stored = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        let own = self.store.chat(f, n, login).map_err(stored)?;
+        let presses = self.store.presses(f, n).map_err(stored)?;
+        let history = if managed {
+            self.store
+                .ticket(f, n)
+                .map_err(stored)?
+                .map(|(_, h)| h)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(ticket_chat::view(&ticket_chat::Page {
+            factory: f,
+            number: n,
+            issue: &issue,
+            managed,
+            now: &now_is,
+            epic,
+            allowed: setup.markers.contains(login),
+            login,
+            own: &own,
+            presses: &presses,
+            history: &history,
+        }))
+    }
+
+    fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+        match self.ticket_of(f, n) {
+            Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
+            Err(r) => *r,
+        }
+    }
+
+    async fn ticket_json(&self, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        match self.ticket_view(t, setup, n, &person.login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// A message in the person's own chat about the ticket. It stays there
+    /// until they press "Add to logbook" on it.
+    async fn ticket_say(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["text"].as_str().map(|t| t.trim().to_owned()))
+            .unwrap_or_default();
+        if text.is_empty() {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        }
+        if text.chars().count() > ticket_chat::SAY_MAX {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
+            );
+        }
+        match self.read_issue(t, setup, n, false).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        }
+        if let Err(e) = self
+            .store
+            .chat_add(f, n, &person.login, now(), ChatKind::Say, &text)
+        {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+        let _ = self
+            .changes
+            .send(Change::Chat(f.to_owned(), n, person.login.clone()));
+        match self.ticket_view(t, setup, n, &person.login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// A press on the ticket page: written to GitHub as the person who
+    /// pressed, once the server has read the ticket afresh and found the
+    /// press may be made. A ticket that is worked on, waits, or changed since
+    /// the page was drawn is refused with the page's own words.
+    async fn ticket_act(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a press");
+        };
+        let login = person.login.as_str();
+        // "Add to logbook" names a message of the person's own chat; the
+        // text posted is the one kept, not one the page sends.
+        let mut logs = None;
+        let action = if asked["kind"] == "log" {
+            let Some(id) = asked["row"].as_i64() else {
+                return error(StatusCode::BAD_REQUEST, "the press names no message");
+            };
+            match self.store.chat_row(f, n, login, id) {
+                Ok(Some(r)) if r.kind == ChatKind::Say && r.logged.is_none() => {
+                    logs = Some(r.id);
+                    queue::ticket::Action::Log { text: r.text }
+                }
+                Ok(Some(_)) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "That message is in the logbook already.",
+                    );
+                }
+                Ok(None) => return not_found(),
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        } else {
+            match serde_json::from_value::<queue::ticket::Action>(asked) {
+                Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+                    return error(StatusCode::BAD_REQUEST, "the body is not a press");
+                }
+                Ok(a) => a,
+            }
+        };
+        if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
+            return error(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY);
+        }
+        let issue = match self.read_issue(t, setup, n, true).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        };
+        let (waits, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::state(&issue, setup.managed(), &waits);
+        if let Some(why) =
+            ticket_chat::refused(&now_is, &action, login, setup.markers.contains(login))
+        {
+            return error(StatusCode::CONFLICT, &why);
+        }
+        if let queue::ticket::Action::Answer { choice } = &action
+            && !ticket_chat::choices(&issue)
+                .iter()
+                .any(|c| c == choice.trim())
+        {
+            return error(
+                StatusCode::CONFLICT,
+                "That is not one of the question's answers.",
+            );
+        }
+        let step = match queue::ticket::act(&now_is, &action, login) {
+            Ok(s) => s,
+            Err(why) => return error(StatusCode::CONFLICT, &why),
+        };
+        if let queue::ticket::Action::Top = action
+            && let Err(r) = self.to_top(f, n).await
+        {
+            return *r;
+        }
+        let url = match t.issues.write(&setup.repo, n, &step, person.token()).await {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("industry-foreman: {f}: #{n}: {e}");
+                return error(StatusCode::BAD_GATEWAY, &e);
+            }
+        };
+        let at = now();
+        let words = ticket_chat::pressed(&action, login);
+        let kept = self
+            .store
+            .chat_add(f, n, login, at, ChatKind::Press, &words)
+            .and_then(|id| self.store.chat_logged(id, &url))
+            .and_then(|()| logs.map_or(Ok(()), |id| self.store.chat_logged(id, &url)));
+        if let Err(e) = kept {
+            // GitHub has the press; only the chat's copy of it is lost.
+            eprintln!("industry-foreman: {f}: #{n}: {e}");
+        }
+        lock(&t.read).remove(&(f.to_owned(), n));
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
+        match self.ticket_view(t, setup, n, login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// "To the top": `n` first in Priority, as a drag there would put it.
+    async fn to_top(&self, f: &str, n: u64) -> Result<(), Box<Response<Out>>> {
+        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        {
+            let _moves = tab.moves.lock().await;
+            let Some(view) = lock(&tab.synced).view.clone() else {
+                return Err(refuse(
+                    StatusCode::CONFLICT,
+                    "The queue has not been read from GitHub yet. Try again in a minute.",
+                ));
+            };
+            let pin = if view.epics.contains_key(&n) {
+                queue::Pin::Epic(n)
+            } else {
+                queue::Pin::Issue(n)
+            };
+            let order = self
+                .store
+                .order(f)
+                .map(|o| queue::reconcile(&o, &view))
+                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            let after = queue::apply(&order, &view, &Move::Pin { pin, at: 0 })
+                .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
+            self.store
+                .set_order(f, &after)
+                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        Ok(())
+    }
+
+    /// One person's stream of a ticket: their view of it now, and again
+    /// each time it may have changed: a press on this ticket, their own
+    /// message, a sync of the factory. Nothing of another ticket or another
+    /// person's chat is sent.
+    fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+        let n = match self.ticket_of(f, n) {
+            Ok((_, _, n)) => n,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let mut changes = self.changes.subscribe();
+        let (tx, rx) = mpsc::channel(16);
+        let app = Arc::clone(&self);
+        let f = f.to_owned();
+        let login = person.login;
+        tokio::spawn(async move {
+            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, login: String| async move {
+                let Some(t) = app.tickets.get() else {
+                    return false;
+                };
+                let Some(setup) = t.setups.get(&f) else {
+                    return false;
+                };
+                match app.ticket_view(t, setup, n, &login).await {
+                    Ok(v) => tx.send(event("ticket", None, &v)).await.is_ok(),
+                    // A failed read keeps what the page has; the next change
+                    // tries again.
+                    Err(_) => !tx.is_closed(),
+                }
+            };
+            if !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+                return;
+            }
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
+            loop {
+                let again = tokio::select! {
+                    () = tx.closed() => return,
+                    r = changes.recv() => match r {
+                        Ok(Change::Ticket(g, m)) => g == f && m == n,
+                        Ok(Change::Chat(g, m, who)) => g == f && m == n && who == login,
+                        Ok(Change::Queue(g)) => g == f,
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    _ = tick.tick() => {
+                        if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
+                            return;
+                        }
+                        false
+                    }
+                };
+                if again && !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+                    return;
+                }
+            }
+        });
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
     }
 
     fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
