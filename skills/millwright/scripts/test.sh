@@ -43,6 +43,12 @@ m case outcome "$c1" shipped 34 "merged"
 check "an outcome closes the case" 0 "$(m case open | grep -c ' 12 ')"
 m case outcome 99 shipped >/dev/null 2>&1
 check "an outcome for no case fails" 1 $?
+c9=$(m case add 14 cap-a c a)
+err=$(m case outcome "$c9" shipped owner/repo#5 "note" 2>&1 >/dev/null)
+check "an outcome with a pr as owner/repo#5 exits 64" 64 $?
+check "its message names the pr slot as wanting an integer" 1 "$(grep -c "<pr .*> wants an integer, not 'owner/repo#5'" <<<"$err")"
+m case outcome "$c9" shipped 5 "note"
+check "the same outcome with pr 5 succeeds" 0 $?
 l1=$(m lesson add factory topic-f "rule f" "why f" "$c1")
 l2=$(m lesson add industry topic-i "rule i" "why i")
 m lesson add global topic-g "rule g" "why g" >/dev/null
@@ -121,7 +127,8 @@ done
 out=$(sm lesson stale 14)
 check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
-m act 12 label "tehas:ready" && m observe eras "x"
+out=$(m act 12 label "tehas:ready") && m observe eras "x"
+check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
 a1=$(m ask add 12 "Rust or a reviewed bash raise?")
 check "ask add prints an id" 1 "$a1"
 check "an open ask is listed with its issue" 1 "$(m ask open | awk -F'\t' '$3 == 12 && $4 == "Rust or a reviewed bash raise?"' | wc -l | tr -d ' ')"
@@ -541,7 +548,7 @@ check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$t
 MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
 check "the migrated memory takes a trait lesson" 0 $?
 check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
-check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
+check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x >/dev/null; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
 check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
 MW_MEMORY=$tmp/old.db m init
 check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
@@ -886,6 +893,7 @@ check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
+[ -z "${MCP_ENV_LOG:-}" ] || echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$MCP_ENV_LOG"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
   call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
@@ -923,6 +931,52 @@ mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
 check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
+# The chat exports its own factory's MCP pair, and a session loads the others
+# with it still set. Each read goes to the loaded factory's URL with that
+# factory's own key file, taken from beside the inherited one, or stops with
+# 78: the inherited pair is never sent.
+mkdir -p "$tmp/secrets"
+echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
+echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+export MCP_ENV_LOG=$tmp/mcp-env.log
+inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair: status dials this factory with its own key" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+# The pair the chat exports for the factory it was started for is that
+# factory's own, and is used as it is.
+: >"$MCP_ENV_LOG"
+MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_M1" mf status >/dev/null 2>&1
+check "this factory's own inherited pair is used" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+# A URL of one factory and a key file of another stop at the load, before the
+# request: the server would answer with the caller's name attached.
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+: >"$MCP_ENV_LOG"
+out=$(mf status 2>&1)
+check "a key file of another factory exits 78" 78 $?
+check "and names the URL's factory and the key file's basename only" \
+  "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+mf status >/dev/null 2>&1
+check "a <factory>.mcp-key of another factory exits 78" 78 $?
+# A pair that agrees is sent, so the refusal cannot fire on a correct one.
+for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
+  m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  : >"$MCP_ENV_LOG"
+  mf status >/dev/null 2>&1
+  check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
+done
+unset MCP_ENV_LOG
+m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 # The disk goes through the gate: the probe is on the machine, and the read-only
 # server has no tool for it.
 for v in disk "clean --dry-run"; do

@@ -614,7 +614,9 @@ container gets a new industry release or a changed secret:
   `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
-  `MW_REACH=mcp` and `MW_GRANT=millwright`;
+  `MW_REACH=mcp`, `MW_GRANT=millwright` and its own MCP key file,
+  `MW_MCP_KEY_FILE`, so the sweep and a session started for another factory
+  read it with its own key;
 - the gate: a key pair made in the container; its public key as the only
   line of `/var/lib/industry-gate/.ssh/authorized_keys`, root's and mode
   644, `restrict` with the forced command `sudo -n -u industry
@@ -637,6 +639,16 @@ gateway key, and it then stays in the old transcripts in
 
 `incus exec foreman -- journalctl -u industry-foreman` shows foreman, and
 `journalctl _COMM=sshd` on the host the gate's logins.
+
+**Who drained a factory.** Each request through the gate leaves one line in
+the host's journal, with its UTC time, the request, the factory and the
+outcome: `journalctl -t industry-millwright-gate`. A drain, undrain or
+upgrade run on the host with `industry factory` leaves the same kind of line
+under `journalctl -t industry-factory`, and sudo's own lines name who ran
+it. A drain, undrain or upgrade writes a `started` line before it waits for a
+running cycle, so a request cut off while it waits is still there. Neither industry's loop nor tehas drains a factory on its own, so these
+two tags hold every drain: a drain with no line in either came from
+`tehas drain` run on the factory itself.
 
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is
