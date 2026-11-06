@@ -1,0 +1,177 @@
+// The Milestones view: the current and the next milestone side by side, the
+// open epics in neither, and the presses. The server decides what may be
+// pressed; this only draws what it says. Every text goes in by textContent.
+"use strict";
+
+(function () {
+  const main = document.querySelector("main.milestones");
+  if (!main) return;
+  const factory = main.dataset.factory;
+  const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
+  const note = document.getElementById("ms-note");
+  let repo = "";
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function issueLink(n, title) {
+    const li = el("li");
+    const a = el("a", "", "#" + n);
+    a.href = "https://github.com/" + repo + "/issues/" + n;
+    a.rel = "noopener";
+    li.append(a, " ", title);
+    return li;
+  }
+
+  function say(text, bad) {
+    note.hidden = !text;
+    note.textContent = text || "";
+    note.classList.toggle("bad", !!bad);
+  }
+
+  async function press(body, button) {
+    if (button) button.disabled = true;
+    try {
+      const r = await fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const v = await r.json().catch(() => ({}));
+      say(r.ok ? v.said : v.error || "The press failed (" + r.status + ").", !r.ok);
+    } catch (e) {
+      say("The press did not reach the server.", true);
+    }
+    load();
+  }
+
+  function progress(m) {
+    const all = m.open_issues + m.closed_issues;
+    const wrap = el("div", "ms-progress");
+    const bar = el("progress");
+    bar.max = Math.max(all, 1);
+    bar.value = m.closed_issues;
+    wrap.append(bar, el("span", "", m.closed_issues + " of " + all + " closed"));
+    return wrap;
+  }
+
+  function milestone(id, m, view, which) {
+    const section = document.getElementById(id);
+    const head = section.querySelector(".panel-head span");
+    const body = section.querySelector(".pad");
+    body.replaceChildren();
+    if (!m) {
+      head.textContent = "";
+      body.append(el("p", "quiet", "Not made yet. Industry makes it on its next pass."));
+      return;
+    }
+    head.textContent = m.title;
+    body.append(progress(m));
+    if (m.epics.length) {
+      const ul = el("ul", "ms-list");
+      m.epics.forEach((e) => ul.append(issueLink(e.number, e.title)));
+      body.append(el("h3", "", "Epics"), ul);
+    }
+    const btns = el("div", "btns");
+    const b = view.buttons;
+    if (which === "current" && b.patch) {
+      body.append(el("h3", "", "A patch would release"));
+      if (view.patch_holds.length) {
+        const ul = el("ul", "ms-list");
+        view.patch_holds.forEach((r) => ul.append(issueLink(r.number, r.title)));
+        body.append(ul);
+      } else {
+        body.append(el("p", "quiet", "Nothing closed since the last release."));
+      }
+      const btn = el("button", "btn", "Release a patch (" + b.patch + ")");
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        if (confirm("Open a pull request that bumps the version to " + b.patch + "?")) {
+          press({ action: "patch" }, btn);
+        }
+      });
+      btns.append(btn);
+    }
+    if (which === "next" && b.minor) {
+      const major = b.minor.split(".")[0] !== (view.latest || "").split(".")[0];
+      const btn = el("button", "btn", (major ? "Release the major (" : "Release the minor (") + b.minor + ")");
+      btn.type = "button";
+      if (m.open_issues > 0) {
+        btn.disabled = true;
+        btn.title = m.open_issues + " issues are still open";
+      }
+      btn.addEventListener("click", () => {
+        if (confirm("Open a pull request that bumps the version to " + b.minor + "?")) {
+          press({ action: "release" }, btn);
+        }
+      });
+      btns.append(btn);
+    }
+    if (which === "next" && b.major) {
+      const btn = el("button", "btn", "Make it a major");
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        if (confirm("Make the next milestone the major " + b.major + "? It is released as " + b.major + ".")) {
+          press({ action: "major", confirm: b.major }, btn);
+        }
+      });
+      btns.append(btn);
+    }
+    if (btns.children.length) body.append(btns);
+  }
+
+  function epics(view) {
+    const body = document.querySelector("#ms-epics .pad");
+    body.replaceChildren();
+    if (!view.epics.length) {
+      body.append(el("p", "quiet", "Every open epic is in a milestone."));
+      return;
+    }
+    const ul = el("ul", "ms-list");
+    view.epics.forEach((e) => {
+      const li = issueLink(e.number, e.title);
+      const btns = el("span", "btns");
+      [["current", view.current], ["next", view.next]].forEach(([into, m]) => {
+        if (!m) return;
+        const btn = el("button", "btn", "Pull in to " + m.version);
+        btn.type = "button";
+        btn.addEventListener("click", () => press({ action: "pull", epic: e.number, into: into }, btn));
+        btns.append(btn);
+      });
+      li.append(btns);
+      ul.append(li);
+    });
+    body.append(ul);
+  }
+
+  async function load() {
+    let v;
+    try {
+      const r = await fetch(base + ".json");
+      v = await r.json();
+    } catch (e) {
+      return;
+    }
+    if (v.error) {
+      say(v.error, true);
+      return;
+    }
+    const view = v.view;
+    repo = view.repo;
+    if (view.note) say(view.note, false);
+    if (view.pending) {
+      say("Release " + view.pending.version + " waits on pull request #" + view.pending.pull +
+        ", pressed by " + view.pending.pressed_by + ". Industry tags it once it is merged.", false);
+    }
+    milestone("ms-current", view.current, view, "current");
+    milestone("ms-next", view.next, view, "next");
+    epics(view);
+  }
+
+  load();
+  setInterval(load, 60000);
+})();
