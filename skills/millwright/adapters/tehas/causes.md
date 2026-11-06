@@ -50,6 +50,18 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
      the person's tick, `Retry from a clean start`, and only once no draft of
      the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
      goes in the hand-off to them (README, "Grant mode").
+8. `child-timeout:adversarial` with cause `self-killed:child-bound`: the
+   adversarial reviewer hit its own bound, `PI_ENSEMBLE_ADVERSARIAL_BOUND_MS`.
+   pi-rukas reads it per call: 30 minutes by default, a value it cannot read
+   falls back to that, and one above 4 hours is clamped to 4 hours. No factory
+   sets it. The park's `override:` line names `PI_ENSEMBLE_DEVELOP_BOUND_MS`,
+   `PI_ENSEMBLE_EXPLORE_BOUND_MS` and `PI_ENSEMBLE_LENS_BOUND_MS`, and
+   `PI_ENSEMBLE_REVIEW_WALL_CLOCK_MS` is the review's wall clock: none of them
+   moves this bound. It is the owner's setting, a line in the factory's
+   `instance.env`, which tehas passes to the container as it is. Past 2 hours
+   the cycle's spawn backstop, tehas's `TEHAS_CHILD_TIMEOUT`, ends the child
+   first, so a larger bound needs that raised too. The pass names the setting
+   in its report and changes neither (`parks.md`, section 1).
 
 Never run the gate on the host in the factory's environment. If it must run
 there, use `env -i HOME=<scratch> PATH=/usr/bin:/bin bash scripts/verify.sh`
