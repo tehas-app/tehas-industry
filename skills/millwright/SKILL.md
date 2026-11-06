@@ -145,7 +145,7 @@ around it.
 
 | Command | What it gives |
 | --- | --- |
-| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
+| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `unreadable`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
@@ -188,9 +188,10 @@ With more than one factory, start from `industry status`. It reads every
 factory of the industry, with no model call, and names those that need a
 pass: `park` (a stop since the last sweep, not on a reserved issue or one
 an open ask holds), `idle` (a free slot and too little startable queued),
-`health` (a health warning; `refused:` and the server's answer when the
-factory's server turned the read away; `no status (exit <n>: <why>)` with
-the first line the read wrote on standard error when nothing answered),
+`health`, `unreadable` (no status read; see "When the factory is down":
+`refused:` and the server's answer when the factory's server turned the read
+away, else `no status (exit <n>: <why>)` with the first line the read wrote
+on standard error),
 `disk` (a file system under the floor), `stale` (a ticket or an
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
@@ -786,6 +787,15 @@ A failed connection to a factory's MCP URL is not a factory that is down.
 Name the URL and the error, with any credential in the URL left out, and say
 only that this URL did not answer: the host and the factory can both be up
 while the URL is wrong.
+
+A refused read is not a factory that is down either. A 401, 403 or 502 from
+`/mcp` while `/health` answers 200 is a broken read path: the key, its scope
+or the proxy in front of the server. The adapter's sweep then reads the
+health page and says so on a first line, `source health-page (mcp refused:
+<status>)`; `industry status` marks that factory `stops not read`, and a
+factory with no status at all `unreadable`, and exits 1 when it read none.
+Read the stops from GitHub, and say in the report what was not read and why.
+Do not take a quiet sweep for an industry with nothing to do.
 
 ## Hard rules
 

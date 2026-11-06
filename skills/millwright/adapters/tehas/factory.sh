@@ -33,13 +33,14 @@
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
-# factory's MCP server has no tool for yet, 78 a setting missing. A verb
-# whose empty answer means "nothing found" exits 2 when GitHub was not read,
-# with one line on stderr naming the factory or its repository, the read and
-# why: chain, overlap, stuck, titles, stale and merges. overlap also has 1 an
-# overlap and 3 the issue names no paths, 78 no industry-millwright.
-# takeover has its own, in scripts/factory's usage, and so have stuck and
-# titles.
+# factory's MCP server has no tool for yet, 77 the MCP server refused the
+# request (401, 403, 405, or 502 from its proxy), and for status the health
+# page did not answer either, 78 a setting missing. A verb whose empty answer
+# means "nothing found" exits 2 when GitHub was not read, with one line on
+# stderr naming the factory or its repository, the read and why: chain,
+# overlap, stuck, titles, stale and merges. overlap also has 1 an overlap and
+# 3 the issue names no paths, 78 no industry-millwright. takeover has its
+# own, in scripts/factory's usage, and so have stuck and titles.
 set -uo pipefail
 reach=${MW_REACH:-ssh}
 if [ "$reach" = mcp ]; then
@@ -99,6 +100,9 @@ if [ "$reach" = mcp ]; then
         if [ -n "${MW_GATE:-}" ]; then
           held=$(ssh "$MW_GATE" "factory hold $MW_FACTORY" 2>/dev/null | grep -m1 '^held ')
         fi
+        # A refused /mcp (a key turned away, or 502 from the proxy) is read
+        # from the factory's health page instead, after a `source` line;
+        # industry-mcp does that and exits 77 only when the page is silent too.
         sweep=$(industry-mcp status-sweep)
         rc=$?
         [ -z "$sweep" ] || printf '%s\n' "$sweep"
@@ -112,7 +116,7 @@ if [ "$reach" = mcp ]; then
         printf '%s\n' "${line:-disk unknown}"
         exit 0
       fi
-      exec industry-mcp call factory_status
+      exec industry-mcp status
       ;;
     history)
       if [ -n "${2:-}" ]; then
