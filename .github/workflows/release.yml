@@ -8,8 +8,10 @@
 #                                               industry-chat, for one
 #                                               release), industry-mcp,
 #                                               industry-millwright,
-#                                               industry-concierge and
-#                                               foreman's skills/
+#                                               industry-concierge,
+#                                               industry-fleet (the
+#                                               laptop's) and foreman's
+#                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.minisig   its signature
 #   install, install.minisig                    the installer
@@ -75,11 +77,11 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p foreman -p mcp -p millwright -p concierge
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p foreman -p mcp -p millwright -p concierge -p fleet
             bin=$target/$arch-unknown-linux-musl/release
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-foreman" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-concierge"
+              "$bin/industry-concierge" "$bin/industry-fleet"
           done
           cp deploy/install "$DIST/install"
       - name: sign, and check each signature with the key in the tree
