@@ -481,6 +481,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
+            instance_env: Some(reach.instance_env.clone()),
             args: session::pi_args(&s.state, &foreman.model),
             env,
             state: s.state.clone(),
