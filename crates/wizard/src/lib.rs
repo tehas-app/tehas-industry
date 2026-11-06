@@ -1,14 +1,28 @@
-//! industry-wizard: the reading tools of the ticket wizard.
+//! industry-wizard: the ticket wizard (spec `2026-11-06-ticket-wizard.md`).
+//! A signed-in person shapes a feature or a bug with a chat that knows the
+//! project, and files it only when they press "File it on GitHub".
 //!
 //! The model matches an idea against a project's code, docs, memory and
-//! issues with these functions. Every one of them only reads. The checkout
-//! is the one place that runs `git`, and it never puts a token in an
-//! argument or in the repository's configuration.
+//! issues with the reading tools, and every one of them only reads. Its one
+//! other tool writes the draft to the wizard's own store. The checkout is
+//! the one place that runs `git`, and it never puts a token in an argument
+//! or in the repository's configuration. Filing goes to foreman, which
+//! writes it with the person's own token: the wizard never holds one.
 
+use std::sync::{Arc, RwLock};
+
+pub mod app;
 pub mod checkout;
+pub mod config;
+pub mod decide;
+pub mod foreman;
 pub mod issues;
 pub mod memory;
 pub mod read;
+pub mod store;
+pub mod tools;
+pub mod turn;
+pub mod web;
 
 /// A token. No `Debug` and no `Display`, so it does not reach a log by
 /// accident.
@@ -38,5 +52,20 @@ pub fn valid_repo(repo: &str) -> bool {
     match repo.split_once('/') {
         Some((owner, name)) => part(owner) && part(name),
         None => false,
+    }
+}
+
+/// The App's installation token as it is now, which a background task
+/// renews. Empty until the first one is minted, and for a public repository.
+#[derive(Default)]
+pub struct Token(RwLock<Option<Arc<Secret>>>);
+
+impl Token {
+    pub fn get(&self) -> Option<Arc<Secret>> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, token: Secret) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(token));
     }
 }

@@ -1,0 +1,618 @@
+//! What the wizard keeps: each person's drafts per factory, the talk that
+//! shaped them, and what was used, for the limits. Nobody but the person
+//! sees a draft, so every read the server makes names the factory and the
+//! login (spec, "Drafts").
+//!
+//! A login is kept in lowercase, as GitHub's are the same in any case.
+
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::decide::{self, Count, DraftRow, Expiry, Kind, WINDOW_SECS};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    login TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    part TEXT,
+    title TEXT,
+    body TEXT,
+    touched INTEGER NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0,
+    filed_number INTEGER,
+    filed_url TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    searched INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS drafts_owner ON drafts (factory, login);
+CREATE TABLE IF NOT EXISTS lines (
+    draft INTEGER NOT NULL REFERENCES drafts (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    who TEXT NOT NULL,
+    text TEXT NOT NULL,
+    step INTEGER NOT NULL,
+    superseded INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (draft, seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS uses (
+    factory TEXT NOT NULL,
+    login TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    what TEXT NOT NULL,
+    amount INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uses_at ON uses (at);
+";
+
+const DAY_SECS: i64 = 86_400;
+/// What was used is kept two days: the limits read today and ten minutes.
+const USES_KEEP_SECS: i64 = 2 * DAY_SECS;
+/// The most one model call may add. A server's figure is not trusted to fit.
+const TOKENS_MAX: u64 = 1 << 40;
+
+fn sqlerr(e: rusqlite::Error) -> String {
+    format!("store: {e}")
+}
+
+/// A count as it was kept. One that does not fit reads as more than any
+/// limit, never as nothing.
+fn big(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+fn small(v: i64) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Who {
+    /// What the person wrote.
+    Person,
+    /// What the model answered.
+    Wizard,
+    /// What the service said: a limit, a failure.
+    Note,
+    /// The ticket text changed; its title is the line's text.
+    Card,
+}
+
+impl Who {
+    fn word(self) -> &'static str {
+        match self {
+            Who::Person => "person",
+            Who::Wizard => "wizard",
+            Who::Note => "note",
+            Who::Card => "card",
+        }
+    }
+
+    fn of(word: &str) -> Result<Who, String> {
+        match word {
+            "person" => Ok(Who::Person),
+            "wizard" => Ok(Who::Wizard),
+            "note" => Ok(Who::Note),
+            "card" => Ok(Who::Card),
+            other => Err(format!("store: a line by {other:?}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Line {
+    pub seq: i64,
+    pub at: i64,
+    pub who: Who,
+    pub text: String,
+    /// The person's answer this line follows, from 1; 0 before the first.
+    pub step: u32,
+    /// Changed since: kept for the record, not sent to the model.
+    pub superseded: bool,
+}
+
+/// Why a draft was not bumped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stale {
+    /// Another tab changed it since this one looked.
+    Changed,
+    Failed(String),
+}
+
+pub struct Store {
+    // Each call holds it for one short statement or transaction.
+    db: Mutex<Connection>,
+}
+
+const DRAFT_COLUMNS: &str = "id, factory, login, kind, part, title, body, touched, kept, \
+                             filed_number, version, tokens";
+
+fn draft_of(r: &Row<'_>) -> rusqlite::Result<(DraftRow, String)> {
+    let kind: String = r.get(3)?;
+    Ok((
+        DraftRow {
+            id: r.get(0)?,
+            factory: r.get(1)?,
+            login: r.get(2)?,
+            // Read below: a kind this file did not write is an error.
+            kind: Kind::Feature,
+            part: r.get(4)?,
+            title: r.get(5)?,
+            body: r.get(6)?,
+            touched: r.get(7)?,
+            kept: r.get::<_, i64>(8)? != 0,
+            filed_number: r.get::<_, Option<i64>>(9)?.map(big),
+            version: small(r.get(10)?),
+            tokens: big(r.get(11)?),
+        },
+        kind,
+    ))
+}
+
+fn with_kind((mut d, kind): (DraftRow, String)) -> Result<DraftRow, String> {
+    d.kind = Kind::of(&kind).ok_or_else(|| format!("store: a draft of kind {kind:?}"))?;
+    Ok(d)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store, String> {
+        let at = path.display();
+        // Before SQLite opens it: the log takes its mode from it, and it
+        // holds what people wrote.
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|f| f.set_permissions(fs::Permissions::from_mode(0o600)))
+            .map_err(|e| format!("{at}: {e}"))?;
+        let db = Connection::open(path).map_err(|e| format!("{at}: {e}"))?;
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("{at}: {e}"))?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+        db.pragma_update(None, "foreign_keys", "ON")
+            .map_err(sqlerr)?;
+        db.pragma_update(None, "secure_delete", "ON")
+            .map_err(sqlerr)?;
+        db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
+        Ok(Store { db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // SQLite rolls back what did not commit, so a panic while holding
+        // the lock leaves the connection fine.
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn new_draft(
+        &self,
+        factory: &str,
+        login: &str,
+        kind: Kind,
+        now: i64,
+    ) -> Result<i64, String> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO drafts (factory, login, kind, touched) VALUES (?1, ?2, ?3, ?4)",
+            params![factory, login.to_ascii_lowercase(), kind.word(), now],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn draft(&self, id: i64) -> Result<Option<DraftRow>, String> {
+        let row = self
+            .db()
+            .query_row(
+                &format!("SELECT {DRAFT_COLUMNS} FROM drafts WHERE id = ?1"),
+                params![id],
+                draft_of,
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        row.map(with_kind).transpose()
+    }
+
+    /// Draft `id` when it is this person's on this factory. Anyone else's
+    /// is not there.
+    pub fn owned(&self, id: i64, factory: &str, login: &str) -> Result<Option<DraftRow>, String> {
+        Ok(self
+            .draft(id)?
+            .filter(|d| d.factory == factory && d.login == login.to_ascii_lowercase()))
+    }
+
+    /// The person's unfiled drafts on `factory`, in no order.
+    pub fn drafts(&self, factory: &str, login: &str) -> Result<Vec<DraftRow>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare(&format!(
+                "SELECT {DRAFT_COLUMNS} FROM drafts
+                 WHERE factory = ?1 AND login = ?2 AND filed_number IS NULL"
+            ))
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, login.to_ascii_lowercase()], draft_of)
+            .map_err(sqlerr)?;
+        rows.map(|r| r.map_err(sqlerr).and_then(with_kind))
+            .collect()
+    }
+
+    /// The step the person's next answer takes: one past the last that
+    /// stands.
+    fn next_step(db: &Connection, draft: i64) -> Result<u32, String> {
+        Self::step_now(db, draft).map(|s| s + 1)
+    }
+
+    fn step_now(db: &Connection, draft: i64) -> Result<u32, String> {
+        db.query_row(
+            "SELECT COALESCE(MAX(step), 0) FROM lines
+             WHERE draft = ?1 AND who = 'person' AND superseded = 0",
+            params![draft],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(small)
+        .map_err(sqlerr)
+    }
+
+    fn line(
+        db: &Connection,
+        draft: i64,
+        who: Who,
+        text: &str,
+        step: u32,
+        now: i64,
+    ) -> Result<i64, String> {
+        let seq = db
+            .query_row(
+                "INSERT INTO lines (draft, seq, at, who, text, step)
+                 VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM lines WHERE draft = ?1),
+                         ?2, ?3, ?4, ?5)
+                 RETURNING seq",
+                params![draft, now, who.word(), text, step],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        db.execute(
+            "UPDATE drafts SET touched = MAX(touched, ?2) WHERE id = ?1",
+            params![draft, now],
+        )
+        .map_err(sqlerr)?;
+        Ok(seq)
+    }
+
+    /// Keeps what the person wrote as their next answer, and gives its step.
+    pub fn say(&self, draft: i64, text: &str, now: i64) -> Result<u32, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let step = Self::next_step(&tx, draft)?;
+        Self::line(&tx, draft, Who::Person, text, step, now)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(step)
+    }
+
+    /// Keeps a line that follows the person's last answer, and gives its
+    /// number.
+    pub fn append(&self, draft: i64, who: Who, text: &str, now: i64) -> Result<i64, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let step = Self::step_now(&tx, draft)?;
+        let seq = Self::line(&tx, draft, who, text, step, now)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(seq)
+    }
+
+    /// The lines of `draft` after number `after`, oldest first, superseded
+    /// ones included.
+    pub fn lines(&self, draft: i64, after: i64) -> Result<Vec<Line>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare(
+                "SELECT seq, at, who, text, step, superseded FROM lines
+                 WHERE draft = ?1 AND seq > ?2 ORDER BY seq",
+            )
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![draft, after], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, at, who, text, step, superseded) = row.map_err(sqlerr)?;
+            out.push(Line {
+                seq,
+                at,
+                who: Who::of(&who)?,
+                text,
+                step: small(step),
+                superseded: superseded != 0,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The lines the model is given: those that stand.
+    pub fn live(&self, draft: i64) -> Result<Vec<Line>, String> {
+        Ok(self
+            .lines(draft, 0)?
+            .into_iter()
+            .filter(|l| !l.superseded)
+            .collect())
+    }
+
+    /// Marks the lines from the person's answer `step` on as superseded, and
+    /// says how many.
+    pub fn supersede(&self, draft: i64, step: u32) -> Result<u32, String> {
+        let n = self
+            .db()
+            .execute(
+                "UPDATE lines SET superseded = 1
+                 WHERE draft = ?1 AND step >= ?2 AND superseded = 0",
+                params![draft, step],
+            )
+            .map_err(sqlerr)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// Moves the draft to its next version when `seen` is the one it is at.
+    pub fn bump(&self, draft: i64, seen: u32) -> Result<u32, Stale> {
+        let db = self.db();
+        let next: Option<i64> = db
+            .query_row(
+                "UPDATE drafts SET version = version + 1
+                 WHERE id = ?1 AND version = ?2 RETURNING version",
+                params![draft, seen],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| Stale::Failed(sqlerr(e)))?;
+        next.map(small).ok_or(Stale::Changed)
+    }
+
+    /// The ticket text as the model proposed it, after the neutral pass.
+    pub fn set_ticket(
+        &self,
+        draft: i64,
+        kind: Kind,
+        part: &str,
+        title: &str,
+        body: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        tx.execute(
+            "UPDATE drafts SET kind = ?2, part = ?3, title = ?4, body = ?5 WHERE id = ?1",
+            params![draft, kind.word(), part, title, body],
+        )
+        .map_err(sqlerr)?;
+        let step = Self::step_now(&tx, draft)?;
+        Self::line(&tx, draft, Who::Card, title, step, now)?;
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// The team's memory was searched for this draft.
+    pub fn mark_searched(&self, draft: i64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "UPDATE drafts SET searched = 1 WHERE id = ?1",
+                params![draft],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    pub fn searched(&self, draft: i64) -> Result<bool, String> {
+        self.db()
+            .query_row(
+                "SELECT searched FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|v| v.unwrap_or(0) != 0)
+            .map_err(sqlerr)
+    }
+
+    /// "Keep it for later".
+    pub fn keep(&self, draft: i64, now: i64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "UPDATE drafts SET kept = 1, touched = MAX(touched, ?2) WHERE id = ?1",
+                params![draft, now],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    pub fn mark_filed(&self, draft: i64, number: u64, url: &str) -> Result<(), String> {
+        let number = i64::try_from(number).map_err(|_| "store: an issue number too large")?;
+        self.db()
+            .execute(
+                "UPDATE drafts SET filed_number = ?2, filed_url = ?3
+                 WHERE id = ?1 AND filed_number IS NULL",
+                params![draft, number, url],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Where the filed issue of `draft` is, once filed.
+    pub fn filed_url(&self, draft: i64) -> Result<Option<String>, String> {
+        self.db()
+            .query_row(
+                "SELECT filed_url FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(sqlerr)
+    }
+
+    pub fn discard(&self, draft: i64) -> Result<(), String> {
+        self.db()
+            .execute("DELETE FROM drafts WHERE id = ?1", params![draft])
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Discards every unfiled draft of the person on `factory`, and says how
+    /// many.
+    pub fn discard_all(&self, factory: &str, login: &str) -> Result<u32, String> {
+        let n = self
+            .db()
+            .execute(
+                "DELETE FROM drafts WHERE factory = ?1 AND login = ?2 AND filed_number IS NULL",
+                params![factory, login.to_ascii_lowercase()],
+            )
+            .map_err(sqlerr)?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    fn used(
+        &self,
+        factory: &str,
+        login: &str,
+        what: &str,
+        amount: u64,
+        now: i64,
+    ) -> Result<(), String> {
+        let amount = i64::try_from(amount.min(TOKENS_MAX)).unwrap_or(i64::MAX);
+        self.db()
+            .execute(
+                "INSERT INTO uses (factory, login, at, what, amount) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![factory, login.to_ascii_lowercase(), now, what, amount],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// One message, on the person's window. Kept apart from the draft, so
+    /// discarding a draft gives nothing back.
+    pub fn note_message(&self, factory: &str, login: &str, now: i64) -> Result<(), String> {
+        self.used(factory, login, "message", 1, now)
+    }
+
+    pub fn note_filed(&self, factory: &str, login: &str, now: i64) -> Result<(), String> {
+        self.used(factory, login, "filed", 1, now)
+    }
+
+    /// What one model call used, on the draft and on the factory's day.
+    pub fn add_tokens(&self, draft: i64, tokens: u64, now: i64) -> Result<(), String> {
+        let d = self.draft(draft)?.ok_or("store: no such draft")?;
+        let by = i64::try_from(tokens.min(TOKENS_MAX)).unwrap_or(i64::MAX);
+        self.db()
+            .execute(
+                "UPDATE drafts SET tokens = tokens + ?2 WHERE id = ?1",
+                params![draft, by],
+            )
+            .map_err(sqlerr)?;
+        self.used(&d.factory, &d.login, "tokens", tokens, now)
+    }
+
+    /// What the limits read, at `now`.
+    pub fn count(
+        &self,
+        factory: &str,
+        login: &str,
+        draft: Option<i64>,
+        now: i64,
+    ) -> Result<Count, String> {
+        let login = login.to_ascii_lowercase();
+        let today = decide::day(now) * DAY_SECS;
+        let db = self.db();
+        let sum = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Result<i64, String> {
+            db.query_row(sql, p, |r| r.get::<_, i64>(0)).map_err(sqlerr)
+        };
+        let person_window = sum(
+            "SELECT COALESCE(SUM(amount), 0) FROM uses
+             WHERE login = ?1 AND what = 'message' AND at > ?2",
+            &[&login, &(now - WINDOW_SECS)],
+        )?;
+        let person_filed = sum(
+            "SELECT COALESCE(SUM(amount), 0) FROM uses
+             WHERE login = ?1 AND what = 'filed' AND at >= ?2",
+            &[&login, &today],
+        )?;
+        let factory_tokens = sum(
+            "SELECT COALESCE(SUM(amount), 0) FROM uses
+             WHERE factory = ?1 AND what = 'tokens' AND at >= ?2",
+            &[&factory, &today],
+        )?;
+        let person_drafts = sum(
+            "SELECT COUNT(*) FROM drafts
+             WHERE factory = ?1 AND login = ?2 AND filed_number IS NULL",
+            &[&factory, &login],
+        )?;
+        let (draft_messages, draft_tokens) = match draft {
+            Some(id) => (
+                sum(
+                    "SELECT COUNT(*) FROM lines WHERE draft = ?1 AND who = 'person'",
+                    &[&id],
+                )?,
+                sum(
+                    "SELECT COALESCE(MAX(tokens), 0) FROM drafts WHERE id = ?1",
+                    &[&id],
+                )?,
+            ),
+            None => (0, 0),
+        };
+        Ok(Count {
+            person_window: small(person_window),
+            person_drafts: small(person_drafts),
+            person_filed: small(person_filed),
+            factory_tokens: big(factory_tokens),
+            draft_messages: small(draft_messages),
+            draft_tokens: big(draft_tokens),
+        })
+    }
+
+    /// Deletes the drafts [`decide::expiry`] says are gone, and what was used
+    /// before the limits look. A filed draft is never swept. Says how many
+    /// drafts went.
+    pub fn sweep(&self, now: i64) -> Result<u32, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let old: Vec<(i64, i64)> = {
+            let mut q = tx
+                .prepare("SELECT id, touched FROM drafts WHERE filed_number IS NULL")
+                .map_err(sqlerr)?;
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(sqlerr)?
+                .collect::<Result<_, _>>()
+                .map_err(sqlerr)?
+        };
+        let mut gone = 0;
+        for (id, touched) in old {
+            if decide::expiry(touched, now) == Expiry::Gone {
+                tx.execute("DELETE FROM drafts WHERE id = ?1", params![id])
+                    .map_err(sqlerr)?;
+                gone += 1;
+            }
+        }
+        tx.execute(
+            "DELETE FROM uses WHERE at < ?1",
+            params![now - USES_KEEP_SECS],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(gone)
+    }
+}
