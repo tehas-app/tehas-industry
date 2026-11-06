@@ -8,13 +8,15 @@
 #                 <factory> <reason>... | <detail>
 #               reasons: park (a stop newer than the last sweep), idle (a
 #               free slot and fewer queued than free slots plus one), health
-#               (a warn, fail or stale health line, or no answer), disk (a
+#               (a warn, fail or stale health line), unreadable (no status
+#               read at all: `| no status (exit N)`), disk (a
 #               file system under the floor, MW_DISK_FLOOR), stale (a
 #               ticket or an ask untouched for MW_STALE_HOURS), merges (a
 #               queue to clear, the factory's own pull requests waiting for a
 #               person in a number that queue cannot clear, and nothing merged
 #               in the window, so feeding it more only parks pull requests), or
-#               ok.
+#               ok. A sweep read from the health page because the MCP
+#               server refused says `stops not read` and is not recorded.
 #               The industry is the argument, else MW_INDUSTRY of the
 #               factory MW_FACTORY or MW_FACTORY_FILE names.
 #
@@ -22,13 +24,15 @@
 # whose MW_INDUSTRY is the industry. Each factory's sweep time is kept in the
 # memory (observations, key "sweep") once its status was read. MW_FACTORY_CMD
 # replaces scripts/factory, for tests.
-# Exit: 0 it ran; 64 bad usage; 78 settings missing or malformed, the
-#   industry's or any file's in the directory (the others are still swept).
+# Exit: 0 it read at least one factory; 1 it read none, as when every
+#   factory is unreadable or the industry has none; 64 bad usage; 78 settings
+#   missing or malformed, the industry's or any file's in the directory (the
+#   others are still swept).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=mw-env.sh
 . "$here/mw-env.sh"
-usage() { sed -n '6,18p' "$0" >&2; exit 64; }
+usage() { sed -n '6,21p' "$0" >&2; exit 64; }
 dir=${MW_CONFIG_DIR:-$HOME/.config/millwright}
 factory_cmd=${MW_FACTORY_CMD:-$here/factory}
 
@@ -54,7 +58,7 @@ if [ -z "$industry" ]; then
   industry=$MW_INDUSTRY
 fi
 
-bad=0 seen=0
+bad=0 seen=0 answered=0
 shopt -s nullglob
 for f in "$dir"/*.env; do
   if ! read -r ind fac < <(as_factory "$f" names); then
@@ -71,9 +75,13 @@ for f in "$dir"/*.env; do
   health=$(sed -n 's/^health //p' <<<"$out" | head -1)
   if [ "$rc" -ne 0 ] || [ -z "$health" ]; then
     # Not recorded as swept: its stops are still to be seen.
-    echo "$fac health | no status (exit $rc)"
+    echo "$fac unreadable | no status (exit $rc)"
     continue
   fi
+  answered=1
+  # Read from the health page because the MCP server refused: the page names
+  # no stops, so none are seen and the sweep is not recorded either.
+  source=$(sed -n 's/^source //p' <<<"$out" | head -1)
   free=$(sed -n 's/^free \([0-9]*\)$/\1/p' <<<"$out" | head -1)
   queued=$(sed -n 's/^queued \([0-9]*\)$/\1/p' <<<"$out" | head -1)
   # ISO times in UTC compare as strings.
@@ -89,6 +97,7 @@ for f in "$dir"/*.env; do
   done < <(awk -v last="$last" '$1 == "stopped" && $3 > last { print $2 }' <<<"$out")
   reasons="" detail=""
   [ -n "$parks" ] && reasons+=" park" detail+="; stopped$parks"
+  [ -z "$source" ] || detail+="; stops not read, $source"
   if [ "${free:-0}" -gt 0 ] && [ "${queued:-0}" -lt $((free + 1)) ]; then
     reasons+=" idle"
   fi
@@ -136,8 +145,14 @@ for f in "$dir"/*.env; do
   reading=$(awk '$1 == "disk" && NF == 5 { printf "%s%s=%s", s, $2, $3; s = " " }' <<<"$out")
   [ -z "$reading" ] || as_factory "$f" "$here/mw-mem" observe disk "$reading" ||
     echo "millwright: could not record the disk of $fac" >&2
-  as_factory "$f" "$here/mw-mem" observe sweep "$start" ||
+  [ -n "$source" ] || as_factory "$f" "$here/mw-mem" observe sweep "$start" ||
     echo "millwright: could not record the sweep of $fac" >&2
 done
 [ "$seen" -eq 1 ] || echo "millwright: no factory of $industry in $dir" >&2
 [ "$bad" -eq 0 ] || exit 78
+# A sweep that read no factory told nothing: a caller must not take its
+# silence for an industry with nothing to do.
+if [ "$answered" -eq 0 ]; then
+  echo "millwright: no factory of $industry was read" >&2
+  exit 1
+fi
