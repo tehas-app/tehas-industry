@@ -31,6 +31,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry foreman create --repo DIR --secrets DIR [--skills DIR]
+       industry concierge create --repo DIR --secrets DIR
+       industry concierge status
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -138,6 +140,23 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   A container made under the old name, millwright, is
                   renamed foreman first. chat create is its old name and
                   does the same, for one release
+  concierge create
+                  make the concierge's container, or bring it up to date: the
+                  container, industry-concierge from /usr/local/bin, its
+                  config.json, the secrets as root's files of mode 640 that
+                  it reads through its group, and its unit, then its label on
+                  each repository when [concierge] has an App, and its panel
+                  on each managed factory, by tehas panel set as the factory's
+                  user. Settings without [concierge], a
+                  secret it needs missing, a repository a stranger cannot see,
+                  or a managed factory's tehas without the features panels and
+                  mcp-dashboard-keys exit 78 before anything runs, a missing
+                  program or an unreadable answer exits 1. Installs no package.
+                  Safe to run again
+  concierge status
+                  each factory's counts for today and yesterday and its gate,
+                  as JSON from industry-concierge stats, run in the container
+                  as its user
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -212,6 +231,11 @@ enum Args {
         secrets: PathBuf,
         skills: PathBuf,
     },
+    ConciergeCreate {
+        repo: PathBuf,
+        secrets: PathBuf,
+    },
+    ConciergeStatus,
     Factory {
         op: Op,
         name: String,
@@ -289,6 +313,26 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| industry::host::layout::Layout::system().skills()),
             });
+        }
+        "concierge" => {
+            return match it.next()?.as_str() {
+                "create" => {
+                    let (mut repo, mut secrets) = (None, None);
+                    while let Some(a) = it.next() {
+                        match a.as_str() {
+                            "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                            "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                            _ => return None,
+                        }
+                    }
+                    Some(Args::ConciergeCreate {
+                        repo: repo?,
+                        secrets: credentials(secrets)?,
+                    })
+                }
+                "status" if it.next().is_none() => Some(Args::ConciergeStatus),
+                _ => None,
+            };
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
         "factory" => {
@@ -470,6 +514,8 @@ async fn main() -> ExitCode {
             secrets,
             skills,
         } => foreman_create(&repo, &secrets, &skills),
+        Args::ConciergeCreate { repo, secrets } => concierge_create(&repo, &secrets),
+        Args::ConciergeStatus => concierge_status(),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -596,6 +642,9 @@ async fn factory(
                         say(&format!(
                             "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
                         ));
+                        if let Some(note) = industry::create::panel_note(&s, name) {
+                            say(&note);
+                        }
                     }
                 })
         }
@@ -603,7 +652,12 @@ async fn factory(
             let secrets = secrets.unwrap_or(Path::new(""));
             industry::create::create(&runner, &s, repo, secrets, name, &mut say)
                 .map_err(lifecycle::Stop::Failed)
-                .map(|()| say("installed; install.sh --check passed"))
+                .map(|()| {
+                    say("installed; install.sh --check passed");
+                    if let Some(note) = industry::create::panel_note(&s, name) {
+                        say(&note);
+                    }
+                })
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
@@ -766,6 +820,45 @@ fn foreman_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
         }
         Err(industry::foreman::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `concierge create`: 78 for a setting or secret, before anything is touched.
+fn concierge_create(repo: &Path, secrets: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let l = industry::host::layout::Layout::system();
+    let runner = industry::create::System;
+    let mut say = |line: &str| log(&format!("concierge: {line}"));
+    match industry::concierge::create(&runner, &l, &s, repo, secrets, &mut say) {
+        Ok(()) => {
+            say("the concierge's container is up to date");
+            ExitCode::SUCCESS
+        }
+        Err(industry::foreman::Stop::Settings(e)) => {
+            e.lines().for_each(&mut say);
+            ExitCode::from(78)
+        }
+        Err(industry::foreman::Stop::Failed(e)) => {
+            say(&format!("stopped: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `concierge status`: the service's counts, as it prints them.
+fn concierge_status() -> ExitCode {
+    match industry::concierge::status(&industry::create::System) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(industry::foreman::Stop::Settings(e) | industry::foreman::Stop::Failed(e)) => {
+            log(&format!("concierge: stopped: {e}"));
             ExitCode::from(1)
         }
     }

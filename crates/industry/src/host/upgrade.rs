@@ -17,14 +17,19 @@ use crate::create::{Runner, Step, run_steps};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
-/// Foreman's programs, which a host from an earlier release may not have.
-/// The skills beside them come from the same release.
-const CHAT_PROGRAMS: [&str; 3] = crate::foreman::PROGRAMS;
+/// The programs a host from an earlier release may not have: foreman's,
+/// and the skills beside them come from the same release, and the concierge's.
+const ADDED_PROGRAMS: [&str; 4] = [
+    crate::foreman::PROGRAMS[0],
+    crate::foreman::PROGRAMS[1],
+    crate::foreman::PROGRAMS[2],
+    crate::concierge::PROGRAM,
+];
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
 struct Kept {
-    chat: Vec<&'static str>,
+    added: Vec<&'static str>,
     skills: bool,
 }
 
@@ -198,7 +203,7 @@ pub fn run<R: Runner>(
     }
 
     let kept = Kept {
-        chat: CHAT_PROGRAMS
+        added: ADDED_PROGRAMS
             .into_iter()
             .filter(|p| bin.join(p).is_file())
             .collect(),
@@ -251,7 +256,7 @@ fn swap(l: &Layout, new: &Path, tag: &str, kept: &Kept) -> (Vec<Step>, Vec<Step>
     let bin = l.bin();
     let skills = l.skills();
     let mut keep = Vec::new();
-    for p in PROGRAMS.iter().chain(&kept.chat) {
+    for p in PROGRAMS.iter().chain(&kept.added) {
         keep.push(Step::new(
             &format!("keep {p} as {p}.prev"),
             "cp",
@@ -273,7 +278,7 @@ fn swap(l: &Layout, new: &Path, tag: &str, kept: &Kept) -> (Vec<Step>, Vec<Step>
         ]);
     }
     let mut put = Vec::new();
-    for p in PROGRAMS.iter().chain(&CHAT_PROGRAMS) {
+    for p in PROGRAMS.iter().chain(&ADDED_PROGRAMS) {
         put.push(Step::new(
             &format!("put {tag}'s {p} in place"),
             "install",
@@ -313,9 +318,9 @@ fn restore<R: Runner>(
     let bin = l.bin();
     let skills = l.skills();
     let mut back = Vec::new();
-    for p in PROGRAMS.iter().chain(&CHAT_PROGRAMS) {
+    for p in PROGRAMS.iter().chain(&ADDED_PROGRAMS) {
         let at = bin.join(p);
-        back.push(if PROGRAMS.contains(p) || kept.chat.contains(p) {
+        back.push(if PROGRAMS.contains(p) || kept.added.contains(p) {
             Step::new(
                 &format!("put {p}.prev back"),
                 "install",
