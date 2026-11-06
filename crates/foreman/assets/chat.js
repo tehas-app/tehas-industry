@@ -432,6 +432,9 @@ const Chat = (() => {
     let scrolling = false;
     let lastTop = 0;
     let q = null;
+    // The tokens of the work going on, by issue, as the server's `activity`
+    // event sends them: null is not known, never a 0.
+    let activity = {};
     let presence = { here: 0, holder: null, you: null };
     let dragged = null;
     // The line a link asked for, until it is shown.
@@ -1012,6 +1015,23 @@ const Chat = (() => {
       return itemNode("epic", e.epic, e.title, epicState(e), meta, "epics", list);
     }
 
+    // The tokens an issue at work has used, as the gateway's records count
+    // them. Not known yet is said in words: a 0 would make a run that never
+    // reported look like one that stalled.
+    function tokensNode(n) {
+      const t = activity[n];
+      if (!t || typeof t.input !== "number" || typeof t.output !== "number") {
+        return el("span", { class: "meta tokens", "data-known": "false", text: "Tokens: not counted yet" });
+      }
+      const fmt = (x) => x.toLocaleString("en-US");
+      return el("span", {
+        class: "meta tokens",
+        "data-known": "true",
+        title: "From the gateway's records of the last 8 days. They count an answer when it ends.",
+        text: fmt(t.input + t.output) + " tokens · " + fmt(t.input) + " in, " + fmt(t.output) + " out",
+      });
+    }
+
     // What runs now: no grip, no drop, no buttons, so nothing on the page
     // stops work part way and wastes it. It can only go to the chat.
     function workNode(n, title, state, epic) {
@@ -1020,7 +1040,13 @@ const Chat = (() => {
         "div",
         { class: "work", "data-n": n, draggable: isReader() ? "false" : "true" },
         numberNode(n),
-        el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null),
+        el(
+          "span",
+          { class: "title" },
+          el("span", { class: "title-text", text: title }),
+          meta ? el("span", { class: "meta", text: meta }) : null,
+          tokensNode(n),
+        ),
         pillNode(stateOf(state), n),
       );
       grabbable(node, { kind: "issue", n, from: "now", fixed: true });
@@ -1202,6 +1228,7 @@ const Chat = (() => {
       wanted = seq || null;
       thinking.hidden = true;
       q = null;
+      activity = {};
       presence = { here: 0, holder: null, you: null };
       lines.replaceChildren();
       // Another factory's waits are not this one's, and a row from the tab
@@ -1238,6 +1265,13 @@ const Chat = (() => {
         "queue",
         mine((d) => {
           q = d;
+          drawQueue();
+        }),
+      );
+      s.addEventListener(
+        "activity",
+        mine((d) => {
+          activity = d && d.issues && typeof d.issues === "object" ? d.issues : {};
           drawQueue();
         }),
       );
