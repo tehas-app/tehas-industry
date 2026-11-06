@@ -643,7 +643,8 @@ the host's journal, with its UTC time, the request, the factory and the
 outcome: `journalctl -t industry-millwright-gate`. A drain, undrain or
 upgrade run on the host with `industry factory` leaves the same kind of line
 under `journalctl -t industry-factory`, and sudo's own lines name who ran
-it. Neither industry's loop nor tehas drains a factory on its own, so these
+it. A drain, undrain or upgrade writes a `started` line before it waits for a
+running cycle, so a request cut off while it waits is still there. Neither industry's loop nor tehas drains a factory on its own, so these
 two tags hold every drain: a drain with no line in either came from
 `tehas drain` run on the factory itself.
 

@@ -89,7 +89,9 @@ fn gate_live_prints_a_line_a_second_and_ends_when_the_reader_goes() {
         serde_json::to_string(&tokens).unwrap()
     );
     std::fs::write(h.gateway().join("live.json"), live).unwrap();
+    let (bin, journal) = fake_bin(&h.d);
     let mut child = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .env("PATH", on_path(&bin))
         .arg("millwright-gate")
         .arg("--repo")
         .arg(&h.repo)
@@ -115,6 +117,11 @@ fn gate_live_prints_a_line_a_second_and_ends_when_the_reader_goes() {
     let mut err = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
     assert!(err.contains("the reader went away"), "{err}");
+    let written = std::fs::read_to_string(&journal).unwrap();
+    let lines = journal_lines(&written);
+    assert_eq!(lines.len(), 2, "{written}");
+    assert_eq!(lines[0], r#""live --json": started"#);
+    assert!(lines[1].contains("the reader went away"), "{written}");
 }
 
 #[test]
@@ -387,16 +394,23 @@ fn fake_bin(d: &Dir) -> (PathBuf, PathBuf) {
     (bin, journal)
 }
 
+/// The PATH with `bin` first. Every test that runs the gate puts the
+/// test's `logger` there, so no test writes to the journal of the machine
+/// it runs on.
+fn on_path(bin: &Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    format!("{}:{path}", bin.display())
+}
+
 /// `gate`, and what it wrote to the journal, one line per `logger` call.
 fn gate_journal(command: Option<&str>, args: &[&Path]) -> ((i32, String, String), String) {
     let d = dir();
     let (bin, journal) = fake_bin(&d);
-    let path = std::env::var("PATH").unwrap_or_default();
     let mut cmd = process::Command::new(env!("CARGO_BIN_EXE_industry"));
     cmd.arg("millwright-gate")
         .args(args)
         .env_remove("SSH_ORIGINAL_COMMAND")
-        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("PATH", on_path(&bin))
         .env("GATE_TEST_SECRET", "s3cr3t-value");
     if let Some(c) = command {
         cmd.env("SSH_ORIGINAL_COMMAND", c);
@@ -413,22 +427,28 @@ fn gate_journal(command: Option<&str>, args: &[&Path]) -> ((i32, String, String)
     )
 }
 
-/// A journal line of the gate: its tag, a UTC time, then the request and
-/// its outcome.
+/// The gate's journal lines: each with its tag and a UTC time, then the
+/// request and its outcome, which is what is returned.
+fn journal_lines(written: &str) -> Vec<&str> {
+    written
+        .lines()
+        .map(|l| {
+            let rest = l
+                .strip_prefix("-t industry-millwright-gate -- ")
+                .unwrap_or_else(|| panic!("tagged, the line after --: {written}"));
+            let (at, text) = rest.split_once(' ').unwrap();
+            DateTime::parse_from_rfc3339(at).unwrap_or_else(|e| panic!("{at}: {e}"));
+            assert!(at.ends_with('Z'), "UTC: {at}");
+            text
+        })
+        .collect()
+}
+
+/// The one journal line of a request that does not wait.
 fn journal_line(written: &str) -> &str {
-    assert_eq!(
-        written.lines().count(),
-        1,
-        "one line per request: {written}"
-    );
-    let rest = written
-        .trim_end()
-        .strip_prefix("-t industry-millwright-gate -- ")
-        .unwrap_or_else(|| panic!("tagged, the line after --: {written}"));
-    let (at, text) = rest.split_once(' ').unwrap();
-    DateTime::parse_from_rfc3339(at).unwrap_or_else(|e| panic!("{at}: {e}"));
-    assert!(at.ends_with('Z'), "UTC: {at}");
-    text
+    let lines = journal_lines(written);
+    assert_eq!(lines.len(), 1, "one line per request: {written}");
+    lines[0]
 }
 
 #[test]
@@ -439,7 +459,11 @@ fn a_drain_through_the_gate_leaves_its_line_in_the_journal() {
         let asked = format!("factory {verb} acme-web");
         let ((code, _, err), written) = gate_journal(Some(&asked), &[Path::new("--repo"), &repo]);
         assert_eq!(code, 1, "the test's incus refuses: {err}");
-        let text = journal_line(&written);
+        let lines = journal_lines(&written);
+        assert_eq!(lines.len(), 2, "started, then the outcome: {written}");
+        // On the host before the drain waits for anything.
+        assert_eq!(lines[0], format!("{asked:?}: started"));
+        let text = lines[1];
         assert!(text.starts_with(&format!("{asked:?}: failed: ")), "{text}");
         assert!(text.contains("not allowed in this test"), "{text}");
         assert_eq!(
@@ -476,14 +500,13 @@ fn a_gate_whose_journal_fails_still_answers() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&logger, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let path = std::env::var("PATH").unwrap_or_default();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .arg("millwright-gate")
         .arg("--repo")
         .arg(&repo)
         .arg("--state")
         .arg(&state)
-        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("PATH", on_path(&bin))
         .env("SSH_ORIGINAL_COMMAND", "status --json")
         .output()
         .unwrap();
@@ -861,8 +884,10 @@ fn a_gate_killed_at_any_moment_counts_each_record_once() {
     let lines = 30_000;
     let one = record_line(now, 1);
     std::fs::write(h.gateway().join("records.jsonl"), one.repeat(lines)).unwrap();
+    let (bin, _) = fake_bin(&h.d);
     let spawn = || {
         process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .env("PATH", on_path(&bin))
             .arg("millwright-gate")
             .arg("--repo")
             .arg(&h.repo)
