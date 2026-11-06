@@ -1,9 +1,7 @@
 mod facts;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use concierge::limits::{CONVERSATION_TOKENS, REPLY_CHARS, Refusal, TURN_RESULT_BYTES};
 use concierge::model::{Answer, Call, Failure, Model};
@@ -12,8 +10,8 @@ use concierge::tools::Scope;
 use concierge::turn::{self, Outcome};
 use facts::FakeFacts;
 use serde_json::{Value, json};
+use testing::TestDir;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
 const NOW: i64 = 20_000 * 86_400 + 100;
 const F: &str = "acme-web";
 const PROMPT: &str = "the system prompt";
@@ -106,15 +104,11 @@ struct Setup {
     store: Store,
     conversation: i64,
     address: String,
-    _dir: PathBuf,
+    _dir: TestDir,
 }
 
 fn setup() -> Setup {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("concierge-turn-{}-{n}", std::process::id()));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("concierge-turn");
     let store = Store::open(&dir.join("concierge.db")).unwrap();
     let address = store.address(store::day(NOW), "203.0.113.7").unwrap();
     let conversation = store
@@ -1374,10 +1368,7 @@ fn the_prompt_is_filled() {
 
 #[test]
 fn the_prompt_holds_no_secret() {
-    let dir = std::env::temp_dir().join(format!("concierge-prompt-{}", std::process::id()));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("concierge-prompt");
     let keys = ["gateway-key-of-the-test", "dashboard-key-of-the-test"];
     for (i, key) in keys.iter().enumerate() {
         std::fs::write(dir.join(format!("key-{i}")), key).unwrap();
