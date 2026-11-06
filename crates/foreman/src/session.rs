@@ -52,6 +52,8 @@ const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your messa
 /// The note for a message pi answered with a failure.
 const REFUSED: &str =
     "Millwright could not take the last message. If it was yours, please send it again.";
+/// The answer a sender reads when pi took no run for its message.
+const NOT_READ: &str = "pi did not take this message, so no turn answered it. Send it again later.";
 /// The note for a first prompt pi refused. Shown once a shift: it goes again
 /// on each tick until pi takes it.
 const FIRST_REFUSED: &str =
@@ -864,6 +866,7 @@ impl Keeper {
             if !self.handing_over {
                 self.note(REFUSED);
             }
+            self.answer_senders(NOT_READ);
             self.turn_refused = true;
             self.feed(Input::TurnEnd).await;
             self.turn_refused = false;
@@ -898,6 +901,7 @@ impl Keeper {
                 return;
             }
             // No run started, so no settle will come.
+            self.answer_senders(NOT_READ);
             self.feed(Input::TurnEnd).await;
             return;
         }
@@ -914,6 +918,9 @@ impl Keeper {
                         self.handover = Some(reply.to_string());
                     }
                 } else {
+                    // Before the pacer hears the settle, which may send the
+                    // next senders' messages.
+                    self.answer_senders(turn.reply().filter(|r| !rpc::is_quiet(r)).unwrap_or(""));
                     for l in turn.lines(now()) {
                         self.append(&l);
                     }
@@ -1072,6 +1079,21 @@ impl Keeper {
             s.push_str(&format!("\n{who}: {}", l.text));
         }
         Some(s)
+    }
+
+    /// Answers the senders' messages of the turn that ended with `reply`,
+    /// scrubbed as every line is.
+    fn answer_senders(&mut self, reply: &str) {
+        let ids = self.pacer.take_asked();
+        if ids.is_empty() {
+            return;
+        }
+        let reply = self.spec.scrub.clean(reply);
+        for id in ids {
+            if let Err(e) = self.store.set_answer(&self.spec.factory, id, &reply) {
+                eprintln!("industry-foreman: {}: {e}", self.spec.factory);
+            }
+        }
     }
 
     fn note(&self, text: &str) {
