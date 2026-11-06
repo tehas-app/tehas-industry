@@ -101,6 +101,15 @@ fn names_pools_and_callers() {
     refused(("pool = \"other\"", "pool = \"nowhere\""), "no pool");
     refused(("name = \"main\"", "name = \"Main\""), "not a name");
     refused(("name = \"millwright\"", "name = \"../x\""), "not a name");
+    refused(("name = \"main\"", "name = \"main-\""), "not a name");
+    refused(("name = \"acme-web\"", "name = \"acme-\""), "not a name");
+    refused(
+        (
+            "name = \"acme-web\"",
+            "name = \"acme-web\"\nproject = \"web-\"",
+        ),
+        "is not a name",
+    );
 }
 
 #[test]
@@ -111,6 +120,8 @@ fn server_urls() {
         "https://user:pw@llm.example/v1",
         "llm.example/v1",
         "https:///v1",
+        "https://llm.example/v 1",
+        "https://llm.example/v1#x",
     ] {
         refused(("https://llm.example/v1/", bad), "not an http(s) URL");
     }
