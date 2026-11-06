@@ -281,11 +281,15 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(sqlerr)?;
-        db.execute(
-            "UPDATE drafts SET touched = MAX(touched, ?2) WHERE id = ?1",
-            params![draft, now],
-        )
-        .map_err(sqlerr)?;
+        // A note is the service's, such as a limit: it does not keep a draft
+        // from expiring.
+        if who != Who::Note {
+            db.execute(
+                "UPDATE drafts SET touched = MAX(touched, ?2) WHERE id = ?1",
+                params![draft, now],
+            )
+            .map_err(sqlerr)?;
+        }
         Ok(seq)
     }
 
@@ -386,6 +390,7 @@ impl Store {
     }
 
     /// The ticket text as the model proposed it, after the neutral pass.
+    /// False, and nothing changed, when the draft was filed.
     pub fn set_ticket(
         &self,
         draft: i64,
@@ -394,17 +399,26 @@ impl Store {
         title: &str,
         body: &str,
         now: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
-        tx.execute(
-            "UPDATE drafts SET kind = ?2, part = ?3, title = ?4, body = ?5 WHERE id = ?1",
-            params![draft, kind.word(), part, title, body],
-        )
-        .map_err(sqlerr)?;
+        // A new version, so a press made before the card changed is stale. A
+        // filed ticket is not changed here: it is on GitHub now.
+        let changed = tx
+            .execute(
+                "UPDATE drafts SET kind = ?2, part = ?3, title = ?4, body = ?5,
+                                   version = version + 1
+                 WHERE id = ?1 AND filed_number IS NULL",
+                params![draft, kind.word(), part, title, body],
+            )
+            .map_err(sqlerr)?;
+        if changed == 0 {
+            return Ok(false);
+        }
         let step = Self::step_now(&tx, draft)?;
         Self::line(&tx, draft, Who::Card, title, step, now)?;
-        tx.commit().map_err(sqlerr)
+        tx.commit().map_err(sqlerr)?;
+        Ok(true)
     }
 
     /// The team's memory was searched for this draft.
@@ -415,6 +429,19 @@ impl Store {
                 params![draft],
             )
             .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// The version `draft` is at, None when it is gone.
+    pub fn version(&self, draft: i64) -> Result<Option<u32>, String> {
+        self.db()
+            .query_row(
+                "SELECT version FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|v| v.map(small))
             .map_err(sqlerr)
     }
 

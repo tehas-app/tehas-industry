@@ -104,3 +104,32 @@ fn the_counts_follow_what_was_used() {
     let after = s.count("acme", "ann", None, now).unwrap();
     assert_eq!((after.person_window, after.factory_tokens), (1, 500));
 }
+
+#[test]
+fn a_note_does_not_keep_a_draft_from_expiring() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.append(id, Who::Note, "That is a lot of messages.", 5000)
+        .unwrap();
+    assert_eq!(s.draft(id).unwrap().unwrap().touched, 100);
+    s.append(id, Who::Wizard, "What went wrong?", 6000).unwrap();
+    assert_eq!(s.draft(id).unwrap().unwrap().touched, 6000);
+}
+
+#[test]
+fn a_ticket_set_moves_the_version_and_a_filed_one_stays() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    assert_eq!(
+        s.set_ticket(id, Kind::Bug, "Panel", "T", "B", 101),
+        Ok(true)
+    );
+    assert_eq!(s.version(id).unwrap(), Some(2));
+    s.mark_filed(id, 4, "u").unwrap();
+    assert_eq!(
+        s.set_ticket(id, Kind::Bug, "Panel", "Other", "X", 102),
+        Ok(false)
+    );
+    let d = s.draft(id).unwrap().unwrap();
+    assert_eq!((d.title.as_deref(), d.version), (Some("T"), 2));
+}

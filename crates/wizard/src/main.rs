@@ -124,10 +124,16 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
 /// Each checkout refreshed and old drafts swept, every ten minutes, off any
 /// turn's path: a refresh holds the checkout's write lock while `git` runs.
 async fn keep_up(app: Arc<App<Gateway>>, github: Option<GithubApp>, token: Arc<Token>) {
+    let mut minted: Option<tokio::time::Instant> = None;
     loop {
-        if let Some(g) = &github {
+        if let Some(g) = &github
+            && minted.is_none_or(|at| at.elapsed() >= wizard::app::RENEW)
+        {
             match g.mint().await {
-                Ok(t) => token.set(t),
+                Ok(t) => {
+                    token.set(t);
+                    minted = Some(tokio::time::Instant::now());
+                }
                 Err(e) => eprintln!("industry-wizard: {e}"),
             }
         }

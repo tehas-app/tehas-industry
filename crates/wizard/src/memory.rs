@@ -46,7 +46,8 @@ pub async fn search_with(bin: &str, project: &str, topic: &str) -> Vec<Memory> {
 }
 
 async fn ask(bin: &str, project: &str, topic: &str) -> Option<Vec<Memory>> {
-    let mut child = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    let mut child = crate::scrubbed(&mut cmd)
         .args(["--project", project, "search"])
         .args(["--no-hybrid", "--recency", "0.0", "--limit", "5"])
         .args(["--no-touch", "--json", "--", topic])

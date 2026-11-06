@@ -231,3 +231,41 @@ async fn a_real_git_clones_then_follows_the_remote() {
     let cfg = fs::read_to_string(root.join(".git/config")).unwrap();
     assert!(!cfg.contains("x-access-token") && !cfg.contains("askpass"));
 }
+
+#[test]
+fn git_and_vipune_are_not_given_the_wizards_secrets() {
+    let mut cmd = tokio::process::Command::new("git");
+    wizard::scrubbed(&mut cmd);
+    let removed: Vec<String> = cmd
+        .as_std()
+        .get_envs()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        removed.contains(&"INDUSTRY_WIZARD_KEY".to_owned()),
+        "{removed:?}"
+    );
+    assert!(
+        removed.contains(&"INDUSTRY_WIZARD_APP_KEY".to_owned()),
+        "{removed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_try_read_during_a_refresh_is_busy_and_does_not_wait() {
+    let d = dir("busy");
+    let git = d.join("git");
+    fs::write(&git, "#!/bin/sh\nsleep 1\nfor a; do last=$a; done\nmkdir -p \"$last\"; echo done > \"$last/f.txt\"\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let c = std::sync::Arc::new(
+        Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap()),
+    );
+    let c2 = c.clone();
+    let refresh = tokio::spawn(async move { c2.refresh(&Secret::new("t")).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(c.try_file("f.txt", 1, 5), Err(wizard::checkout::Busy));
+    assert_eq!(c.try_search("done", false), Err(wizard::checkout::Busy));
+    refresh.await.unwrap().unwrap();
+    assert_eq!(c.try_file("f.txt", 1, 5), Ok(Ok("done".to_owned())));
+}

@@ -24,6 +24,18 @@ pub mod tools;
 pub mod turn;
 pub mod web;
 
+/// The variables that hold the wizard's secrets, which no child process it
+/// runs (git, vipune) is given.
+pub const SECRET_ENV: [&str; 2] = [settings::WIZARD_KEY, config::APP_KEY];
+
+/// `cmd` without the wizard's secrets in its environment.
+pub fn scrubbed(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    for name in SECRET_ENV {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
 /// A token. No `Debug` and no `Display`, so it does not reach a log by
 /// accident.
 pub struct Secret(String);
