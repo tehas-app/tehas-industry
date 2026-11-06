@@ -3,7 +3,7 @@ use foreman::pacer::{
     TRIAGE_PROMPT, UNANSWERED_PROMPT,
 };
 use foreman::rpc::ToPi;
-use foreman::shift::{SHORT_NOTE, Shift, ShiftEnd, Why};
+use foreman::shift::{FIRST_TOOLS, SHORT_NOTE, Shift, ShiftEnd, ToolSize, Why};
 
 const PASS: &str = "Run one millwright pass.";
 const HOUR: i64 = 3600;
@@ -576,13 +576,154 @@ fn up_to_eight_hours(p: &mut Pacer) {
     }
 }
 
-fn ended(why: Why, minutes: i64, peak: u64, start_size: Option<u64>) -> Action {
-    Action::EndShift(ShiftEnd {
+fn end(why: Why, minutes: i64, peak: u64, start_size: Option<u64>) -> ShiftEnd {
+    ShiftEnd {
         why,
         minutes,
         peak,
         start_size,
+        first_size: None,
+        first_tools: Vec::new(),
+    }
+}
+
+fn ended(why: Why, minutes: i64, peak: u64, start_size: Option<u64>) -> Action {
+    Action::EndShift(end(why, minutes, peak, start_size))
+}
+
+fn tool(head: &str, bytes: u64) -> Input {
+    Input::Tool(ToolSize {
+        tool: "bash".into(),
+        head: head.into(),
+        bytes,
     })
+}
+
+fn size(head: &str, bytes: u64) -> ToolSize {
+    ToolSize {
+        tool: "bash".into(),
+        head: head.into(),
+        bytes,
+    }
+}
+
+/// A shift change: the hold ends at the settle and a new agent takes the first
+/// prompt.
+fn new_agent(p: &mut Pacer, at: i64) {
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(at)), vec![handover()]);
+    let end = p.on(Input::TurnEnd);
+    assert!(matches!(end[..], [Action::EndShift(_)]), "{end:?}");
+    assert_eq!(p.on(Input::Resumed("first".into())), vec![prompt("first")]);
+}
+
+#[test]
+fn first_size_is_the_reading_as_the_first_prompt_settles() {
+    let mut p = idle_at(0);
+    new_agent(&mut p, 31 * MIN);
+    p.on(Input::Context(12000));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(31 * MIN + 30)), vec![prompt(PASS)]);
+    p.on(Input::Context(30000));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(62 * MIN)), vec![prompt(REPORT_PROMPT)]);
+    assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
+    assert_eq!(
+        p.on(Input::TurnEnd),
+        vec![Action::EndShift(ShiftEnd {
+            first_size: Some(12000),
+            ..end(Why::Context, 30, LIMIT, Some(30000))
+        })]
+    );
+}
+
+#[test]
+fn a_refused_first_prompt_is_measured_when_it_goes_again() {
+    let mut p = idle_at(0);
+    new_agent(&mut p, 31 * MIN);
+    p.on(Input::Context(900));
+    p.on(Input::Refused("first".into()));
+    assert_eq!(p.on(Input::Tick(32 * MIN)), vec![prompt("first")]);
+    p.on(Input::Context(12000));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(62 * MIN));
+    p.on(Input::TurnEnd);
+    let sent = p.on(Input::TurnEnd);
+    let Some(Action::EndShift(e)) = sent.first() else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(e.first_size, Some(12000));
+}
+
+#[test]
+fn no_first_prompt_leaves_first_size_none() {
+    let mut p = idle_at(0);
+    p.on(Input::Context(LIMIT));
+    assert_eq!(p.on(Input::Tick(31 * MIN)), vec![handover()]);
+    let sent = p.on(Input::TurnEnd);
+    let Some(Action::EndShift(e)) = sent.first() else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(e.first_size, None);
+}
+
+#[test]
+fn the_largest_tool_results_until_the_first_pass_settles_are_kept() {
+    let mut p = idle_at(0);
+    new_agent(&mut p, 31 * MIN);
+    p.on(tool("cat handover", 300));
+    p.on(Input::TurnEnd);
+    assert_eq!(p.on(Input::Tick(31 * MIN + 30)), vec![prompt(PASS)]);
+    for (i, bytes) in [100, 9000, 50, 4000, 700, 4000, 20].into_iter().enumerate() {
+        p.on(tool(&format!("step {i}"), bytes));
+    }
+    p.on(Input::TurnEnd);
+    // After the first pass, nothing more is kept.
+    assert_eq!(p.on(Input::Tick(42 * MIN)), vec![prompt(PASS)]);
+    p.on(tool("gh issue list", 99000));
+    p.on(Input::TurnEnd);
+    p.on(Input::Context(LIMIT));
+    p.on(Input::Tick(62 * MIN));
+    p.on(Input::TurnEnd);
+    let sent = p.on(Input::TurnEnd);
+    let Some(Action::EndShift(e)) = sent.first() else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(e.first_tools.len(), FIRST_TOOLS);
+    assert_eq!(
+        e.first_tools,
+        vec![
+            size("step 1", 9000),
+            size("step 3", 4000),
+            size("step 5", 4000),
+            size("step 4", 700),
+            size("cat handover", 300),
+        ]
+    );
+}
+
+#[test]
+fn a_new_agent_starts_with_no_tool_results() {
+    let mut p = idle_at(0);
+    new_agent(&mut p, 31 * MIN);
+    p.on(tool("cat everything", 80000));
+    assert_eq!(p.on(Input::Down(32 * MIN)), vec![Action::Restart]);
+    p.on(Input::Up);
+    p.on(Input::Tick(34 * MIN));
+    p.on(Input::Context(LIMIT));
+    let mut sent = p.on(Input::Tick(70 * MIN));
+    let mut turns = 0;
+    let e = loop {
+        if let Some(Action::EndShift(e)) = sent.first() {
+            break e.clone();
+        }
+        turns += 1;
+        assert!(turns < 5, "no shift end: {sent:?}");
+        sent = p.on(Input::TurnEnd);
+    };
+    assert!(e.first_tools.is_empty(), "{e:?}");
 }
 
 /// One whole shift from `start`, `minutes` long, with `reading` as the context
@@ -945,7 +1086,10 @@ fn start_size_is_the_reading_as_the_first_pass_settles() {
     assert_eq!(p.on(Input::Tick(HOUR + 31 * MIN)), vec![handover()]);
     assert_eq!(
         p.on(Input::TurnEnd),
-        vec![ended(Why::Context, 31, LIMIT, Some(19000))]
+        vec![Action::EndShift(ShiftEnd {
+            first_size: Some(5000),
+            ..end(Why::Context, 31, LIMIT, Some(19000))
+        })]
     );
 }
 
@@ -967,7 +1111,10 @@ fn start_size_is_none_with_no_pass() {
     assert_eq!(p.on(Input::TurnEnd), vec![handover()]);
     assert_eq!(
         p.on(Input::TurnEnd),
-        vec![ended(Why::Context, 31, LIMIT, None)]
+        vec![Action::EndShift(ShiftEnd {
+            first_size: Some(0),
+            ..end(Why::Context, 31, LIMIT, None)
+        })]
     );
 }
 

@@ -42,6 +42,38 @@ pub struct ShiftEnd {
     pub peak: u64,
     /// The reading as the agent's first pass settled, if one did.
     pub start_size: Option<u64>,
+    /// The reading as the first prompt's turn settled, before any pass: what
+    /// the handover and the last lines cost, apart from what the pass read.
+    pub first_size: Option<u64>,
+    /// The largest tool results from the agent's start until its first pass
+    /// settled, largest first, at most `FIRST_TOOLS`.
+    pub first_tools: Vec<ToolSize>,
+}
+
+/// One tool result and how much of it reached the context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSize {
+    /// pi's name for the tool, e.g. `bash` or `read`.
+    pub tool: String,
+    /// The start of what it was asked, at most `HEAD_MAX` characters.
+    pub head: String,
+    /// The bytes of text in its result.
+    pub bytes: u64,
+}
+
+/// How many tool results a shift record keeps.
+pub const FIRST_TOOLS: usize = 5;
+/// The longest command head kept, in characters.
+pub const HEAD_MAX: usize = 80;
+
+/// Adds `t` to `kept`, largest first, keeping at most `FIRST_TOOLS`. Among
+/// equal sizes the earlier stays first.
+pub fn keep_largest(kept: &mut Vec<ToolSize>, t: ToolSize) {
+    let at = kept.partition_point(|k| k.bytes >= t.bytes);
+    if at < FIRST_TOOLS {
+        kept.insert(at, t);
+        kept.truncate(FIRST_TOOLS);
+    }
 }
 
 /// The least a shift runs before the context can end it, so a fresh agent
@@ -80,6 +112,12 @@ pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>, skills: Option
         "why": end.why.as_str(),
         "peak": end.peak,
         "start_size": end.start_size,
+        "first_size": end.first_size,
+        "first_tools": end.first_tools.iter().map(|t| json!({
+            "tool": t.tool,
+            "head": t.head,
+            "bytes": t.bytes,
+        })).collect::<Vec<_>>(),
         "handover": handover,
         "skills": skills,
     })

@@ -1123,6 +1123,12 @@ async fn the_record_is_written() {
     assert_eq!(v["minutes"], 30);
     assert_eq!(v["peak"], 1748);
     assert_eq!(v["start_size"], 1748);
+    assert_eq!(v["first_size"], serde_json::Value::Null);
+    // The pass's one tool call, paired with its start for the head.
+    assert_eq!(
+        v["first_tools"],
+        serde_json::json!([{"tool": "bash", "head": "echo hello-from-shell", "bytes": 17}])
+    );
     assert_eq!(v["handover"], REPLY);
     let path = r.state().join("shifts").join(format!("{FACTORY}.jsonl"));
     let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
