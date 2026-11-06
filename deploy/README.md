@@ -669,8 +669,24 @@ foreman reads each factory's MCP server over the bridge.
 ### Senders
 
 A sender is a program that may message a factory's session with a key of its
-own (spec `docs/specs/2026-11-01-chat-messages.md`). The route that takes the
-messages comes in a later release; this one knows the senders and their keys.
+own (spec `docs/specs/2026-11-01-chat-messages.md`). It posts to
+`POST /api/<factory>/messages` on the chat's site with
+`Authorization: Bearer <key>` and `{"text": "..."}`, and gets 202 and the
+message's id. The route needs no GitHub sign-in: the key is its check. No key
+or a wrong one is 401, a factory the sender is not listed for is 403, a text
+over 8 KiB is 413, and more than 10 messages an hour to one factory is 429.
+The session gets the message framed as a program's, never the
+administrator's, and the chat shows it with the sender's name. Whoever holds
+control of the chat keeps it.
+
+Keep the key off the command line, in a header file curl reads:
+
+```
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat sender-key)" > sender-header)
+curl -sS -H @sender-header -H 'content-type: application/json' \
+  -d '{"text": "hold #12 until the release"}' \
+  https://chat.<domain>/api/tehas/messages
+```
 
 To add one:
 

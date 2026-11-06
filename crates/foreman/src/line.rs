@@ -19,6 +19,9 @@ pub enum Kind {
     Question,
     /// A quiet note from industry-foreman itself, such as a restart.
     Note,
+    /// A message from a sender, a program with a key of its own. Never the
+    /// administrator's: `from` names it.
+    Sender,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +31,9 @@ pub struct Line {
     /// GitHub issue and pull request URLs a Question offers as buttons.
     pub links: Vec<String>,
     pub at: i64,
+    /// The sender's name, on a `Sender` line only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// Events millwright said nothing about, as one line that counts them.
@@ -42,5 +48,6 @@ pub fn fold(events: &[String], at: i64) -> Option<Line> {
         text,
         links: Vec::new(),
         at,
+        from: None,
     })
 }

@@ -534,6 +534,11 @@ also gives the first `tehas:ready` to an issue a person wrote, clear enough
 to run as it is, untouched, at most `TEHAS_MILLWRIGHT_MAX_FEEDS` such cycles
 at once. The cycle after it is a person's.
 
+`MW_FEED` is read once, when pi starts, and a session's handover, notes and
+lessons carry rules from shift to shift. So each pass's prompt also carries
+the feed as `instance.env` holds it then, with the setting and the file it
+came from, and that reading wins over any older copy (#408).
+
 ### Who owns a factory
 
 The chat session is the only millwright on a factory in `[chat]`. A manual

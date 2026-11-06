@@ -8,7 +8,7 @@
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
@@ -45,6 +45,12 @@ use crate::usage::{self, Book, Live, Panel, Usage};
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
+/// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
+/// "The route").
+pub const MESSAGE_MAX: usize = 8 << 10;
+/// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
+pub const MESSAGES_PER_HOUR: usize = 10;
+const MESSAGE_WINDOW: i64 = 3600;
 /// The most lines one answer or one read of the stream carries.
 const LINES_MAX: u32 = 500;
 /// The most lines a new page is sent from before now: the page keeps no more.
@@ -251,6 +257,22 @@ pub struct App {
     assistant: OnceLock<Helper>,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
+    /// The senders, once `serve` sets them. Without them every message is
+    /// refused.
+    senders: OnceLock<Vec<Sender>>,
+    /// When each sender's messages to each factory were taken, by (sender,
+    /// factory), within the last `MESSAGE_WINDOW`.
+    sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
+}
+
+/// A program that may message sessions with a key of its own (spec
+/// `2026-11-01-chat-messages.md`, "Senders"). No `Debug`, as it holds the
+/// key.
+pub struct Sender {
+    pub name: String,
+    pub key: String,
+    /// The factories whose sessions it may reach.
+    pub factories: BTreeSet<String>,
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-foreman
@@ -489,6 +511,8 @@ impl App {
             tickets: OnceLock::new(),
             assistant: OnceLock::new(),
             milestones: OnceLock::new(),
+            senders: OnceLock::new(),
+            sent: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -549,6 +573,11 @@ impl App {
         let _ = self.auth.set(auth);
     }
 
+    /// The programs that may post to `POST /api/<factory>/messages`.
+    pub fn senders_with(&self, senders: Vec<Sender>) {
+        let _ = self.senders.set(senders);
+    }
+
     /// The sign-in's routes, and the gate before every other route: the
     /// response when the request is the sign-in's or has no live session.
     async fn gate(
@@ -571,6 +600,15 @@ impl App {
                 mover_of(req.headers().get("x-viewer"), peer.ip()),
                 Ok(Who::Millwright)
             )
+        {
+            return None;
+        }
+        // A sender is a program with a key and no GitHub sign-in. The route
+        // checks that key itself (`post_message`), so it stands outside the
+        // sign-in on purpose, and it reaches nothing else.
+        if site == Site::Chat
+            && method == Method::POST
+            && matches!(parts.as_slice(), ["api", _, "messages"])
         {
             return None;
         }
@@ -1017,17 +1055,24 @@ impl App {
                 text: text.to_owned(),
                 links: Vec::new(),
                 at: now(),
+                from: None,
             },
         );
     }
 
-    fn append(&self, factory: &str, line: &Line) {
+    /// Keeps `line` and tells the windows. Its sequence number, unless the
+    /// store refused it.
+    fn append(&self, factory: &str, line: &Line) -> Option<i64> {
         match self.store.append(factory, line) {
             Ok(seq) => {
                 // No window listening is not an error.
                 let _ = self.notify.send((factory.to_owned(), seq));
+                Some(seq)
             }
-            Err(e) => eprintln!("industry-foreman: {factory}: {e}"),
+            Err(e) => {
+                eprintln!("industry-foreman: {factory}: {e}");
+                None
+            }
         }
     }
 
@@ -1166,6 +1211,10 @@ impl App {
                     (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
                     _ => not_found(),
                 }
+            }
+            (&Method::POST, ["api", f, "messages"]) => {
+                let f = (*f).to_owned();
+                self.post_message(&f, req).await
             }
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.tabs.get(*f) else {
@@ -2130,10 +2179,100 @@ impl App {
                 text: text.clone(),
                 links: Vec::new(),
                 at: now(),
+                from: None,
             },
         );
         tab.sink.input(Input::Admin(text));
         json_answer(StatusCode::OK, &json!({"ok": true}))
+    }
+
+    /// A sender's message (spec `2026-11-01-chat-messages.md`, "The route").
+    /// The key comes first, so a caller without one learns nothing of the
+    /// factories. No `X-Viewer`: presence and control do not apply, and
+    /// whoever holds control keeps it.
+    async fn post_message(&self, f: &str, req: Request<Incoming>) -> Response<Out> {
+        let Some(sender) = self.sender_of(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
+        };
+        if !sender.factories.contains(f) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "this sender may not message this factory",
+            );
+        }
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["text"].as_str().map(str::to_owned),
+            Err(_) => None,
+        };
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        };
+        if text.len() > MESSAGE_MAX {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &format!("a message is at most {MESSAGE_MAX} bytes"),
+            );
+        }
+        let at = now();
+        if !self.take_message(&sender.name, f, at) {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("at most {MESSAGES_PER_HOUR} messages an hour to one factory"),
+            );
+        }
+        let line = Line {
+            kind: Kind::Sender,
+            text: text.clone(),
+            links: Vec::new(),
+            at,
+            from: Some(sender.name.clone()),
+        };
+        let Some(id) = self.append(f, &line) else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the message could not be kept",
+            );
+        };
+        tab.sink.input(Input::Sender {
+            name: sender.name.clone(),
+            text,
+        });
+        json_answer(StatusCode::ACCEPTED, &json!({"id": id}))
+    }
+
+    /// The sender whose key `req` carries. Every key is compared, in
+    /// constant time, so the time taken says nothing of which one is near.
+    fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
+        let key = bearer(req.headers().get(header::AUTHORIZATION))?;
+        let mut found = None;
+        for s in self.senders.get()? {
+            if same_key(s.key.as_bytes(), key.as_bytes()) {
+                found.get_or_insert(s);
+            }
+        }
+        found
+    }
+
+    /// Counts a message of `sender` to `f` at `at`, unless it already sent
+    /// `MESSAGES_PER_HOUR` within the hour. A refused one is not counted.
+    fn take_message(&self, sender: &str, f: &str, at: i64) -> bool {
+        let mut sent = lock(&self.sent);
+        let times = sent.entry((sender.to_owned(), f.to_owned())).or_default();
+        while times.front().is_some_and(|&t| t <= at - MESSAGE_WINDOW) {
+            times.pop_front();
+        }
+        if times.len() >= MESSAGES_PER_HOUR {
+            return false;
+        }
+        times.push_back(at);
+        true
     }
 
     /// The administrator pressed a row's choice. The row is taken away, and
@@ -2315,6 +2454,22 @@ impl App {
 }
 
 /// The body, or the answer when it is too big or cannot be read.
+/// The key of an `Authorization: Bearer <key>` header.
+fn bearer(header: Option<&HeaderValue>) -> Option<&str> {
+    let key = header?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
+    (!key.is_empty()).then_some(key)
+}
+
+/// Whether two keys are the same, in a time that depends on their lengths
+/// only and not on where they first differ.
+fn same_key(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = u8::from(a.len() != b.len());
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
@@ -2486,6 +2641,24 @@ mod tests {
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn a_key_is_the_same_only_when_every_byte_and_the_length_are() {
+        assert!(same_key(b"abc", b"abc"));
+        assert!(!same_key(b"abc", b"abd"));
+        assert!(!same_key(b"abc", b"abcd"));
+        assert!(!same_key(b"abc\0", b"abc"));
+        assert!(!same_key(b"", b"a"));
+    }
+
+    #[test]
+    fn a_bearer_key_is_read_from_its_header_only() {
+        let h = |v: &str| HeaderValue::from_str(v).unwrap();
+        assert_eq!(bearer(Some(&h("Bearer k-1"))), Some("k-1"));
+        assert_eq!(bearer(Some(&h("Bearer "))), None);
+        assert_eq!(bearer(Some(&h("Basic k-1"))), None);
+        assert_eq!(bearer(None), None);
+    }
 
     #[test]
     fn domain_is_the_host_after_its_first_label() {

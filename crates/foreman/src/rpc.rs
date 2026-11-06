@@ -186,6 +186,7 @@ impl Turn {
                 text,
                 links: Vec::new(),
                 at,
+                from: None,
             });
         }
         if let Some(reply) = self.reply().filter(|r| !is_quiet(r)) {
@@ -200,6 +201,7 @@ impl Turn {
                 text: reply.to_string(),
                 links,
                 at,
+                from: None,
             });
         }
         lines
