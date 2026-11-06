@@ -147,6 +147,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 
@@ -423,6 +424,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "toml",
 ]
@@ -702,6 +704,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "testing",
  "tokio",
  "tower-service",
 ]

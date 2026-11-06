@@ -43,7 +43,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   tag (or from a checkout, with [backend] platform), its
                   instance directory and tokens, then tehas setup. What
                   [machine] in factory.toml names goes on the machine too, and
-                  the edge router starts where its timers are enabled. Safe
+                  the edge router starts where its timers are enabled. When
+                  install.sh --check does not pass, the release's
+                  bootstrap.sh user runs before it is checked again. Safe
                   to run again
   factory upgrade move the factory to the newest release, or to the tag in
                   its factory.toml when that is newer or the factory is from
