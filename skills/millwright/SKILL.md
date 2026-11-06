@@ -166,6 +166,7 @@ around it.
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
 | `scripts/file-issue new <component> <severity> <title> <body-file> [security]` | Files one finding in the backlog, labelled for triage; prints its URL. `security` adds that label |
+| `scripts/file-issue comment <backlog-issue> <body-file>` | Comments on one backlog issue, nowhere else; refuses a body that holds a token |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
 | `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`) |
 | `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
