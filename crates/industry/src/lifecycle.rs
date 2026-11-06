@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use factory_api::{Api, Drain, LimitShow};
+use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
@@ -132,18 +132,40 @@ enum Held {
     Person(String),
 }
 
-async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
+async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
     let out = tehas(backend, name, &["limit", "--json"]).await?;
     if !out.ok() {
         return Err(format!("tehas limit: {}", out.failure()));
     }
     let shown = LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
         .map_err(|e| format!("tehas limit: {e}"))?;
-    Ok(match shown.limit.reason {
-        _ if !shown.limit.lasts() => Held::No,
+    Ok(shown.limit)
+}
+
+fn held_by(limit: &Limit) -> Held {
+    match &limit.reason {
+        _ if !limit.lasts() => Held::No,
         Some(r) if r == DRAINING => Held::Drain,
-        r => Held::Person(r.unwrap_or_else(|| "no reason".to_owned())),
-    })
+        r => Held::Person(r.clone().unwrap_or_else(|| "no reason".to_owned())),
+    }
+}
+
+async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
+    Ok(held_by(&limit(backend, name).await?))
+}
+
+/// The limit as a line says it: its state, and when it ends if it does.
+fn told(limit: &Limit) -> String {
+    let state = match limit.state {
+        LimitState::None => "none",
+        LimitState::Ok => "ok",
+        LimitState::Expired => "expired",
+        LimitState::Unreadable => "unreadable",
+    };
+    match limit.until {
+        Some(until) => format!("{state} until {}", until.format("%Y-%m-%dT%H:%M:%SZ")),
+        None => state.to_owned(),
+    }
 }
 
 fn person(reason: &str) -> String {
@@ -193,9 +215,13 @@ pub async fn undrain<B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    match held(backend, name).await? {
+    let before = limit(backend, name).await?;
+    match held_by(&before) {
         Held::No => {
-            say("not drained");
+            say(&format!(
+                "not drained, nothing to clear; its limit: {}",
+                told(&before)
+            ));
             Ok(())
         }
         Held::Person(reason) => Err(format!(
@@ -206,8 +232,30 @@ pub async fn undrain<B: Backend>(
             if !out.ok() {
                 return Err(format!("tehas limit clear: {}", out.failure()));
             }
-            say("undrained: the loop sets its limits again");
-            Ok(())
+            // The clear's exit alone is not the factory's word: read the
+            // limit again, and fail closed on a limit that still holds or
+            // that the factory cannot read.
+            let after = limit(backend, name)
+                .await
+                .map_err(|e| format!("tehas limit clear ran, but the limit after it: {e}"))?;
+            match held_by(&after) {
+                Held::No if after.state != LimitState::Unreadable => {
+                    say(&format!(
+                        "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
+                        told(&after)
+                    ));
+                    Ok(())
+                }
+                Held::No => Err(
+                    "tehas limit clear ran, but the factory cannot read its limit now, so the clear is not confirmed".to_owned(),
+                ),
+                Held::Drain => Err(
+                    "tehas limit clear ran, but the factory still holds its drain".to_owned(),
+                ),
+                Held::Person(reason) => Err(format!(
+                    "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
+                )),
+            }
         }
     }
 }
