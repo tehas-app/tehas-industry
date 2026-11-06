@@ -31,6 +31,12 @@ duplicate of what the pass reports.
 A proposal with both halves is a split: the tehas half and the pi-rukas half
 are separate rows.
 
+A person's `tehas:refine` whose work touches a people-only file (the "by
+hand" column) still ends in an outcome, never a park left alone: file the
+cycle's half as its own issue where there is one, and ask the owner by name
+for the people-only change, with the file, the exact change and the issue's
+link.
+
 ## New issues and epics from a verdict
 
 - **A new work item** (no spec yet): a brief issue in tehas written as the
