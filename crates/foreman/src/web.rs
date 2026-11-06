@@ -1074,6 +1074,22 @@ impl App {
         self.auth.get()?.person(cookie, now())
     }
 
+    /// Refuses a write to a ticket that does not come from the chat site
+    /// itself. The session cookie is SameSite=Lax, so a form on a sibling
+    /// site would carry it: only the Origin header tells the two apart.
+    fn check_chat_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
+        let from = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok());
+        let site = self.auth.get().map(|a| a.oauth.site(true));
+        if site.is_some_and(|s| auth::same_origin(from, &s)) {
+            Ok(())
+        } else {
+            Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
+        }
+    }
+
     /// The ticket pages' setup of `f` and the issue `n` names, or the
     /// answer: 404 for a factory with no ticket pages, 400 for a number
     /// that is not an issue's.
@@ -1223,6 +1239,9 @@ impl App {
         let Some(person) = self.person(&req) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        if let Err(r) = self.check_chat_origin(&req) {
+            return *r;
+        }
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
@@ -1272,6 +1291,9 @@ impl App {
         let Some(person) = self.person(&req) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        if let Err(r) = self.check_chat_origin(&req) {
+            return *r;
+        }
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
