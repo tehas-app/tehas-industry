@@ -265,6 +265,22 @@ const tests = {
     check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
   },
 
+  async a_senders_message_is_named_and_apart_from_the_administrators() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "mine", links: [], at: 1 } });
+    p.stream().send("line", { seq: 2, line: { kind: "sender", from: "work-session", text: "hold **#12**\n\n<img src=x onerror=boom>", links: [], at: 2 } });
+    await settle();
+    const node = p.root.querySelector(".stream .msg.sender");
+    check(node, "no sender line");
+    check(!node.classList.contains("me"), "a sender's line reads as the administrator's");
+    check(node.querySelector(".who").textContent.startsWith("work-session"), "no sender's name: " + node.textContent);
+    check(node.querySelector(".who").textContent.includes("not the administrator"), "not said apart: " + node.textContent);
+    check(node.querySelector(".body strong").textContent === "#12", "not Markdown");
+    check(!node.querySelector("img"), "a sender's HTML ran");
+    check(getComputedStyle(node).alignSelf === "flex-start", "on the administrator's side");
+    check(p.root.querySelectorAll(".stream .msg.me").length === 1, "the administrator's line is gone");
+  },
+
   async a_short_log_sits_at_the_bottom() {
     const p = await page();
     p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Hello.", links: [], at: 1 } });

@@ -40,6 +40,7 @@ fn line(kind: Kind, text: &str, at: i64) -> Line {
         text: text.to_string(),
         links: Vec::new(),
         at,
+        from: None,
     }
 }
 
@@ -56,6 +57,7 @@ fn lines_survive_reopen() {
         text: "Can you approve #7?".into(),
         links: vec!["https://github.com/acme/acme-web/issues/7".into()],
         at: 101,
+        from: None,
     };
     let (a, b) = {
         let s = open(&d.db());
