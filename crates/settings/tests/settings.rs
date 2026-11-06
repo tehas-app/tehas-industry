@@ -3567,6 +3567,220 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     );
 }
 
+// --- The apps industry deploys: `[[app]]` ------------------------------------
+
+fn with_app(repo: &Repo, entry: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}\n[[app]]\n{entry}"));
+}
+
+const APP: &str =
+    "name = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n";
+
+#[test]
+fn an_app_loads_beside_the_other_sections() {
+    let repo = front_repo();
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    with_app(&repo, APP);
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.apps["billing"],
+        settings::App {
+            name: "billing".to_owned(),
+            repo: "acme/billing".to_owned(),
+            factory: "acme-web".to_owned(),
+            schema_floor: 3,
+        }
+    );
+    assert_eq!(s.pools["main"].ceiling, 4);
+    assert_eq!(s.developers["alice"].project, "acme-web");
+    assert!(settings::front(repo.path()).is_ok(), "[front] still reads");
+}
+
+#[test]
+fn apps_are_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(repo.load().unwrap().apps.is_empty());
+}
+
+#[test]
+fn an_app_is_checked() {
+    let entry = |name: &str, repo: &str, factory: &str, floor: &str| {
+        format!("name = {name:?}\nrepo = {repo:?}\nfactory = {factory:?}\n{floor}")
+    };
+    let floor = "schema_floor = 3\n";
+    for (entry, says) in [
+        (
+            entry("Billing", "acme/billing", "acme-web", floor),
+            "not a name",
+        ),
+        (
+            entry("billing", "acme", "acme-web", floor),
+            "repo \"acme\" is not owner/name",
+        ),
+        (
+            entry("billing", "acme/..", "acme-web", floor),
+            "is not owner/name",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-nope", floor),
+            "factory \"acme-nope\" is not a factory of factories/",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-web", ""),
+            "no schema_floor",
+        ),
+        (
+            entry(
+                "billing",
+                "acme/billing",
+                "acme-web",
+                "schema_floor = \"3\"\n",
+            ),
+            "is not a whole number",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-web", "schema_floor = -1\n"),
+            "is not a whole number",
+        ),
+        (
+            entry(
+                "billing",
+                "acme/billing",
+                "acme-web",
+                "schema_floor = 2.5\n",
+            ),
+            "is not a whole number",
+        ),
+        (
+            entry("acme-web", "acme/billing", "acme-web", floor),
+            "factory \"acme-web\"'s name",
+        ),
+        (
+            entry("millwright", "acme/billing", "acme-web", floor),
+            "\"millwright\" is one of industry's own names",
+        ),
+        (
+            entry("industry", "acme/billing", "acme-web", floor),
+            "\"industry\" is one of industry's own names",
+        ),
+        (
+            entry("chat", "acme/billing", "acme-web", floor),
+            "\"chat\" is one of industry's own names",
+        ),
+        (format!("{APP}token = \"x\"\n"), "unknown field"),
+        (format!("{APP}schema_floor = 4\n"), "duplicate key"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_app(&repo, &entry);
+        refused(&repo, says);
+    }
+}
+
+#[test]
+fn each_defect_of_an_app_is_its_own_problem() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(
+        &repo,
+        "name = \"Billing\"\nrepo = \"acme\"\nfactory = \"acme-nope\"\nschema_floor = \"x\"\n",
+    );
+    let problems = repo.load().unwrap_err();
+    let at = "industry.toml: app \"Billing\": ";
+    for says in [
+        "not a name",
+        "repo \"acme\" is not owner/name",
+        "factory \"acme-nope\" is not a factory",
+        "schema_floor \"x\" is not a whole number",
+    ] {
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(at) && p.contains(says)),
+            "{says:?} not in {problems:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_app_stops_the_load_with_every_problem_listed() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_app(&repo, APP);
+    with_app(
+        &repo,
+        "name = \"ledger\"\nrepo = \"acme/ledger\"\nfactory = \"acme-api\"\n",
+    );
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-nope\"\npool = \"main\"\n",
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p
+                == "industry.toml: app \"ledger\": no schema_floor; it has no default, so set it"),
+        "{problems:#?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("developer \"alice\"")),
+        "the rest of the file is still checked: {problems:#?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.contains("app \"billing\"")),
+        "the good app has no problem: {problems:#?}"
+    );
+}
+
+#[test]
+fn an_app_is_named_once() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_app(&repo, APP);
+    with_app(&repo, &APP.replace("acme-web", "acme-api"));
+    refused(&repo, "industry.toml: app \"billing\": twice");
+}
+
+#[test]
+fn a_factory_takes_one_app() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(&repo, APP);
+    with_app(&repo, &APP.replace("billing", "ledger"));
+    refused(
+        &repo,
+        "industry.toml: app \"ledger\": factory \"acme-web\" is app \"billing\"'s already",
+    );
+}
+
+#[test]
+fn the_examples_commented_app_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[[app]]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let s = repo.load().unwrap();
+    let app = &s.apps["billing"];
+    assert_eq!(app.factory, "acme-web");
+    assert_eq!(app.schema_floor, 3);
+}
+
 // --- Ticket state: `tickets` (spec 2026-11-05-ticket-state.md) ---------------
 
 #[test]
