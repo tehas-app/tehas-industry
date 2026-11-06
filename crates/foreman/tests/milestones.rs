@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use foreman::milestones::{
-    As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, Refused, Setup, Target, keep, press,
-    view,
+    As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused, Setup, Target,
+    keep, press, view,
 };
 use foreman::store::Store;
 use queue::milestone::{Closed, Version, history, next_name, title};
@@ -51,7 +51,12 @@ struct Hub {
     files: Vec<(String, String)>,
     pulls: Vec<(u64, Pull)>,
     wrote: Vec<Wrote>,
+    /// The `since` of every read of closed issues.
+    read_since: Vec<i64>,
 }
+
+/// The most closed issues one read gives: `Gh` reads 10 pages of 100.
+const CLOSED_MAX: usize = 1000;
 
 #[derive(Default)]
 struct Fake(Mutex<Hub>);
@@ -82,8 +87,23 @@ impl Forge for Fake {
     async fn epics(&self, _: &str) -> Result<Vec<Epic>, String> {
         Ok(self.hub().epics.clone())
     }
-    async fn closed(&self, _: &str, _: i64) -> Result<Vec<Closed>, String> {
-        Ok(self.hub().closed.clone())
+    /// GitHub's `since` is the time of last change, which here is the close:
+    /// a placed issue counts again only once a read starts before its close.
+    /// More than [`CLOSED_MAX`] is refused, as `Gh`'s list refuses more pages
+    /// than it reads.
+    async fn closed(&self, _: &str, since: i64) -> Result<Vec<Closed>, String> {
+        let mut h = self.hub();
+        h.read_since.push(since);
+        let got: Vec<Closed> = h
+            .closed
+            .iter()
+            .filter(|c| c.closed_at >= since)
+            .cloned()
+            .collect();
+        if got.len() > CLOSED_MAX {
+            return Err("the list of closed issues gave more than 10 pages".into());
+        }
+        Ok(got)
     }
     async fn closed_in(&self, _: &str, m: u64) -> Result<Vec<(u64, String)>, String> {
         Ok(self
@@ -142,7 +162,11 @@ impl Forge for Fake {
         issue: u64,
         milestone: u64,
     ) -> Result<(), String> {
-        self.hub().wrote.push(Wrote::Placed {
+        let mut h = self.hub();
+        for c in h.closed.iter_mut().filter(|c| c.number == issue) {
+            c.in_milestone = true;
+        }
+        h.wrote.push(Wrote::Placed {
             who: who(w),
             issue,
             milestone,
@@ -354,6 +378,64 @@ async fn a_closed_bug_joins_the_current_milestone() {
             issue: 8,
             milestone: 1
         }]
+    );
+}
+
+#[tokio::test]
+async fn the_closed_read_starts_after_the_last_one_and_stays_under_the_page_cap() {
+    let d = dir("cursor");
+    let s = store(&d);
+    let f = project();
+    keep(&f, &setup(true), &s, 1000).await.unwrap();
+    // A busy factory: 100 bugs close between passes, far more in all than
+    // one read can hold. Each pass reads from the last one, less the margin.
+    let gap = 2 * READ_MARGIN;
+    for pass in 1..=15 {
+        let at = 1000 + pass * gap;
+        {
+            let mut h = f.hub();
+            for i in 0..100 {
+                let number = 1000 + (pass as u64) * 100 + i;
+                h.closed.push(Closed {
+                    number,
+                    title: format!("fix: crash {number}"),
+                    completed: true,
+                    closed_at: at - 1,
+                    ..Closed::default()
+                });
+            }
+        }
+        keep(&f, &setup(true), &s, at)
+            .await
+            .unwrap_or_else(|e| panic!("pass {pass}: {e}"));
+        assert_eq!(
+            f.hub().read_since.last(),
+            Some(&(1000 + (pass - 1) * gap - READ_MARGIN).max(1000)),
+            "pass {pass}"
+        );
+    }
+    let placed = f
+        .wrote()
+        .iter()
+        .filter(|w| matches!(w, Wrote::Placed { .. }))
+        .count();
+    assert_eq!(placed, 1500);
+    // An issue closed before industry started still stays where it is, a
+    // read from before `since` or not.
+    f.hub().closed.push(Closed {
+        number: 3,
+        title: "fix: long ago".into(),
+        completed: true,
+        closed_at: 999,
+        ..Closed::default()
+    });
+    keep(&f, &setup(true), &s, 1000 + 16 * gap).await.unwrap();
+    assert_eq!(
+        f.wrote()
+            .iter()
+            .filter(|w| matches!(w, Wrote::Placed { .. }))
+            .count(),
+        1500
     );
 }
 
@@ -592,6 +674,22 @@ async fn a_pull_request_closed_unmerged_tags_nothing() {
     assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
     assert_eq!(got.pending, None);
     assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
+    // The same version can be pressed again: a new pull request on the same
+    // branch, which `Gh` moves when it is left from the closed one.
+    let said = press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 2100)
+        .await
+        .unwrap();
+    assert!(said.contains("#101"), "{said}");
+    let branches: Vec<String> = f
+        .wrote()
+        .iter()
+        .filter_map(|w| match w {
+            Wrote::Bumped { bump, .. } => Some(bump.branch.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(branches, ["release-v0.9.3", "release-v0.9.3"]);
+    assert_eq!(s.releases("acme-web").unwrap().pending.unwrap().pull, 101);
 }
 
 #[tokio::test]

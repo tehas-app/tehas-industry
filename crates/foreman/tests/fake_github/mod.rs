@@ -52,6 +52,8 @@ pub struct Script {
     /// The commit a tag already points at: a new one of the same name is
     /// refused with 422, as GitHub refuses it.
     pub tag_on: Option<String>,
+    /// The branches an open pull request uses.
+    pub open_heads: Vec<String>,
 }
 
 impl Default for Script {
@@ -66,6 +68,7 @@ impl Default for Script {
             fresh_issued: Arc::new(AtomicUsize::new(0)),
             file: String::new(),
             tag_on: None,
+            open_heads: Vec::new(),
         }
     }
 }
@@ -84,6 +87,8 @@ pub struct Record {
     /// The releases' requests: method and path, the token it came with
     /// ("app" or "user"), and its body.
     pub release: Vec<(String, String, Value)>,
+    /// The branches made, which GitHub keeps after a pull request closes.
+    pub branches: Vec<String>,
 }
 
 pub struct Fake {
@@ -382,8 +387,40 @@ fn release(
             (Some(_), Some(r)) if r.starts_with("refs/tags/") => {
                 reply(422, json!({"message": "Reference already exists"}))
             }
+            (_, Some(r)) if r.starts_with("refs/heads/") => {
+                let mut rec = record.lock().unwrap();
+                if rec.branches.iter().any(|b| b == r) {
+                    reply(422, json!({"message": "Reference already exists"}))
+                } else {
+                    rec.branches.push(r.to_owned());
+                    reply(201, json!({"ref": r}))
+                }
+            }
             _ => reply(201, json!({"ref": body["ref"]})),
         },
+        p if method == Method::PATCH && p.starts_with("/git/refs/heads/") => {
+            let r = format!("refs/{}", &p["/git/refs/".len()..]);
+            if record.lock().unwrap().branches.contains(&r) {
+                reply(200, json!({"ref": r}))
+            } else {
+                reply(422, json!({"message": "Reference does not exist"}))
+            }
+        }
+        p if get && p.starts_with("/pulls?") => {
+            let head = p
+                .split(['?', '&'])
+                .find_map(|kv| kv.strip_prefix("head=acme:"))
+                .unwrap_or("");
+            let open = p.contains("state=open") && script.open_heads.iter().any(|h| h == head);
+            reply(
+                200,
+                if open {
+                    json!([{"number": 77}])
+                } else {
+                    json!([])
+                },
+            )
+        }
         p if get && p.starts_with("/git/ref/tags/") => match &script.tag_on {
             Some(sha) => reply(200, json!({"object": {"sha": sha}})),
             None => reply(404, json!({"message": "Not Found"})),
