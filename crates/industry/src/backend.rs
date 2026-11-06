@@ -169,6 +169,12 @@ impl Backend for Incus {
     }
 }
 
+impl crate::liveness::Probe for Incus {
+    async fn exec(&self, args: &[String]) -> io::Result<Output> {
+        incus(&crate::liveness::exec_args(args), RUN_TIMEOUT).await
+    }
+}
+
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
     let child = Command::new("incus")
         .args(args)

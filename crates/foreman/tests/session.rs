@@ -153,7 +153,19 @@ fn start_shift(program: PathBuf, seed: &[Line], shift: Shift) -> Running {
 }
 
 fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+    start_in(dir(), program, seed, scrub, shift)
+}
+
+/// A session started over the liveness file `beat` an earlier process left.
+fn start_over(beat: &serde_json::Value) -> Running {
     let dir = dir();
+    let path = foreman::session::beat_path(&dir.0.join("state"), FACTORY);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, beat.to_string()).unwrap();
+    start_in(dir, fake_pi(), &[], Scrub::default(), long_shift())
+}
+
+fn start_in(dir: Dir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
     let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
     for l in seed {
         store.append(FACTORY, l).unwrap();
@@ -1718,4 +1730,89 @@ async fn a_pi_that_ignores_its_stdin_closing_is_killed() {
     assert_eq!(r.shift_records().len(), 1);
     let lines = r.settled_lines().await;
     assert!(notes(&lines).is_empty(), "{lines:?}");
+}
+
+impl Running {
+    /// The session's liveness file, once `done` holds of it.
+    async fn beat_until(
+        &self,
+        what: &str,
+        done: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let path = foreman::session::beat_path(&self.state(), FACTORY);
+        let mut last = serde_json::Value::Null;
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                last = serde_json::from_str(&text).unwrap();
+                if done(&last) {
+                    return last;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}: {last}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settled_pass_is_stamped_in_the_liveness_file() {
+    let r = start();
+    let first = r.beat_until("the start", |b| b["started"].is_i64()).await;
+    assert_eq!(first["pass"], serde_json::Value::Null);
+    r.log_until("starts", |t| t.trim() == "1").await;
+    r.session.input(Input::Tick(later(1)));
+    let beat = r.beat_until("a pass", |b| b["pass"].is_i64()).await;
+    assert!(beat["pass"].as_i64() >= beat["started"].as_i64(), "{beat}");
+    assert!(r.log("records-1").contains("Run one millwright pass."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_waiting_for_an_answer_is_in_the_liveness_file_until_answered() {
+    let r = start();
+    r.beat_until("the start", |b| b["started"].is_i64()).await;
+    r.session.input(Input::Admin("wait-for-go".into()));
+    let beat = r.beat_until("the wait", |b| b["waiting"].is_i64()).await;
+    assert_eq!(
+        beat["pass"],
+        serde_json::Value::Null,
+        "a message is no pass"
+    );
+    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    r.beat_until("the answer", |b| b["waiting"].is_null()).await;
+}
+
+/// foreman restarting is no fresh start: the last pass and the oldest wait
+/// the earlier process wrote still count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_the_last_pass_and_the_oldest_wait() {
+    let old = serde_json::json!({"started": 1000, "pass": 2000, "waiting": 3000});
+    let r = start_over(&old);
+    let beat = r
+        .beat_until("the rewrite", |b| b["started"].as_i64() > Some(3000))
+        .await;
+    assert_eq!(beat["pass"], 2000, "{beat}");
+    assert_eq!(beat["waiting"], 3000, "{beat}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_no_pass_since_keeps_its_start() {
+    // `old` is a field the session does not write, so its going shows the
+    // file was written again.
+    let old = serde_json::json!({"started": 1000, "pass": null, "waiting": null, "old": true});
+    let r = start_over(&old);
+    let beat = r
+        .beat_until("the rewrite", |b| b.get("old").is_none())
+        .await;
+    assert_eq!(beat["started"], 1000, "{beat}");
+    assert_eq!(beat["pass"], serde_json::Value::Null, "{beat}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_liveness_file_that_does_not_parse_is_a_fresh_start() {
+    let r = start_over(&serde_json::json!("not a beat"));
+    let beat = r
+        .beat_until("the start", |b| b["started"].as_i64() > Some(3000))
+        .await;
+    assert_eq!(beat["pass"], serde_json::Value::Null, "{beat}");
+    assert_eq!(beat["waiting"], serde_json::Value::Null, "{beat}");
 }

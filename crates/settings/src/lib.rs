@@ -84,8 +84,10 @@
 //! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` in any factory. A
 //! factory's `millwright.env` may set its schedule:
 //! `MW_PASS_MINUTES` (1 to 120, wins over `pass_minutes` for that factory),
-//! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168). Any other value
-//! is refused.
+//! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168), and
+//! `MW_PASS_MAX_AGE`, the seconds after which the loop reports its
+//! millwright stopped (from one pass interval to 86400; three intervals when
+//! unset). Any other value is refused.
 //!
 //! ```toml
 //! [foreman]
@@ -457,6 +459,35 @@ pub fn schedule(
     } else {
         Err(problems)
     }
+}
+
+/// A pass this many intervals old says the millwright stopped, when
+/// `MW_PASS_MAX_AGE` is not set.
+pub const PASS_MAX_AGE_INTERVALS: u32 = 3;
+/// The most `MW_PASS_MAX_AGE` may be, in seconds: a day.
+pub const PASS_MAX_AGE_MAX: u32 = 86_400;
+
+/// The age in seconds past which a factory's last millwright pass says its
+/// millwright stopped (spec `2026-11-06-liveness.md`): `MW_PASS_MAX_AGE`
+/// from its `millwright.env`, or [`PASS_MAX_AGE_INTERVALS`] of its own pass
+/// interval. A value shorter than one interval would fail every factory
+/// between two passes, so it is refused, as is anything not a whole number
+/// up to [`PASS_MAX_AGE_MAX`].
+pub fn pass_max_age(name: &str, millwright_env: &str, schedule: &Schedule) -> Result<u32, String> {
+    let interval = schedule.pass_minutes * 60;
+    let Some(v) = env_value(millwright_env, "MW_PASS_MAX_AGE").filter(|v| !v.is_empty()) else {
+        return Ok(interval * PASS_MAX_AGE_INTERVALS);
+    };
+    let whole =
+        (1..=5).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit());
+    v.parse::<u32>()
+        .ok()
+        .filter(|n| whole && (interval..=PASS_MAX_AGE_MAX).contains(n))
+        .ok_or_else(|| {
+            format!(
+                "factories/{name}/millwright.env: MW_PASS_MAX_AGE {v:?} is not a whole number of seconds from {interval}, the pass interval, to {PASS_MAX_AGE_MAX}"
+            )
+        })
 }
 
 /// The variable in industry's secrets that holds foreman's App private key.
@@ -2942,11 +2973,14 @@ fn foreman(
                 "{at}/millwright.env: missing; foreman's session reads the factory's settings from it"
             )),
             Err(e) => problems.push(format!("{at}/millwright.env: {e}")),
-            Ok(text) => {
-                if let Err(p) = schedule(name, &text, pass_minutes) {
-                    problems.extend(p);
+            Ok(text) => match schedule(name, &text, pass_minutes) {
+                Ok(s) => {
+                    if let Err(p) = pass_max_age(name, &text, &s) {
+                        problems.push(p);
+                    }
                 }
-            }
+                Err(p) => problems.extend(p),
+            },
         }
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),

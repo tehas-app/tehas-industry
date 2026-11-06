@@ -1169,6 +1169,11 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         }
     };
 
+    let mut live = industry::liveness::load(state).unwrap_or_else(|e| {
+        log(&format!("{e}; the liveness check starts afresh"));
+        industry::liveness::State::default()
+    });
+
     let period = u64::try_from(control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1206,7 +1211,20 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         if let Err(e) = industry::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }
-        let snapshot = industry::status::snapshot(&current, &memory, t);
+        // After the turn, so a slow container never holds a limit back.
+        let verdicts = match industry::liveness::gather(&backend, &current).await {
+            Some(reading) => industry::liveness::verdicts(&reading, t),
+            None => Vec::new(),
+        };
+        for line in industry::liveness::step(&mut live, &verdicts, t) {
+            log(&line);
+        }
+        if let Err(e) = industry::save_liveness(state, &live) {
+            log(&format!("{}: {e}", state.display()));
+        }
+        let mut snapshot = industry::status::snapshot(&current, &memory, t);
+        snapshot.liveness = industry::liveness::parts(&live, &verdicts);
+        snapshot.alerts.clone_from(&live.alerts);
         if let Err(e) = industry::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }
