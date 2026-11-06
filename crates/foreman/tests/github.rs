@@ -339,13 +339,20 @@ fn epic_marked(body: &str) -> Value {
     })
 }
 
-/// The numbers both readers give: an epic's parts, and a hold's open
-/// blockers (all are open here).
+/// What both readers give: an epic's parts, and a hold's open blockers
+/// (all are open here). The dispatcher counts a comment as a hold only when
+/// it holds a wrapped marker, so a bare `body` is read for the hold inside
+/// a wrapped comment of its own: the same list, read by the same rules.
 fn both(body: &str) -> (Vec<u64>, State) {
     let open: BTreeSet<u64> = (1..=100).collect();
+    let hold = if body.contains("<!-- tehas:blocked") {
+        body.to_string()
+    } else {
+        format!("<!-- {body} -->")
+    };
     (
         github::parts(&epic_marked(body)),
-        github::state(&held(body), &none(), &open, &markers()),
+        github::state(&held(&hold), &none(), &open, &markers()),
     )
 }
 
@@ -358,6 +365,26 @@ fn bare_and_wrapped_markers_read_the_same_through_both_readers() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_comment_with_only_a_bare_marker_does_not_hold() {
+    // The dispatcher counts only comments with `<!-- tehas:blocked`. A newer
+    // bare marker on a closed #2 does not replace the older wrapped one on
+    // the open #5: tehas still holds on #5, and so does industry.
+    let i = json!({
+        "number": 11,
+        "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+        "comments": {"nodes": [
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"},
+            {"author": {"login": "acme-owner"}, "editor": null, "body": "tehas:blocked by=2"},
+        ]},
+        "closedByPullRequestsReferences": {"nodes": []},
+    });
+    assert_eq!(
+        github::state(&i, &none(), &set(&[5]), &markers()),
+        State::Waits(vec![5])
+    );
 }
 
 /// Refused by both readers: the epic takes no parts from it, and the hold
@@ -442,6 +469,9 @@ fn newest_marker_that_does_not_read_holds() {
         "<!-- tehas:blocked by=2,,3 -->",
         "<!-- tehas:blocked by=2 and 3 -->",
         "<!-- tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21 -->",
+        "<!-- tehas:blocked by=#12 -->",
+        "<!-- tehas:blocked by= 12 -->",
+        "<!-- tehas:blocked -->",
     ] {
         let i = json!({
             "number": 11,
