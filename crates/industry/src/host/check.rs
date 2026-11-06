@@ -1,11 +1,15 @@
 //! The health check `init`, `doctor` and `upgrade` end with: the units run,
-//! a container on the bridge reaches GitHub and the gateway, and the loop
-//! has written what it decided.
+//! millwright's unit loads the layers the settings name and its last run
+//! did not fail, a container on the bridge reaches GitHub and the gateway,
+//! and the loop has written what it decided.
+
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use settings::Settings;
 
 use super::layout::Layout;
-use super::units::ENABLE;
+use super::units::{ENABLE, units};
 use crate::create::Runner;
 
 /// The throwaway container the check makes and removes.
@@ -27,6 +31,67 @@ pub fn running(s: &Settings) -> Vec<&'static str> {
         u.push("industry-millwright.timer");
     }
     u
+}
+
+const MILLWRIGHT: &str = "industry-millwright.service";
+
+fn credentials(unit: &str) -> BTreeSet<&str> {
+    unit.lines()
+        .filter(|l| l.starts_with("LoadCredentialEncrypted="))
+        .collect()
+}
+
+/// Millwright's unit against the settings: the credential lines it has and
+/// the ones the settings give it, and its last run. Its timer stays active
+/// while every run fails, so the timer alone says nothing of the runs.
+fn millwright<R: Runner>(r: &R, l: &Layout, s: &Settings, failed: &mut Vec<String>) {
+    let Some(m) = &s.millwright else {
+        return;
+    };
+    let factories: Vec<String> = m.factories.keys().cloned().collect();
+    let wanted = units(l, Path::new(""), Some(&factories))
+        .into_iter()
+        .find(|(n, _)| n == MILLWRIGHT)
+        .map(|(_, text)| text)
+        .unwrap_or_default();
+    let path = l.units().join(MILLWRIGHT);
+    match std::fs::read_to_string(&path) {
+        Ok(have) => {
+            let (want, have) = (credentials(&wanted), credentials(&have));
+            for line in want.difference(&have) {
+                failed.push(format!(
+                    "{MILLWRIGHT} lacks {line}, which the settings' [millwright] factories need (sudo industry init --units-only)"
+                ));
+            }
+            for line in have.difference(&want) {
+                failed.push(format!(
+                    "{MILLWRIGHT} has {line}, which the settings' [millwright] factories no longer name (sudo industry init --units-only)"
+                ));
+            }
+        }
+        Err(e) => failed.push(format!(
+            "{}: {e} (sudo industry init --units-only)",
+            path.display()
+        )),
+    }
+    let result = r.ask(
+        "systemctl",
+        &v(&["show", "--property=Result", "--value", MILLWRIGHT]),
+    );
+    match result {
+        Ok(o) if o.ok() => {
+            let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+            if said != "success" {
+                failed.push(format!(
+                    "{MILLWRIGHT}'s last run failed: {} (journalctl -u {MILLWRIGHT})",
+                    if said.is_empty() { "no result" } else { &said }
+                ));
+            }
+        }
+        _ => failed.push(format!(
+            "cannot read the last result of {MILLWRIGHT} (systemctl show {MILLWRIGHT})"
+        )),
+    }
 }
 
 /// What a person needs to reach the gateway, said and not failed: the
@@ -80,6 +145,7 @@ pub fn run<R: Runner>(
             failed.push(format!("{u} is not running (journalctl -u {u})"));
         }
     }
+    millwright(r, l, s, &mut failed);
     if !ok(r, "incus", &v(&["info", PROBE])) {
         let launched = r.run(
             "incus",

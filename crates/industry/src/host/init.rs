@@ -69,6 +69,35 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
         .map(|m| m.factories.keys().cloned().collect())
 }
 
+/// `init --units-only`: the units written from this program and the current
+/// settings, read by systemd only when one changed. After every pull, so a
+/// change to `[millwright] factories` reaches its unit's credential lines.
+/// Settings that do not load stop it before any unit is written: a unit
+/// written from them could drop millwright's lines it still needs. True
+/// when a unit changed.
+pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
+    let a = answers::load(l)
+        .map_err(Stop::Settings)?
+        .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
+    let dir = settings_phase::settings_dir(l, &a);
+    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
+    let millwright = millwright_factories(&s);
+    let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    if changed {
+        run_steps(
+            r,
+            &[Step::new(
+                "systemd: read the units",
+                "systemctl",
+                vec!["daemon-reload".to_owned()],
+            )],
+            say,
+        )
+        .map_err(Stop::Failed)?;
+    }
+    Ok(changed)
+}
+
 pub fn run<R: Runner, P: Prompt>(
     r: &R,
     l: &Layout,

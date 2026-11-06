@@ -9,7 +9,7 @@ use common::{Host, Script};
 use industry::host::answers::{Answers, save};
 use industry::host::check;
 use industry::host::cli::{elevate, elevate_foreman, is_root};
-use industry::host::init::{Outcome, Stop, run};
+use industry::host::init::{Outcome, Stop, run, units_only};
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
 
@@ -349,6 +349,110 @@ fn check_probes_github_and_the_gateway_from_a_container() {
     assert!(calls.contains("https://github.com"), "{calls}");
     assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
     drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+/// The example's settings with `[millwright]` over acme-web, and its unit
+/// written for `factories`.
+fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
+    let mut s = settings::load(&l.settings()).unwrap();
+    let decides = settings::Decides {
+        repo: "acme/web".to_owned(),
+        control: 1,
+        allowed: Vec::new(),
+        max_starts: 2,
+        gives_files: false,
+    };
+    s.millwright = Some(settings::Millwright {
+        login: "acme-millwright".to_owned(),
+        model: "small-model".to_owned(),
+        pool: "main".to_owned(),
+        tickets: PathBuf::from("tickets"),
+        factories: [("acme-web".to_owned(), decides)].into(),
+    });
+    let written: Vec<String> = factories.iter().map(|f| (*f).to_owned()).collect();
+    industry::host::machine::write_units(l, &l.settings(), Some(&written)).unwrap();
+    s
+}
+
+#[test]
+fn check_passes_a_millwright_unit_that_matches_the_settings() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "success\n",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    check::run(&h, &l, &s, &mut quiet()).unwrap();
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn check_reports_millwright_credential_lines_the_settings_do_not_give() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "success\n",
+    );
+    let s = with_millwright(&l, &["acme-old"]);
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert!(
+        e.iter()
+            .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
+        "{e:#?}"
+    );
+    assert!(
+        e.iter()
+            .any(|x| x.contains("has LoadCredentialEncrypted=acme-old.env")),
+        "{e:#?}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn check_fails_when_millwrights_last_run_failed_under_an_active_timer() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl is-active --quiet industry-millwright.timer",
+        0,
+        "",
+    );
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "exit-code\n",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert!(e[0].contains("last run failed: exit-code"), "{e:#?}");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn units_only_reads_the_units_only_when_one_changed() {
+    let (r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    assert_eq!(h.count("systemctl daemon-reload"), 1);
+    assert!(!units_only(&h, &l, &mut quiet()).unwrap());
+    assert_eq!(h.count("systemctl daemon-reload"), 1, "nothing changed");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn units_only_writes_nothing_from_settings_that_do_not_load() {
+    let (r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    std::fs::write(l.settings().join("industry.toml"), "not = [toml").unwrap();
+    assert!(matches!(
+        units_only(&h, &l, &mut quiet()),
+        Err(Stop::Settings(_))
+    ));
+    assert!(!l.units().join("industry-pull.service").exists());
+    assert!(!h.ran("systemctl daemon-reload"));
     std::fs::remove_dir_all(r).unwrap();
 }
 
