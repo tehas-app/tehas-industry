@@ -25,6 +25,8 @@ const GATE_PUBLIC: &str =
 /// engines go.
 const RUKAS_PACKAGE: &str =
     r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;
+/// How the run reads the digest the container has applied.
+const APPLIED_READ: &str = "incus exec foreman -- cat /var/lib/industry-foreman/applied";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
 
 /// Answers by the start of a command line; anything else exits 0. A
@@ -39,6 +41,12 @@ struct Fake {
     inputs: RefCell<Vec<(String, String)>>,
     /// Steps that fail when run, by the start of their command line.
     fails: RefCell<Vec<String>>,
+    /// Standard error of an answer, by the start of its command line, in
+    /// place of "failed".
+    errors: RefCell<BTreeMap<String, String>>,
+    /// Commands that cannot be started when asked, by the start of their
+    /// command line.
+    unstarted: RefCell<Vec<String>>,
 }
 
 impl Fake {
@@ -46,6 +54,14 @@ impl Fake {
         self.answers
             .borrow_mut()
             .insert(starts.to_owned(), (status, stdout.to_owned()));
+    }
+
+    /// `starts` exits `status` with `stderr` and prints nothing.
+    fn answer_error(&self, starts: &str, status: i32, stderr: &str) {
+        self.answer(starts, status, "");
+        self.errors
+            .borrow_mut()
+            .insert(starts.to_owned(), stderr.to_owned());
     }
 
     /// What a command answers. Only what is asked, and the token minted on
@@ -69,13 +85,14 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len());
         let (status, stdout) = best.map_or((0, String::new()), |(_, v)| v.clone());
+        let error = best.and_then(|(k, _)| self.errors.borrow().get(k).cloned());
         Output {
             status: Some(status),
             stdout: stdout.into_bytes(),
-            stderr: if status == 0 {
-                String::new()
-            } else {
-                "failed".into()
+            stderr: match error {
+                Some(e) => e,
+                None if status == 0 => String::new(),
+                None => "failed".into(),
             },
         }
     }
@@ -109,6 +126,9 @@ impl Runner for Fake {
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let l = line(program, args);
         self.asked.borrow_mut().push(l.clone());
+        if self.unstarted.borrow().iter().any(|u| l.starts_with(u)) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "incus: not found"));
+        }
         Ok(self.reply(&l, true))
     }
 
@@ -260,6 +280,11 @@ fn full_world() -> World {
 fn fresh(f: &Fake) {
     f.answer("incus info foreman", 1, "");
     f.answer("incus exec foreman --", 1, "");
+    f.answer_error(
+        APPLIED_READ,
+        1,
+        "cat: /var/lib/industry-foreman/applied: No such file or directory",
+    );
     // Nothing under the old names is there either.
     f.answer("incus exec foreman -- sh -c ! ", 0, "");
     f.answer("sh -c test", 1, "");
@@ -463,11 +488,7 @@ fn a_changed_url_restarts_the_chat() {
     let again = Fake::default();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(
-        "incus exec foreman -- cat /var/lib/industry-foreman/applied",
-        0,
-        &applied,
-    );
+    again.answer(APPLIED_READ, 0, &applied);
     run(&again, &w).unwrap();
     let ran = again.ran();
     let pull = position(&ran, "systemctl start industry-foreman-pull.service");
@@ -484,11 +505,7 @@ fn a_changed_url_restarts_the_chat() {
     let third = Fake::default();
     host_answers(&third);
     fix_repo_answers(&third, &w);
-    third.answer(
-        "incus exec foreman -- cat /var/lib/industry-foreman/applied",
-        0,
-        &now,
-    );
+    third.answer(APPLIED_READ, 0, &now);
     run(&third, &w).unwrap();
     assert!(third.ran().is_empty(), "{:#?}", third.ran());
 }
@@ -508,18 +525,79 @@ fn second_run_changes_nothing() {
     let again = Fake::default();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(
-        "incus exec foreman -- cat /var/lib/industry-foreman/applied",
-        0,
-        &applied,
+    again.answer(APPLIED_READ, 0, &applied);
+    let said = run(&again, &w).unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
     );
-    run(&again, &w).unwrap();
     let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
     assert!(
         !again.asked.borrow().iter().any(|l| l.starts_with("curl")),
         "no token is minted when the clone is there"
     );
+}
+
+#[test]
+fn a_missing_applied_file_applies_everything() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let said = run(&f, &w).unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("none applied yet")),
+        "{said:#?}"
+    );
+    assert!(f.input_of("/var/lib/industry-foreman/applied").is_some());
+    assert!(
+        f.ran().iter().any(|l| l.contains("systemctl")),
+        "{:#?}",
+        f.ran()
+    );
+}
+
+/// A live container whose applied digest cannot be read: the run must stop
+/// before it writes anything, not take it as nothing applied.
+fn unreadable(f: &Fake, w: &World) -> String {
+    host_answers(f);
+    fix_repo_answers(f, w);
+    let Err(Stop::Failed(e)) = run(f, w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.contains("/var/lib/industry-foreman/applied"), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    assert!(f.input_of("/var/lib/industry-foreman/applied").is_none());
+    e
+}
+
+#[test]
+fn an_applied_digest_that_cannot_be_read_stops_and_pushes_nothing() {
+    let w = full_world();
+    let f = Fake::default();
+    f.answer_error(APPLIED_READ, 1, "Error: Instance is not running");
+    let e = unreadable(&f, &w);
+    assert!(e.contains("Instance is not running"), "{e}");
+
+    // The same exit with cat's own error, but not for a missing file.
+    let f = Fake::default();
+    f.answer_error(
+        APPLIED_READ,
+        1,
+        "cat: /var/lib/industry-foreman/applied: Permission denied",
+    );
+    let e = unreadable(&f, &w);
+    assert!(e.contains("Permission denied"), "{e}");
+}
+
+#[test]
+fn an_applied_digest_read_that_cannot_start_stops_and_pushes_nothing() {
+    let w = full_world();
+    let f = Fake::default();
+    f.unstarted.borrow_mut().push(APPLIED_READ.to_owned());
+    let e = unreadable(&f, &w);
+    assert!(e.contains("not found"), "{e}");
 }
 
 #[test]
@@ -555,11 +633,7 @@ fn a_changed_secret_is_applied_again() {
     let again = Fake::default();
     host_answers(&again);
     fix_repo_answers(&again, &w);
-    again.answer(
-        "incus exec foreman -- cat /var/lib/industry-foreman/applied",
-        0,
-        &applied,
-    );
+    again.answer(APPLIED_READ, 0, &applied);
     run(&again, &w).unwrap();
     assert_eq!(
         again.input_of("INDUSTRY_MCP_KEY_ACME_WEB").unwrap().trim(),
