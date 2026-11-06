@@ -30,6 +30,8 @@ sha2 = "0.10"
 [dev-dependencies]
 base64 = "0.22"
 testing = { path = "../testing" }
+# The clock a drain test pauses and moves on.
+tokio = { version = "1", features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }
 
 [lints]

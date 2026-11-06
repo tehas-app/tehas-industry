@@ -5,6 +5,7 @@
 //! cycle runs.
 
 use std::path::Path;
+use std::time::Duration;
 
 use factory_api::{Api, Drain, LimitShow};
 
@@ -18,6 +19,15 @@ use crate::edit::{self, FactoryChange};
 /// again until no cycle runs, so a shorter wait means more calls, not a
 /// shorter drain.
 pub const DRAIN_WAIT: u32 = 5;
+
+/// How long a drain waits for its cycles before it gives up waiting. The
+/// bound ends the wait, never a cycle (AGENTS.md rule 3): the drain stays in
+/// place and the cycles run on. Without it a cycle that never ends kept the
+/// command, the gate's request and an upgrade waiting forever.
+pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// How often a drain says it still waits while the same cycles run.
+pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
@@ -152,18 +162,22 @@ fn person(reason: &str) -> String {
     )
 }
 
-/// Drain the factory and wait until no cycle runs. The drain lasts until
-/// `undrain`, so stopping this command leaves it in place.
+/// Drain the factory and wait until no cycle runs, for at most `bound`. The
+/// drain lasts until `undrain`, so stopping this command, or the bound
+/// passing, leaves it in place.
 pub async fn drain<B: Backend>(
     backend: &B,
     name: &str,
+    bound: Duration,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Held::Person(reason) = held(backend, name).await? {
         return Err(person(&reason));
     }
     let wait = DRAIN_WAIT.to_string();
+    let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
+    let mut said_at = began;
     loop {
         let out = tehas(backend, name, &["drain", "--wait", &wait, "--json"]).await?;
         // 1 is "cycles still run", with the same answer.
@@ -176,14 +190,37 @@ pub async fn drain<B: Backend>(
             say("drained: no cycle runs, and none starts until undrain");
             return Ok(());
         }
+        let now = tokio::time::Instant::now();
+        let waited = now - began;
+        if waited >= bound {
+            return Err(format!(
+                "{} still running after {}: stopped waiting, but the drain stays in place \
+                 and no cycle was stopped (industry factory undrain {name} clears it)",
+                issues(&d.running),
+                minutes(waited),
+            ));
+        }
         if last.as_ref() != Some(&d.running) {
             say(&format!(
                 "draining; waiting for {} to finish",
                 issues(&d.running)
             ));
             last = Some(d.running);
+            said_at = now;
+        } else if now - said_at >= STILL_EVERY {
+            say(&format!(
+                "still waiting for {} after {}",
+                issues(&d.running),
+                minutes(waited)
+            ));
+            said_at = now;
         }
     }
+}
+
+/// Whole minutes, as `12m`.
+fn minutes(d: Duration) -> String {
+    format!("{}m", d.as_secs() / 60)
 }
 
 /// Clear a drain, so the loop sets the factory's limits again. A limit
@@ -546,7 +583,7 @@ async fn move_at<R: Runner, B: Backend>(
         from.as_deref().unwrap_or("an untagged checkout"),
     ));
     if !no_drain {
-        drain(backend, name, say).await?;
+        drain(backend, name, DRAIN_FOR, say).await?;
         if !persons {
             mark_upgrade_drain(runner, name, true, say);
         }
