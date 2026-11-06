@@ -87,7 +87,23 @@ if [ "$reach" = mcp ]; then
   case "$1" in
     status)
       if [ "${2:-}" = --sweep ]; then
-        industry-mcp status-sweep || exit
+        # A factory a person drained or stopped through industry carries a
+        # hold note. It is asked first, so a stopped factory, which answers
+        # nothing else, still says it is held. A gate that cannot read the
+        # note, or an older one without the verb, is no note: the pass then
+        # looks at the factory, the safe side.
+        held=""
+        if [ -n "${MW_GATE:-}" ]; then
+          held=$(ssh "$MW_GATE" "factory hold $MW_FACTORY" 2>/dev/null | grep -m1 '^held ')
+        fi
+        sweep=$(industry-mcp status-sweep)
+        rc=$?
+        [ -z "$sweep" ] || printf '%s\n' "$sweep"
+        [ -z "$held" ] || printf '%s\n' "$held"
+        if [ "$rc" -ne 0 ]; then
+          [ -n "$held" ] && exit 0
+          exit "$rc"
+        fi
         [ -n "${MW_GATE:-}" ] || exit 0
         line=$(ssh "$MW_GATE" "factory disk $MW_FACTORY" | disk_lines)
         printf '%s\n' "${line:-disk unknown}"

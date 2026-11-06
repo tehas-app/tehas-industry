@@ -648,6 +648,13 @@ running cycle, so a request cut off while it waits is still there. Neither indus
 two tags hold every drain: a drain with no line in either came from
 `tehas drain` run on the factory itself.
 
+**A factory held on purpose.** `industry factory drain <project> --reason
+"..."` and `industry factory stop <project> --reason "..."` keep a hold
+note on the factory: since when, who asked, and why. `industry status` shows
+it under the factory, and the millwright's sweep prints the factory as
+`held` with the note and leaves it alone, instead of probing it and asking
+for a restart. `industry factory undrain <project>` clears it.
+
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is
 answered. The sites of the factories answer as they always did, since

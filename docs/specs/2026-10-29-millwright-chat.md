@@ -405,7 +405,8 @@ the landing page (`usage --json` keeps the token totals in `usage.db` and
 changes nothing else, spec `2026-11-01-token-dashboard.md`; `live --json`
 prints the gateway's last seconds once a second and changes nothing, spec
 `2026-11-03-live-token-line.md`), `industry factory drain <project>` and `industry factory undrain
-<project>`, `factory api <project>`, which reads the factory's `tehas api
+<project>`, `factory hold <project>`, which prints the factory's hold note
+(`held` and the note, or `not held`), `factory api <project>`, which reads the factory's `tehas api
 --json`, and `factory disk <project> [--full]` and `factory clean
 <project> [--dry-run]`, which read the factory's disk and run its own
 cleaner as its user, for factories in `[chat]`, and nothing else. A drain
@@ -465,7 +466,7 @@ Three layers, so no single one has to hold:
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
    branch)*. The MCP keys read only. The gate allows only `status --json`,
-   `usage --json`, `live --json`, drain, undrain, a read of the factory's API and disk and a run of its
+   `usage --json`, `live --json`, drain, undrain, a read of the factory's hold note, API and disk and a run of its
    own cleaner. The container has no factory's credentials and no
    deploy key that can write. pi holds no gateway key ("Models"), and its
    environment holds no secret at all. The MCP key, the App's token and the
