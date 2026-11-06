@@ -282,7 +282,7 @@ async fn a_factory_over_its_budget_is_limited_to_what_runs() {
     let mut m = Memory::default();
 
     // One token below the budget: the factory wants a slot and takes it.
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter().any(|l| l == "spent: 1 cycles, plan on, given"),
         "{log:?}"
@@ -298,7 +298,7 @@ async fn a_factory_over_its_budget_is_limited_to_what_runs() {
     // At the budget: the limit says what runs, which here is nothing, and
     // the reason is the spec's own words.
     append(&records, &record(&today(T), "spent", 1));
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         log.iter()
             .any(|l| l == "spent: 0 cycles, plan on, token budget spent"),
@@ -327,7 +327,7 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
 
     // The file is not there: the totals cannot be read, so it is not a total
     // of zero and the factory starts nothing.
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter()
             .any(|l| l.contains("token totals") && l.contains("records.jsonl")),
@@ -346,7 +346,7 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
     );
 
     // Said once while it lasts, as any other problem of a factory is.
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         !log.iter().any(|l| l.contains("token totals")),
         "logged once: {log:?}"
@@ -354,7 +354,7 @@ async fn unreadable_totals_with_a_budget_set_hold_the_factory() {
 
     // And when the totals read again, the factory is given its room.
     std::fs::write(&records, record(&today(T), "a", 7)).unwrap();
-    let log = tick(&fake, &s, &mut m, T + 60).await;
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
     assert!(log.iter().any(|l| l.contains("read again")), "{log:?}");
     assert!(
         log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
@@ -375,11 +375,11 @@ async fn a_pool_hold_is_said_once_and_leaves_the_factory_s_problem_alone() {
     let mut m = Memory::default();
     const HELD: &str = "a: main's token budget spent: no new cycle";
 
-    let first = tick(&fake, &s, &mut m, T).await;
+    let first = tick(&fake, &s, None, &mut m, T).await;
     assert!(first.iter().any(|l| l == HELD), "{first:?}");
     assert!(m.problem.is_empty(), "{:?}", m.problem);
 
-    let second = tick(&fake, &s, &mut m, T + 30).await;
+    let second = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(!second.iter().any(|l| l == HELD), "{second:?}");
     assert!(
         !second.iter().any(|l| l.contains("answers again")),
@@ -388,7 +388,7 @@ async fn a_pool_hold_is_said_once_and_leaves_the_factory_s_problem_alone() {
 
     // A new day: the day budget starts again. The gateway only appends, so
     // a total goes down only this way.
-    let freed = tick(&fake, &s, &mut m, T + 86_400).await;
+    let freed = tick(&fake, &s, None, &mut m, T + 86_400).await;
     assert!(
         freed
             .iter()
@@ -406,7 +406,7 @@ async fn a_records_file_with_a_bad_line_holds_what_has_a_budget() {
     let fake = Fake::default().with("a", machine());
     let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
     s.gateway = Some(gateway(&records));
-    let log = tick(&fake, &s, &mut Memory::default(), T).await;
+    let log = tick(&fake, &s, None, &mut Memory::default(), T).await;
     assert!(
         log.iter()
             .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
@@ -438,12 +438,91 @@ async fn a_pool_over_its_budget_holds_a_factory_under_its_own() {
     s.gateway = Some(gateway(&records));
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter()
             .any(|l| l == "a: main's token budget spent: no new cycle"),
         "which of the two budgets held it: {log:?}"
     );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+}
+
+/// Both budgets spent: the log names the pool's too, so the owner knows that
+/// raising the factory's own budget would not free it.
+#[tokio::test]
+async fn both_budgets_spent_say_the_pool_s_hold() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "a", BUDGET_TOKENS)).unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], Some(BUDGET_TOKENS), &["a"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: main's token budget spent: no new cycle"),
+        "the pool's hold is said: {log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+}
+
+/// No `[gateway] records`: the loop reads the file the gateway's unit writes,
+/// `gateway/records.jsonl` beside the loop's own state directory, as the gate
+/// does. The deploy guide tells the owner to leave the setting out.
+#[tokio::test]
+async fn no_records_setting_reads_the_gateway_s_file_beside_the_loop_s_state() {
+    let d = dir();
+    let state = d.join("loop");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(d.join("gateway")).unwrap();
+    let records = d.join("gateway/records.jsonl");
+    std::fs::write(&records, record(&today(T), "a", BUDGET_TOKENS - 1)).unwrap();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    let mut g = gateway(&records);
+    g.records = None;
+    s.gateway = Some(g);
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
+        "under its budget, so given its slot: {log:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("token totals")), "{log:?}");
+
+    // The same file is the one read: at the budget, it holds.
+    append(&records, &record(&today(T), "a", 1));
+    let log = tick(&fake, &s, Some(&state), &mut m, T + 30).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+}
+
+/// No `[gateway] records` and no state to find the file from: no file to
+/// read is not a total of zero, so the budget holds.
+#[tokio::test]
+async fn no_records_setting_and_no_state_hold_what_has_a_budget() {
+    let d = dir();
+    let fake = Fake::default().with("a", machine());
+    let mut s = settings_with(4, &[("a", Priority::Normal)], None, &["a"]);
+    let mut g = gateway(&d.join("records.jsonl"));
+    g.records = None;
+    s.gateway = Some(g);
+
+    let log = tick(&fake, &s, None, &mut Memory::default(), T).await;
     assert!(
         log.iter()
             .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
@@ -494,7 +573,7 @@ async fn a_factory_and_a_pool_of_the_same_name_do_not_spend_each_other_s_budget(
     s.gateway = Some(gateway(&records));
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     // The pool of that name is charged with the records made in it: its own
     // budget is spent, and the factory called `other`, which made none of
     // them, is not held by them.
@@ -564,7 +643,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
     s.gateway = Some(gateway(&records));
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     // The pool's own budget holds its factory, whatever the namesake factory
     // has spent of its own.
     assert!(
@@ -612,7 +691,7 @@ async fn a_day_budget_is_not_measured_against_its_pool_s_month_total() {
         record_in(&yesterday(), "a", "other", BUDGET_TOKENS),
     )
     .unwrap();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
         "a month's tokens of another pool are nobody's budget here: {log:?}"
@@ -626,7 +705,7 @@ async fn a_day_budget_is_not_measured_against_its_pool_s_month_total() {
         &records,
         &record_in(&yesterday(), "a", "main", BUDGET_TOKENS),
     );
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         log.iter()
             .any(|l| l == "a: 0 cycles, plan on, token budget spent"),
@@ -660,7 +739,7 @@ async fn a_clock_out_of_range_with_a_budget_set_holds_the_factory() {
     let mut m = Memory::default();
 
     // A clock past what chrono can name as a second.
-    let log = tick(&fake, &s, &mut m, i64::MAX).await;
+    let log = tick(&fake, &s, None, &mut m, i64::MAX).await;
     assert!(
         log.iter()
             .any(|l| l.contains("token totals") && l.contains("out of range")),
@@ -680,7 +759,7 @@ async fn a_clock_out_of_range_with_a_budget_set_holds_the_factory() {
 
     // The clock of the tests reads the same file as a total, and the factory
     // is given its room again.
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
         "{log:?}"
@@ -694,7 +773,7 @@ async fn a_factory_under_its_budget_and_a_mesh_with_no_budget_read_nothing() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter().any(|l| l == "a: 1 cycles, plan on, given"),
         "{log:?}"
@@ -719,7 +798,7 @@ async fn priority_gets_the_slot_and_both_get_a_limit() {
     let s = settings(1, &[("high", Priority::High), ("normal", Priority::Normal)]);
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(
         fake.take(),
         [
@@ -752,10 +831,10 @@ async fn the_same_limit_is_refreshed_each_minute_not_each_turn() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     fake.take();
 
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(log.is_empty(), "{log:?}");
     assert_eq!(
         fake.take(),
@@ -763,7 +842,7 @@ async fn the_same_limit_is_refreshed_each_minute_not_each_turn() {
         "api is asked once"
     );
 
-    tick(&fake, &s, &mut m, T + 60).await;
+    tick(&fake, &s, None, &mut m, T + 60).await;
     assert_eq!(
         fake.take(),
         [
@@ -788,7 +867,7 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
     let s = settings(1, &[("old", Priority::Normal)]);
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(fake.take(), ["old: api --json"], "no status, no limit");
     assert_eq!(
         log,
@@ -798,12 +877,12 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
         ]
     );
 
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(log.is_empty(), "logged once: {log:?}");
     assert_eq!(fake.take(), ["old: api --json"], "asked again each turn");
 
     fake.set("old", |m| m.api = ok(&serde_json::from_str(API).unwrap()));
-    tick(&fake, &s, &mut m, T + 60).await;
+    tick(&fake, &s, None, &mut m, T + 60).await;
     assert_eq!(
         fake.take(),
         [
@@ -831,14 +910,14 @@ async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
         &[("busy", Priority::Normal), ("other", Priority::Normal)],
     );
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(m.saved.running["busy"], 1);
     fake.take();
 
     fake.set("busy", |m| {
         m.status = failed(78, "tehas: instance.env is missing")
     });
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         log.contains(&"busy: no status: exit 78: tehas: instance.env is missing".to_owned()),
         "{log:?}"
@@ -856,14 +935,14 @@ async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
         "the busy factory's cycle still fills the pool"
     );
 
-    let log = tick(&fake, &s, &mut m, T + 60).await;
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
     assert!(
         !log.iter().any(|l| l.contains("no status")),
         "logged once: {log:?}"
     );
 
     fake.set("busy", |m| m.status = status(|_| {}));
-    let log = tick(&fake, &s, &mut m, T + 90).await;
+    let log = tick(&fake, &s, None, &mut m, T + 90).await;
     assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
 }
 
@@ -873,7 +952,7 @@ async fn a_stale_factory_is_down() {
     fake.set("a", |m| m.status = status(|v| v["stale"] = json!(true)));
     let s = settings(2, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
     assert!(fake.take().contains(
         &"a: limit set --cycles 0 --plan on --for 90 --reason industry: no fresh status from this factory"
@@ -889,7 +968,7 @@ async fn a_stale_status_with_exit_1_is_stale_not_missing() {
     });
     let s = settings(2, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
 }
 
@@ -901,7 +980,7 @@ async fn a_failed_factory_answers_and_can_start_the_cycle_that_clears_it() {
     });
     let s = settings(2, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(!log.iter().any(|l| l.contains("no status")), "{log:?}");
     assert!(
         log.contains(&"a: 1 cycles, plan on, given".to_owned()),
@@ -920,7 +999,7 @@ async fn exit_1_without_a_status_is_still_no_status() {
     fake.set("a", |m| m.status = failed(1, "tehas: no queue snapshot"));
     let s = settings(2, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.contains(&"a: no status: exit 1: tehas: no queue snapshot".to_owned()),
         "{log:?}"
@@ -939,7 +1018,7 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
     });
     let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.contains(&"held: held until cleared, by a drain or a person; no limit sent".to_owned()),
         "{log:?}"
@@ -954,7 +1033,7 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
         "{calls:?}"
     );
 
-    let log = tick(&fake, &s, &mut m, T + 90).await;
+    let log = tick(&fake, &s, None, &mut m, T + 90).await;
     assert!(
         !log.iter().any(|l| l.starts_with("held: held")),
         "logged once"
@@ -976,7 +1055,7 @@ async fn a_drain_the_status_does_not_show_yet_is_not_overwritten() {
         });
         let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
         let mut m = Memory::default();
-        let log = tick(&fake, &s, &mut m, T).await;
+        let log = tick(&fake, &s, None, &mut m, T).await;
         assert!(
             log.contains(
                 &"held: held until cleared, by a drain or a person; no limit sent".to_owned()
@@ -1009,7 +1088,7 @@ async fn a_factory_whose_limit_cannot_be_read_gets_no_limit() {
     let mut m = Memory::default();
     let said = "a: no limit read: exit 1: tehas: limit: cannot read; no limit sent";
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&said.to_owned()), "{log:?}");
     let calls = fake.take();
     assert!(
@@ -1017,13 +1096,13 @@ async fn a_factory_whose_limit_cannot_be_read_gets_no_limit() {
         "{calls:?}"
     );
 
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(!log.contains(&said.to_owned()), "logged once: {log:?}");
     assert!(!fake.take().iter().any(|c| c.starts_with("a: limit set")));
 
     // A limit that reads again and does not last: the factory gets one.
     fake.set("a", |m| m.shown = machine().shown);
-    let log = tick(&fake, &s, &mut m, T + 60).await;
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
     assert!(log.contains(&"a: answers again".to_owned()), "{log:?}");
     assert!(fake.take().iter().any(|c| c.starts_with("a: limit set")));
 }
@@ -1035,7 +1114,7 @@ async fn a_limit_that_does_not_parse_holds_the_factory() {
     fake.set("a", |m| m.shown = ok(&json!({"cycles": 2})));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.iter().any(|l| l.starts_with("a: no limit read: ")),
         "{log:?}"
@@ -1049,7 +1128,7 @@ async fn a_factory_whose_status_was_not_read_gets_no_limit() {
     fake.set("a", |m| m.status = failed(1, "no answer in time"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert!(
         !fake.take().iter().any(|c| c.starts_with("a: limit")),
         "it may hold a drain; its last limit expires"
@@ -1062,7 +1141,7 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
         "{log:?}"
@@ -1071,7 +1150,7 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     fake.take();
 
     fake.set("a", |m| m.limit = ok(&json!({})));
-    tick(&fake, &s, &mut m, T + 30).await;
+    tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(fake.take().iter().any(|c| c.starts_with("a: limit set")));
     assert_eq!(m.sent["a"].at, T + 30);
 }
@@ -1081,7 +1160,7 @@ async fn no_container_is_no_answer() {
     let fake = Fake::default();
     let s = settings(1, &[("gone", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(
         log,
         [
@@ -1100,6 +1179,7 @@ async fn a_factory_taken_out_of_the_settings_is_forgotten() {
     tick(
         &fake,
         &settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]),
+        None,
         &mut m,
         T,
     )
@@ -1107,6 +1187,7 @@ async fn a_factory_taken_out_of_the_settings_is_forgotten() {
     tick(
         &fake,
         &settings(2, &[("a", Priority::Normal)]),
+        None,
         &mut m,
         T + 30,
     )
@@ -1128,7 +1209,14 @@ async fn what_is_saved_comes_back() {
     assert_eq!(industry::load(&d).unwrap(), Saved::default(), "no file");
     let fake = Fake::default().with("a", machine());
     let mut m = Memory::default();
-    tick(&fake, &settings(1, &[("a", Priority::Normal)]), &mut m, T).await;
+    tick(
+        &fake,
+        &settings(1, &[("a", Priority::Normal)]),
+        None,
+        &mut m,
+        T,
+    )
+    .await;
     industry::save(&d, &m.saved).unwrap();
     assert_eq!(industry::load(&d).unwrap(), m.saved);
     std::fs::remove_dir_all(&d).unwrap();
@@ -1215,7 +1303,7 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     fake.set("lowly", |m| m.status = failed(78, "tehas: no instance"));
     let s = settings(1, &[("high", Priority::High), ("lowly", Priority::Low)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     let snap = industry::status::snapshot(&s, &m, T);
 
     let high = &snap.pools[0].factories[0];
@@ -1253,7 +1341,7 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     let mut s = settings_with(4, &[("spent", Priority::Normal)], None, &["spent"]);
     s.gateway = Some(gateway(&records));
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
 
     let snap = industry::status::snapshot(&s, &m, T);
     assert_eq!(
@@ -1296,7 +1384,7 @@ async fn the_snapshot_is_saved_and_read_back() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     let snap = industry::status::snapshot(&s, &m, T);
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap(), snap);
@@ -1311,7 +1399,7 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     let fake = Fake::default().with("a", machine());
     let mut s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     let none = industry::status::snapshot(&s, &m, T);
     assert!(none.features.is_empty(), "{:?}", none.features);
     assert!(
@@ -1367,20 +1455,20 @@ async fn a_managed_factory_is_asked_what_it_runs_again_every_api_every() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert!(
         fake.take().contains(&"a: api --json".to_owned()),
         "asked when it is first managed"
     );
 
-    tick(&fake, &s, &mut m, T + API_EVERY - 30).await;
+    tick(&fake, &s, None, &mut m, T + API_EVERY - 30).await;
     let calls = fake.take();
     assert!(
         !calls.iter().any(|c| c.starts_with("a: api")),
         "not before its time: {calls:?}"
     );
 
-    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    tick(&fake, &s, None, &mut m, T + API_EVERY).await;
     assert!(
         fake.take().contains(&"a: api --json".to_owned()),
         "asked again once its answer is old"
@@ -1395,11 +1483,11 @@ async fn a_factory_that_runs_another_tag_is_said_once() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
 
     for at in [T + 30, T + API_EVERY, T + API_EVERY + 30] {
-        let log = tick(&fake, &s, &mut m, at).await;
+        let log = tick(&fake, &s, None, &mut m, at).await;
         assert!(!log.iter().any(|l| l.contains("v0.9.9")), "once: {log:?}");
     }
     assert_eq!(m.saved.installed["a"], "v0.9.9");
@@ -1410,7 +1498,7 @@ async fn no_drift_is_said_when_the_tags_match() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         !log.iter().any(|l| l.contains("factory.toml says")),
         "{log:?}"
@@ -1424,7 +1512,7 @@ async fn a_factory_that_reports_no_tag_is_not_drift() {
     fake.set("a", |m| m.api = api_without_tag());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         !log.iter().any(|l| l.contains("factory.toml says")),
         "{log:?}"
@@ -1444,7 +1532,7 @@ async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(
         log.iter().filter(|l| l.as_str() == CANNOT_USE).count(),
         1,
@@ -1475,7 +1563,7 @@ async fn a_reported_tag_of_200_characters_is_refused() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
 
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&CANNOT_USE.to_owned()), "{log:?}");
     assert!(
         !log.iter().any(|l| l.contains(&long)),
@@ -1501,7 +1589,7 @@ async fn a_reported_commit_is_kept_and_is_drift() {
     fake.set("a", |m| m.api = api_at("cb6912ab"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.contains(
             &"a: last reported running cb6912ab, factory.toml says v0.8.0: industry factory upgrade a"
@@ -1519,7 +1607,7 @@ async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
     fake.set("a", |m| m.api = api_at("v0.9.9"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
     industry::save(&d, &m.saved).unwrap();
     assert_eq!(industry::load(&d).unwrap(), m.saved);
@@ -1530,13 +1618,13 @@ async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
         saved: industry::load(&d).unwrap(),
         ..Memory::default()
     };
-    let log = tick(&fake, &s, &mut again, T + 30).await;
+    let log = tick(&fake, &s, None, &mut again, T + 30).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
 
     // A factory that does not answer keeps its last reported tag, and
     // nothing new is said about it.
     fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
-    let log = tick(&fake, &s, &mut again, T + API_EVERY).await;
+    let log = tick(&fake, &s, None, &mut again, T + API_EVERY).await;
     assert_eq!(again.saved.installed["a"], "v0.9.9", "kept");
     assert!(!log.iter().any(|l| l.contains("v0.9.9")), "{log:?}");
     std::fs::remove_dir_all(&d).unwrap();
@@ -1553,7 +1641,7 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
         &[("drifty", Priority::Normal), ("steady", Priority::Normal)],
     );
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     let snap = industry::status::snapshot(&s, &m, T);
     let both = &snap.pools[0].factories;
     assert_eq!(
@@ -1585,13 +1673,13 @@ async fn a_factory_off_its_tag_is_asked_again_the_next_turn() {
     fake.set("a", |m| m.api = api_at("v0.9.9"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(m.saved.asked["a"], T);
     fake.take();
 
     // Well within API_EVERY: what the machine runs is what drift is about,
     // so it is asked again at once.
-    tick(&fake, &s, &mut m, T + 30).await;
+    tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         fake.take().contains(&"a: api --json".to_owned()),
         "asked every turn while it is off its tag"
@@ -1605,13 +1693,13 @@ async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
     fake.set("a", |m| m.api = api_at("v0.9.9"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
 
     // `industry factory upgrade a` has run: the machine now runs the tag its
     // factory.toml names.
     fake.set("a", |m| m.api = api_at("v0.8.0"));
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         !log.iter().any(|l| l.contains("factory.toml says")),
         "no drift: {log:?}"
@@ -1633,12 +1721,12 @@ async fn a_factory_at_its_tag_is_not_asked_again_before_api_every() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(m.saved.installed["a"], "v0.8.0", "at its tag");
     fake.take();
 
     for at in [T + 30, T + 60, T + API_EVERY - 30] {
-        tick(&fake, &s, &mut m, at).await;
+        tick(&fake, &s, None, &mut m, at).await;
         let calls = fake.take();
         assert!(
             !calls.iter().any(|c| c.starts_with("a: api")),
@@ -1646,7 +1734,7 @@ async fn a_factory_at_its_tag_is_not_asked_again_before_api_every() {
         );
     }
 
-    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    tick(&fake, &s, None, &mut m, T + API_EVERY).await;
     assert!(
         fake.take().contains(&"a: api --json".to_owned()),
         "back on the API_EVERY cadence"
@@ -1659,14 +1747,14 @@ async fn a_factory_that_stops_reporting_a_tag_stops_being_drift() {
     fake.set("a", |m| m.api = api_at("v0.9.9"));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    let log = tick(&fake, &s, &mut m, T).await;
+    let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
     fake.take();
 
     // `factory adopt` brought in a standalone tehas that answers `api
     // --json` with no tag: the tag it reported before is no more.
     fake.set("a", |m| m.api = api_without_tag());
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(
         !log.iter().any(|l| l.contains("factory.toml says")),
         "{log:?}"
@@ -1678,11 +1766,11 @@ async fn a_factory_that_stops_reporting_a_tag_stops_being_drift() {
     fake.take();
 
     // And it is asked on the API_EVERY cadence again, not every turn.
-    tick(&fake, &s, &mut m, T + API_EVERY).await;
+    tick(&fake, &s, None, &mut m, T + API_EVERY).await;
     let calls = fake.take();
     assert!(!calls.iter().any(|c| c.starts_with("a: api")), "{calls:?}");
 
-    tick(&fake, &s, &mut m, T + 30 + API_EVERY).await;
+    tick(&fake, &s, None, &mut m, T + 30 + API_EVERY).await;
     assert!(
         fake.take().contains(&"a: api --json".to_owned()),
         "asked again once its answer is old"
@@ -1703,12 +1791,12 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert!(m.managed["a"]);
     fake.take();
 
     fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
-    let log = tick(&fake, &s, &mut m, T + API_EVERY).await;
+    let log = tick(&fake, &s, None, &mut m, T + API_EVERY).await;
     assert!(
         m.managed["a"],
         "the factory said nothing about what it can do"
@@ -1734,7 +1822,7 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
     );
 
     // Not said again, and cleared once its status answers again.
-    let log = tick(&fake, &s, &mut m, T + API_EVERY + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + API_EVERY + 30).await;
     assert!(
         !log.iter().any(|l| l.contains("no api answer")),
         "once while it lasts: {log:?}"
@@ -1742,7 +1830,7 @@ async fn a_managed_factory_whose_api_call_fails_still_gets_its_limit() {
     assert!(log.contains(&"a: answers again".to_owned()), "{log:?}");
 
     // And said again when the failure comes back.
-    let log = tick(&fake, &s, &mut m, T + 2 * API_EVERY).await;
+    let log = tick(&fake, &s, None, &mut m, T + 2 * API_EVERY).await;
     assert!(m.managed["a"]);
     assert!(
         log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
@@ -1755,14 +1843,14 @@ async fn a_managed_factory_that_stops_reporting_status_gets_no_limit() {
     let fake = Fake::default().with("a", machine());
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert!(m.managed["a"]);
     fake.take();
 
     // An answer that parses and refuses: the factory does not speak a feature
     // managing it needs.
     fake.set("a", |m| m.api = api_with(&["limit"]));
-    let log = tick(&fake, &s, &mut m, T + API_EVERY).await;
+    let log = tick(&fake, &s, None, &mut m, T + API_EVERY).await;
     assert!(!m.managed["a"], "it said what it speaks");
     let calls = fake.take();
     assert!(calls.contains(&"a: api --json".to_owned()), "{calls:?}");
@@ -1786,12 +1874,12 @@ async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
     fake.set("a", |m| m.api = api_with(&["drain"]));
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, &mut m, T).await;
+    tick(&fake, &s, None, &mut m, T).await;
     assert!(!m.managed["a"]);
     fake.take();
 
     fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
-    let log = tick(&fake, &s, &mut m, T + 30).await;
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
     assert!(!m.managed["a"], "a failure to read it is not an answer");
     let calls = fake.take();
     assert!(calls.contains(&"a: api --json".to_owned()), "{calls:?}");
@@ -1823,7 +1911,7 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     // Turn by turn, until the turn that crosses stuck_after.
     while said.is_empty() {
         assert!(now - T <= settings::STUCK_AFTER_DEFAULT + 30, "never said");
-        let log = tick(&fake, &s, &mut m, now).await;
+        let log = tick(&fake, &s, None, &mut m, now).await;
         said = log.into_iter().filter(|l| l.contains("stuck")).collect();
         now += 30;
     }
@@ -1841,7 +1929,7 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
 
     // Still stuck, and not said again.
     for _ in 0..3 {
-        let log = tick(&fake, &s, &mut m, now).await;
+        let log = tick(&fake, &s, None, &mut m, now).await;
         assert!(!log.iter().any(|l| l.contains("stuck")), "{log:?}");
         now += 30;
     }
@@ -1853,7 +1941,7 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     fake.set("a", |f| {
         f.status = status(|v| v["running"] = json!([{"issue": 12, "since": since}]));
     });
-    let log = tick(&fake, &s, &mut m, now).await;
+    let log = tick(&fake, &s, None, &mut m, now).await;
     assert!(log.iter().any(|l| l == "a: no longer stuck"), "{log:?}");
     assert!(!industry::status::snapshot(&s, &m, now).pools[0].factories[0].stuck);
 }

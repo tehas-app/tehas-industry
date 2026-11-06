@@ -1,7 +1,7 @@
 //! Reading usage, asking for it, splitting events, and the totals.
 
 use chrono::{TimeZone, Utc};
-use gateway::records::{Record, Span, Tokens, span_at, totals};
+use gateway::records::{Record, Span, Tokens, Unread, span_at, totals};
 use gateway::usage::{Events, Usage, event_json, is_usage_only, prepare, usage_of};
 use serde_json::json;
 
@@ -157,7 +157,7 @@ fn totals_per_hour_and_day() {
     let rs = [
         record(13, "a", counted(10, 2, Some(4))),
         record(13, "a", counted(5, 1, None)),
-        record(13, "a", Tokens::Unknown),
+        record(13, "a", Tokens::unknown(Unread::Gone)),
         record(13, "a", Tokens::None),
         record(14, "a", counted(1, 1, None)),
         record(14, "b", counted(7, 7, None)),
@@ -198,9 +198,37 @@ fn a_record_as_json() {
                "status": 200, "stream": true, "usage": "counted", "input": 1, "output": 2})
     );
     assert_eq!(serde_json::from_value::<Record>(line).unwrap(), r);
-    let unknown = serde_json::to_value(record(13, "a", Tokens::Unknown)).unwrap();
+    let unknown = serde_json::to_value(record(13, "a", Tokens::unknown(Unread::TooBig))).unwrap();
     assert_eq!(unknown["usage"], "unknown");
+    assert_eq!(unknown["reason"], "too_big");
     assert!(unknown.get("input").is_none());
+    assert_eq!(
+        serde_json::from_value::<Record>(unknown).unwrap().tokens,
+        Tokens::unknown(Unread::TooBig)
+    );
+}
+
+#[test]
+fn each_reason_has_its_name_in_the_line() {
+    for (why, name) in [
+        (Unread::Gone, "gone"),
+        (Unread::TooBig, "too_big"),
+        (Unread::NoUsage, "no_usage"),
+        (Unread::Broken, "broken"),
+    ] {
+        let line = serde_json::to_value(record(13, "a", Tokens::unknown(why))).unwrap();
+        assert_eq!(line["reason"], name);
+    }
+}
+
+#[test]
+fn an_unknown_line_with_no_reason_still_reads() {
+    // A line an older gateway wrote.
+    let old = r#"{"time":"2026-10-17T13:05:00Z","caller":"a","pool":"main","model":"m","status":200,"stream":true,"usage":"unknown"}"#;
+    let r: Record = serde_json::from_str(old).unwrap();
+    assert_eq!(r, record(13, "a", Tokens::Unknown { reason: None }));
+    let again = serde_json::to_value(&r).unwrap();
+    assert!(again.get("reason").is_none(), "{again}");
 }
 
 #[test]
