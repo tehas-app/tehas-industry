@@ -145,7 +145,7 @@ around it.
 
 | Command | What it gives |
 | --- | --- |
-| `scripts/industry status [industry]` | One line per factory of the industry: `park`, `idle`, `health`, `unreadable`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
+| `scripts/industry status [industry]` | One line per factory of the industry: `held` (drained or stopped on purpose, with the note), `park`, `idle`, `health`, `unreadable`, `disk`, `stale`, `merges` (a queue to clear and nothing merging to clear it) or `ok`, and why |
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
@@ -195,6 +195,14 @@ on standard error),
 ask untouched for `MW_STALE_HOURS`; `stale unknown` when it was not read). Run the pass below for each of those, one factory
 at a time with its own `MW_FACTORY`. Leave the `ok` ones until the next
 sweep, but for step 5, which the sweep does not see: run that for each.
+
+A factory a person drained or stopped through industry on purpose prints
+only `<factory> held | <note>`: since when, by whom and why. Leave it alone:
+no pass, no probe, no ready, and do not ask anyone to restart it. Name it
+once in the report with its note, and not again while the note stays the
+same. The note goes when `industry factory undrain` runs; a `start` alone
+keeps it, as the drain still holds. The note comes through industry's gate
+(`MW_GATE`), so without the gate a held factory still looks down.
 
 For each factory:
 

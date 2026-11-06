@@ -20,6 +20,8 @@ pub enum Gated {
     Live,
     Drain(String),
     Undrain(String),
+    /// The factory's hold note, as `hold::shown` prints it.
+    Hold(String),
     /// What `tehas api --json` prints, for its features.
     Api(String),
     /// What the factory's disk holds: free and total, and with `full` where
@@ -51,7 +53,8 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The request in `command`: exactly `status --json`, `usage --json <p>`,
 /// `live --json`,
-/// `factory drain <p>`, `factory undrain <p>`, `factory api <p>`,
+/// `factory drain <p>`, `factory undrain <p>`, `factory hold <p>`,
+/// `factory api <p>`,
 /// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
 /// `factory history <p>` — which takes no options, tehas choosing the range
 /// from the cursor this command keeps — words split
@@ -75,6 +78,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
         ["live", "--json"] => Ok(Gated::Live),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
+        ["factory", "hold", p] => factory(p).map(Gated::Hold),
         ["factory", "api", p] => factory(p).map(Gated::Api),
         ["factory", "disk", p] => factory(p).map(|name| Gated::Disk { name, full: false }),
         ["factory", "disk", p, "--full"] => factory(p).map(|name| Gated::Disk { name, full: true }),
@@ -88,7 +92,7 @@ pub fn parse(command: &str, chat: &settings::Foreman) -> Result<Gated, String> {
         }),
         ["factory", "history", p] => factory(p).map(Gated::History),
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, api, disk [--full], clean [--dry-run] or history of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run] or history of a project",
             shown(command)
         )),
     }
