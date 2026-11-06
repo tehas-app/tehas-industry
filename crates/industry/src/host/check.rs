@@ -1,7 +1,9 @@
 //! The health check `init`, `doctor` and `upgrade` end with: the units run,
-//! millwright's unit loads the layers the settings name and its last run
-//! did not fail, a container on the bridge reaches GitHub and the gateway,
-//! and the loop has written what it decided.
+//! millwright's unit loads the layers the settings name, a container on the
+//! bridge reaches GitHub and the gateway, and the loop has written what it
+//! decided. Millwright's last run fails only `doctor`: `init` and `upgrade`
+//! say it, since that run came before them and a failed upgrade check puts
+//! the old release back.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -41,10 +43,28 @@ fn credentials(unit: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+/// What the check does with millwright's last run, which systemd keeps
+/// until the timer starts the service again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LastRun {
+    /// `doctor`: a failed run fails the check.
+    Fails,
+    /// `init` and `upgrade`: a failed run is said. It came before the
+    /// change they made, so it says nothing of the change.
+    Said,
+}
+
 /// Millwright's unit against the settings: the credential lines it has and
 /// the ones the settings give it, and its last run. Its timer stays active
 /// while every run fails, so the timer alone says nothing of the runs.
-fn millwright<R: Runner>(r: &R, l: &Layout, s: &Settings, failed: &mut Vec<String>) {
+fn millwright<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    last: LastRun,
+    failed: &mut Vec<String>,
+    say: &mut impl FnMut(&str),
+) {
     let Some(m) = &s.millwright else {
         return;
     };
@@ -78,19 +98,24 @@ fn millwright<R: Runner>(r: &R, l: &Layout, s: &Settings, failed: &mut Vec<Strin
         "systemctl",
         &v(&["show", "--property=Result", "--value", MILLWRIGHT]),
     );
-    match result {
+    let problem = match result {
         Ok(o) if o.ok() => {
             let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-            if said != "success" {
-                failed.push(format!(
+            (said != "success").then(|| {
+                format!(
                     "{MILLWRIGHT}'s last run failed: {} (journalctl -u {MILLWRIGHT})",
                     if said.is_empty() { "no result" } else { &said }
-                ));
-            }
+                )
+            })
         }
-        _ => failed.push(format!(
+        _ => Some(format!(
             "cannot read the last result of {MILLWRIGHT} (systemctl show {MILLWRIGHT})"
         )),
+    };
+    match (problem, last) {
+        (Some(p), LastRun::Fails) => failed.push(p),
+        (Some(p), LastRun::Said) => say(&p),
+        (None, _) => {}
     }
 }
 
@@ -132,11 +157,32 @@ fn developers<R: Runner>(r: &R, l: &Layout, s: &Settings, named: bool, say: &mut
     }
 }
 
-/// Every failure, each on a line; none when the host is well.
+/// Every failure, each on a line; none when the host is well. The check
+/// `init` and `upgrade` end with: millwright's last run is said.
 pub fn run<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
+    check(r, l, s, LastRun::Said, say)
+}
+
+/// The check `doctor` runs: as `run`, and millwright's last run fails it.
+pub fn doctor<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Vec<String>> {
+    check(r, l, s, LastRun::Fails, say)
+}
+
+fn check<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    last: LastRun,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -145,7 +191,7 @@ pub fn run<R: Runner>(
             failed.push(format!("{u} is not running (journalctl -u {u})"));
         }
     }
-    millwright(r, l, s, &mut failed);
+    millwright(r, l, s, last, &mut failed, say);
     if !ok(r, "incus", &v(&["info", PROBE])) {
         let launched = r.run(
             "incus",

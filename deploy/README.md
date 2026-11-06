@@ -88,7 +88,9 @@ runs it, so a factory added to or removed from `[millwright] factories`
 changes millwright's credential lines within five minutes. Settings that
 do not load write nothing and fail the pull's run. `industry doctor`
 reports a millwright unit whose lines differ from the settings, and a last
-millwright run that failed while its timer is still active.
+millwright run that failed while its timer is still active. `init` and
+`upgrade` say a failed last run but do not fail on it: that run came before
+them, and systemd keeps its result until the timer starts the next one.
 
 `journalctl -u industry-loop` and the like show what each did.
 `industry status --state /var/lib/industry/state/loop` shows what the loop
