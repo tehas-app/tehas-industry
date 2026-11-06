@@ -24,7 +24,7 @@ use foreman::session::{self, Reach, Session, Spec};
 use foreman::shift::{self, Shift};
 use foreman::store::Store;
 use foreman::watch::{self, Gate, Watched};
-use foreman::web::{App, Sink};
+use foreman::web::{self, App, Sink};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
@@ -363,6 +363,8 @@ struct Ready {
     oauth: auth::Oauth,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<foreman::milestones::Setup>,
+    /// The programs that may message the sessions, with their keys.
+    senders: Vec<web::Sender>,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -414,12 +416,25 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ));
     }
     secret(GATE_KEY, &mut problems);
-    // Read so a sender with no key stops the start; the route that takes
-    // them is the next part of the spec. Scrubbed like every other secret.
-    match config::sender_keys(&s.secrets, foreman.senders.keys()) {
-        Ok(keys) => keys.values().for_each(|k| scrub.add(k)),
-        Err(p) => problems.extend(p),
-    }
+    // A sender with no key stops the start. Scrubbed like every other
+    // secret.
+    let senders = match config::sender_keys(&s.secrets, foreman.senders.keys()) {
+        Ok(keys) => keys
+            .into_iter()
+            .map(|(name, key)| {
+                scrub.add(&key);
+                web::Sender {
+                    factories: foreman.senders[&name].factories.iter().cloned().collect(),
+                    name,
+                    key,
+                }
+            })
+            .collect(),
+        Err(p) => {
+            problems.extend(p);
+            Vec::new()
+        }
+    };
     let listen = config::loopback(foreman.listen).to_string();
 
     let mut known = Known {
@@ -537,6 +552,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         origin: foreman.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
+        senders,
         milestones,
         oauth,
         gh,
@@ -638,6 +654,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
+    app.senders_with(r.senders);
     app.keep_tickets(
         watched
             .iter()

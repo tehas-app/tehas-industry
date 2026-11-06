@@ -1851,6 +1851,7 @@ pub async fn sync(
                 text: format!("I took {NEXT} off #{n}: {why}"),
                 links: Vec::new(),
                 at,
+                from: None,
             });
         }
     }
