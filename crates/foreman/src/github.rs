@@ -67,6 +67,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state body
+        milestone { number }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
         comments(last: 100) { nodes { author { login } editor { login } body } }
@@ -851,6 +852,431 @@ impl Gh {
             // 404: the issue no longer has the label, which is the aim.
             200 | 204 | 404 => Ok(()),
             s => Err(format!("GitHub answered {s} to taking {NEXT} off #{n}")),
+        }
+    }
+}
+
+/// How many pages of a REST list the milestones read before giving up: 10
+/// pages of 100 is more milestones, tags or closes than one pass needs.
+const REST_PAGES_MAX: usize = 10;
+
+/// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
+/// is percent-encoded.
+fn path_part(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn parse<T>(body: &Bytes, what: &str, f: impl FnOnce(&Value) -> Option<T>) -> Result<T, String> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|_| format!("GitHub's {what} could not be read"))?;
+    f(&v).ok_or_else(|| format!("GitHub's {what} is not as expected"))
+}
+
+impl Gh {
+    async fn as_token(&self, who: crate::milestones::As<'_>) -> Result<String, String> {
+        match who {
+            crate::milestones::As::App => self.token().await,
+            crate::milestones::As::Person(t) => Ok(t.to_owned()),
+        }
+    }
+
+    /// Every item of a REST list whose first page is `first` (with its own
+    /// `?`), as the App.
+    async fn list(&self, first: &str, what: &str) -> Result<Vec<Value>, String> {
+        let token = self.token().await?;
+        let mut out = Vec::new();
+        for page in 1..=REST_PAGES_MAX {
+            let url = format!("{}{first}&per_page=100&page={page}", self.api);
+            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
+            if status != 200 {
+                return Err(format!("GitHub answered {status} to the {what}"));
+            }
+            let items = parse(&body, what, |v| v.as_array().cloned())?;
+            let last = items.len() < 100;
+            out.extend(items);
+            if last {
+                return Ok(out);
+            }
+        }
+        Err(format!("the {what} gave more than {REST_PAGES_MAX} pages"))
+    }
+
+    /// One request that must answer one of `ok`, with its body.
+    async fn call(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        ok: &[u16],
+        what: &str,
+    ) -> Result<Bytes, String> {
+        let url = format!("{}{path}", self.api);
+        let (status, answer) = self.ask(method, &url, token, body).await?;
+        if ok.contains(&status) {
+            Ok(answer)
+        } else {
+            Err(format!("GitHub answered {status} to {what}"))
+        }
+    }
+}
+
+impl crate::milestones::Forge for Gh {
+    async fn milestones(&self, repo: &str) -> Result<Vec<crate::milestones::Milestone>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/milestones?state=all"),
+                "list of milestones",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter_map(|m| {
+                Some(crate::milestones::Milestone {
+                    number: m["number"].as_u64()?,
+                    title: m["title"].as_str()?.to_owned(),
+                    open: m["state"].as_str()? == "open",
+                    open_issues: m["open_issues"].as_u64().unwrap_or(0),
+                    closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
+    async fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(&format!("/repos/{repo}/tags?"), "list of tags")
+            .await?;
+        Ok(items
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect())
+    }
+
+    async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
+        let issues = self.issues(repo).await?;
+        Ok(issues
+            .iter()
+            .filter(|i| is_epic(i))
+            .filter_map(|i| {
+                Some(crate::milestones::Epic {
+                    number: i["number"].as_u64()?,
+                    title: title(i),
+                    milestone: i["milestone"]["number"].as_u64(),
+                    parts: parts(i),
+                })
+            })
+            .collect())
+    }
+
+    async fn closed(
+        &self,
+        repo: &str,
+        since: i64,
+    ) -> Result<Vec<queue::milestone::Closed>, String> {
+        split_repo(repo)?;
+        let stamp = github_stamp(since).ok_or("the milestones' start is not a GitHub time")?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
+                "list of closed issues",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
+            .filter_map(|i| {
+                let labels: BTreeSet<&str> = i["labels"]
+                    .as_array()
+                    .map(|l| l.iter().filter_map(|l| l["name"].as_str()).collect())
+                    .unwrap_or_default();
+                Some(queue::milestone::Closed {
+                    number: i["number"].as_u64()?,
+                    title: i["title"].as_str().unwrap_or("").to_owned(),
+                    issue_type: i["type"]["name"].as_str().map(str::to_owned),
+                    completed: i["state_reason"].as_str() == Some("completed"),
+                    is_epic: labels.contains(EPIC)
+                        || i["sub_issues_summary"]["total"].as_u64().unwrap_or(0) > 0,
+                    in_milestone: !i["milestone"].is_null(),
+                    closed_at: i["closed_at"]
+                        .as_str()
+                        .and_then(epoch_of)
+                        .and_then(|t| i64::try_from(t).ok())?,
+                })
+            })
+            .collect())
+    }
+
+    async fn closed_in(&self, repo: &str, milestone: u64) -> Result<Vec<(u64, String)>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
+                "list of a milestone's closed issues",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
+            .filter(|i| i["state_reason"].as_str() == Some("completed"))
+            .filter_map(|i| Some((i["number"].as_u64()?, i["title"].as_str()?.to_owned())))
+            .collect())
+    }
+
+    async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let body = self
+            .call(
+                &token,
+                Method::POST,
+                &format!("/repos/{repo}/milestones"),
+                Some(json!({"title": title})),
+                &[201],
+                "a new milestone",
+            )
+            .await?;
+        parse(&body, "new milestone", |v| v["number"].as_u64())
+    }
+
+    async fn edit_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        number: u64,
+        title: Option<&str>,
+        open: Option<bool>,
+    ) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.as_token(who).await?;
+        let mut change = serde_json::Map::new();
+        if let Some(t) = title {
+            change.insert("title".into(), json!(t));
+        }
+        if let Some(o) = open {
+            change.insert("state".into(), json!(if o { "open" } else { "closed" }));
+        }
+        self.call(
+            &token,
+            Method::PATCH,
+            &format!("/repos/{repo}/milestones/{number}"),
+            Some(Value::Object(change)),
+            &[200],
+            &format!("a change of milestone {number}"),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn set_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        issue: u64,
+        milestone: u64,
+    ) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.as_token(who).await?;
+        self.call(
+            &token,
+            Method::PATCH,
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(json!({"milestone": milestone})),
+            &[200],
+            &format!("the milestone of #{issue}"),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
+        use base64::Engine as _;
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let r = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}"),
+                None,
+                &[200],
+                "the repository",
+            )
+            .await?;
+        let branch = parse(&r, "repository", |v| {
+            v["default_branch"].as_str().map(str::to_owned)
+        })?;
+        let head = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}/git/ref/heads/{}", path_part(&branch)),
+                None,
+                &[200],
+                "the default branch",
+            )
+            .await?;
+        let sha = parse(&head, "default branch", |v| {
+            v["object"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let mut files = Vec::new();
+        for p in paths {
+            let answer = self
+                .call(
+                    &token,
+                    Method::GET,
+                    &format!("/repos/{repo}/contents/{}?ref={sha}", path_part(p)),
+                    None,
+                    &[200],
+                    &format!("the file {p}"),
+                )
+                .await?;
+            let b64 = parse(&answer, "file", |v| {
+                v["content"].as_str().map(str::to_owned)
+            })?;
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(b64.replace(['\n', '\r'], ""))
+                .map_err(|_| format!("{p}: GitHub's content is not base64"))?;
+            let text = String::from_utf8(raw).map_err(|_| format!("{p}: not UTF-8 text"))?;
+            files.push((p.clone(), text));
+        }
+        Ok(crate::milestones::Base { branch, sha, files })
+    }
+
+    async fn open_bump(
+        &self,
+        token: &str,
+        repo: &str,
+        base: &crate::milestones::Base,
+        bump: &crate::milestones::Bump,
+    ) -> Result<u64, String> {
+        split_repo(repo)?;
+        let commit = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/commits/{}", base.sha),
+                None,
+                &[200],
+                "the default branch's commit",
+            )
+            .await?;
+        let tree = parse(&commit, "commit", |v| {
+            v["tree"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let entries: Vec<Value> = bump
+            .files
+            .iter()
+            .map(|(path, text)| json!({"path": path, "mode": "100644", "type": "blob", "content": text}))
+            .collect();
+        let made = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/git/trees"),
+                Some(json!({"base_tree": tree, "tree": entries})),
+                &[201],
+                "the bump's tree",
+            )
+            .await?;
+        let new_tree = parse(&made, "tree", |v| v["sha"].as_str().map(str::to_owned))?;
+        let made = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/git/commits"),
+                Some(json!({"message": bump.title, "tree": new_tree, "parents": [base.sha]})),
+                &[201],
+                "the bump's commit",
+            )
+            .await?;
+        let new_commit = parse(&made, "commit", |v| v["sha"].as_str().map(str::to_owned))?;
+        self.call(
+            token,
+            Method::POST,
+            &format!("/repos/{repo}/git/refs"),
+            Some(json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit})),
+            &[201],
+            "the bump's branch",
+        )
+        .await?;
+        let pr = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/pulls"),
+                Some(json!({"title": bump.title, "head": bump.branch, "base": base.branch, "body": bump.body})),
+                &[201],
+                "the bump's pull request",
+            )
+            .await?;
+        parse(&pr, "pull request", |v| v["number"].as_u64())
+    }
+
+    async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let body = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}/pulls/{number}"),
+                None,
+                &[200],
+                &format!("pull request #{number}"),
+            )
+            .await?;
+        parse(&body, "pull request", |v| {
+            Some(crate::milestones::Pull {
+                open: v["state"].as_str()? == "open",
+                merged: v["merged"].as_bool().unwrap_or(false),
+                merge_sha: v["merge_commit_sha"].as_str().map(str::to_owned),
+                merged_by: v["merged_by"]["login"].as_str().map(str::to_owned),
+            })
+        })
+    }
+
+    async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
+        let (status, _) = self.ask(Method::POST, &url, &token, Some(body)).await?;
+        match status {
+            201 => Ok(()),
+            // There already: fine when it is on the same commit, as after a
+            // restart between the tag and the store's write.
+            422 => {
+                let there = self
+                    .call(
+                        &token,
+                        Method::GET,
+                        &format!("/repos/{repo}/git/ref/tags/{}", path_part(tag)),
+                        None,
+                        &[200],
+                        &format!("the tag {tag}"),
+                    )
+                    .await?;
+                let on = parse(&there, "tag", |v| {
+                    v["object"]["sha"].as_str().map(str::to_owned)
+                })?;
+                if on == sha {
+                    Ok(())
+                } else {
+                    Err(format!("the tag {tag} is already on another commit"))
+                }
+            }
+            s => Err(format!("GitHub answered {s} to the tag {tag}")),
         }
     }
 }

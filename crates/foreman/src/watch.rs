@@ -23,6 +23,9 @@ use crate::web::{App, Sink};
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 /// How often the queue is synced when nothing asks for it sooner.
 pub const SYNC_EVERY: Duration = Duration::from_secs(120);
+/// How often a managed factory's milestones are kept: a merged release is
+/// tagged within this, and a closed bug joins the current milestone.
+pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
 /// How often industry's status is read for the landing page.
 pub const STATUS_EVERY: Duration = Duration::from_secs(30);
 /// How often the App's token is checked; it is renewed five minutes before
@@ -152,6 +155,31 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
         tokio::select! {
             () = wanted.notified() => {}
             () = tokio::time::sleep(SYNC_EVERY) => {}
+        }
+    }
+}
+
+/// Keeps a managed factory's milestones, and its view on the page, once a
+/// [`MILESTONES_EVERY`] and after each press.
+pub async fn keep_milestones(
+    app: Arc<App>,
+    store: Arc<Store>,
+    gh: Arc<Gh>,
+    setup: crate::milestones::Setup,
+) {
+    let Some(wanted) = app.milestones_wanted(&setup.factory) else {
+        return;
+    };
+    loop {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
+        if let Err(why) = &read {
+            eprintln!("industry-foreman: {}: milestones: {why}", setup.factory);
+        }
+        app.milestones_read(&setup.factory, read);
+        tokio::select! {
+            () = wanted.notified() => {}
+            () = tokio::time::sleep(MILESTONES_EVERY) => {}
         }
     }
 }

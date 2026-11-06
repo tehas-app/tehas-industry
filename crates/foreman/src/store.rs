@@ -53,6 +53,9 @@ const CURSOR: &str = "cursor";
 const WAITS: &str = "waits";
 /// Under no factory: the landing page's colours are the whole industry's.
 const COLOURS: (&str, &str) = ("", "usage colours");
+/// A managed factory's releases: one pressed for and not merged yet, and
+/// those made, as JSON.
+const RELEASES: &str = "releases";
 
 pub struct Store {
     // A mutex, so sessions on other threads append while the web server
@@ -289,6 +292,25 @@ impl Store {
     pub fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
         let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
         self.set(factory, WAITS, &json)
+    }
+
+    /// `factory`'s releases, empty when none was kept. One that does not
+    /// read is an error: an empty one would lose a press that waits for its
+    /// merge.
+    pub fn releases(&self, factory: &str) -> Result<crate::milestones::Releases, String> {
+        match self.get(factory, RELEASES)? {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: releases: {e}")),
+            None => Ok(crate::milestones::Releases::default()),
+        }
+    }
+
+    pub fn set_releases(
+        &self,
+        factory: &str,
+        r: &crate::milestones::Releases,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(r).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, RELEASES, &json)
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {

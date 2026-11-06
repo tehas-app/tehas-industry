@@ -323,6 +323,8 @@ struct Ready {
     gate: Gate,
     scrub: Scrub,
     oauth: auth::Oauth,
+    /// The factories whose tickets industry manages, for their milestones.
+    milestones: Vec<foreman::milestones::Setup>,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -382,6 +384,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         endpoints: settings::endpoints(&settings),
     };
     let mut factories = Vec::new();
+    let mut milestones = Vec::new();
     for name in &foreman.factories {
         let Some(f) = settings.factories.get(name) else {
             problems.push(format!("factories/{name}: missing"));
@@ -415,6 +418,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             }
         };
         known.repos.insert(name.clone(), c.repo.clone());
+        if settings.tickets(name) == settings::Tickets::Managed {
+            milestones.push(foreman::milestones::Setup {
+                factory: name.clone(),
+                repo: c.repo.clone(),
+                release: f.release.clone(),
+            });
+        }
         let mcp_key_name = settings::mcp_key_env(name);
         let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
             continue;
@@ -482,6 +492,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         origin: foreman.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
+        milestones,
         oauth,
         gh,
         shift,
@@ -577,6 +588,15 @@ async fn serve(s: Serve) -> ExitCode {
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
     app.set_known(r.known);
+    app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
+    for setup in r.milestones {
+        tokio::spawn(watch::keep_milestones(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&gh),
+            setup,
+        ));
+    }
     for (w, session) in watched {
         tokio::spawn(watch::watch(
             Arc::clone(&app),

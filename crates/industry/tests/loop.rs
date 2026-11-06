@@ -151,6 +151,7 @@ fn settings_with(
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
+                    release: None,
                 },
             )
         })

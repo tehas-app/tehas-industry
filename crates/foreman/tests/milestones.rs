@@ -1,0 +1,672 @@
+//! The milestones of a managed factory, against GitHub held in memory: what a
+//! pass makes and moves, what a press writes and as whom, and the tag after
+//! a merge, a restart between them included.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use foreman::milestones::{
+    As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, Refused, Setup, Target, keep, press,
+    view,
+};
+use foreman::store::Store;
+use queue::milestone::{Closed, Version, history, next_name, title};
+
+const APP: &str = "app";
+const PERSON: &str = "gho_person";
+
+/// A write, as who made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Wrote {
+    Made(String),
+    Edited {
+        who: String,
+        number: u64,
+        title: Option<String>,
+        open: Option<bool>,
+    },
+    Placed {
+        who: String,
+        issue: u64,
+        milestone: u64,
+    },
+    Bumped {
+        who: String,
+        base: String,
+        bump: Bump,
+    },
+    Tagged {
+        tag: String,
+        sha: String,
+    },
+}
+
+#[derive(Default)]
+struct Hub {
+    milestones: Vec<Milestone>,
+    tags: Vec<String>,
+    epics: Vec<Epic>,
+    closed: Vec<Closed>,
+    closed_in: Vec<(u64, u64, String)>,
+    files: Vec<(String, String)>,
+    pulls: Vec<(u64, Pull)>,
+    wrote: Vec<Wrote>,
+}
+
+#[derive(Default)]
+struct Fake(Mutex<Hub>);
+
+fn who(w: As<'_>) -> String {
+    match w {
+        As::App => APP.to_owned(),
+        As::Person(t) => t.to_owned(),
+    }
+}
+
+impl Fake {
+    fn hub(&self) -> std::sync::MutexGuard<'_, Hub> {
+        self.0.lock().unwrap()
+    }
+    fn wrote(&self) -> Vec<Wrote> {
+        self.hub().wrote.clone()
+    }
+}
+
+impl Forge for Fake {
+    async fn milestones(&self, _: &str) -> Result<Vec<Milestone>, String> {
+        Ok(self.hub().milestones.clone())
+    }
+    async fn tags(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.hub().tags.clone())
+    }
+    async fn epics(&self, _: &str) -> Result<Vec<Epic>, String> {
+        Ok(self.hub().epics.clone())
+    }
+    async fn closed(&self, _: &str, _: i64) -> Result<Vec<Closed>, String> {
+        Ok(self.hub().closed.clone())
+    }
+    async fn closed_in(&self, _: &str, m: u64) -> Result<Vec<(u64, String)>, String> {
+        Ok(self
+            .hub()
+            .closed_in
+            .iter()
+            .filter(|(of, _, _)| *of == m)
+            .map(|(_, n, t)| (*n, t.clone()))
+            .collect())
+    }
+    async fn make_milestone(&self, _: &str, title: &str) -> Result<u64, String> {
+        let mut h = self.hub();
+        let number = h.milestones.len() as u64 + 1;
+        h.milestones.push(Milestone {
+            number,
+            title: title.to_owned(),
+            open: true,
+            open_issues: 0,
+            closed_issues: 0,
+        });
+        h.wrote.push(Wrote::Made(title.to_owned()));
+        Ok(number)
+    }
+    async fn edit_milestone(
+        &self,
+        w: As<'_>,
+        _: &str,
+        number: u64,
+        title: Option<&str>,
+        open: Option<bool>,
+    ) -> Result<(), String> {
+        let mut h = self.hub();
+        let m = h
+            .milestones
+            .iter_mut()
+            .find(|m| m.number == number)
+            .ok_or("no such milestone")?;
+        if let Some(t) = title {
+            m.title = t.to_owned();
+        }
+        if let Some(o) = open {
+            m.open = o;
+        }
+        h.wrote.push(Wrote::Edited {
+            who: who(w),
+            number,
+            title: title.map(str::to_owned),
+            open,
+        });
+        Ok(())
+    }
+    async fn set_milestone(
+        &self,
+        w: As<'_>,
+        _: &str,
+        issue: u64,
+        milestone: u64,
+    ) -> Result<(), String> {
+        self.hub().wrote.push(Wrote::Placed {
+            who: who(w),
+            issue,
+            milestone,
+        });
+        Ok(())
+    }
+    async fn base(&self, _: &str, paths: &[String]) -> Result<Base, String> {
+        let h = self.hub();
+        Ok(Base {
+            branch: "main".to_owned(),
+            sha: "base-sha".to_owned(),
+            files: h
+                .files
+                .iter()
+                .filter(|(p, _)| paths.contains(p))
+                .cloned()
+                .collect(),
+        })
+    }
+    async fn open_bump(
+        &self,
+        token: &str,
+        _: &str,
+        base: &Base,
+        bump: &Bump,
+    ) -> Result<u64, String> {
+        let mut h = self.hub();
+        let number = 100 + h.pulls.len() as u64;
+        h.pulls.push((
+            number,
+            Pull {
+                open: true,
+                ..Pull::default()
+            },
+        ));
+        h.wrote.push(Wrote::Bumped {
+            who: token.to_owned(),
+            base: base.sha.clone(),
+            bump: bump.clone(),
+        });
+        Ok(number)
+    }
+    async fn pull(&self, _: &str, number: u64) -> Result<Pull, String> {
+        self.hub()
+            .pulls
+            .iter()
+            .find(|(n, _)| *n == number)
+            .map(|(_, p)| p.clone())
+            .ok_or_else(|| "no such pull request".to_owned())
+    }
+    async fn tag(&self, _: &str, tag: &str, sha: &str) -> Result<(), String> {
+        let mut h = self.hub();
+        h.tags.push(tag.to_owned());
+        h.wrote.push(Wrote::Tagged {
+            tag: tag.to_owned(),
+            sha: sha.to_owned(),
+        });
+        Ok(())
+    }
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!("foreman-milestones-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+fn store(d: &Dir) -> Store {
+    Store::open(&d.0.join("chat.db")).unwrap()
+}
+
+fn setup(release: bool) -> Setup {
+    Setup {
+        factory: "acme-web".to_owned(),
+        repo: "acme/acme-web".to_owned(),
+        release: release.then(|| settings::Release {
+            files: vec!["Cargo.toml".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+        }),
+    }
+}
+
+fn v(s: &str) -> Version {
+    Version::parse(s).unwrap()
+}
+
+/// The title industry gives the milestone of `version` after `before`.
+fn named(before: &[String], version: &str) -> String {
+    let version = v(version);
+    title(version, &next_name(&history(before, version), version))
+}
+
+fn open(number: u64, title: &str, open_issues: u64) -> Milestone {
+    Milestone {
+        number,
+        title: title.to_owned(),
+        open: true,
+        open_issues,
+        closed_issues: 2,
+    }
+}
+
+/// A project at 0.9.2 with its current 0.9 and next 0.10.
+fn project() -> Fake {
+    let current = named(&[], "0.9.0");
+    let next = named(std::slice::from_ref(&current), "0.10.0");
+    let f = Fake::default();
+    {
+        let mut h = f.hub();
+        h.tags = vec!["v0.9.0".into(), "v0.9.1".into(), "v0.9.2".into()];
+        h.milestones = vec![open(1, &current, 1), open(2, &next, 0)];
+        h.files = vec![(
+            "Cargo.toml".to_owned(),
+            "[workspace.package]\nversion = \"0.9.2\"\n".to_owned(),
+        )];
+        h.epics = vec![
+            Epic {
+                number: 40,
+                title: "An epic".into(),
+                milestone: None,
+                parts: vec![41, 42],
+            },
+            Epic {
+                number: 50,
+                title: "In the next".into(),
+                milestone: Some(2),
+                parts: vec![],
+            },
+        ];
+        h.closed_in = vec![(1, 7, "fix: a crash".into()), (2, 50, "In the next".into())];
+    }
+    f
+}
+
+#[tokio::test]
+async fn there_is_always_a_current_and_a_next() {
+    let d = dir("always");
+    let s = store(&d);
+    let f = Fake::default();
+    f.hub().tags = vec!["v0.9.0".into()];
+    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
+    let current = named(&[], "0.9.0");
+    let next = named(std::slice::from_ref(&current), "0.10.0");
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Made(current.clone()), Wrote::Made(next.clone())]
+    );
+    assert_eq!(got.current.unwrap().title, current);
+    assert_eq!(got.next.unwrap().title, next);
+    // A second pass makes nothing more.
+    keep(&f, &setup(true), &s, 1100).await.unwrap();
+    assert_eq!(f.wrote().len(), 2);
+}
+
+#[tokio::test]
+async fn a_project_without_a_release_tag_gets_no_milestones() {
+    let d = dir("untagged");
+    let f = Fake::default();
+    let got = keep(&f, &setup(true), &store(&d), 1000).await.unwrap();
+    assert!(f.wrote().is_empty());
+    assert!(got.note.unwrap().contains("No release tag"));
+    assert_eq!(got.buttons, Default::default());
+}
+
+#[tokio::test]
+async fn a_closed_bug_joins_the_current_milestone() {
+    let d = dir("bug");
+    let s = store(&d);
+    let f = project();
+    // The first pass says when industry started: what closed before stays.
+    keep(&f, &setup(true), &s, 1000).await.unwrap();
+    f.hub().closed = vec![
+        Closed {
+            number: 8,
+            title: "fix: a typo".into(),
+            completed: true,
+            closed_at: 1200,
+            ..Closed::default()
+        },
+        Closed {
+            number: 9,
+            title: "feat: a page".into(),
+            completed: true,
+            closed_at: 1200,
+            ..Closed::default()
+        },
+        Closed {
+            number: 3,
+            title: "fix: long ago".into(),
+            completed: true,
+            closed_at: 10,
+            ..Closed::default()
+        },
+    ];
+    keep(&f, &setup(true), &s, 1300).await.unwrap();
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Placed {
+            who: APP.into(),
+            issue: 8,
+            milestone: 1
+        }]
+    );
+}
+
+#[tokio::test]
+async fn pulling_an_epic_in_moves_it_and_its_parts_as_the_person() {
+    let d = dir("pull");
+    let f = project();
+    let said = press(
+        &f,
+        &setup(false),
+        &store(&d),
+        "alice",
+        PERSON,
+        &Press::Pull {
+            epic: 40,
+            into: Target::Next,
+        },
+        1000,
+    )
+    .await
+    .unwrap();
+    let placed = |issue| Wrote::Placed {
+        who: PERSON.into(),
+        issue,
+        milestone: 2,
+    };
+    assert_eq!(f.wrote(), vec![placed(40), placed(41), placed(42)]);
+    assert!(said.contains("#40"), "{said}");
+    let refused = press(
+        &f,
+        &setup(false),
+        &store(&d),
+        "alice",
+        PERSON,
+        &Press::Pull {
+            epic: 41,
+            into: Target::Next,
+        },
+        1000,
+    )
+    .await;
+    assert!(matches!(refused, Err(Refused::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_major_only_on_a_persons_press() {
+    let d = dir("major");
+    let s = store(&d);
+    let f = project();
+    // A pass never makes a major.
+    keep(&f, &setup(true), &s, 1000).await.unwrap();
+    assert!(f.wrote().is_empty());
+    let next = f.hub().milestones[1].title.clone();
+    let wrong = press(
+        &f,
+        &setup(true),
+        &s,
+        "alice",
+        PERSON,
+        &Press::Major {
+            confirm: "0.10.0".into(),
+        },
+        1000,
+    )
+    .await;
+    assert!(
+        matches!(wrong, Err(Refused::Conflict(ref w)) if w.contains("1.0.0")),
+        "{wrong:?}"
+    );
+    assert!(f.wrote().is_empty());
+    press(
+        &f,
+        &setup(true),
+        &s,
+        "alice",
+        PERSON,
+        &Press::Major {
+            confirm: "1.0.0".into(),
+        },
+        1000,
+    )
+    .await
+    .unwrap();
+    let renamed = next.replacen("0.10", "1.0", 1);
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Edited {
+            who: PERSON.into(),
+            number: 2,
+            title: Some(renamed.clone()),
+            open: None
+        }]
+    );
+    // The major counts as the next one: nothing is made beside it.
+    let got = keep(&f, &setup(true), &s, 1100).await.unwrap();
+    assert_eq!(got.next.unwrap().title, renamed);
+    assert_eq!(f.wrote().len(), 1);
+    assert_eq!(got.buttons.major, None);
+    assert_eq!(got.buttons.minor.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
+    let d = dir("bump");
+    let s = store(&d);
+    let f = project();
+    let said = press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1000)
+        .await
+        .unwrap();
+    assert!(said.contains("#100"), "{said}");
+    let wrote = f.wrote();
+    let [Wrote::Bumped { who, base, bump }] = wrote.as_slice() else {
+        panic!("{wrote:?}");
+    };
+    assert_eq!(who, PERSON);
+    assert_eq!(base, "base-sha");
+    assert_eq!(bump.branch, "release-v0.9.3");
+    assert_eq!(bump.title, "release v0.9.3");
+    assert_eq!(
+        bump.files,
+        vec![(
+            "Cargo.toml".to_owned(),
+            "[workspace.package]\nversion = \"0.9.3\"\n".to_owned()
+        )]
+    );
+    assert!(bump.body.contains("#7 fix: a crash"), "{}", bump.body);
+    assert!(bump.body.contains("@alice"), "{}", bump.body);
+    let kept = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!(
+        (kept.version.as_str(), kept.kind, kept.pull),
+        ("0.9.3", Kind::Patch, 100)
+    );
+    assert_eq!(kept.pressed_by, "alice");
+    // Nothing merges on its own, and a second press waits for the first.
+    let again = press(&f, &setup(true), &s, "bob", PERSON, &Press::Patch, 1001).await;
+    assert!(
+        matches!(again, Err(Refused::Conflict(ref w)) if w.contains("#100")),
+        "{again:?}"
+    );
+    let shown = keep(&f, &setup(true), &s, 1002).await.unwrap();
+    assert_eq!(shown.buttons, Default::default());
+    assert_eq!(shown.pending.unwrap().pull, 100);
+    assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
+}
+
+#[tokio::test]
+async fn the_minor_waits_for_its_open_issues() {
+    let d = dir("minor-waits");
+    let f = project();
+    f.hub().milestones[1].open_issues = 3;
+    let r = press(
+        &f,
+        &setup(true),
+        &store(&d),
+        "alice",
+        PERSON,
+        &Press::Release,
+        1000,
+    )
+    .await;
+    assert!(
+        matches!(r, Err(Refused::Conflict(ref w)) if w.contains("3 open issues")),
+        "{r:?}"
+    );
+    assert!(f.wrote().is_empty());
+}
+
+#[tokio::test]
+async fn the_tag_follows_a_merge_after_a_restart() {
+    let d = dir("restart");
+    let f = project();
+    {
+        let s = store(&d);
+        press(&f, &setup(true), &s, "alice", PERSON, &Press::Release, 1000)
+            .await
+            .unwrap();
+    }
+    // Foreman restarts: a new store on the same file. Meanwhile a person
+    // merged the pull request.
+    f.hub().pulls[0].1 = Pull {
+        open: false,
+        merged: true,
+        merge_sha: Some("merge-sha".into()),
+        merged_by: Some("bob".into()),
+    };
+    let s = store(&d);
+    let before = f.wrote().len();
+    let got = keep(&f, &setup(true), &s, 2000).await.unwrap();
+    let after = f.wrote()[before..].to_vec();
+    assert_eq!(
+        after[0],
+        Wrote::Tagged {
+            tag: "v0.10.0".into(),
+            sha: "merge-sha".into()
+        }
+    );
+    // 0.10 is the current one now: 0.9 closes and a new next is made.
+    assert_eq!(
+        after[1],
+        Wrote::Edited {
+            who: APP.into(),
+            number: 1,
+            title: None,
+            open: Some(false)
+        }
+    );
+    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
+    assert_eq!(after[2], Wrote::Made(named(&titles[..2], "0.11.0")));
+    assert_eq!(got.current.unwrap().version, "0.10");
+    assert_eq!(got.next.unwrap().version, "0.11");
+    let r = s.releases("acme-web").unwrap();
+    assert_eq!(r.pending, None);
+    assert_eq!(r.done[0].pressed_by, "alice");
+    assert_eq!(r.done[0].merged_by.as_deref(), Some("bob"));
+    assert_eq!(r.done[0].kind, Kind::Minor);
+    // The next pass tags nothing again.
+    keep(&f, &setup(true), &s, 2100).await.unwrap();
+    let tags = f
+        .wrote()
+        .iter()
+        .filter(|w| matches!(w, Wrote::Tagged { .. }))
+        .count();
+    assert_eq!(tags, 1);
+}
+
+#[tokio::test]
+async fn a_pull_request_closed_unmerged_tags_nothing() {
+    let d = dir("closed");
+    let s = store(&d);
+    let f = project();
+    press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1000)
+        .await
+        .unwrap();
+    f.hub().pulls[0].1.open = false;
+    let got = keep(&f, &setup(true), &s, 2000).await.unwrap();
+    assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
+    assert_eq!(got.pending, None);
+    assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
+}
+
+#[tokio::test]
+async fn a_factory_without_release_settings_shows_no_buttons() {
+    let d = dir("no-release");
+    let s = store(&d);
+    let f = project();
+    let got = keep(&f, &setup(false), &s, 1000).await.unwrap();
+    assert_eq!(got.buttons, Default::default());
+    // The milestones are still there, and an epic can still be pulled in.
+    assert!(got.current.is_some() && got.next.is_some());
+    assert_eq!(got.epics.len(), 1);
+    for p in [
+        Press::Patch,
+        Press::Release,
+        Press::Major {
+            confirm: "1.0.0".into(),
+        },
+    ] {
+        let r = press(&f, &setup(false), &s, "alice", PERSON, &p, 1000).await;
+        assert!(
+            matches!(r, Err(Refused::Conflict(ref w)) if w.contains("[release]")),
+            "{r:?}"
+        );
+    }
+    assert!(f.wrote().is_empty());
+}
+
+#[test]
+fn the_view_shows_epics_in_neither_and_each_milestone_s_own() {
+    let f = project();
+    let h = f.hub();
+    let got = view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    assert_eq!(got.latest.as_deref(), Some("0.9.2"));
+    assert_eq!(
+        got.epics.iter().map(|e| e.number).collect::<Vec<_>>(),
+        vec![40]
+    );
+    assert_eq!(got.next.as_ref().unwrap().epics[0].number, 50);
+    assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
+    assert_eq!(got.buttons.minor.as_deref(), Some("0.10.0"));
+    assert_eq!(got.buttons.major.as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn a_press_reads_as_the_page_sends_it() {
+    let p = |s: &str| serde_json::from_str::<Press>(s);
+    assert_eq!(p(r#"{"action":"patch"}"#).unwrap(), Press::Patch);
+    assert_eq!(p(r#"{"action":"release"}"#).unwrap(), Press::Release);
+    assert_eq!(
+        p(r#"{"action":"pull","epic":4,"into":"current"}"#).unwrap(),
+        Press::Pull {
+            epic: 4,
+            into: Target::Current
+        }
+    );
+    assert_eq!(
+        p(r#"{"action":"major","confirm":"1.0.0"}"#).unwrap(),
+        Press::Major {
+            confirm: "1.0.0".into()
+        }
+    );
+    for bad in [
+        r#"{"action":"merge"}"#,
+        r#"{"action":"pull","epic":4,"into":"later"}"#,
+        r#"{"action":"major"}"#,
+        r#"{}"#,
+    ] {
+        assert!(p(bad).is_err(), "{bad}");
+    }
+}

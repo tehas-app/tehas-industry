@@ -500,6 +500,7 @@ impl Dirs {
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
                     tickets: None,
+                    release: None,
                 },
             )]),
             gateway: None,
