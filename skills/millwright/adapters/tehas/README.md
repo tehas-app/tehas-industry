@@ -312,6 +312,8 @@ apply (`tehas:plan` or `tehas:ready`).
 - **Blocking:** the `by=` marker is read only from a **comment** by an allowed
   account. In the body it is ignored and the issue waits for good. The
   blocker numbers are issues; the issue starts when they close.
+  When shaping or re-checking a blocked issue, put the marker in a comment,
+  wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
   since"), even when the cause is gone. For a millwright whose label counts

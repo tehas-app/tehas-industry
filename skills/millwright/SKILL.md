@@ -389,6 +389,9 @@ Queue only what one run can finish in one pull request:
 
 - It says what to build, where, and how to tell it is done
   (`millwright-shape`). If not, shape it first, or leave it.
+- Every module the work must read or extend is in a deliverable's paths
+  (`adapters/tehas/writing-issues.md`), or the run stops on "declared fence
+  violated". An unstick of that stop names the exact path to add.
 - It does not wait for open work. If it does, block it, do not count it.
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
