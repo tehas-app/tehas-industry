@@ -544,7 +544,7 @@ async fn closed_issues_are_read_page_by_page() {
         closed: closed_pages(),
         ..Default::default()
     });
-    // The same instant eight days back, as `closedSince` takes it.
+    // The same instant eight days back, as `since` takes it.
     let now = 1_793_683_200;
     let got = gh(&fake)
         .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
@@ -563,6 +563,14 @@ async fn closed_issues_are_read_page_by_page() {
     );
     assert_eq!(asked[0]["variables"]["after"], Value::Null);
     assert_eq!(asked[1]["variables"]["after"], "c1");
+    // GitHub orders issues by update and filters them by update time: it has
+    // no close to order or filter by, and a query that names one fails.
+    let line = asked[0]["query"].as_str().unwrap();
+    assert!(line.contains("field: UPDATED_AT"), "{line}");
+    assert!(line.contains("since:"), "{line}");
+    assert!(line.contains("$since: DateTime!"), "{line}");
+    assert!(!line.contains("CLOSED_AT"), "{line}");
+    assert!(!line.contains("closedSince"), "{line}");
     // What a card reads is there: the state reason, the close, and the lines
     // of the pulls that closed the issue.
     assert_eq!(got[1]["stateReason"], "COMPLETED");
@@ -584,6 +592,62 @@ async fn closed_issues_are_read_page_by_page() {
         2,
         "both pages were the closed read"
     );
+}
+
+/// One page of the closed issues answer holding `nodes`, the last page.
+fn closed_page_of(nodes: Value) -> Value {
+    json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": "c1"},
+        "nodes": nodes,
+    }}}})
+}
+
+/// A closed issue as the closed issues query answers it, closed at `closed_at`.
+fn closed_node(number: u64, closed_at: Value) -> Value {
+    json!({"__typename": "Issue", "number": number, "title": "An issue",
+        "state": "CLOSED", "body": "", "closedAt": closed_at,
+        "stateReason": "COMPLETED", "labels": {"nodes": []},
+        "subIssues": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []}})
+}
+
+#[tokio::test]
+async fn closed_issues_keep_only_the_closes_in_the_window() {
+    // Both were updated in the window, which is what the query asks: #40 was
+    // closed in it, #41 closed before it and only commented on since.
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![closed_page_of(json!([
+            closed_node(40, json!("2026-11-02T09:00:00Z")),
+            closed_node(41, json!("2026-10-20T09:00:00Z")),
+        ]))],
+        ..Default::default()
+    });
+    // 1793683200 is 2026-11-03T05:20:00Z; the window opens 2026-10-26T05:20:00Z.
+    let now = 1_793_683_200;
+    let got = gh(&fake)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![40]);
+}
+
+#[tokio::test]
+async fn closed_issues_with_no_close_time_are_dropped() {
+    let fake = fake_github::start(fake_github::Script {
+        closed: vec![closed_page_of(json!([
+            closed_node(50, Value::Null),
+            closed_node(51, json!("2026-11-02T09:00:00Z")),
+        ]))],
+        ..Default::default()
+    });
+    let now = 1_793_683_200;
+    let got = gh(&fake)
+        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, vec![51]);
 }
 
 #[tokio::test]
