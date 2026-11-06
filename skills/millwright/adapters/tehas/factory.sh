@@ -33,7 +33,9 @@
 # Verbs that read the factory's files instead of its API are marked GAP: each
 # is a thing to propose for the factory API, not a habit to spread.
 # Exit: 0 done, 1 the host did not answer, 64 a bad argument, 69 a verb the
-# factory's MCP server has no tool for yet, 78 a setting missing. overlap
+# factory's MCP server has no tool for yet, 77 the MCP server refused the
+# request (401, 403, 405, or 502 from its proxy), and for status the health
+# page did not answer either, 78 a setting missing. overlap
 # has its own: 0 none, 1 an overlap, 2 GitHub not read, 3 the issue names
 # no paths, 78 no industry-millwright. takeover has its own, in
 # scripts/factory's usage, and so have stuck and titles.
@@ -87,13 +89,16 @@ if [ "$reach" = mcp ]; then
   case "$1" in
     status)
       if [ "${2:-}" = --sweep ]; then
+        # A refused /mcp (a key turned away, or 502 from the proxy) is read
+        # from the factory's health page instead, after a `source` line;
+        # industry-mcp does that and exits 77 only when the page is silent too.
         industry-mcp status-sweep || exit
         [ -n "${MW_GATE:-}" ] || exit 0
         line=$(ssh "$MW_GATE" "factory disk $MW_FACTORY" | disk_lines)
         printf '%s\n' "${line:-disk unknown}"
         exit 0
       fi
-      exec industry-mcp call factory_status
+      exec industry-mcp status
       ;;
     history)
       if [ -n "${2:-}" ]; then

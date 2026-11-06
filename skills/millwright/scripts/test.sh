@@ -589,9 +589,25 @@ check "each factory's sweep is recorded" 1 \
 check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status | grep '^f1' | cut -d' ' -f1,2,3 | sed 's/ |$//')"
 check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
 rm "$STUB/f2.sweep"
-check "a factory that does not answer: health" "f2 health | no status (exit 1)" "$(ind status | grep '^f2')"
+check "a factory that does not answer: unreadable" "f2 unreadable | no status (exit 1)" "$(ind status | grep '^f2')"
 check "an unanswered factory is not recorded as swept" 2 \
   "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+ind status >/dev/null
+check "one factory read is a sweep that ran" 0 $?
+mv "$STUB/f1.sweep" "$STUB/f1.sweep.kept"
+out=$(ind status 2>"$tmp/ind.err")
+check "every factory unreadable exits 1" 1 $?
+check "and each is named" "f1 unreadable|f2 unreadable" "$(cut -d' ' -f1,2 <<<"$out" | tr '\n' '|' | sed 's/|$//')"
+check "and it says none was read" 1 "$(grep -c 'no factory of i1 was read' "$tmp/ind.err")"
+mv "$STUB/f1.sweep.kept" "$STUB/f1.sweep"
+# Read from the health page after the MCP server refused: no stops are seen,
+# so the sweep is said and not recorded.
+printf 'source health-page (mcp refused: 401)\nhealth pass Working on #7.\nfree 0\nwaiting 1\nqueued 3\n' >"$STUB/f2.sweep"
+check "a sweep from the health page says the stops were not read" \
+  "f2 ok | free 0, queued 3; stops not read, health-page (mcp refused: 401)" "$(ind status | grep '^f2')"
+check "and is not recorded as swept" 2 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
+rm "$STUB/f2.sweep"
 echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
 out=$(ind status 2>/dev/null)
 check "a broken settings file exits 78" 78 $?
@@ -922,13 +938,13 @@ check "and industry-mcp was not run" 0 "$(wc -l <"$MCP_LOG")"
 # No SSH settings: the MCP way in does not need them.
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 : >"$MCP_LOG"
-check "mcp reach: status goes through industry-mcp" "mcp call factory_status" "$(mf status 2>&1)"
+check "mcp reach: status goes through industry-mcp" "mcp status" "$(mf status 2>&1)"
 check "mcp reach: the sweep goes through industry-mcp" "mcp status-sweep" "$(mf status --sweep 2>&1)"
 check "mcp reach: history of an issue" "mcp history --issue 12" "$(mf history 12 2>&1)"
 check "mcp reach: history" "mcp history" "$(mf history 2>&1)"
 mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
-check "and only industry-mcp was run" "call factory_status|status-sweep|history --issue 12|history" \
+check "and only industry-mcp was run" "status|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
 # The disk goes through the gate: the probe is on the machine, and the read-only
 # server has no tool for it.

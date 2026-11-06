@@ -60,6 +60,8 @@ const DNS_ERROR: &str = "dns error";
 const WHY_MAX: usize = 200;
 // A gzipped log is up to 16 MiB, and base64 makes it a third larger.
 const ANSWER_MAX: usize = 32 << 20;
+/// The health file is a few kilobytes; a page far past that is not it.
+const HEALTH_MAX: usize = 1 << 20;
 const SESSION_HEADER: &str = "mcp-session-id";
 const VERSION_HEADER: &str = "mcp-protocol-version";
 const INVALID_PARAMS: i64 = -32602;
@@ -68,7 +70,9 @@ const INVALID_PARAMS: i64 = -32602;
 pub enum McpError {
     /// The factory's server does not have this tool (yet).
     Unavailable(String),
-    /// The server turned the request away: 401, 403 or 405.
+    /// The server turned the request away: 401, 403 or 405, or the proxy in
+    /// front of it found no server, 502. Either way `/mcp` cannot be read
+    /// while the factory may well be up: its health page is read apart.
     Refused(u16),
     Failed(String),
 }
@@ -208,6 +212,52 @@ impl Client {
             .ok_or_else(|| McpError::Failed(format!("{tool}: the answer has no structuredContent")))
     }
 
+    /// The factory's health page, `GET /health` on the MCP URL's origin: the
+    /// file the docs server publishes, asked with no key, as a reader of a
+    /// read path that refused the key. It answers 503 on `fail` with the same
+    /// JSON, so both are an answer.
+    pub async fn health_page(&self) -> Result<Value, McpError> {
+        let uri = health_uri(&self.url).map_err(|e| McpError::Failed(format!("health: {e}")))?;
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(header::ACCEPT, "application/health+json, application/json")
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| McpError::Failed(format!("health: {e}")))?;
+        let (status, bytes) = tokio::time::timeout(TIMEOUT, async {
+            let res = self
+                .http
+                .request(req)
+                .await
+                .map_err(|e| McpError::Failed(format!("health: {}", connect_of(&e))))?;
+            let status = res.status().as_u16();
+            let bytes = Limited::new(res.into_body(), HEALTH_MAX)
+                .collect()
+                .await
+                .map_err(|_| {
+                    McpError::Failed("health: the answer is too long or broke off".into())
+                })?
+                .to_bytes();
+            Ok::<_, McpError>((status, bytes))
+        })
+        .await
+        .map_err(|_| {
+            McpError::Failed(format!(
+                "health: no answer in {} seconds",
+                TIMEOUT.as_secs()
+            ))
+        })??;
+        if !matches!(status, 200 | 503) {
+            return Err(McpError::Failed(format!(
+                "health: the factory answered {status}"
+            )));
+        }
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| McpError::Failed("health: the answer is not a JSON object".into()))
+    }
+
     /// The tools the server lists for this key now, not the list kept from
     /// earlier: a key's scope can change under a long-lived client.
     pub async fn tools(&self) -> Result<Vec<String>, McpError> {
@@ -327,7 +377,7 @@ impl Client {
                 TIMEOUT.as_secs()
             ))
         })??;
-        if matches!(status, 401 | 403 | 405) {
+        if matches!(status, 401 | 403 | 405 | 502) {
             return Err(Rpc::Refused(status));
         }
         if !(200..300).contains(&status) {
@@ -355,6 +405,19 @@ impl Client {
             None => Err(Rpc::Failed(format!("{method}: the answer has no result"))),
         }
     }
+}
+
+/// `/health` on the origin of the MCP URL: the docs server publishes the
+/// health file there, beside the `/mcp` route.
+fn health_uri(mcp: &Uri) -> Result<Uri, hyper::http::Error> {
+    let mut b = Uri::builder().path_and_query("/health");
+    if let Some(s) = mcp.scheme() {
+        b = b.scheme(s.clone());
+    }
+    if let Some(a) = mcp.authority() {
+        b = b.authority(a.clone());
+    }
+    b.build()
 }
 
 /// The addresses of a name.
