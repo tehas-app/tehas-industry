@@ -614,7 +614,9 @@ container gets a new industry release or a changed secret:
   `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
-  `MW_REACH=mcp` and `MW_GRANT=millwright`;
+  `MW_REACH=mcp`, `MW_GRANT=millwright` and its own MCP key file,
+  `MW_MCP_KEY_FILE`, so the sweep and a session started for another factory
+  read it with its own key;
 - the gate: a key pair made in the container; its public key as the only
   line of `/var/lib/industry-gate/.ssh/authorized_keys`, root's and mode
   644, `restrict` with the forced command `sudo -n -u industry

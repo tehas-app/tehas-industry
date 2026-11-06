@@ -1340,7 +1340,12 @@ fn puts(
             text: format!(
                 "# Written by industry foreman create. Read after millwright.env, so a\n\
                  # value here wins.\n\
-                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\nMW_GATE=gate\n"
+                 MW_SETTINGS_DIR={settings_dir}/factories/{f}\nMW_REACH=mcp\nMW_GRANT=millwright\nMW_GATE=gate\n\
+                 MW_MCP_KEY_FILE={SECRETS}/{key}\n",
+                // Each factory names its own key, so a read of it from a
+                // session the chat started for another factory, or from the
+                // sweep, which clears what the chat exported, has one.
+                key = settings::mcp_key_env(f),
             ),
         });
     }
