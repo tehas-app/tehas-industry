@@ -508,6 +508,29 @@ fn a_github_that_cannot_be_read_exits_2_and_writes_nothing() {
 }
 
 #[test]
+fn a_refused_stuck_read_says_so_and_never_looks_clean() {
+    let d = stub("refused", None);
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert_eq!(out(&o), "");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        err, "industry-millwright: o/r: stuck: GitHub not read: gh api: exit 1: GraphQL: no\n",
+        "one line: the repository, the read and the reason"
+    );
+}
+
+#[test]
+fn nothing_stuck_exits_0_with_no_output() {
+    let none = json!({"data": {"repository": {"pullRequests": {"totalCount": 0, "nodes": []}}}});
+    let d = stub("none", Some(&none));
+    let o = run(&d, &["stuck", "--repo", "o/r", "--login", BOT], "");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(out(&o), "");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+}
+
+#[test]
 fn a_line_too_long_to_read_whole_is_not_read() {
     let mut a = answer();
     a["data"]["repository"]["pullRequests"]["totalCount"] = json!(101);

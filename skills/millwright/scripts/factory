@@ -20,7 +20,8 @@
 #   eras                 run outcomes grouped by the agent version in use
 #   chain <epic>         the epic's parts in order: done, review, running,
 #                        parked, waits (and on what), can start, not queued;
-#                        then the head, the parts that run or can start
+#                        then the head, the parts that run or can start;
+#                        exit 0 read, 2 GitHub not read, 64 a bad argument
 #   overlap <issue>      each running cycle, ready issue and open pull
 #                        request whose paths meet the paths the issue
 #                        names, one a line:
@@ -107,13 +108,16 @@
 #                        would take
 # Exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 # the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
+# For chain, overlap, stuck, titles, stale and merges, 2 is a read that
+# failed, with one line on stderr naming the factory or its repository, the
+# read and why: never take it for "nothing found", which exits 0.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | stale | merges | disk | clean) ;;
-  *) sed -n '2,109p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,113p' "$0" >&2; exit 64 ;;
 esac
 # The chat reads the factory's events itself, and a watch started in the
 # background outlives the agent at every shift change.
