@@ -211,6 +211,17 @@ moved either: it leaves Bugs and chores while it runs, stays fixed in its
 epic's parts, and the queue refuses to pin or move it, from the page or
 from the chat.
 
+Each row says how many tokens its issue has used, in and out, so a person
+sees at a glance that work goes on. The figure is the gate's `by_issue`
+from `usage --json`: the gateway's records of the last 8 days, added up by
+factory and issue, read every 30 seconds. The events stream sends it as
+`activity`, `{"issues": {"31": {"input": 1200, "output": 300}, "32": null}}`,
+one key per issue running or being planned, this factory's rows only. Null
+is "not known yet": no answer from the gate, or no record for the issue. The
+row says so in words and never draws a 0, since a run that has not reported
+is not a run that stalled. CPU is left out: a cycle runs in its factory's
+container, and a host figure would be about something else.
+
 **What starts next.** When a slot frees, in this order:
 
 1. **A single issue in Priority** goes next. Once it starts it leaves the
