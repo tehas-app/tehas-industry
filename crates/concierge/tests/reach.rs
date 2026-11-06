@@ -4,19 +4,30 @@ mod fake_mcp;
 mod fake;
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use concierge::config::Config;
-use concierge::gate::{Seen, State};
-use concierge::github::{Anonymous, clean_words, last_page};
+use concierge::gate::{Rounds, Seen, State};
+use concierge::github::{Anonymous, clean_words, gate_reserve, last_page};
+use concierge::keeper::keep_gate;
 use concierge::reach::{Facts, Kept, Live, OVERVIEW, STAGES, UNKNOWN_STAGE};
+use concierge::store::Store;
+use concierge::web::Log;
 use fake_mcp::Script;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 const F: &str = "acme-web";
 const REPO_PATH: &str = "/repos/acme/web";
 const ISSUE: &str = "/repos/acme/web/issues/12";
 const COMMENTS: &str = "/repos/acme/web/issues/12/comments";
+const FAR: Rounds = Rounds {
+    every: 3600,
+    soonest: 1,
+};
 
 fn now() -> i64 {
     SystemTime::now()
@@ -336,6 +347,147 @@ async fn recheck_private_closes() {
     assert!(matches!(s.live.state(F), State::Closed { .. }));
 }
 
+type Logs = Arc<Mutex<Vec<String>>>;
+
+/// The keeper of `s.live`, with these rounds, and what it logs.
+fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs) {
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("concierge-keeper-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
+    let live = Arc::new(s.live);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let log: Log = {
+        let logs = Arc::clone(&logs);
+        Arc::new(move |line: &str| logs.lock().unwrap().push(line.to_owned()))
+    };
+    let factories = vec![F.to_owned()];
+    tokio::spawn(keep_gate(
+        Arc::clone(&live),
+        Arc::clone(&store),
+        factories,
+        rounds,
+        log,
+    ));
+    (live, s.github, store, logs)
+}
+
+async fn noted(store: &Store, open: bool) -> Value {
+    for _ in 0..400 {
+        let gates = store.gates().unwrap();
+        if gates[F]["open"] == json!(open) {
+            return gates[F].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!(
+        "the gate was not noted as {open}: {}",
+        store.gates().unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
+    let (live, github, store, logs) = kept_gate(setup(), FAR);
+    noted(&store, true).await;
+    github.set(REPO_PATH, 200, &json!({"private": true}));
+    live.recheck(F, now()).await;
+    assert_eq!(noted(&store, false).await["why"], "private");
+    let logged = logs.lock().unwrap().join("|");
+    assert!(logged.contains(&format!("{F} gate private")), "{logged}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_doubt_on_a_recheck_is_not_noted_as_a_close() {
+    let (live, github, store, _logs) = kept_gate(setup(), FAR);
+    noted(&store, true).await;
+    github.set(REPO_PATH, 500, &json!({}));
+    live.recheck(F, now()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(store.gates().unwrap()[F]["open"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_past_the_allowance_opens_when_it_renews() {
+    let s = setup();
+    let reset = reset_in(2);
+    s.github
+        .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    let (live, github, store, _logs) = kept_gate(s, FAR);
+    assert_eq!(noted(&store, false).await["why"], "unchecked");
+    // What renews it is the answer, never the time.
+    assert!(matches!(live.state(F), State::Closed { .. }));
+    github.set(REPO_PATH, 200, &json!({"private": false}));
+    for _ in 0..1000 {
+        if matches!(live.state(F), State::Open { .. }) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("no round came when the allowance renewed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_at_the_reset_that_is_refused_stays_closed() {
+    let s = setup();
+    let reset = reset_in(2);
+    s.github
+        .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    let (live, github, _store, _logs) = kept_gate(s, FAR);
+    for _ in 0..1000 {
+        if github.asked(REPO_PATH) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(github.asked(REPO_PATH) >= 2, "no second round");
+    assert!(matches!(live.state(F), State::Closed { .. }));
+}
+
+#[tokio::test]
+async fn the_gate_knows_when_the_allowance_renews_only_when_told() {
+    let s = setup();
+    let reset = now() + 60;
+    s.github.set_raw(
+        REPO_PATH,
+        403,
+        "{}",
+        &[("x-ratelimit-reset", &reset.to_string())],
+    );
+    s.live.check(now()).await;
+    assert_eq!(s.live.renews(), Some(reset));
+
+    s.github
+        .set_raw(REPO_PATH, 429, "{}", &[("retry-after", "30")]);
+    s.live.check(now()).await;
+    let after = s.live.renews().unwrap() - now();
+    assert!((28..=30).contains(&after), "{after}");
+
+    s.github.set_raw(REPO_PATH, 403, "{}", &[]);
+    s.live.check(now()).await;
+    assert_eq!(s.live.renews(), None);
+
+    s.github
+        .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", "9999999999")]);
+    s.live.check(now()).await;
+    assert!(s.live.renews().unwrap() <= now() + 3600);
+
+    s.github.set(REPO_PATH, 200, &json!({"private": false}));
+    s.live.check(now()).await;
+    assert_eq!(s.live.renews(), None);
+}
+
+#[tokio::test]
+async fn a_tool_read_s_refusal_says_nothing_of_the_gate() {
+    let s = open().await;
+    let reset = reset_in(60);
+    s.github
+        .set_raw(ISSUE, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    assert!(s.live.issue(F, 12).await.is_err());
+    assert_eq!(s.live.renews(), None);
+}
+
 #[tokio::test]
 async fn recheck_public_keeps_open_and_does_not_renew() {
     let s = open().await;
@@ -632,13 +784,195 @@ async fn rate_limited_waits_for_reset() {
         s.github.set(ISSUE, 200, &an_issue());
         assert!(s.live.issue(F, 12).await.is_err());
         assert!(s.live.search(F, "some words").await.is_err());
-        // The gate waits too, and a wait is doubt, not a yes.
-        assert!(matches!(
-            s.live.recheck(F, now()).await,
-            State::Closed { .. }
-        ));
         assert_eq!(s.github.seen().len(), seen);
     }
+}
+
+#[tokio::test]
+async fn the_gate_asks_through_a_wait() {
+    let s = open().await;
+    let reset = reset_in(600);
+    s.github
+        .set_raw(ISSUE, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    assert!(s.live.issue(F, 12).await.is_err());
+    let asked = s.github.asked(REPO_PATH);
+    assert!(matches!(s.live.recheck(F, now()).await, State::Open { .. }));
+    assert_eq!(s.github.asked(REPO_PATH), asked + 1);
+}
+
+#[tokio::test]
+async fn a_real_refusal_of_the_gate_stays_unknown() {
+    let s = open().await;
+    let reset = reset_in(600);
+    s.github
+        .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
+    let a = Anonymous::new_at(&s.github.url);
+    assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
+    // A wait is doubt, not a yes: a filing is told closed.
+    assert!(matches!(
+        s.live.recheck(F, now()).await,
+        State::Closed { .. }
+    ));
+    // The reads have 30 minutes, as for any answer that cannot be read.
+    s.live.check(now()).await;
+    assert!(matches!(s.live.state(F), State::Open { .. }));
+}
+
+fn low(left: &str, reset: &str) -> [(&'static str, String); 2] {
+    [
+        ("x-ratelimit-remaining", left.to_owned()),
+        ("x-ratelimit-reset", reset.to_owned()),
+    ]
+}
+
+fn set_low(s: &Setup, path: &str, body: &Value, left: &str, reset: &str) {
+    let headers = low(left, reset);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    s.github.set_raw(path, 200, &body.to_string(), &headers);
+}
+
+#[test]
+fn the_reserve_is_six_for_each_factory_and_four() {
+    assert_eq!(gate_reserve(1), 10);
+    assert_eq!(gate_reserve(3), 22);
+}
+
+#[tokio::test]
+async fn tool_reads_stop_at_the_reserve() {
+    let s = open().await;
+    let reset = reset_in(600);
+    set_low(&s, ISSUE, &an_issue(), "11", &reset);
+    assert!(s.live.issue(F, 12).await.is_ok());
+    let other = "/repos/acme/web/issues/13";
+    set_low(&s, other, &an_issue(), "10", &reset);
+    assert!(s.live.issue(F, 13).await.is_ok(), "11 left is above it");
+
+    let seen = s.github.seen().len();
+    assert!(s.live.issue(F, 14).await.is_err());
+    assert!(s.live.search(F, "some words").await.is_err());
+    assert_eq!(s.github.seen().len(), seen, "nothing was spent");
+
+    s.live.check(now()).await;
+    assert!(matches!(s.live.state(F), State::Open { .. }));
+    assert_eq!(s.github.seen().len(), seen + 1, "the gate still asked");
+}
+
+#[tokio::test]
+async fn the_reserve_grows_with_the_factories() {
+    let mcp = fake_mcp::start(dashboard_script());
+    let github = fake::start();
+    let mut c = config(&mcp.url);
+    let mut second = c.concierge.factories[F].clone();
+    second.repo = "acme/site".to_owned();
+    c.concierge.factories.insert("acme-site".to_owned(), second);
+    let mut k = keys(fake_mcp::KEY);
+    k.insert("acme-site".to_owned(), fake_mcp::KEY.to_owned());
+    let live = Live::at(&c, k, Anonymous::new_at(&github.url)).unwrap();
+    github.set(REPO_PATH, 200, &json!({"private": false}));
+    github.set("/repos/acme/site", 200, &json!({"private": false}));
+    live.check(now()).await;
+    assert!(matches!(live.state(F), State::Open { .. }));
+
+    let s = Setup { live, github, mcp };
+    let reset = reset_in(600);
+    set_low(&s, ISSUE, &an_issue(), "16", &reset);
+    assert!(s.live.issue(F, 12).await.is_ok());
+    assert!(
+        s.live.issue(F, 13).await.is_err(),
+        "16 is two factories' reserve"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_gone_by_lifts_the_reserve() {
+    let s = open().await;
+    let reset = reset_in(-10);
+    set_low(&s, ISSUE, &an_issue(), "0", &reset);
+    assert!(s.live.issue(F, 12).await.is_ok());
+    s.github.set("/repos/acme/web/issues/13", 200, &an_issue());
+    assert!(s.live.issue(F, 13).await.is_ok());
+}
+
+#[tokio::test]
+async fn searches_have_an_allowance_of_their_own() {
+    // GitHub counts 10 searches a minute apart from the 60 calls an hour, so
+    // a figure from a search says nothing of what the gate has left.
+    let s = open().await;
+    let reset = reset_in(60);
+    set_low(&s, "/search/issues", &json!({"items": []}), "3", &reset);
+    assert!(s.live.search(F, "some words").await.is_ok());
+    s.github.set(ISSUE, 200, &an_issue());
+    assert!(s.live.issue(F, 12).await.is_ok());
+}
+
+/// A GitHub with an allowance: `left` calls, each answer saying what remains,
+/// then a real 403. The repository answers as public while any are left.
+async fn counting_github(left: i64) -> (String, Arc<AtomicI64>) {
+    let left = Arc::new(AtomicI64::new(left));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Arc::clone(&left);
+    tokio::spawn(async move {
+        loop {
+            let (mut c, _) = listener.accept().await.unwrap();
+            let left = Arc::clone(&shared);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let got = c.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..got]).into_owned();
+                let remaining = left.fetch_sub(1, Ordering::SeqCst) - 1;
+                let reset = now() + 3000;
+                let (status, body) = if remaining < 0 {
+                    ("403 Forbidden", "{}")
+                } else if request.starts_with("GET /repos/acme/web ") {
+                    ("200 OK", r#"{"private":false,"visibility":"public"}"#)
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nx-ratelimit-remaining: {}\r\nx-ratelimit-reset: {reset}\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    remaining.max(0),
+                    body.len(),
+                );
+                let _ = c.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), left)
+}
+
+#[tokio::test]
+async fn lookups_leave_the_gate_its_allowance() {
+    let (url, left) = counting_github(60).await;
+    let gh = Anonymous::new_at(&url);
+    assert_eq!(gh.visibility("acme/web").await, Seen::Public);
+    // A visitor has the model look up numbers that are kept nowhere.
+    for n in 1000..1062u64 {
+        let _ = gh.issue("acme/web", n).await;
+    }
+    assert_eq!(left.load(Ordering::SeqCst), 10, "the reserve is untouched");
+    // The six rounds of the hour, and the gate never runs dry.
+    for _ in 0..6 {
+        assert_eq!(gh.visibility("acme/web").await, Seen::Public);
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_costs_one_fetch_of_the_factory_a_minute() {
+    let s = open().await;
+    s.github.set(ISSUE, 200, &an_issue());
+    let other = "/repos/acme/web/issues/13";
+    s.github.set(other, 200, &an_issue());
+    s.live.issue(F, 12).await.unwrap();
+    s.live.issue(F, 13).await.unwrap();
+    let fetches = s
+        .mcp
+        .seen()
+        .iter()
+        .filter(|c| c.body["params"]["name"] == "factory_issues")
+        .count();
+    assert_eq!(fetches, 1);
 }
 
 #[tokio::test]

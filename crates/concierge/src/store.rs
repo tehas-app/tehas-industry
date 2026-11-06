@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::limits::{ADDRESS_WINDOW_SECS, Count};
+use crate::limits::{ADDRESS_WINDOW_SECS, Count, Refusal};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS conversations (
@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS refusals (
     word TEXT NOT NULL,
     times INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (factory, day, word)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS gates (
+    factory TEXT PRIMARY KEY,
+    open INTEGER NOT NULL,
+    why TEXT NOT NULL,
+    at INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
 
@@ -210,6 +216,16 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+    Ok(Conversation {
+        id: r.get(0)?,
+        last: r.get(1)?,
+        messages: r.get(2)?,
+        tokens: big(r.get(3)?),
+        filed: r.get::<_, i64>(4)? != 0,
+    })
+}
+
 /// Every method that keeps an address takes what [`Store::address`] gave. One
 /// that is not a hash is refused, so a slip cannot put an address on disk.
 fn hashed(address: &str) -> Result<(), String> {
@@ -276,6 +292,37 @@ fn line(
         params![conversation, at, kind.word(), text, draft],
         |r| r.get(0),
     )
+    .map_err(sqlerr)
+}
+
+/// One message less, on `conversation` and on `day`. Never below zero, so a
+/// count cannot wrap.
+fn take_back(
+    tx: &Transaction<'_>,
+    conversation: i64,
+    factory: &str,
+    day: i64,
+) -> Result<(), String> {
+    tx.execute(
+        "UPDATE conversations SET messages = MAX(messages - 1, 0) WHERE id = ?1",
+        params![conversation],
+    )
+    .map_err(sqlerr)?;
+    tx.execute(
+        "UPDATE days SET messages = MAX(messages - 1, 0) WHERE factory = ?1 AND day = ?2",
+        params![factory, day],
+    )
+    .map(|_| ())
+    .map_err(sqlerr)
+}
+
+fn refused(db: &Connection, factory: &str, day: i64, word: &str) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO refusals (factory, day, word, times) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (factory, day, word) DO UPDATE SET times = times + 1",
+        params![factory, day, word],
+    )
+    .map(|_| ())
     .map_err(sqlerr)
 }
 
@@ -372,17 +419,41 @@ impl Store {
                 "SELECT id, last, messages, tokens, filed FROM conversations
                  WHERE factory = ?1 AND secret_hash = ?2",
                 params![factory, &secret_hash[..]],
-                |r| {
-                    Ok(Conversation {
-                        id: r.get(0)?,
-                        last: r.get(1)?,
-                        messages: r.get(2)?,
-                        tokens: big(r.get(3)?),
-                        filed: r.get::<_, i64>(4)? != 0,
-                    })
-                },
+                conversation_row,
             )
             .optional()
+            .map_err(sqlerr)
+    }
+
+    /// The row of a conversation this service already holds the id of, again:
+    /// its counts move during a wait. None once the sweep has removed it.
+    pub fn conversation_by_id(
+        &self,
+        factory: &str,
+        id: i64,
+    ) -> Result<Option<Conversation>, String> {
+        self.db()
+            .query_row(
+                "SELECT id, last, messages, tokens, filed FROM conversations
+                 WHERE factory = ?1 AND id = ?2",
+                params![factory, id],
+                conversation_row,
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// Whether any conversation of any factory opens with this hash. It tells
+    /// a secret used on the wrong path from one that opens nothing.
+    pub fn secret_is_known(&self, secret_hash: &[u8; 32]) -> Result<bool, String> {
+        self.db()
+            .query_row(
+                "SELECT 1 FROM conversations WHERE secret_hash = ?1",
+                params![&secret_hash[..]],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|found| found.is_some())
             .map_err(sqlerr)
     }
 
@@ -424,22 +495,49 @@ impl Store {
     /// Takes back the message a visitor's line counted on `day`, when its turn
     /// gave no answer. The line stays, as the visitor wrote it, and so does
     /// what was spent. So does the address's window: the rate holds down model
-    /// calls, and those were made. Never below zero, so a count cannot wrap.
+    /// calls, and those were made.
     pub fn uncount(&self, conversation: i64, day: i64) -> Result<(), String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let factory = factory_of(&tx, conversation)?;
-        tx.execute(
-            "UPDATE conversations SET messages = MAX(messages - 1, 0) WHERE id = ?1",
-            params![conversation],
-        )
-        .map_err(sqlerr)?;
-        tx.execute(
-            "UPDATE days SET messages = MAX(messages - 1, 0) WHERE factory = ?1 AND day = ?2",
-            params![factory, day],
-        )
-        .map_err(sqlerr)?;
+        take_back(&tx, conversation, &factory, day)?;
         tx.commit().map_err(sqlerr)
+    }
+
+    /// Ends the turns a stop cut, as a turn that gives up ends: its Rest note,
+    /// and its message taken back. Only for a start, before any turn runs:
+    /// every turn that ends has a reply or a note as its last line, so any
+    /// other last line belongs to one that was cut. Says how many.
+    pub fn end_cut_turns(&self, now: i64) -> Result<u64, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let cut: Vec<(i64, String, i64)> = tx
+            .prepare(
+                "SELECT c.id, c.factory, l.at FROM conversations c
+                 JOIN lines l ON l.conversation = c.id
+                 WHERE l.kind IN ('visitor', 'draft')
+                   AND l.seq = (SELECT MAX(seq) FROM lines WHERE conversation = c.id)",
+            )
+            .map_err(sqlerr)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?;
+        for (conversation, factory, at) in &cut {
+            let on = day(*at);
+            take_back(&tx, *conversation, factory, on)?;
+            refused(&tx, factory, on, Refusal::Rest.word())?;
+            line(
+                &tx,
+                *conversation,
+                now,
+                Kind::Note,
+                Refusal::Rest.text(),
+                None,
+            )?;
+        }
+        tx.commit().map_err(sqlerr)?;
+        Ok(cut.len() as u64)
     }
 
     /// Up to `limit` lines of `conversation` after number `after`, oldest
@@ -701,14 +799,45 @@ impl Store {
     }
 
     pub fn note_refusal(&self, factory: &str, day: i64, word: &str) -> Result<(), String> {
+        refused(&self.db(), factory, day, word)
+    }
+
+    /// How `factory`'s gate stood at `at`. It lives in the server, and `stats`
+    /// is another process, so this is how the operator's view hears of it.
+    /// `why` is one of the gate's words.
+    pub fn note_gate(&self, factory: &str, open: bool, why: &str, at: i64) -> Result<(), String> {
         self.db()
             .execute(
-                "INSERT INTO refusals (factory, day, word, times) VALUES (?1, ?2, ?3, 1)
-                 ON CONFLICT (factory, day, word) DO UPDATE SET times = times + 1",
-                params![factory, day, word],
+                "INSERT INTO gates (factory, open, why, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (factory) DO UPDATE
+                 SET open = excluded.open, why = excluded.why, at = excluded.at",
+                params![factory, open, why, at],
             )
             .map(|_| ())
             .map_err(sqlerr)
+    }
+
+    /// Each factory's gate, as last noted.
+    pub fn gates(&self) -> Result<Value, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT factory, open, why, at FROM gates")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({"open": r.get::<_, bool>(1)?, "why": r.get::<_, String>(2)?,
+                           "at": r.get::<_, i64>(3)?}),
+                ))
+            })
+            .map_err(sqlerr)?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (factory, gate) = row.map_err(sqlerr)?;
+            out.insert(factory, gate);
+        }
+        Ok(json!(out))
     }
 
     /// Removes conversations 30 days after their last message, lines and
