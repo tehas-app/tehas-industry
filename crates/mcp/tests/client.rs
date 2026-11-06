@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use fake::{KEY, Script};
 use mcp::{Client, McpError, PROTOCOL};
 use serde_json::json;
+use testing::TestDir;
 
 // The two bounds are the crate's own policy, so it does not export them; the
 // tests name them here, and `the_two_bounds_stay_apart` in the crate's unit
@@ -433,10 +434,8 @@ fn debug_hides_the_key() {
     assert!(text.contains("acme.example"), "{text}");
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("industry-mcp-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> TestDir {
+    TestDir::new(&format!("industry-mcp-{name}"))
 }
 
 fn cli(url: Option<&str>, key_file: Option<&PathBuf>, args: &[&str]) -> Output {
@@ -453,16 +452,18 @@ fn cli(url: Option<&str>, key_file: Option<&PathBuf>, args: &[&str]) -> Output {
     cmd.output().unwrap()
 }
 
-fn key_file(name: &str) -> PathBuf {
-    let path = scratch(name).join("key");
+/// The key file, which lives as long as the `TestDir` that holds it.
+fn key_file(name: &str) -> (TestDir, PathBuf) {
+    let dir = scratch(name);
+    let path = dir.join("key");
     std::fs::write(&path, format!("{KEY}\n")).unwrap();
-    path
+    (dir, path)
 }
 
 #[test]
 fn cli_prints_one_line_of_json() {
     let fake = fake::start(status_script());
-    let key = key_file("ok");
+    let (_dir, key) = key_file("ok");
     let out = cli(
         Some(&fake.url),
         Some(&key),
@@ -478,21 +479,22 @@ fn cli_prints_one_line_of_json() {
 #[test]
 fn cli_exits_69_for_missing_tool() {
     let fake = fake::start(status_script());
-    let key = key_file("missing");
+    let (_dir, key) = key_file("missing");
     let out = cli(Some(&fake.url), Some(&key), &["call", "factory_events"]);
     assert_eq!(out.status.code(), Some(69), "{out:?}");
 }
 
 #[test]
 fn cli_exits_78_without_url() {
-    let key = key_file("nourl");
+    let (_dir, key) = key_file("nourl");
     let out = cli(None, Some(&key), &["call", "factory_status"]);
     assert_eq!(out.status.code(), Some(78), "{out:?}");
 }
 
 #[test]
 fn cli_exits_78_without_the_key_file() {
-    let missing = scratch("nokey").join("absent");
+    let dir = scratch("nokey");
+    let missing = dir.join("absent");
     let out = cli(
         Some("http://192.0.2.1/mcp"),
         Some(&missing),
@@ -509,7 +511,7 @@ fn cli_exits_78_without_the_key_file() {
 
 #[test]
 fn cli_exits_64_for_a_bad_argument() {
-    let key = key_file("bad");
+    let (_dir, key) = key_file("bad");
     let out = cli(
         Some("http://192.0.2.1/mcp"),
         Some(&key),
@@ -523,7 +525,8 @@ fn cli_exits_64_for_a_bad_argument() {
 #[test]
 fn cli_exits_1_when_refused() {
     let fake = fake::start(status_script());
-    let path = scratch("refused").join("key");
+    let dir = scratch("refused");
+    let path = dir.join("key");
     std::fs::write(&path, "wrong\n").unwrap();
     let out = cli(Some(&fake.url), Some(&path), &["call", "factory_status"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");

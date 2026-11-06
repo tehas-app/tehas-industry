@@ -3,30 +3,27 @@
 //! factory's server. They are checked against a settings directory and a
 //! database of rows in the index's own schema.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use testing::TestDir;
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The settings directory of these tests: an `industry.toml` with one
 /// factory millwright decides for, and its `instance.env` naming the bot.
 /// `tickets.db` is written beside it by [`index`].
-fn settings_dir(name: &str) -> PathBuf {
+fn settings_dir(name: &str) -> TestDir {
     settings_dir_as(name, MILLWRIGHT, "acme-bot")
 }
 
 /// The same settings, with millwright's login spelled `spelling` and its
 /// factory's bot spelled `bot`: a person types these into the settings and
 /// GitHub wrote the index, so the two may differ in case or in `[bot]`.
-fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "industry-mcp-records-{}-{name}",
-        std::process::id()
-    ));
-    std::fs::remove_dir_all(&dir).ok();
+fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> TestDir {
+    let dir = TestDir::new(&format!("industry-mcp-records-{name}"));
     let factory = dir.join("factories/acme-web");
     std::fs::create_dir_all(&factory).unwrap();
     let db = dir.join("tickets.db").display().to_string();
@@ -599,11 +596,12 @@ fn the_verbs_ask_no_factory_server() {
     let out = records("nomcp", &["millwright-inbox"], rows);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     // And a factory verb without them still fails closed, as it always did.
+    let dir = settings_dir("nomcp-factory");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_industry-mcp"));
     cmd.args(["status-sweep"])
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
-        .env("MW_SETTINGS_DIR", settings_dir("nomcp-factory"));
+        .env("MW_SETTINGS_DIR", dir.path());
     let out = cmd.output().unwrap();
     assert_eq!(out.status.code(), Some(78), "{out:?}");
 }
