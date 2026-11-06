@@ -34,6 +34,8 @@ const ECHO: i64 = 600;
 /// takes work from: tehas would not count it, so it is not written.
 pub const NOT_ALLOWED: &str = "Your account is not one this factory takes work from, so the \
      factory would not count this. Ask someone who may assign work here.";
+/// What an answer that is not one of the question's choices says.
+pub const NOT_A_CHOICE: &str = "That is not one of the question's answers.";
 /// What a press on a ticket of a factory kept by labels alone says.
 pub const LABELS_ONLY: &str = "This factory's tickets are kept on GitHub alone. Change it there.";
 
@@ -213,6 +215,27 @@ pub fn pressed(a: &Action, by: &str) -> String {
     }
 }
 
+/// Whether the assistant may propose `a`: any press but "Add to logbook",
+/// which only the person makes, on a message of their own.
+pub fn proposable(a: &Action) -> bool {
+    !matches!(a, Action::Log { .. })
+}
+
+/// A proposed press as its button says it.
+pub fn proposal(a: &Action) -> String {
+    match a {
+        Action::Start => "Start".to_owned(),
+        Action::Hold { reason } => format!("Hold: {}", reason.trim()),
+        Action::Release => "Release the hold".to_owned(),
+        Action::Top => "To the top".to_owned(),
+        Action::Retry => "Retry".to_owned(),
+        Action::Plan => "Plan".to_owned(),
+        Action::Refine => "Refine".to_owned(),
+        Action::Answer { choice } => format!("Answer: {}", choice.trim()),
+        Action::Log { .. } => "Add to logbook".to_owned(),
+    }
+}
+
 /// The quick actions above the message box, in the page's order.
 const QUICK: [(&str, &str); 6] = [
     ("start", "Start"),
@@ -340,18 +363,34 @@ pub fn thread(
 ) -> Vec<Value> {
     let mut out: Vec<(i64, i64, Value)> = Vec::new();
     for r in own {
-        out.push((
-            r.at,
-            r.id,
-            json!({
+        let row = match r.kind {
+            ChatKind::Say | ChatKind::Press => json!({
                 "id": r.id,
                 "at": r.at,
-                "kind": match r.kind { ChatKind::Say => "say", ChatKind::Press => "press" },
+                "kind": if r.kind == ChatKind::Say { "say" } else { "press" },
                 "who": r.login,
                 "text": r.text,
                 "logged": r.logged,
             }),
-        ));
+            ChatKind::Assistant => json!({
+                "id": r.id,
+                "at": r.at,
+                "kind": "assistant",
+                "text": r.text,
+            }),
+            // A row that does not read as a press is no button.
+            ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
+                Ok(a) if proposable(&a) => json!({
+                    "id": r.id,
+                    "at": r.at,
+                    "kind": "propose",
+                    "press": a,
+                    "text": proposal(&a),
+                }),
+                _ => continue,
+            },
+        };
+        out.push((r.at, r.id, row));
     }
     for r in presses.iter().filter(|r| r.login != login) {
         out.push((
@@ -432,6 +471,10 @@ pub struct Page<'a> {
     pub own: &'a [ChatRow],
     pub presses: &'a [ChatRow],
     pub history: &'a [HistoryRow],
+    /// Whether this foreman has the assistant, and whether it is answering
+    /// this person about this ticket now.
+    pub assistant: bool,
+    pub thinking: bool,
 }
 
 /// The page's JSON: everything the script draws. It holds this person's
@@ -465,7 +508,28 @@ pub fn view(p: &Page<'_>) -> Value {
         "waits": waits,
         "question": question,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": thread(p.own, p.presses, p.history, p.login),
+        "chat": proposals(thread(p.own, p.presses, p.history, p.login), p),
+        "assistant": { "on": p.assistant, "thinking": p.thinking },
         "logbook": logbook(p.issue),
     })
+}
+
+/// The chat with each proposed press greyed out, and why, as the quick
+/// action of the same press would be. The server asks again on the press.
+fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
+    for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
+        let why = match serde_json::from_value::<Action>(row["press"].clone()) {
+            Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
+            Ok(Action::Answer { choice })
+                if !choices(p.issue).iter().any(|c| c == choice.trim()) =>
+            {
+                Some(NOT_A_CHOICE.to_owned())
+            }
+            Ok(a) => refused(p.now, &a, p.login, p.allowed),
+            Err(_) => Some("This is not a press.".to_owned()),
+        };
+        row["enabled"] = json!(why.is_none());
+        row["why"] = json!(why);
+    }
+    chat
 }
