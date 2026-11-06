@@ -208,9 +208,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-/// The client the environment names. Anything missing stops here, before a
-/// request is made (rule 2).
-fn client() -> Result<Client, String> {
+/// The client the environment names, with the words a refusal names it by:
+/// the URL dialed and the key file's basename, never its path's directories
+/// or its key. Anything missing stops here, before a request is made (rule 2).
+fn client() -> Result<(Client, String), String> {
     let url = std::env::var("MW_MCP_URL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -226,7 +227,17 @@ fn client() -> Result<Client, String> {
     if key.is_empty() {
         return Err(format!("MW_MCP_KEY_FILE {path} is empty"));
     }
-    Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))
+    let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
+    Ok((client, dialed(&url, &path)))
+}
+
+/// How a refused request names the pair it used, so a key sent to the wrong
+/// factory shows as such: the URL and the key file's basename.
+fn dialed(url: &str, key_file: &str) -> String {
+    let base = std::path::Path::new(key_file)
+        .file_name()
+        .map_or_else(|| key_file.to_owned(), |b| b.to_string_lossy().into_owned());
+    format!("MW_MCP_URL {url}, MW_MCP_KEY_FILE {base}")
 }
 
 /// The mark of a setting that is missing or malformed, so `main` can give
@@ -337,7 +348,7 @@ async fn main() -> ExitCode {
             }
         };
     }
-    let client = match client() {
+    let (client, pair) = match client() {
         Ok(c) => c,
         Err(why) => {
             eprintln!("industry-mcp: {why}");
@@ -346,6 +357,10 @@ async fn main() -> ExitCode {
     };
     match run(&client, command).await {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Mcp(tool, e @ McpError::Refused(_))) => {
+            eprintln!("industry-mcp: {tool}: {e} ({pair})");
+            ExitCode::from(77)
+        }
         Err(Failure::Mcp(tool, e)) => {
             eprintln!("industry-mcp: {tool}: {e}");
             ExitCode::from(match e {
