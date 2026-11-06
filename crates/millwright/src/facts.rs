@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::comment;
+use crate::hold;
 use crate::marker::{self, Action, Park};
 
 pub const PARKED: &str = "needs-human-attention";
@@ -94,6 +95,8 @@ pub enum Skip {
     Waiting,
     /// Millwright decided since the last park, and nothing came of it yet.
     Decided,
+    /// A person held it on GitHub: only their `tehas:ready` releases it.
+    Held,
 }
 
 impl Skip {
@@ -106,6 +109,7 @@ impl Skip {
             Skip::Changed => "changed",
             Skip::Waiting => "waiting",
             Skip::Decided => "decided",
+            Skip::Held => "held",
         }
     }
 }
@@ -206,6 +210,10 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     }
     if let Some(l) = issue.labels.iter().find(|l| BUSY.contains(&l.as_str())) {
         return Read::Skip(Skip::Busy(l.clone()));
+    }
+    // A hold whose time does not read counts as held (rule 2).
+    if !matches!(hold::live(issue), Ok(None)) {
+        return Read::Skip(Skip::Held);
     }
 
     // The person's approval the grant rests on: the newest tehas:ready from
