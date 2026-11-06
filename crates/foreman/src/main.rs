@@ -18,9 +18,10 @@ use foreman::auth;
 use foreman::config::{self, FactoryConfig};
 use foreman::github::Gh;
 use foreman::pages::Known;
+use foreman::record;
 use foreman::relay::{self, Relay};
 use foreman::scrub::Scrub;
-use foreman::session::{self, Reach, Session, Spec};
+use foreman::session::{self, Passed, Reach, Session, Spec};
 use foreman::shift::{self, Shift};
 use foreman::store::Store;
 use foreman::watch::{self, Gate, Watched};
@@ -29,7 +30,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 const USAGE: &str =
     "usage: industry-foreman serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -362,6 +363,10 @@ struct Ready {
     oauth: auth::Oauth,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<foreman::milestones::Setup>,
+    /// What each factory's line record takes from the settings, and the
+    /// passes its session tells of.
+    lines: BTreeMap<String, record::Setup>,
+    passed: mpsc::UnboundedReceiver<Passed>,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -422,6 +427,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     };
     let mut factories = Vec::new();
     let mut milestones = Vec::new();
+    let mut lines = BTreeMap::new();
+    let (passed_tx, passed) = mpsc::unbounded_channel();
     for name in &foreman.factories {
         let Some(f) = settings.factories.get(name) else {
             problems.push(format!("factories/{name}: missing"));
@@ -447,6 +454,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 problems.extend(p);
                 settings::Schedule::default()
             });
+        let fresh_for = settings::pass_max_age(name, &millwright, &schedule).unwrap_or_else(|p| {
+            problems.push(p);
+            0
+        });
         let c = match config::factory_config(name, &instance, &millwright, lanes, &foreman.login) {
             Ok(c) => c,
             Err(p) => {
@@ -472,6 +483,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             instance_env: f.dir.join("instance.env"),
             gh_config_dir: s.state.join("gh"),
         };
+        lines.insert(
+            name.clone(),
+            record::Setup {
+                fresh_for: i64::from(fresh_for),
+                lanes,
+                feed: session::feed(&reach.instance_env),
+            },
+        );
         let mut env = session::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
         env.push((
@@ -486,6 +505,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             state: s.state.clone(),
             skills: session::skills_dir(),
             scrub: scrub.clone(),
+            passed: Some(passed_tx.clone()),
         };
         factories.push(ReadyFactory {
             c,
@@ -539,6 +559,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories,
         gate,
         scrub,
+        lines,
+        passed,
     })
 }
 
@@ -692,6 +714,12 @@ async fn serve(s: Serve) -> ExitCode {
         gate.clone(),
         s.state.clone(),
         r.foreman.factories.clone(),
+    ));
+    tokio::spawn(record::keep(
+        Arc::clone(&app),
+        s.state.clone(),
+        r.lines,
+        r.passed,
     ));
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
     // The gate answers for one factory's settings, so the landing page's

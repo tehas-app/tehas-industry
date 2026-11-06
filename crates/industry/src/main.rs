@@ -16,7 +16,7 @@ use industry::usage;
 use settings::{Backend, Settings};
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
-       industry status --state DIR [--records FILE] [--json]
+       industry status --state DIR [--records FILE] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
@@ -39,7 +39,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   status          the pools and factories as the loop left them on its last
                   turn: what each is allowed and why. With --records, the
                   gateway's token totals per factory, pool and model for
-                  today and this hour
+                  today and this hour. With --line, only the line's record
+                  of each factory's last millwright pass, as one Markdown
+                  table
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
@@ -218,6 +220,7 @@ enum Args {
         state: PathBuf,
         records: Option<PathBuf>,
         json: bool,
+        line: bool,
     },
     Millwright {
         repo: PathBuf,
@@ -257,19 +260,25 @@ fn args() -> Option<Args> {
     let factory = match command.as_str() {
         "loop" => None,
         "status" => {
-            let (mut state, mut records, mut json) = (None, None, false);
+            let (mut state, mut records, mut json, mut line) = (None, None, false, false);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--state" => state = Some(PathBuf::from(it.next()?)),
                     "--records" => records = Some(PathBuf::from(it.next()?)),
                     "--json" => json = true,
+                    "--line" => line = true,
                     _ => return None,
                 }
+            }
+            // The table is the line's records alone: no JSON, no totals.
+            if line && (json || records.is_some()) {
+                return None;
             }
             return Some(Args::Status {
                 state: state?,
                 records,
                 json,
+                line,
             });
         }
         "millwright" => {
@@ -512,9 +521,13 @@ async fn main() -> ExitCode {
     match args {
         Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
         Args::Status {
+            state, line: true, ..
+        } => status_line(&state),
+        Args::Status {
             state,
             records,
             json,
+            line: false,
         } => status(&state, records.as_deref(), json),
         Args::Millwright {
             repo,
@@ -1262,6 +1275,25 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `industry status --line`: the line's record of each factory of
+/// `[foreman]`, as the loop last read them, in one Markdown table.
+fn status_line(state: &Path) -> ExitCode {
+    let snapshot = match industry::load_status(state) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&e);
+            return ExitCode::from(1);
+        }
+    };
+    if snapshot.lines.is_empty() {
+        log("the status holds no line records: the loop reads them only with [foreman]");
+        return ExitCode::from(1);
+    }
+    let columns = industry::line::columns(&snapshot.lines);
+    print!("{}", queue::line::table(&columns, now()));
+    ExitCode::SUCCESS
+}
+
 /// The snapshot as the loop wrote it, with the totals under `usage` when the
 /// records were read. `usage::Totals` owns that shape.
 fn json_value(snapshot: &industry::status::Snapshot, totals: Option<&usage::Totals>) -> String {
@@ -1366,6 +1398,7 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         let mut snapshot = industry::status::snapshot(&current, &memory, t);
         snapshot.liveness = industry::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
+        snapshot.lines = industry::line::gather(&backend, &current).await;
         if let Err(e) = industry::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }
