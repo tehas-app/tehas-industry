@@ -515,7 +515,7 @@ fn a_refused_stuck_read_says_so_and_never_looks_clean() {
     assert_eq!(out(&o), "");
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(
-        err, "industry-millwright: o/r: stuck: GitHub not read: gh api: GraphQL: no\n",
+        err, "industry-millwright: o/r: stuck: GitHub not read: gh api: exit 1: GraphQL: no\n",
         "one line: the repository, the read and the reason"
     );
 }
