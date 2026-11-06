@@ -23,6 +23,7 @@ ceiling = 4
 [pool.slow]
 ceiling = 1
 max_wait = 3600
+stuck_after = 600
 
 [size.small]
 cpus = 4
@@ -128,11 +129,14 @@ fn good_settings() {
     );
     assert_eq!(s.pools["main"].ceiling, 4);
     assert_eq!(s.pools["main"].max_wait, 86_400, "the default");
+    assert_eq!(s.pools["main"].stuck_after, 1800, "the default, left unset");
+    assert_eq!(settings::STUCK_AFTER_DEFAULT, 1800);
     assert_eq!(
         s.pools["slow"].decision(),
         decision::Pool {
             ceiling: 1,
-            max_wait: 3600
+            max_wait: 3600,
+            stuck_after: 600,
         }
     );
     assert_eq!(s.sizes["small"].concurrency, 1);
@@ -369,6 +373,17 @@ fn pool_and_size_values() {
     refused(&repo, "ceiling 0");
     repo.write("industry.toml", "[pool.main]\nceiling = 1\nmax_wait = 0\n");
     refused(&repo, "max_wait");
+    // A threshold between two turns is one the loop cannot cross on a turn.
+    for between in ["45", "0", "-30", "1799"] {
+        repo.write(
+            "industry.toml",
+            &format!("[pool.main]\nceiling = 1\nstuck_after = {between}\n"),
+        );
+        refused(
+            &repo,
+            "pool main: stuck_after must be a whole number of 30 s",
+        );
+    }
     repo.write("industry.toml", "[pool.Main]\nceiling = 1\n");
     refused(&repo, "not a name");
     repo.write(
@@ -503,8 +518,8 @@ fn a_budget_per_factory_and_per_pool_loads() {
     repo.write(
         "industry.toml",
         &INDUSTRY.replacen(
-            "ceiling = 1\nmax_wait = 3600\n",
-            "ceiling = 1\nmax_wait = 3600\n[pool.slow.budget]\ntokens_per_month = 50000000\n",
+            "max_wait = 3600\nstuck_after = 600\n",
+            "max_wait = 3600\nstuck_after = 600\n[pool.slow.budget]\ntokens_per_month = 50000000\n",
             1,
         ),
     );
@@ -3601,6 +3616,32 @@ fn wizard_loads_with_the_default_limits() {
     );
 }
 
+// --- Milestones: `[release]` (spec 2026-11-05-ticket-state.md) ---------------
+
+#[test]
+fn a_factory_without_release_settings_has_none() {
+    let repo = foreman_repo();
+    assert_eq!(repo.load().unwrap().factories["acme-web"].release, None);
+}
+
+#[test]
+fn a_factory_names_its_release_files_and_pattern() {
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[release]\nfiles = [\"Cargo.toml\", \"web/package.json\"]\npattern = 'version = \"{{version}}\"'\n"
+        ),
+    );
+    assert_eq!(
+        repo.load().unwrap().factories["acme-web"].release,
+        Some(settings::Release {
+            files: vec!["Cargo.toml".to_owned(), "web/package.json".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+        })
+    );
+}
+
 #[test]
 fn a_wizard_section_sets_its_limits() {
     let repo = wizard_repo();
@@ -3732,4 +3773,42 @@ fn a_bad_wizard_section_stops_loading() {
         &repo,
         "industry.toml: wizard limit drafts_per_person 0 lets no one in",
     );
+}
+
+#[test]
+fn a_bad_release_setting_stops_loading() {
+    for (release, why) in [
+        (
+            "files = []\npattern = '{version}'",
+            "release files must name 1 to 20 files",
+        ),
+        (
+            "files = [\"../x\"]\npattern = '{version}'",
+            "release file \"../x\" is not a relative path",
+        ),
+        (
+            "files = [\"/etc/x\"]\npattern = '{version}'",
+            "release file \"/etc/x\" is not a relative path",
+        ),
+        (
+            "files = [\"a\", \"a\"]\npattern = '{version}'",
+            "release file \"a\" is named twice",
+        ),
+        (
+            "files = [\"a\"]\npattern = 'version'",
+            "release pattern \"version\" must be one line",
+        ),
+        (
+            "files = [\"a\"]\npattern = '{version}{version}'",
+            "must be one line",
+        ),
+        ("files = [\"a\"]", "missing field `pattern`"),
+    ] {
+        let repo = foreman_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[release]\n{release}\n"),
+        );
+        refused(&repo, why);
+    }
 }

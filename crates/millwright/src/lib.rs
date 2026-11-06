@@ -11,6 +11,7 @@ pub mod check;
 pub mod comment;
 pub mod facts;
 pub mod github;
+pub mod hold;
 pub mod marker;
 pub mod merge;
 pub mod model;

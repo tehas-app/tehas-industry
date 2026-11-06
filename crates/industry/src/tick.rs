@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
-use factory_api::{Api, Status};
+use factory_api::{Api, Limit, LimitShow, Status};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
@@ -72,6 +72,11 @@ pub struct Memory {
     /// which one to look at. It is not a problem of the factory: that is the
     /// status read's, which would clear it and say it again every turn.
     pub pool_held: BTreeSet<String>,
+    /// The factories reported stuck, said once: room, issues in line and
+    /// every slot they could use, and no start for longer than their pool's
+    /// `stuck_after`. Kept apart from `problem` for the same reason as
+    /// `pool_held`.
+    pub stuck: BTreeSet<String>,
 }
 
 /// What survives a restart of the loop.
@@ -198,10 +203,43 @@ pub async fn tick<B: Backend + Sync>(
         .filter(|n| memory.managed.get(*n) == Some(&true))
         .collect();
     let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
+    // The status is a file the factory's poll publishes, so it shows a drain
+    // only after the next poll. Whether a factory is held is read from the
+    // limit itself, as drain and undrain read it, or the loop would overwrite
+    // a drain made since the last poll (AGENTS.md rule 2). Only a factory
+    // the status says is free is asked: one stale or held gets no limit
+    // anyway.
+    let free = |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !s.limit.lasts());
+    let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
+        if free(a) {
+            Some(read_limit(backend, n).await)
+        } else {
+            None
+        }
+    }))
+    .await;
     let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
-    for (name, answer) in managed.iter().zip(answers) {
+    for ((name, answer), limit) in managed.iter().zip(answers).zip(limits) {
         match answer {
-            Ok(s) => {
+            Ok(mut s) => {
+                match limit {
+                    // The limit read is newer than the status's copy of it,
+                    // and the decision and the send both go by it.
+                    Some(Ok(l)) => s.limit = l,
+                    // A factory whose hold cannot be read may hold a drain:
+                    // it counts as down, gets no limit, and its last one
+                    // expires.
+                    Some(Err(e)) => {
+                        note(
+                            &mut log,
+                            memory,
+                            name,
+                            format!("no limit read: {e}; no limit sent"),
+                        );
+                        continue;
+                    }
+                    None => {}
+                }
                 if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
                 } else if s.limit.lasts() {
@@ -257,6 +295,19 @@ pub async fn tick<B: Backend + Sync>(
             .cloned()
             .unwrap_or_default();
         let decision = decision::decide(&pool.decision(), &factories, &previous, now);
+        for f in &factories {
+            let stuck_for = decision
+                .state
+                .factories
+                .get(&f.name)
+                .map_or(0, |s| s.stuck_for);
+            stuck_says(
+                &mut log,
+                memory,
+                &f.name,
+                decision.stuck.contains(&f.name).then_some(stuck_for),
+            );
+        }
         memory.saved.pools.insert(pool_name.clone(), decision.state);
         allowances.extend(decision.allowances);
     }
@@ -276,6 +327,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
     memory.pool_held.retain(|n| known(n));
+    memory.stuck.retain(|n| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -412,6 +464,19 @@ async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, Stri
         .status()
 }
 
+/// The factory's limit as `tehas limit --json` shows it.
+async fn read_limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
+    let args = ["limit", "--json"].map(str::to_owned);
+    let out = backend.run(name, &args).await.map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(out.failure());
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())?;
+    LimitShow::parse(&text)
+        .map(|shown| shown.limit)
+        .map_err(|e| e.to_string())
+}
+
 /// What a problem of the gateway's records file begins with. The status
 /// read's problems of a factory live in `Memory::problem` and are its own;
 /// the budgets' read keeps its in `Memory::budget_said`, so neither read
@@ -438,6 +503,20 @@ fn pool_holds(log: &mut Vec<String>, memory: &mut Memory, name: &str, pool: &str
         log.push(format!("{name}: {pool}'s token budget spent: no new cycle"));
     } else if !holds && memory.pool_held.remove(name) {
         log.push(format!("{name}: {pool}'s token budget no longer holds it"));
+    }
+}
+
+/// Say once that a factory is stuck, `Some` with how long it has started
+/// nothing, and when it no longer is. Its tehas does not say what holds each
+/// issue in line, so the line names the command that does.
+fn stuck_says(log: &mut Vec<String>, memory: &mut Memory, name: &str, stuck_for: Option<Seconds>) {
+    match stuck_for {
+        Some(secs) if memory.stuck.insert(name.to_owned()) => log.push(format!(
+            "{name}: stuck: room and issues in line, and nothing started in {secs} s; \
+             tehas dispatch --dry-run on it says what each issue waits on"
+        )),
+        None if memory.stuck.remove(name) => log.push(format!("{name}: no longer stuck")),
+        _ => {}
     }
 }
 

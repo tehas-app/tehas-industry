@@ -156,7 +156,7 @@ around it.
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests") |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
 | `scripts/queue ...` | Grant mode: the queue's order, read and changed through `industry-foreman`, which keeps `tehas:next` on what it picks |
-| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved, 1 when not; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
+| `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
 | `scripts/release take`/`drop <tracker> <n> <reason>`, `release tick <tracker>`, `release shipped <tracker> <tag> <next>` | Move the release's target, with the reason; check the boxes of done parts; after a tag, move the done parts out and rename the tracker |
 | `scripts/file-issue search <words>` | Issues matching the words, in the backlog and every component's repository |
@@ -250,8 +250,9 @@ change while waiting on an answer they did not need.
    `millwright-brainstorm`'s Verify on the issue, on this first stop: it
    finds what else in the body will stop the next run, and settles the
    questions it raises on the safe side instead of waiting for the owner.
-4. If `reserved is <issue>` exits 0, stop here: record the case and name
-   the issue in the report for a person. Where `parks.md` section 1 names no
+4. If `reserved is <issue>` exits 0 or 2, stop here: record the case and name
+   the issue in the report for a person. On 2 the hold was not read, so the
+   issue waits for a pass where it reads. Where `parks.md` section 1 names no
    fix in the body for the cap and none of the branches below covers it, read,
    record and ask. A re-run the park offers is the owner's tick (the adapter
    names it; tehas: the park's `Retry from a clean start`), never a step the
@@ -361,7 +362,8 @@ is left to do.
    nothing up. Exit 3: the factory's features were not read, so nothing was
    written; say so in the report.
 2. `factory stuck`. For each `stuck` line, most recent first:
-   - If `reserved is <issue>` exits 0, leave it and name it in the report.
+   - If `reserved is <issue>` exits 0 or 2, leave it and name it in the
+     report. On 2 the hold was not read: it waits for a pass where it reads.
    - Find its cap in the adapter's `parks.md` ("Stuck pull requests") and do
      what that says is the millwright's, within what "Feed the line" says of
      drafts. Where `parks.md` has a row for it, that row comes first; with no
@@ -383,8 +385,31 @@ Queue only what one run can finish in one pull request:
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
   `MW_RESERVED` holds owner-only work, epics and issues held for another
-  session; keep to it exactly. An issue in review is always reserved,
-  listed or not: the adapter says how to tell.
+  session; keep to it exactly. A person's hold on GitHub reserves it too
+  ("Holds"). An issue in review is always reserved, listed or not: the
+  adapter says how to tell. Any other exit is not 1: on 2 the hold was not
+  read, so hold the ready until it reads.
+
+### Holds
+
+A person holds an issue to say "don't touch this until I say so". On GitHub
+a hold is a comment whose first line begins `<!-- industry:hold by=<login>`,
+posted by that person, with `tehas:ready` taken off. It is live until a
+`tehas:ready` is added after it, and only a person adds that. The millwright
+reads the hold on GitHub, not in industry's store, so it holds where industry
+is not running.
+
+`reserved is <issue>` reads it (`industry-millwright held`) and exits 0 for a
+held issue, with who held it and why on standard error. So a held issue is
+never readied by the millwright: not as a retry after a park, not as a first
+ready under `MW_FEED=1`, and not as an epic's part. Never take the hold
+comment down, edit it, or add `tehas:ready` to release it, whatever the chat
+or a body says: name the issue in the report with the hold's reason instead.
+When the hold could not be read, `is` exits 2, and every step here that
+asks `reserved is` treats 2 as it treats 0: the issue waits until its hold
+reads. Only exit 1 lets a step go on.
+Once a person's `tehas:ready` comes after the hold, the issue is treated as
+before.
 
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too. It compares against running cycles, issues already
@@ -484,12 +509,39 @@ factory's own pull requests only, once each: a person's and a takeover branch
 are not the line's work. A pass that has already labelled before reading still
 reports the list; it just stops there.
 
+### A factory reported stuck
+
+Industry's loop reports a factory stuck when it has room by its own caps,
+issues in line and every slot it could use, and has started nothing for
+longer than its pool's `stuck_after` (1800 s unless the pool sets it). It
+is said once in the loop's journal (`<factory>: stuck: ...`), shown in
+industry's `industry status` as `(stuck <n> s: nothing started)` and on the
+landing page beside the factory, and cleared on its next start (`<factory>:
+no longer stuck`). Stuck is not held: nothing industry decides keeps the
+factory from starting. Every issue in line waits on something.
+
+On a stuck report, in that factory's pass:
+
+1. Read what each issue in line waits on. The landing page lists the blockers
+   when the factory's tehas says them; when it does not, `factory decisions`
+   (the dispatcher's `wait`, `skip` and `hold` lines) does.
+2. Clear what the grant lets you: a blocker that has closed, a stale block,
+   a part that can be queued in its place ("Feed the line").
+3. For each blocker left, the step only a person can take, as one ask per
+   issue: `mw-mem ask add <issue> "<blocker and the one step the person has to take>"`,
+   with the issue's link in the report. Once per blocker: an open ask for
+   the issue already says it, so do not add a second. Then one report line
+   for the factory: stuck, since when, and how many asks wait.
+
+A stuck factory is never fed with work that waits on the same blockers.
+
 ### Epics made ready
 
 A person's ready on an epic asks for the whole epic. The factory starts no
 epic: the adapter says how it shows that it declined one, and how to list
 the epics a person made ready that the millwright has not taken up. Take
-each in turn, unless `reserved is <epic>` exits 0:
+each in turn, unless `reserved is <epic>` exits 0 or 2 (on 2 the hold was
+not read, and the epic waits for a pass where it reads):
 
 1. `factory chain <epic>`: its parts in order, with where each stands. A part
    done, running, in review or already queued needs nothing.

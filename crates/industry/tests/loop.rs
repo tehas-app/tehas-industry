@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
@@ -21,7 +20,10 @@ const API: &str = include_str!("../../factory-api/tests/fixtures/api.json");
 struct Machine {
     api: Output,
     status: Output,
+    /// What `tehas limit set` answers.
     limit: Output,
+    /// What `tehas limit --json` answers.
+    shown: Output,
 }
 
 fn ok(json: &Value) -> Output {
@@ -63,7 +65,17 @@ fn machine() -> Machine {
         api: ok(&serde_json::from_str(API).unwrap()),
         status: status(|_| {}),
         limit: ok(&json!({})),
+        shown: shown(
+            &json!({"state": "ok", "cycles": 1, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        ),
     }
+}
+
+/// `tehas limit --json` showing `limit`.
+fn shown(limit: &Value) -> Output {
+    let mut v = limit.clone();
+    v["api"] = json!(1);
+    ok(&v)
 }
 
 #[derive(Default)]
@@ -109,6 +121,7 @@ impl Backend for Fake {
         Ok(match args[0].as_str() {
             "api" => m.api.clone(),
             "status" => m.status.clone(),
+            "limit" if args.get(1).map(String::as_str) == Some("--json") => m.shown.clone(),
             "limit" => m.limit.clone(),
             other => panic!("unexpected tehas {other}"),
         })
@@ -133,6 +146,7 @@ fn settings_with(
         settings::Pool {
             ceiling,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(pool_budget),
         },
     )]);
@@ -152,6 +166,7 @@ fn settings_with(
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
                     wizard: None,
+                    release: None,
                 },
             )
         })
@@ -474,6 +489,7 @@ async fn a_factory_and_a_pool_of_the_same_name_do_not_spend_each_other_s_budget(
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
         },
     );
@@ -534,6 +550,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(None),
         },
     );
@@ -542,6 +559,7 @@ async fn a_budgeted_factory_does_not_switch_off_its_namesake_pool_s_budget() {
         settings::Pool {
             ceiling: 4,
             max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: budget(Some(BUDGET_TOKENS)),
         },
     );
@@ -708,9 +726,11 @@ async fn priority_gets_the_slot_and_both_get_a_limit() {
         fake.take(),
         [
             "high: api --json".to_owned(),
+            "high: limit --json".to_owned(),
             format!("high: {}", limit(1, "room given")),
             "high: status --json".to_owned(),
             "normal: api --json".to_owned(),
+            "normal: limit --json".to_owned(),
             format!("normal: {}", limit(0, "held for a higher-priority project")),
             "normal: status --json".to_owned(),
         ]
@@ -739,12 +759,17 @@ async fn the_same_limit_is_refreshed_each_minute_not_each_turn() {
 
     let log = tick(&fake, &s, &mut m, T + 30).await;
     assert!(log.is_empty(), "{log:?}");
-    assert_eq!(fake.take(), ["a: status --json"], "api is asked once");
+    assert_eq!(
+        fake.take(),
+        ["a: limit --json", "a: status --json"],
+        "api is asked once"
+    );
 
     tick(&fake, &s, &mut m, T + 60).await;
     assert_eq!(
         fake.take(),
         [
+            "a: limit --json",
             "a: limit set --cycles 1 --plan on --for 90 --reason industry: room given",
             "a: status --json"
         ]
@@ -785,6 +810,7 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
         fake.take(),
         [
             "old: api --json",
+            "old: limit --json",
             "old: limit set --cycles 1 --plan on --for 90 --reason industry: room given",
             "old: status --json"
         ],
@@ -938,6 +964,87 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
     assert!(!fake.take().iter().any(|c| c.starts_with("held: limit")));
 }
 
+/// The status is a file the factory's poll publishes, so right after a drain
+/// it still shows the limit from before. The limit itself says the factory
+/// is held, and the loop goes by it.
+#[tokio::test]
+async fn a_drain_the_status_does_not_show_yet_is_not_overwritten() {
+    for reason in ["draining", "kept for a release"] {
+        let fake = Fake::default()
+            .with("held", machine())
+            .with("other", machine());
+        fake.set("held", |m| {
+            m.shown = shown(&json!({"state": "ok", "cycles": 0, "plan": false, "until": null, "reason": reason}));
+        });
+        let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
+        let mut m = Memory::default();
+        let log = tick(&fake, &s, &mut m, T).await;
+        assert!(
+            log.contains(
+                &"held: held until cleared, by a drain or a person; no limit sent".to_owned()
+            ),
+            "{reason}: {log:?}"
+        );
+        let calls = fake.take();
+        assert!(
+            calls.contains(&"held: limit --json".to_owned()),
+            "{reason}: the limit is read: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("held: limit set")),
+            "{reason}: the hold is not undone: {calls:?}"
+        );
+        assert!(
+            calls.contains(&format!("other: {}", limit(1, "room given"))),
+            "{reason}: it gives up its slot: {calls:?}"
+        );
+    }
+}
+
+/// A factory whose hold cannot be read may hold a drain: it gets no limit,
+/// and its last one expires.
+#[tokio::test]
+async fn a_factory_whose_limit_cannot_be_read_gets_no_limit() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.shown = failed(1, "tehas: limit: cannot read"));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let said = "a: no limit read: exit 1: tehas: limit: cannot read; no limit sent";
+
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(log.contains(&said.to_owned()), "{log:?}");
+    let calls = fake.take();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("a: limit set")),
+        "{calls:?}"
+    );
+
+    let log = tick(&fake, &s, &mut m, T + 30).await;
+    assert!(!log.contains(&said.to_owned()), "logged once: {log:?}");
+    assert!(!fake.take().iter().any(|c| c.starts_with("a: limit set")));
+
+    // A limit that reads again and does not last: the factory gets one.
+    fake.set("a", |m| m.shown = machine().shown);
+    let log = tick(&fake, &s, &mut m, T + 60).await;
+    assert!(log.contains(&"a: answers again".to_owned()), "{log:?}");
+    assert!(fake.take().iter().any(|c| c.starts_with("a: limit set")));
+}
+
+/// Output that is not a limit counts as unread, never as free.
+#[tokio::test]
+async fn a_limit_that_does_not_parse_holds_the_factory() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.shown = ok(&json!({"cycles": 2})));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l.starts_with("a: no limit read: ")),
+        "{log:?}"
+    );
+    assert!(!fake.take().iter().any(|c| c.starts_with("a: limit set")));
+}
+
 #[tokio::test]
 async fn a_factory_whose_status_was_not_read_gets_no_limit() {
     let fake = Fake::default().with("a", machine());
@@ -1013,16 +1120,8 @@ async fn a_factory_taken_out_of_the_settings_is_forgotten() {
 
 // --- On disk ----------------------------------------------------------------
 
-fn dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-loop-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> testing::TestDir {
+    testing::TestDir::new("industry-loop")
 }
 
 #[tokio::test]
@@ -1665,4 +1764,71 @@ async fn a_factory_not_known_good_is_not_made_good_by_a_failure_to_read_it() {
         log.contains(&"a: no api answer: exit 78: tehas: no instance".to_owned()),
         "{log:?}"
     );
+}
+
+/// A factory with room and an issue in line that starts nothing is reported
+/// stuck once its pool's `stuck_after` has passed, once and not every turn,
+/// and the report goes with its next start. Its tehas says nothing of what
+/// each issue waits on, so the report has no blockers and the turn goes on.
+#[tokio::test]
+async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
+    const STUCK: &str = "a: stuck: room and issues in line, and nothing started in 1830 s; \
+                         tehas dispatch --dry-run on it says what each issue waits on";
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let mut said = Vec::new();
+    let mut now = T;
+    // Turn by turn, until the turn that crosses stuck_after.
+    while said.is_empty() {
+        assert!(now - T <= settings::STUCK_AFTER_DEFAULT + 30, "never said");
+        let log = tick(&fake, &s, &mut m, now).await;
+        said = log.into_iter().filter(|l| l.contains("stuck")).collect();
+        now += 30;
+    }
+    assert_eq!(said, [STUCK], "said at the turn past stuck_after");
+    assert_eq!(now - 30 - T, settings::STUCK_AFTER_DEFAULT + 30);
+
+    let snap = industry::status::snapshot(&s, &m, now - 30);
+    let f = &snap.pools[0].factories[0];
+    assert!(f.stuck);
+    assert_eq!(f.stuck_for, settings::STUCK_AFTER_DEFAULT + 30);
+    assert!(f.blockers.is_empty(), "its tehas does not say them");
+    let shown = industry::status::render(&snap, now - 30, None);
+    assert!(shown.contains("(stuck 1830 s: nothing started)"), "{shown}");
+    assert!(!shown.contains("held"), "{shown}");
+
+    // Still stuck, and not said again.
+    for _ in 0..3 {
+        let log = tick(&fake, &s, &mut m, now).await;
+        assert!(!log.iter().any(|l| l.contains("stuck")), "{log:?}");
+        now += 30;
+    }
+
+    // It starts a cycle: the report is gone.
+    let since = chrono::DateTime::from_timestamp(now - 5, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    fake.set("a", |f| {
+        f.status = status(|v| v["running"] = json!([{"issue": 12, "since": since}]));
+    });
+    let log = tick(&fake, &s, &mut m, now).await;
+    assert!(log.iter().any(|l| l == "a: no longer stuck"), "{log:?}");
+    assert!(!industry::status::snapshot(&s, &m, now).pools[0].factories[0].stuck);
+}
+
+/// The millwright's skill says what to do with a stuck report, in the words
+/// the loop and `industry status` use for it.
+#[test]
+fn the_millwright_skill_says_what_to_do_with_a_stuck_report() {
+    let skill = include_str!("../../../skills/millwright/SKILL.md");
+    for want in [
+        "### A factory reported stuck",
+        "`<factory>: stuck: ...`",
+        "no longer stuck",
+        "(stuck <n> s: nothing started)",
+        "`mw-mem ask add <issue> \"<blocker and the one step the person has to take>\"`",
+    ] {
+        assert!(skill.contains(want), "{want:?} not in the skill");
+    }
 }

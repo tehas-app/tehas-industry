@@ -1307,3 +1307,125 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     .await;
     assert_eq!(status, 401);
 }
+
+// --- Milestones (spec 2026-11-05-ticket-state.md) -----------------------------
+
+const INDUSTRY: &str = "industry.example.org";
+
+fn managed(release: bool) -> foreman::milestones::Setup {
+    foreman::milestones::Setup {
+        factory: FACTORY.to_owned(),
+        repo: "acme/acme-web".to_owned(),
+        release: release.then(|| settings::Release {
+            files: vec!["Cargo.toml".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+        }),
+    }
+}
+
+impl Server {
+    async fn industry(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let resp = self
+            .send(method, path, INDUSTRY, None, body.map(|b| b.to_string()))
+            .await;
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+fn milestone_view(release: bool) -> foreman::milestones::View {
+    let m = |number, title: &str| foreman::milestones::Milestone {
+        number,
+        title: title.to_owned(),
+        open: true,
+        open_issues: 0,
+        closed_issues: 1,
+    };
+    foreman::milestones::view(
+        &managed(release),
+        &[m(1, "0.9 Ripeä Ilves"), m(2, "0.10 Rohkea Karhu")],
+        &["v0.9.1".to_owned()],
+        &[],
+        Vec::new(),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn the_milestones_view_is_served_for_a_managed_factory() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    let (status, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(body.contains("not been read yet"), "{body}");
+    s.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["view"]["current"]["title"], "0.9 Ripeä Ilves");
+    assert_eq!(v["view"]["buttons"]["patch"], "0.9.2");
+    let (status, page) = s
+        .industry("GET", "/factory/acme-web/milestones", None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(page.contains("/milestones.js"), "{page}");
+    let (status, _) = s.industry("GET", "/milestones.js", None).await;
+    assert_eq!(status, 200);
+    for other in [
+        "/factory/other/milestones",
+        "/factory/other/milestones.json",
+    ] {
+        assert_eq!(s.industry("GET", other, None).await.0, 404, "{other}");
+    }
+}
+
+#[tokio::test]
+async fn a_factory_without_release_settings_shows_no_buttons() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(false)], None);
+    s.app.milestones_read(FACTORY, Ok(milestone_view(false)));
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["view"]["buttons"],
+        json!({"patch": null, "minor": null, "major": null})
+    );
+    assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
+}
+
+#[tokio::test]
+async fn a_labels_factory_has_no_milestones_view() {
+    let s = server().await;
+    let (status, _) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = s
+        .industry(
+            "POST",
+            "/factory/acme-web/milestones",
+            Some(json!({"action": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn a_press_without_a_sign_in_is_401() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    let (status, _) = s
+        .industry(
+            "POST",
+            "/factory/acme-web/milestones",
+            Some(json!({"action": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 401);
+}

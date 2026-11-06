@@ -399,6 +399,32 @@ async fn without_chat_is_78() {
 }
 
 #[tokio::test]
+async fn a_relay_that_is_not_loopback_http_is_64_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    for relay in [
+        "http://192.0.2.1:47810",
+        "https://127.0.0.1:47810",
+        "http://127.0.0.1:47810/main",
+        "127.0.0.1:47810",
+    ] {
+        let out = s
+            .command(&s.secrets(), "http://127.0.0.1:9")
+            .arg("--relay")
+            .arg(relay)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "{relay}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--relay"),
+            "{relay}"
+        );
+    }
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
 async fn missing_or_open_secrets_are_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();

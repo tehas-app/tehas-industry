@@ -54,6 +54,12 @@ starts: after a poll that started cycles it still counts the places they
 took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
 Read the dispatcher's `holding:` line when the two disagree.
 
+Industry reports a factory stuck from `waiting`, `room` and the newest
+start, since `tehas status --json` says neither which issues the dispatcher
+holds nor why. Its stuck report therefore carries no blocker list from a
+tehas release that does not add one: `factory decisions` is where the `wait`,
+`skip` and `hold` lines are, each with its issue and reason.
+
 The sweep ends with three `merges` lines from the same read as `factory
 merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
 They are an addition, not one of the shared lines every adapter must answer:

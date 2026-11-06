@@ -22,10 +22,12 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use queue::pull::{self, Mark};
+use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
+use crate::tickets::{self, LabelEvent, Read};
 
 /// The one label the queue sets and clears.
 pub const NEXT: &str = "tehas:next";
@@ -60,30 +62,52 @@ const ANSWER_MAX: usize = 16 << 20;
 /// runs out in the middle of a pass.
 const RENEW_BEFORE: u64 = 5 * 60;
 /// The dispatcher reads the newest marker among an issue's last 100
-/// comments, so the same 100 are read here. With them, 50 issues a page
-/// keeps a page well under GitHub's node limit.
+/// comments, so the same 100 are read here, with when each was made for the
+/// hold comments. The last 100 label events say who set each label and when.
+/// With them, 50 issues a page keeps a page well under GitHub's node limit.
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state body
+        milestone { number }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
-        comments(last: 100) { nodes { author { login } editor { login } body } }
+        comments(last: 100) { nodes { createdAt author { login } editor { login } body } }
+        timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
         closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number headRefName
           labels(first: 50) { nodes { name } } } }
       } } } }";
 
+/// One issue for its ticket page: what the queue's read asks of each issue,
+/// in the same shape so the same readers take it, with the issue's own text,
+/// author and time, and each comment's address, for the logbook.
+const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { __typename number title state url createdAt body author { login }
+      labels(first: 50) { nodes { name } }
+      comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+        ... on LabeledEvent { createdAt actor { login } label { name } }
+        ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
+    } } }";
+
 /// The achievements read: the issues closed since `$since`, with what a card
 /// needs and the merged pull requests that closed each. One query a factory,
-/// paged, as `issues` is. 25 issues a page is the node budget of this read:
+/// paged, as `issues` is. GitHub can neither order issues by their close nor
+/// filter on it: this asks for the closed issues updated since `$since`, the
+/// newest update first. A close is an update, so every close in the window is
+/// in the answer, and [`Github::closed_issues`] drops the issues updated in it
+/// but closed before it. 25 issues a page is the node budget of this read:
 /// 25 issues with 50 labels, 50 sub-issues and 2 pull requests apiece is
 /// around 2600 nodes, where the queue's read asks 50 of a selection that
 /// carries none of those three. A page is also capped by `ANSWER_MAX`, and a
 /// repository whose bodies fill it is a failed read, not a partial one.
-const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: GitTimestamp!, $after: String) {
+const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: DateTime!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: CLOSED_AT, direction: DESC}, filter: {closedSince: $since}) {
+    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: UPDATED_AT, direction: DESC}, filterBy: {since: $since}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state body closedAt stateReason
         labels(first: 50) { nodes { name } }
@@ -116,7 +140,8 @@ fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
-fn labels_of(issue: &Value) -> BTreeSet<&str> {
+/// The labels of an issue or pull request node, by name.
+pub fn labels_of(issue: &Value) -> BTreeSet<&str> {
     nodes(&issue["labels"])
         .filter_map(|l| l["name"].as_str())
         .collect()
@@ -378,6 +403,85 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
     View { epics, loose }
 }
 
+/// A GitHub time of a node's `createdAt`, in seconds since the epoch.
+pub fn created(v: &Value) -> Option<i64> {
+    v["createdAt"]
+        .as_str()
+        .and_then(epoch_of)
+        .and_then(|t| i64::try_from(t).ok())
+}
+
+/// An issue's label events, as its timeline gives them. An event that does
+/// not read (no time, no label) is left out.
+pub fn label_events(issue: &Value) -> Vec<LabelEvent> {
+    nodes(&issue["timelineItems"])
+        .filter_map(|e| {
+            let added = match e["__typename"].as_str()? {
+                "LabeledEvent" => true,
+                "UnlabeledEvent" => false,
+                _ => return None,
+            };
+            Some(LabelEvent {
+                at: created(e)?,
+                label: e["label"]["name"].as_str()?.to_owned(),
+                added,
+                actor: e["actor"]["login"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// An issue's live hold and when its comment was posted: its hold comments,
+/// as `queue::ticket::hold_live` reads them, against the newest
+/// `tehas:ready` added in `events`. A hold comment someone other than its
+/// author edited holds nothing, as a blocked marker edited by another
+/// account does not.
+pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
+    let comments: Vec<(u64, &str, &str)> = nodes(&issue["comments"])
+        .filter(|c| c["editor"].is_null() || c["editor"]["login"] == c["author"]["login"])
+        .filter_map(|c| {
+            let at = u64::try_from(created(c)?).ok()?;
+            Some((at, c["author"]["login"].as_str()?, c["body"].as_str()?))
+        })
+        .collect();
+    let ready_at = events
+        .iter()
+        .filter(|e| e.added && e.label == READY)
+        .map(|e| e.at)
+        .max()
+        .and_then(|t| u64::try_from(t).ok());
+    let hold = ticket::hold_live(&comments, ready_at)?;
+    let posted = comments
+        .iter()
+        .filter(|(_, author, body)| *author == hold.by && body.starts_with(ticket::HOLD_MARKER))
+        .map(|(at, _, _)| *at)
+        .max()
+        .and_then(|t| i64::try_from(t).ok())?;
+    Some((hold, posted))
+}
+
+/// What a sync reads of each open issue for a managed factory's ticket
+/// state: its labels, label events, live hold, and what it waits on as
+/// `view` says.
+pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
+    issues
+        .iter()
+        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
+        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let events = label_events(i);
+            let hold = hold_of(i, &events);
+            let waits = match view.state(n) {
+                Some(State::Waits(on)) => on.clone(),
+                _ => Vec::new(),
+            };
+            let labels = labels_of(i).into_iter().map(str::to_owned).collect();
+            Some(Read::new(n, labels, events, waits, hold))
+        })
+        .collect()
+}
+
 /// `owner/name`, checked before it goes into a URL or a query.
 pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     let ok = |s: &str| {
@@ -394,7 +498,7 @@ pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
 }
 
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
-/// form `closedSince` takes, and the form [`epoch_of`] reads back. The two are
+/// form `since` takes, and the form [`epoch_of`] reads back. The two are
 /// each other's inverse, so a change to the shape is made in both. None for a
 /// second no UTC date names - a negative window, or a clock past the last
 /// year chrono can stamp.
@@ -718,7 +822,7 @@ impl Gh {
     /// task that runs it asking forever. `pages_max` is this side's own count
     /// of pages, so the ceiling is a property of paging a connection here and
     /// not of whichever reader remembered to ask for it.
-    async fn connection(
+    pub(crate) async fn connection(
         &self,
         token: &str,
         query: impl Fn(Value) -> Value,
@@ -767,6 +871,31 @@ impl Gh {
         unreachable!("the page bound returns")
     }
 
+    /// One GraphQL request, its `data` as GitHub answered it: a read that is
+    /// not one answer, or a mutation, which has no connection to page. `name`
+    /// names it in a reason, which never holds the request.
+    pub(crate) async fn graphql(&self, query: Value, name: &str) -> Result<Value, String> {
+        let token = self.token().await?;
+        let url = format!("{}/graphql", self.api);
+        let (status, body) = self
+            .ask(Method::POST, &url, &token, Some(query))
+            .await
+            .map_err(|e| format!("the {name}: {e}"))?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the {name}"));
+        }
+        let mut v: Value = serde_json::from_slice(&body)
+            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
+        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+            let why = e["message"].as_str().unwrap_or("no message");
+            return Err(format!("the {name} failed: {why}"));
+        }
+        match v.get_mut("data").map(Value::take) {
+            Some(d) if d.is_object() => Ok(d),
+            _ => Err(format!("the {name} gave no data")),
+        }
+    }
+
     /// The repository's open issues, every page: number, title, state,
     /// body, labels, sub-issues, the last 100 comments with their authors,
     /// and the open pull requests that close each.
@@ -800,21 +929,36 @@ impl Gh {
         let (owner, name) = split_repo(repo)?;
         // Checked before the token is minted: a window no date names asks
         // nothing of GitHub at all.
+        let start = since;
         let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
         let token = self.token().await?;
-        self.connection(
-            &token,
-            |after| {
-                json!({
-                    "query": CLOSED_QUERY,
-                    "variables": {"owner": owner, "name": name, "since": since, "after": after},
-                })
-            },
-            "closed issues query",
-            CLOSED_PAGES_MAX,
-            true,
-        )
-        .await
+        let updated = self
+            .connection(
+                &token,
+                |after| {
+                    json!({
+                        "query": CLOSED_QUERY,
+                        "variables": {"owner": owner, "name": name, "since": since, "after": after},
+                    })
+                },
+                "closed issues query",
+                CLOSED_PAGES_MAX,
+                true,
+            )
+            .await?;
+        // The query reads updates, not closes: keep the issues closed in the
+        // window. One with no close time it can read is dropped too, as one
+        // closed before the window is.
+        Ok(updated
+            .into_iter()
+            .filter(|i| {
+                i["closedAt"]
+                    .as_str()
+                    .and_then(epoch_of)
+                    .and_then(|t| i64::try_from(t).ok())
+                    .is_some_and(|t| t >= start)
+            })
+            .collect())
     }
 
     /// The open issues that carry `tehas:next`.
@@ -851,6 +995,97 @@ impl Gh {
         Ok(out)
     }
 
+    /// Issue `n` of `repo` as the App reads it, in the shape of
+    /// [`ISSUE_QUERY`]; None when the repository has no such issue (a pull
+    /// request's number is none).
+    pub async fn issue(&self, repo: &str, n: u64) -> Result<Option<Value>, String> {
+        let (owner, name) = split_repo(repo)?;
+        let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
+        let token = self.token().await?;
+        let url = format!("{}/graphql", self.api);
+        let query = json!({
+            "query": ISSUE_QUERY,
+            "variables": {"owner": owner, "name": name, "number": number},
+        });
+        let (status, body) = self
+            .ask(Method::POST, &url, &token, Some(query))
+            .await
+            .map_err(|e| format!("the issue query: {e}"))?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to the issue query"));
+        }
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|_| "GitHub's answer to the issue query could not be read".to_owned())?;
+        let issue = &v["data"]["repository"]["issue"];
+        if issue.is_object() {
+            return Ok(Some(issue.clone()));
+        }
+        // GitHub answers an issue it cannot find with a NOT_FOUND error and
+        // a null issue; any other error is a failed read, not "no issue".
+        let errors = v["errors"].as_array().cloned().unwrap_or_default();
+        if errors.iter().all(|e| e["type"] == "NOT_FOUND") && v["data"]["repository"].is_object() {
+            return Ok(None);
+        }
+        let why = errors
+            .first()
+            .and_then(|e| e["message"].as_str())
+            .unwrap_or("no issue in the answer");
+        Err(format!("the issue query failed: {why}"))
+    }
+
+    /// What one press on a ticket page writes to issue `n` of `repo`, as
+    /// the person whose `token` it is: the comment first, then the labels.
+    /// Returns the comment's address.
+    pub async fn write_step(
+        &self,
+        repo: &str,
+        n: u64,
+        step: &ticket::Step,
+        token: &str,
+    ) -> Result<String, String> {
+        split_repo(repo)?;
+        let url = format!("{}/repos/{repo}/issues/{n}/comments", self.api);
+        let (status, body) = self
+            .ask(
+                Method::POST,
+                &url,
+                token,
+                Some(json!({"body": step.comment})),
+            )
+            .await?;
+        if status != 201 {
+            return Err(format!("GitHub answered {status} to the comment on #{n}"));
+        }
+        let comment = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["html_url"].as_str().map(str::to_owned))
+            .ok_or_else(|| format!("GitHub's answer to the comment on #{n} has no address"))?;
+        for label in &step.remove {
+            let url = format!(
+                "{}/repos/{repo}/issues/{n}/labels/{}",
+                self.api,
+                label.replace(':', "%3A")
+            );
+            let (status, _) = self.ask(Method::DELETE, &url, token, None).await?;
+            // 404: the issue no longer has the label, which is the aim.
+            if !matches!(status, 200 | 204 | 404) {
+                return Err(format!(
+                    "GitHub answered {status} to taking a label off #{n}"
+                ));
+            }
+        }
+        if !step.add.is_empty() {
+            let url = format!("{}/repos/{repo}/issues/{n}/labels", self.api);
+            let (status, _) = self
+                .ask(Method::POST, &url, token, Some(json!({"labels": step.add})))
+                .await?;
+            if !matches!(status, 200 | 201) {
+                return Err(format!("GitHub answered {status} to a label on #{n}"));
+            }
+        }
+        Ok(comment)
+    }
+
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.token().await?;
@@ -877,6 +1112,553 @@ impl Gh {
     }
 }
 
+/// How many pages of a REST list the milestones read before giving up: 10
+/// pages of 100 is more milestones, tags or closes than one pass needs.
+const REST_PAGES_MAX: usize = 10;
+
+/// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
+/// is percent-encoded.
+fn path_part(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+impl Gh {
+    /// Whether the branch `branch` (already a path part) holds a bump
+    /// industry made: its head is one commit titled as the bump, on a parent
+    /// the default branch holds. Anything else is a person's branch.
+    async fn is_bump(
+        &self,
+        token: &str,
+        repo: &str,
+        default: &str,
+        branch: &str,
+        bump: &crate::milestones::Bump,
+    ) -> Result<bool, String> {
+        let head = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/ref/heads/{branch}"),
+                None,
+                &[200],
+                "the bump branch",
+            )
+            .await?;
+        let sha = parse(&head, "branch", |v| {
+            v["object"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let commit = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/commits/{sha}"),
+                None,
+                &[200],
+                "the bump branch's commit",
+            )
+            .await?;
+        let (message, parents) = parse(&commit, "commit", |v| {
+            let message = v["message"].as_str()?.to_owned();
+            let parents: Vec<String> = v["parents"]
+                .as_array()?
+                .iter()
+                .filter_map(|p| p["sha"].as_str().map(str::to_owned))
+                .collect();
+            Some((message, parents))
+        })?;
+        let [parent] = parents.as_slice() else {
+            return Ok(false);
+        };
+        if message.trim_end() != bump.title {
+            return Ok(false);
+        }
+        let compared = self
+            .call(
+                token,
+                Method::GET,
+                &format!(
+                    "/repos/{repo}/compare/{}...{}",
+                    path_part(default),
+                    path_part(parent)
+                ),
+                None,
+                &[200],
+                "the bump branch's parent",
+            )
+            .await?;
+        let status = parse(&compared, "comparison", |v| {
+            v["status"].as_str().map(str::to_owned)
+        })?;
+        // "identical" or "behind": the parent is the default branch's head or
+        // one of its ancestors.
+        Ok(matches!(status.as_str(), "identical" | "behind"))
+    }
+}
+
+fn parse<T>(body: &Bytes, what: &str, f: impl FnOnce(&Value) -> Option<T>) -> Result<T, String> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|_| format!("GitHub's {what} could not be read"))?;
+    f(&v).ok_or_else(|| format!("GitHub's {what} is not as expected"))
+}
+
+impl Gh {
+    async fn as_token(&self, who: crate::milestones::As<'_>) -> Result<String, String> {
+        match who {
+            crate::milestones::As::App => self.token().await,
+            crate::milestones::As::Person(t) => Ok(t.to_owned()),
+        }
+    }
+
+    /// Every item of a REST list whose first page is `first` (with its own
+    /// `?`), as the App.
+    async fn list(&self, first: &str, what: &str) -> Result<Vec<Value>, String> {
+        let token = self.token().await?;
+        let mut out = Vec::new();
+        for page in 1..=REST_PAGES_MAX {
+            let url = format!("{}{first}&per_page=100&page={page}", self.api);
+            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
+            if status != 200 {
+                return Err(format!("GitHub answered {status} to the {what}"));
+            }
+            let items = parse(&body, what, |v| v.as_array().cloned())?;
+            let last = items.len() < 100;
+            out.extend(items);
+            if last {
+                return Ok(out);
+            }
+        }
+        Err(format!("the {what} gave more than {REST_PAGES_MAX} pages"))
+    }
+
+    /// One request that must answer one of `ok`, with its body.
+    async fn call(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        ok: &[u16],
+        what: &str,
+    ) -> Result<Bytes, String> {
+        let url = format!("{}{path}", self.api);
+        let (status, answer) = self.ask(method, &url, token, body).await?;
+        if ok.contains(&status) {
+            Ok(answer)
+        } else {
+            Err(format!("GitHub answered {status} to {what}"))
+        }
+    }
+}
+
+impl crate::milestones::Forge for Gh {
+    async fn milestones(&self, repo: &str) -> Result<Vec<crate::milestones::Milestone>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/milestones?state=all"),
+                "list of milestones",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter_map(|m| {
+                Some(crate::milestones::Milestone {
+                    number: m["number"].as_u64()?,
+                    title: m["title"].as_str()?.to_owned(),
+                    open: m["state"].as_str()? == "open",
+                    open_issues: m["open_issues"].as_u64().unwrap_or(0),
+                    closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
+    async fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(&format!("/repos/{repo}/tags?"), "list of tags")
+            .await?;
+        Ok(items
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect())
+    }
+
+    async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
+        let issues = self.issues(repo).await?;
+        Ok(issues
+            .iter()
+            .filter(|i| is_epic(i))
+            .filter_map(|i| {
+                Some(crate::milestones::Epic {
+                    number: i["number"].as_u64()?,
+                    title: title(i),
+                    milestone: i["milestone"]["number"].as_u64(),
+                    parts: parts(i),
+                })
+            })
+            .collect())
+    }
+
+    async fn closed(
+        &self,
+        repo: &str,
+        since: i64,
+    ) -> Result<Vec<queue::milestone::Closed>, String> {
+        split_repo(repo)?;
+        let stamp = github_stamp(since).ok_or("the milestones' start is not a GitHub time")?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
+                "list of closed issues",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
+            .filter_map(|i| {
+                let labels: BTreeSet<&str> = i["labels"]
+                    .as_array()
+                    .map(|l| l.iter().filter_map(|l| l["name"].as_str()).collect())
+                    .unwrap_or_default();
+                Some(queue::milestone::Closed {
+                    number: i["number"].as_u64()?,
+                    title: i["title"].as_str().unwrap_or("").to_owned(),
+                    issue_type: i["type"]["name"].as_str().map(str::to_owned),
+                    completed: i["state_reason"].as_str() == Some("completed"),
+                    is_epic: labels.contains(EPIC)
+                        || i["sub_issues_summary"]["total"].as_u64().unwrap_or(0) > 0,
+                    in_milestone: !i["milestone"].is_null(),
+                    closed_at: i["closed_at"]
+                        .as_str()
+                        .and_then(epoch_of)
+                        .and_then(|t| i64::try_from(t).ok())?,
+                })
+            })
+            .collect())
+    }
+
+    async fn closed_in(&self, repo: &str, milestone: u64) -> Result<Vec<(u64, String)>, String> {
+        split_repo(repo)?;
+        let items = self
+            .list(
+                &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
+                "list of a milestone's closed issues",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
+            .filter(|i| i["state_reason"].as_str() == Some("completed"))
+            .filter_map(|i| Some((i["number"].as_u64()?, i["title"].as_str()?.to_owned())))
+            .collect())
+    }
+
+    async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let body = self
+            .call(
+                &token,
+                Method::POST,
+                &format!("/repos/{repo}/milestones"),
+                Some(json!({"title": title})),
+                &[201],
+                "a new milestone",
+            )
+            .await?;
+        parse(&body, "new milestone", |v| v["number"].as_u64())
+    }
+
+    async fn edit_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        number: u64,
+        title: Option<&str>,
+        open: Option<bool>,
+    ) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.as_token(who).await?;
+        let mut change = serde_json::Map::new();
+        if let Some(t) = title {
+            change.insert("title".into(), json!(t));
+        }
+        if let Some(o) = open {
+            change.insert("state".into(), json!(if o { "open" } else { "closed" }));
+        }
+        self.call(
+            &token,
+            Method::PATCH,
+            &format!("/repos/{repo}/milestones/{number}"),
+            Some(Value::Object(change)),
+            &[200],
+            &format!("a change of milestone {number}"),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn set_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        issue: u64,
+        milestone: u64,
+    ) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.as_token(who).await?;
+        self.call(
+            &token,
+            Method::PATCH,
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(json!({"milestone": milestone})),
+            &[200],
+            &format!("the milestone of #{issue}"),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
+        use base64::Engine as _;
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let r = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}"),
+                None,
+                &[200],
+                "the repository",
+            )
+            .await?;
+        let branch = parse(&r, "repository", |v| {
+            v["default_branch"].as_str().map(str::to_owned)
+        })?;
+        let head = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}/git/ref/heads/{}", path_part(&branch)),
+                None,
+                &[200],
+                "the default branch",
+            )
+            .await?;
+        let sha = parse(&head, "default branch", |v| {
+            v["object"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let mut files = Vec::new();
+        for p in paths {
+            let answer = self
+                .call(
+                    &token,
+                    Method::GET,
+                    &format!("/repos/{repo}/contents/{}?ref={sha}", path_part(p)),
+                    None,
+                    &[200],
+                    &format!("the file {p}"),
+                )
+                .await?;
+            let b64 = parse(&answer, "file", |v| {
+                v["content"].as_str().map(str::to_owned)
+            })?;
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(b64.replace(['\n', '\r'], ""))
+                .map_err(|_| format!("{p}: GitHub's content is not base64"))?;
+            let text = String::from_utf8(raw).map_err(|_| format!("{p}: not UTF-8 text"))?;
+            files.push((p.clone(), text));
+        }
+        Ok(crate::milestones::Base { branch, sha, files })
+    }
+
+    async fn open_bump(
+        &self,
+        token: &str,
+        repo: &str,
+        base: &crate::milestones::Base,
+        bump: &crate::milestones::Bump,
+    ) -> Result<u64, String> {
+        split_repo(repo)?;
+        let commit = self
+            .call(
+                token,
+                Method::GET,
+                &format!("/repos/{repo}/git/commits/{}", base.sha),
+                None,
+                &[200],
+                "the default branch's commit",
+            )
+            .await?;
+        let tree = parse(&commit, "commit", |v| {
+            v["tree"]["sha"].as_str().map(str::to_owned)
+        })?;
+        let entries: Vec<Value> = bump
+            .files
+            .iter()
+            .map(|(path, text)| json!({"path": path, "mode": "100644", "type": "blob", "content": text}))
+            .collect();
+        let made = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/git/trees"),
+                Some(json!({"base_tree": tree, "tree": entries})),
+                &[201],
+                "the bump's tree",
+            )
+            .await?;
+        let new_tree = parse(&made, "tree", |v| v["sha"].as_str().map(str::to_owned))?;
+        let made = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/git/commits"),
+                Some(json!({"message": bump.title, "tree": new_tree, "parents": [base.sha]})),
+                &[201],
+                "the bump's commit",
+            )
+            .await?;
+        let new_commit = parse(&made, "commit", |v| v["sha"].as_str().map(str::to_owned))?;
+        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let made = json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit});
+        match self.ask(Method::POST, &url, token, Some(made)).await?.0 {
+            201 => {}
+            // The branch is there: GitHub keeps the branch of a pull request
+            // closed unmerged, so a press of the same version again finds it.
+            // It is moved to the bump unless an open pull request uses it.
+            422 => {
+                let (owner, _) = split_repo(repo)?;
+                let branch = path_part(&bump.branch);
+                let open = self
+                    .call(
+                        token,
+                        Method::GET,
+                        &format!("/repos/{repo}/pulls?state=open&head={owner}:{branch}"),
+                        None,
+                        &[200],
+                        "the bump branch's pull requests",
+                    )
+                    .await?;
+                let using = parse(&open, "list of pull requests", |v| {
+                    v.as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|p| p["number"].as_u64())
+                            .collect::<Vec<_>>()
+                    })
+                })?;
+                if let Some(n) = using.first() {
+                    return Err(format!(
+                        "the branch {} is in open pull request #{n}: merge or close it first",
+                        bump.branch
+                    ));
+                }
+                // Only a bump industry made is moved: a person's branch of
+                // the same name is theirs, and moving it would lose their
+                // work (AGENTS.md rule 2, fail closed).
+                if !self
+                    .is_bump(token, repo, &base.branch, &branch, bump)
+                    .await?
+                {
+                    return Err(format!(
+                        "the branch {} is there and is not a version bump industry made: \
+                         rename or delete it first",
+                        bump.branch
+                    ));
+                }
+                self.call(
+                    token,
+                    Method::PATCH,
+                    &format!("/repos/{repo}/git/refs/heads/{branch}"),
+                    Some(json!({"sha": new_commit, "force": true})),
+                    &[200],
+                    "the move of the bump's branch",
+                )
+                .await?;
+            }
+            s => return Err(format!("GitHub answered {s} to the bump's branch")),
+        }
+        let pr = self
+            .call(
+                token,
+                Method::POST,
+                &format!("/repos/{repo}/pulls"),
+                Some(json!({"title": bump.title, "head": bump.branch, "base": base.branch, "body": bump.body})),
+                &[201],
+                "the bump's pull request",
+            )
+            .await?;
+        parse(&pr, "pull request", |v| v["number"].as_u64())
+    }
+
+    async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let body = self
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}/pulls/{number}"),
+                None,
+                &[200],
+                &format!("pull request #{number}"),
+            )
+            .await?;
+        parse(&body, "pull request", |v| {
+            Some(crate::milestones::Pull {
+                open: v["state"].as_str()? == "open",
+                merged: v["merged"].as_bool().unwrap_or(false),
+                merge_sha: v["merge_commit_sha"].as_str().map(str::to_owned),
+                merged_by: v["merged_by"]["login"].as_str().map(str::to_owned),
+            })
+        })
+    }
+
+    async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
+        let (status, _) = self.ask(Method::POST, &url, &token, Some(body)).await?;
+        match status {
+            201 => Ok(()),
+            // There already: fine when it is on the same commit, as after a
+            // restart between the tag and the store's write.
+            422 => {
+                let there = self
+                    .call(
+                        &token,
+                        Method::GET,
+                        &format!("/repos/{repo}/git/ref/tags/{}", path_part(tag)),
+                        None,
+                        &[200],
+                        &format!("the tag {tag}"),
+                    )
+                    .await?;
+                let on = parse(&there, "tag", |v| {
+                    v["object"]["sha"].as_str().map(str::to_owned)
+                })?;
+                if on == sha {
+                    Ok(())
+                } else {
+                    Err(format!("the tag {tag} is already on another commit"))
+                }
+            }
+            s => Err(format!("GitHub answered {s} to the tag {tag}")),
+        }
+    }
+}
+
 /// What one sync saw and changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReport {
@@ -887,6 +1669,24 @@ pub struct SyncReport {
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
     pub notes: Vec<Line>,
+    /// What was read of each open ticket, for a managed factory's state.
+    /// Empty for a factory whose tickets are kept by labels alone.
+    pub tickets: Vec<Read>,
+}
+
+/// What the queue of one factory is kept by.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules<'a> {
+    /// Its size's `concurrency`.
+    pub lanes: u32,
+    /// `MW_RESERVED`, expanded.
+    pub reserved: &'a BTreeSet<u64>,
+    /// The accounts whose blocked marker tehas counts.
+    pub markers: &'a BTreeSet<String>,
+    /// Foreman's App login when the factory's tickets are managed, none when
+    /// they are kept by labels alone. Under managed tickets a `tehas:next` a
+    /// person set is a pin to the top, and the queue leaves it alone.
+    pub managed: Option<&'a str>,
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
@@ -911,12 +1711,8 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
         .flatten()
         .filter(|c| c["running"].as_bool() == Some(true))
         .count();
-    let building = match &status["queue"]["building"] {
-        Value::Number(n) => usize::try_from(n.as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
-        Value::Array(a) => a.len(),
-        _ => 0,
-    };
-    Ok(u32::try_from(cycles.max(building)).unwrap_or(u32::MAX))
+    let building = mcp::verbs::count(&status["queue"]["building"], "queue.building")?.unwrap_or(0);
+    Ok(u32::try_from((cycles as u64).max(building)).unwrap_or(u32::MAX))
 }
 
 fn names(ns: &[u64]) -> String {
@@ -943,16 +1739,14 @@ fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
 
 /// Puts `tehas:next` on what the queue rule picks for `order` and takes it
 /// off every other open issue. `factory_status` is read first: when it
-/// cannot be read, no label changes. `markers` are the accounts whose
-/// blocked marker tehas counts.
+/// cannot be read, no label changes. Under managed tickets a `tehas:next` a
+/// person set stays, pinned to the top of the order.
 pub async fn sync(
     gh: &Gh,
     mcp: &mcp::Client,
     repo: &str,
     order: &Order,
-    lanes: u32,
-    reserved: &BTreeSet<u64>,
-    markers: &BTreeSet<String>,
+    rules: &Rules<'_>,
 ) -> Result<SyncReport, String> {
     let status = mcp
         .call("factory_status", json!({}))
@@ -960,12 +1754,27 @@ pub async fn sync(
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
-    let view = view(&issues, reserved, markers);
+    let view = view(&issues, rules.reserved, rules.markers);
     let marked = gh.next_labels(repo).await?;
     // An issue the stored order has not met yet still gets a place in it.
-    let order = queue::reconcile(order, &view);
-    let want = queue::pick(&order, &view, lanes, running);
-    let changes = queue::labels(&want, &marked);
+    let mut order = queue::reconcile(order, &view);
+    let by_hand: BTreeSet<u64> = match rules.managed {
+        Some(app) => issues
+            .iter()
+            .filter_map(|i| i["number"].as_u64().map(|n| (n, i)))
+            .filter(|(n, i)| marked.contains(n) && tickets::next_by_hand(&label_events(i), app))
+            .map(|(n, _)| n)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    if !by_hand.is_empty() {
+        let pins: Vec<Pin> = by_hand.iter().map(|&n| Pin::Issue(n)).collect();
+        order.priority.retain(|p| !pins.contains(p));
+        order.priority.splice(0..0, pins);
+    }
+    let want = queue::pick(&order, &view, rules.lanes, running);
+    let mut changes = queue::labels(&want, &marked);
+    changes.remove.retain(|n| !by_hand.contains(n));
 
     for &n in &changes.add {
         gh.add_next(repo, n).await?;
@@ -983,12 +1792,20 @@ pub async fn sync(
             });
         }
     }
+    // A person's own `tehas:next` beyond the free lanes still carries it.
+    let mut next = want.clone();
+    next.extend(by_hand.iter().filter(|n| !want.contains(n)));
+    let tickets = match rules.managed {
+        Some(_) => ticket_reads(&issues, &view),
+        None => Vec::new(),
+    };
     Ok(SyncReport {
         view,
-        next: want,
+        next,
         added: changes.add,
         removed: changes.remove,
         notes,
+        tickets,
     })
 }
 
@@ -1057,7 +1874,7 @@ mod tests {
         assert_eq!(marker("no marker"), None);
     }
 
-    /// The window's start as `closedSince` takes it, and the reading back of
+    /// The window's start as `since` takes it, and the reading back of
     /// GitHub's own times: the two must be the same shape, and each is the
     /// inverse of the other. The strings themselves are fixed once by
     /// `epoch_of` above, so this test only asks that writing reads back and

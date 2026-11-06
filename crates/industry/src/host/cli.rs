@@ -12,7 +12,6 @@ use super::check;
 use super::creds;
 use super::init::{self, Outcome, Stop};
 use super::layout::{Layout, USER};
-use super::machine;
 use super::preflight;
 use super::prompt::{Never, Terminal};
 use super::release;
@@ -20,7 +19,7 @@ use super::settings_phase::{self, Needs};
 use super::upgrade;
 use crate::create::{Runner, System, run_steps};
 
-pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
+pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
        industry doctor
        industry upgrade [--version vX.Y.Z] [--force]
@@ -33,11 +32,14 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump
                   industry user, the settings checkout, the secrets, the
                   units, then a check. Asks what it needs; with --preseed
                   it asks nothing and says what it waits for. Safe to run
-                  again. --dump prints the answers it keeps
+                  again. --dump prints the answers it keeps. --units-only
+                  writes only the units, from the current settings, and
+                  has systemd read them when one changed
   bootstrap       from a laptop with gh signed in: download the release
                   for the host, check its signature, copy it over ssh and
                   run init there, asking here
-  doctor          the preflight and the check, changing nothing
+  doctor          the preflight and the check, and each factory's
+                  machine against its size, changing nothing
   upgrade         move this host's programs and foreman's skills to a
                   release: checked, kept as .prev, and put back when the
                   check fails. Then, when foreman's container is there,
@@ -273,27 +275,17 @@ fn init(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-/// The units from this program, for `upgrade`: written, and read by systemd.
+/// The units from this program and the current settings, for `upgrade` and
+/// after every pull.
 fn units(l: &Layout) -> ExitCode {
-    let Ok(Some(a)) = answers::load(l) else {
-        say("no answers yet: run sudo industry init");
-        return ExitCode::from(78);
-    };
-    let dir = settings_phase::settings_dir(l, &a);
-    let millwright = settings::load(&dir)
-        .ok()
-        .and_then(|s| s.millwright)
-        .map(|m| m.factories.keys().cloned().collect::<Vec<_>>());
-    match machine::write_units(l, &dir, millwright.as_deref()) {
-        Ok(_) => {
-            let reloaded = std::process::Command::new("systemctl")
-                .arg("daemon-reload")
-                .status()
-                .is_ok_and(|s| s.success());
-            ExitCode::from(if reloaded { 0 } else { 1 })
+    match init::units_only(&System, l, &mut say) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(Stop::Settings(e)) => {
+            e.lines().for_each(say);
+            ExitCode::from(78)
         }
-        Err(e) => {
-            say(&e);
+        Err(Stop::Failed(e)) => {
+            e.lines().for_each(say);
             ExitCode::from(1)
         }
     }
@@ -316,9 +308,10 @@ fn doctor() -> ExitCode {
                 if let Ok(b) = settings_phase::bridge(&s) {
                     bad.extend(preflight::clashes(&facts, b));
                 }
-                if let Err(lines) = check::run(&r, &l, &s, &mut say) {
+                if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
                     bad.extend(lines);
                 }
+                bad.extend(check::sizes(&r, &s, &mut say));
             }
             Err(e) => bad.push(e),
         },

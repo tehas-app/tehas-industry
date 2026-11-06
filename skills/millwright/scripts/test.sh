@@ -258,7 +258,20 @@ check "a settings directory without millwright.env exits 78" 78 $?
 check "that error is one line" 1 \
   "$(load "$tmp/other/s3.env" 2>&1 | wc -l)"
 
-# Reserved issues.
+# Reserved issues. The hold on GitHub is read by industry-millwright, whose
+# rule has Rust tests (tests/hold.rs): this stub holds the issues in
+# $HELD_LIST and exits $HELD_RC for the rest, 1 unset.
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$HELD_LOG"
+[ "${1:-}" = held ] || exit 0
+n=${4:-}
+if grep -qx "$n" <<<"${HELD_LIST:-}"; then echo "held #$n by=alice wait for the design"; exit 0; fi
+exit "${HELD_RC:-1}"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+export HELD_LOG=$tmp/held.log
+: >"$HELD_LOG"
 r() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/s1.env "$here/reserved" "$@"; }
 check "reserved list expands ranges" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
 r is 11
@@ -267,6 +280,20 @@ r is 13
 check "a number outside the list is not" 1 $?
 r is 1x >/dev/null 2>&1
 check "reserved is of a non-number exits 64" 64 $?
+check "a listed issue reads no hold" "" "$(grep ' 11$' "$HELD_LOG")"
+check "an unlisted one asks GitHub for its hold" "held --repo o/local 13" "$(tail -n 1 "$HELD_LOG")"
+# Every ready the millwright gives (a retry, a first ready, an epic's part)
+# asks reserved is first; a held issue answers as a reserved one.
+err=$(HELD_LIST=13 r is 13 2>&1 >/dev/null)
+check "a held issue is reserved" 0 $?
+check "and says who held it and why" "millwright: held #13 by=alice wait for the design" "$err"
+HELD_LIST=14 r is 13
+check "a released issue is not reserved again" 1 $?
+err=$(HELD_RC=2 r is 13 2>&1 >/dev/null)
+check "a hold not read is not \"not reserved\"" 2 $?
+check "and says so" "millwright: the hold of #13 was not read" "$err"
+PATH="/usr/bin:/bin" r is 13 >/dev/null 2>&1
+check "reserved is without industry-millwright exits 78" 78 $?
 for bad in "5 x" "12-10" "0" "5,6" "1-20000"; do
   sed -i "s|^MW_RESERVED=.*|MW_RESERVED=\"$bad\"|" "$tmp/settings/s1/millwright.env"
   MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
@@ -456,6 +483,8 @@ sed -i '$d' "$tmp/.config/millwright/f3.env"
 printf 'health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
 echo 'MW_RESERVED="12"' >>"$tmp/.config/millwright/f1.env"
 check "a stop on a reserved issue is not a park" "f1 park | free 0, queued 1; stopped #14" "$(ind status | grep '^f1')"
+check "nor one a person holds on GitHub" "f1 ok | free 0, queued 1" "$(HELD_LIST=14 ind status | grep '^f1')"
+check "a stop whose hold was not read is a park" "f1 park | free 0, queued 1; stopped #14" "$(HELD_RC=2 ind status | grep '^f1')"
 aid=$(MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?")
 check "a stop an open ask holds is not a park" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
 sed -i '$d' "$tmp/.config/millwright/f1.env"

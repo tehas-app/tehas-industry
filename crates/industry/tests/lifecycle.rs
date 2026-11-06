@@ -53,7 +53,18 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
-            return out(0, "", "");
+            // Machine a is at its size, 4 CPUs and 8 GiB, and its systemd
+            // sees it, unless a test answers otherwise.
+            let sized = [
+                ("incus config get a limits.cpu", "4\n"),
+                ("incus config get a limits.memory", "8GiB\n"),
+                ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
+            ];
+            let stdout = sized
+                .iter()
+                .find(|(starts, _)| line.starts_with(starts))
+                .map_or("", |(_, o)| o);
+            return out(0, stdout, "");
         };
         if queue.len() > 1 {
             queue.pop_front().unwrap()
@@ -477,6 +488,7 @@ impl Dirs {
                 settings::Pool {
                     ceiling: 1,
                     max_wait: 86_400,
+                    stuck_after: settings::STUCK_AFTER_DEFAULT,
                     budget: settings::Budget::default(),
                 },
             )]),
@@ -501,6 +513,7 @@ impl Dirs {
                     budget: settings::Budget::default(),
                     tickets: None,
                     wizard: None,
+                    release: None,
                 },
             )]),
             gateway: None,
@@ -865,6 +878,36 @@ async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
 
 const UPDATE: &str = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
     --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+
+#[tokio::test]
+async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let check = format!(
+        "incus exec a --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
+         ./install.sh --check"
+    );
+    // Dependencies NOT OK until bootstrap.sh user has run, then all OK.
+    f.answer(&check, &[out(1, "", ""), out(0, "", "")]);
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    in_order(
+        &f.calls(),
+        &[
+            "exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
+            "/home/tehas/tehas/current/bin/tehas setup",
+            "./install.sh --check",
+            "./bootstrap.sh user",
+            "./install.sh --check",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(
+        said.contains(&industry::create::LEVEL_TOOLS.to_owned()),
+        "{said:?}"
+    );
+}
 
 #[tokio::test]
 async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
