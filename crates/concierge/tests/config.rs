@@ -1,20 +1,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use concierge::config::{self, Config};
 use serde_json::{Value, json};
+use testing::TestDir;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn dir() -> PathBuf {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("concierge-config-{}-{n}", std::process::id()));
-    // A runner reuses process ids: a directory left by an earlier run is not this run's.
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> TestDir {
+    TestDir::new("concierge-config")
 }
 
 fn good() -> Value {
@@ -192,23 +185,24 @@ fn every_problem_is_listed() {
 
 /// A secret file of `mode`. Not `write_exe`: `config::secret` reads it and
 /// never exec's it, so no fork can hold it, and the mode is what each test
-/// asserts.
-fn secret_file(mode: u32, text: &str) -> PathBuf {
-    let path = dir().join("secret");
+/// asserts. The file lives as long as the `TestDir` beside it.
+fn secret_file(mode: u32, text: &str) -> (TestDir, PathBuf) {
+    let d = dir();
+    let path = d.join("secret");
     fs::write(&path, text).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-    path
+    (d, path)
 }
 
 #[test]
 fn secret_reads_a_file_of_mode_600() {
-    let path = secret_file(0o600, "  a-secret\n");
+    let (_d, path) = secret_file(0o600, "  a-secret\n");
     assert_eq!(config::secret(&path).unwrap(), "a-secret");
 }
 
 #[test]
 fn secret_of_a_wider_mode_is_refused_and_not_shown() {
-    let path = secret_file(0o644, "a-secret");
+    let (_d, path) = secret_file(0o644, "a-secret");
     let err = config::secret(&path).unwrap_err();
     assert!(err.contains("600"), "{err}");
     assert!(
@@ -219,5 +213,6 @@ fn secret_of_a_wider_mode_is_refused_and_not_shown() {
 
 #[test]
 fn empty_secret_is_refused() {
-    assert!(config::secret(&secret_file(0o600, " \n")).is_err());
+    let (_d, path) = secret_file(0o600, " \n");
+    assert!(config::secret(&path).is_err());
 }

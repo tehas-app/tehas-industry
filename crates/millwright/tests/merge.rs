@@ -4,12 +4,12 @@
 //! order it should be read, and the `gh` calls of the verb against a `gh` of
 //! the test's own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
 use millwright::merge::{self, Change, ChangeTime, State, changes, line, query};
 use serde_json::{Value, json};
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 
 /// The clock the rule is asked about. `NOW` is a fixed date so the window and
 /// the ages read as the numbers the pass names; the fixtures that compare a
@@ -534,13 +534,8 @@ fn the_read_keeps_what_github_says_a_draft_is() {
 
 // The verb, against a `gh` that answers GraphQL from a file and logs writes.
 
-fn stub(name: &str, graphql: Option<&Value>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "industry-millwright-merge-{name}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
+    let dir = TestDir::new(&format!("industry-millwright-merge-{name}"));
     let read = match graphql {
         Some(a) => {
             std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();

@@ -703,6 +703,32 @@ url = "http://industry.tehas"
 It is an origin, and its first label must be `industry`. `foreman create`
 restarts foreman when it changes, after pulling the settings into its clone.
 
+### Milestones
+
+A factory whose tickets industry manages (`[foreman] tickets = "managed"`) gets
+a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
+page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). Foreman keeps
+a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
+and puts closed bugs and chores in the current one. A person pulls epics in,
+makes the next one a major, and presses for a release, which opens a
+version-bump pull request as them. Once a person merges it, foreman tags the
+merge commit as the App.
+
+The release buttons need a `[release]` in the factory's `factory.toml`: the
+files that carry the version, and the one line in each that holds it.
+
+```toml
+[release]
+files = ["Cargo.toml"]
+pattern = 'version = "{version}"'
+```
+
+Each file must have exactly one line that is the pattern with a version in
+place of `{version}`, or the press is refused and nothing is opened. foreman's
+App needs "Issues: write", "Pull requests: write" and "Contents: write" on the
+repository: the bump's branch is made as the person, through the App, and the
+tag as the App.
+
 ### Local work through the gateway
 
 A person on the tailnet can call industry's models from their own machine, and

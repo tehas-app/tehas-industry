@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
-    Boot, From, Ids, InstancePush, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED, Setup,
-    Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
+    Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
+    Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens, providers,
     release_files, release_steps, restore_steps, run_steps, tokens, upgrade_files, with_mcp,
@@ -426,6 +426,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
+        release: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -496,6 +497,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         machine: settings::FactoryMachine::default(),
         budget: settings::Budget::default(),
         tickets: None,
+        release: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -741,9 +743,10 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "tehas setup",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            LEVEL_TOOLS,
             "install.sh --check",
         ],
-        "no checkout, no bootstrap: the installer did that"
+        "no checkout; bootstrap.sh user only when the check does not pass"
     );
     let setup_step = steps.iter().find(|s| s.what == "tehas setup").unwrap();
     assert_eq!(
@@ -925,6 +928,7 @@ impl Dirs {
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
                     tickets: None,
+                    release: None,
                 },
             )]),
             gateway: None,
@@ -1732,6 +1736,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
             "remove the app key setup was given",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            LEVEL_TOOLS,
             "install.sh --check",
         ]
     );
@@ -2893,4 +2898,55 @@ fn a_question_that_timed_out_counts_as_no_answer() {
         assert!(e.contains("acme-web"), "{e}");
         assert!(e.contains("no answer"), "{e}");
     }
+}
+
+const RELEASE_CHECK: &str = "--cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
+     --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus";
+
+#[test]
+fn a_create_over_a_release_whose_check_fails_levels_the_tools_first() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let check = format!(
+        "ask: incus exec acme-web {RELEASE_CHECK} --env {PATH} -- runuser -u tehas -- \
+         ./install.sh --check"
+    );
+    fake.answer(&check, 1, "");
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let at = |end: &str| {
+        calls
+            .iter()
+            .rposition(|c| c.starts_with("incus exec acme-web") && c.ends_with(end))
+            .unwrap_or_else(|| panic!("{end} not in {calls:#?}"))
+    };
+    let bootstrap = at("-- runuser -u tehas -- ./bootstrap.sh user");
+    assert!(
+        calls[bootstrap].contains(RELEASE_CHECK),
+        "the new tree's: {}",
+        calls[bootstrap]
+    );
+    let setup = calls
+        .iter()
+        .position(|c| c.contains("/bin/tehas setup --repo acme/web"))
+        .unwrap();
+    assert!(setup < bootstrap);
+    assert!(bootstrap < at("./install.sh --check"));
+    assert!(said.iter().any(|l| l == LEVEL_TOOLS), "{said:?}");
+}
+
+#[test]
+fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("bootstrap.sh")),
+        "{:#?}",
+        fake.calls()
+    );
+    assert!(
+        said.contains(&format!("{LEVEL_TOOLS}: already done")),
+        "{said:?}"
+    );
 }

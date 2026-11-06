@@ -1,13 +1,13 @@
 //! Overlap: the paths an issue names, where they meet a change's, and the
 //! command against a `gh` of the test's own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use millwright::github::{LINE_MAX, line_query};
 use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
 use serde_json::{Value, json};
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -174,12 +174,8 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
 
 // The command, with a `gh` that answers from a file or fails.
 
-fn stub(name: &str, answer: Option<&Value>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "industry-millwright-overlap-{}-{name}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+fn stub(name: &str, answer: Option<&Value>) -> TestDir {
+    let dir = TestDir::new(&format!("industry-millwright-overlap-{name}"));
     let script = match answer {
         Some(a) => {
             std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();

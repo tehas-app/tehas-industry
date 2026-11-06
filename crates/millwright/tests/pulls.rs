@@ -3,13 +3,13 @@
 //! reports, and the commands against a `gh` of the test's own.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 use millwright::pulls::{Keeper, Linked, Note, Pull, Titles, ago, cap_of, keep, keeper, stuck};
 use serde_json::{Value, json};
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 
 const BOT: &str = "factory-bot[bot]";
 const NEEDS: &str = "needs-human-attention";
@@ -315,13 +315,8 @@ fn answer() -> Value {
     ]}}}})
 }
 
-fn stub(name: &str, graphql: Option<&Value>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "industry-millwright-pulls-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
+    let dir = TestDir::new(&format!("industry-millwright-pulls-{name}"));
     let read = match graphql {
         Some(a) => {
             std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
