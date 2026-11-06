@@ -37,6 +37,25 @@
 #                                           and options, separated by a tab
 #   ask stale                               those older than MW_STALE_HOURS
 #   ask answer <id> <answer>                record the owner's answer
+#   hold add <scope> <who> <lifts-when> <text>
+#                                           a hold on the line: no ready, no
+#                                           label or body change on what it
+#                                           covers until it is lifted; prints
+#                                           its id. scope: all (every factory
+#                                           of the industry), factory (this
+#                                           one), factory:<name>, or
+#                                           issues:<n>[,<n>...] of this factory
+#   hold lift <id> <who>                    lifted, by a person or by the
+#                                           condition met (a pull request merged)
+#   hold list [all]                         the live holds on this factory, or
+#                                           every live hold of the industry, one
+#                                           a line: id, time, scope, factory,
+#                                           issues, who, lifts-when, text,
+#                                           separated by a tab
+#   hold free <issue>                       exits 0 when no live hold covers the
+#                                           issue; 2 when one does, printed as in
+#                                           list; any other exit is not read, so
+#                                           held too
 #   triage add <item> <verdict> <source> <filed-at> <planned> [security]
 #                                           one backlog item's verdict
 #                                           (millwright-triage); prints its id
@@ -69,7 +88,8 @@
 # everywhere, "industry" to every factory of its industry, "factory" to one
 # factory, "trait:lang=rust" to every factory with that trait in MW_TRAITS.
 # Any command first brings an older memory's tables up to date in place.
-# Exit: 0 done, 1 a failed query, 64 a bad command, 78 settings missing.
+# Exit: 0 done, 1 a failed query, 2 held (hold free), 64 a bad command, 78
+# settings missing.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
@@ -93,7 +113,7 @@ hours() {
   fi
 }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,63p' "$0" >&2; exit 64; }
+usage() { sed -n '6,84p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -239,8 +259,28 @@ audits_ddl="CREATE TABLE IF NOT EXISTS audits (
   ended_at TEXT,
   findings TEXT NOT NULL DEFAULT ''
 );"
+# One row per hold on the line (#307): what it covers, who set it and what
+# lifts it. Holds belong to the industry, so every factory's session of it
+# reads the one a session recorded and a lift reaches them all. A hold names
+# its factory unless it covers all of them; issues are stored as ',12,34,'
+# so one number matches whole.
+holds_ddl="CREATE TABLE IF NOT EXISTS holds (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('all', 'factory', 'issues')),
+  target TEXT CHECK ((scope = 'all') = (target IS NULL)),
+  issues TEXT CHECK ((scope = 'issues') = (issues IS NOT NULL)),
+  who TEXT NOT NULL CHECK (who != ''),
+  lifts_when TEXT NOT NULL CHECK (lifts_when != ''),
+  text TEXT NOT NULL,
+  lifted_at TEXT,
+  lifted_by TEXT
+);"
 migrate() {
   sql "$asks_ddl" || return 1
+  sql "$holds_ddl" || return 1
   sql "$audits_ddl" || return 1
   sql "$triage_ddl" || return 1
   local has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills has_ask_options steps=""
@@ -462,6 +502,79 @@ case "${1:-}" in
         [ -n "$(sql "SELECT id FROM asks WHERE id = $3 AND industry = $I AND factory = $F")" ] ||
           { echo "millwright: no ask $3 for $MW_FACTORY" >&2; exit 1; }
         sql "UPDATE asks SET answer = $(q "$4"), answered_at = $now WHERE id = $3"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  hold)
+    # The live holds that cover this factory, or one issue of it.
+    covers="industry = $I AND lifted_at IS NULL AND (scope = 'all' OR target = $F)"
+    hold_rows() {
+      sql -tabs "SELECT id, substr(at, 1, 16), scope, coalesce(target, '-'),
+          coalesce(trim(issues, ','), '-'), who, lifts_when, text
+        FROM holds WHERE $1 ORDER BY id"
+    }
+    case "${2:-}" in
+      add)
+        [ $# -ge 6 ] || usage
+        # `hold list` prints a row a line, its fields separated by a tab.
+        case "$3$4$5$6" in
+          *$'\t'* | *$'\n'*) echo "millwright: a hold may not hold a tab or a line break" >&2; exit 64 ;;
+        esac
+        [ -n "$4" ] || { echo "millwright: a hold names who set it" >&2; exit 64; }
+        [ -n "$5" ] || { echo "millwright: a hold names what lifts it" >&2; exit 64; }
+        [ -n "$6" ] || { echo "millwright: a hold says what it holds" >&2; exit 64; }
+        target=$F issues=NULL
+        case "$3" in
+          all) scope=all target=NULL ;;
+          factory) scope=factory ;;
+          factory:*)
+            scope=factory name=${3#factory:}
+            [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+              { echo "millwright: not a factory name: $name" >&2; exit 64; }
+            # A hold on a mistyped name would hold nothing, so the name must
+            # be a factory this machine has settings for.
+            [ "$name" = "$MW_FACTORY" ] || [ -f "${MW_CONFIG_DIR:-$HOME/.config/millwright}/$name.env" ] ||
+              { echo "millwright: no factory $name in ${MW_CONFIG_DIR:-$HOME/.config/millwright}" >&2; exit 64; }
+            target=$(q "$name")
+            ;;
+          issues:*)
+            scope=issues list=${3#issues:}
+            [[ $list =~ ^[0-9]+(,[0-9]+)*$ ]] ||
+              { echo "millwright: not issue numbers: $list" >&2; exit 64; }
+            issues=$(q ",$list,")
+            ;;
+          *) echo "millwright: not a hold scope: $3 (all, factory, factory:<name>, issues:<n>,...)" >&2; exit 64 ;;
+        esac
+        sql "INSERT INTO holds (at, industry, factory, scope, target, issues, who, lifts_when, text)
+          VALUES ($now, $I, $F, $(q "$scope"), $target, $issues, $(q "$4"), $(q "$5"), $(q "$6"));
+          SELECT last_insert_rowid();"
+        ;;
+      lift)
+        [ $# -ge 4 ] || usage
+        num "$3"
+        [ -n "$4" ] || { echo "millwright: a lift names who lifted it" >&2; exit 64; }
+        sql "UPDATE holds SET lifted_at = $now, lifted_by = $(q "$4")
+          WHERE id = $3 AND industry = $I AND lifted_at IS NULL;
+          SELECT changes();" | grep -qx 1 ||
+          { echo "millwright: no live hold $3 in $MW_INDUSTRY" >&2; exit 1; }
+        ;;
+      list)
+        case "${3:-}" in
+          '') hold_rows "$covers" ;;
+          all) hold_rows "industry = $I AND lifted_at IS NULL" ;;
+          *) usage ;;
+        esac
+        ;;
+      free)
+        [ $# -ge 3 ] || usage
+        num "$3"
+        # A failed read exits 1 here, never 0: a hold that was not read is
+        # not shown to be lifted.
+        out=$(hold_rows "$covers AND (scope != 'issues' OR issues LIKE $(q "%,$3,%"))") || exit 1
+        [ -z "$out" ] && exit 0
+        printf '%s\n' "$out"
+        exit 2
         ;;
       *) usage ;;
     esac
