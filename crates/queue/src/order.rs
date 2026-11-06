@@ -174,10 +174,7 @@ pub fn settle(order: &Order, view: &View) -> Order {
             epic.parts.iter().any(|part| {
                 matches!(
                     part.state,
-                    State::CanStart
-                        | State::Waits(_)
-                        | State::Unnamed(_)
-                        | State::NeedsApproval
+                    State::CanStart | State::Waits(_) | State::Unnamed(_) | State::NeedsApproval
                 )
             })
         }),
