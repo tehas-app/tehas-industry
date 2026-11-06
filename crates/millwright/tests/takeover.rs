@@ -6,11 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use millwright::takeover::{
-    Check, Ending, Evidence, LastRun, Pr, Seen, Source, Verdict, Work, Worktree, choose, classify,
-    default_branch, from_first_mail, last_run, mail_of_diff, origin_repo, parse_read,
-    refuse_running, render_pr, test_files,
+    CHECK_BOUND, Check, Ending, Evidence, LastRun, Pr, Seen, Source, Verdict, Work, Worktree,
+    check_bound, choose, classify, default_branch, from_first_mail, last_run, mail_of_diff,
+    origin_repo, parse_read, refuse_running, render_pr, test_files,
 };
 use testing::write_exe;
 
@@ -626,8 +627,12 @@ impl Fixture {
     }
 
     fn run_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
-            .arg("takeover")
+        self.command_in(dir, args).output().unwrap()
+    }
+
+    fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
+        c.arg("takeover")
             .args(["--repo", "acme/acme-web"])
             .args(args)
             .current_dir(dir)
@@ -642,8 +647,8 @@ impl Fixture {
             .env("MW_SSH_HOST", "acme-host")
             .env("MW_SSH_USER", "boss")
             .env_remove("MW_SSH_KEY")
-            .output()
-            .unwrap()
+            .env_remove("MW_TAKEOVER_CHECK_SECONDS");
+        c
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -777,12 +782,12 @@ fn ssh_gets_the_adapters_options_and_no_secret() {
         .unwrap();
     assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
     let args = std::fs::read_to_string(f.dir.join("ssh.args")).unwrap();
-    let first: Vec<&str> = args.lines().take(13).collect();
+    let first: Vec<&str> = args.lines().take(15).collect();
     assert_eq!(
         first.join(" "),
         format!(
             "-l boss -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60 \
-             -i {}/.ssh/factory -o IdentitiesOnly=yes acme-host",
+             -o ServerAliveCountMax=4 -i {}/.ssh/factory -o IdentitiesOnly=yes acme-host",
             f.dir.join("session").display()
         )
     );
@@ -1306,5 +1311,95 @@ fn bad_arguments_exit_64() {
     ] {
         let out = Command::new(bin).args(&args).output().unwrap();
         assert_eq!(code(&out), 64, "{args:?}");
+    }
+}
+
+#[test]
+fn the_check_bound_is_whole_seconds_in_range_or_an_error() {
+    assert_eq!(check_bound(None), Ok(CHECK_BOUND));
+    assert_eq!(check_bound(Some("90")), Ok(Duration::from_secs(90)));
+    assert_eq!(check_bound(Some("14400")), Ok(Duration::from_secs(14_400)));
+    for bad in ["0", "14401", "-1", "1.5", "30s", " 30"] {
+        assert!(check_bound(Some(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bad_check_bound_stops_before_the_host_is_asked() {
+    let f = Fixture::new();
+    let out = f
+        .command_in(&f.checkout(), &["12"])
+        .env("MW_TAKEOVER_CHECK_SECONDS", "forever")
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 78, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains("MW_TAKEOVER_CHECK_SECONDS"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!f.dir.join("ssh.args").exists(), "ssh ran");
+    f.assert_untouched();
+}
+
+/// Running, and not a zombie waiting for its parent.
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| {
+            s.rsplit_once(')')
+                .map(|(_, rest)| rest.trim_start().chars().next())
+        })
+        .flatten()
+        .is_some_and(|state| state != 'Z')
+}
+
+#[test]
+fn a_check_past_its_bound_fails_with_all_it_started_killed_and_the_worktree_kept() {
+    let f = Fixture::new();
+    f.commit_work();
+    f.fail_on("FAILED: test/a_test.sh: a case");
+    // The gate starts a child that holds its output open, then hangs itself.
+    let pids = f.dir.join("verify.pids");
+    write(
+        &f.dir.join("seed/scripts/verify.sh"),
+        &format!(
+            "#!/bin/bash\nsleep 60 &\necho \"$! $$\" >'{}'\necho 'gate started'\nsleep 60\n",
+            pids.display()
+        ),
+    );
+    f.move_main("true");
+    let start = Instant::now();
+    let out = f
+        .command_in(&f.checkout(), &["12"])
+        .env("MW_TAKEOVER_CHECK_SECONDS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(45),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(code(&out), 1, "{}{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("scripts/verify.sh --changed: FAILED, timed out after 1s"),
+        "{text}"
+    );
+    assert!(text.contains("gate started"), "{text}");
+    assert!(
+        f.tree().join("lib/numbers").is_file(),
+        "the worktree is kept"
+    );
+    let pids = std::fs::read_to_string(&pids).unwrap();
+    for pid in pids.split_whitespace() {
+        let pid: u32 = pid.parse().unwrap();
+        let gone = Instant::now();
+        // A killed process outside the call's reach is reaped by init, soon
+        // but not at once.
+        while alive(pid) {
+            assert!(gone.elapsed() < Duration::from_secs(10), "{pid} still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
