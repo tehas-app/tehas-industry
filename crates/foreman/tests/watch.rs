@@ -89,10 +89,7 @@ impl Setup {
 /// says the read failed and when, rather than showing nothing.
 #[tokio::test]
 async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
-    let s = setup_with(
-        fake_mcp::Script::default(),
-        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
-    );
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
     watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched, &Scrub::default()).await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
@@ -177,6 +174,27 @@ impl Setup {
             sink,
         ))
     }
+}
+
+/// The closed issues fixture with each close moved into the last few days.
+/// The read keeps only the closes in its window, and a pass reads its window
+/// off the real clock, so the fixture's fixed dates would age out of it.
+fn closed_pages_this_week() -> Vec<Value> {
+    let mut pages: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap();
+    let now = chrono::Utc::now();
+    let mut hours = 0;
+    for page in &mut pages {
+        let nodes = page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        for node in nodes {
+            hours += 6;
+            let at = now - chrono::Duration::hours(hours);
+            node["closedAt"] = json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        }
+    }
+    pages
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
@@ -573,10 +591,7 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
 async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
-    let s = setup_with(
-        fake_mcp::Script::default(),
-        Some(serde_json::from_str(include_str!("fixtures/closed-issues-pages.json")).unwrap()),
-    );
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
