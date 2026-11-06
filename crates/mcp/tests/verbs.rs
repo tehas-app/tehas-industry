@@ -143,6 +143,67 @@ fn status_sweep_says_stale() {
     );
 }
 
+/// A sweep whose newest work run of issue 12 is `run`.
+fn sweep_with_run(run: Value) -> fake::Fake {
+    fake::start(
+        sweep_script(status(json!({})))
+            .tool("factory_sessions", json!({"api": 1, "sessions": [run]})),
+    )
+}
+
+#[test]
+fn status_sweep_says_a_refused_start() {
+    // A start the factory refused before any step (status 78, no pull
+    // request): the cause is only in the park comment, so the stop says so.
+    let fake = sweep_with_run(json!({"id": "work-12-1", "kind": "work", "issue": 12,
+        "outcome": "refused", "seconds": 0, "ended": "2026-10-29T08:00:00Z"}));
+    let out = stdout(&run(&fake, "refused", &["status-sweep"]));
+    assert!(
+        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z refused\n"),
+        "{out}"
+    );
+    let asked: Vec<Value> = fake
+        .seen()
+        .iter()
+        .filter(|s| s.body["params"]["name"] == "factory_sessions")
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect();
+    assert_eq!(asked, [json!({"issue": 12, "kind": "work", "limit": 1})]);
+}
+
+#[test]
+fn status_sweep_leaves_other_stops_plain() {
+    for (name, last) in [
+        (
+            "parked",
+            json!({"issue": 12, "outcome": "parked", "failedStep": "develop"}),
+        ),
+        (
+            "refused-step",
+            json!({"issue": 12, "outcome": "refused", "failedStep": "review"}),
+        ),
+        ("other-issue", json!({"issue": 13, "outcome": "refused"})),
+    ] {
+        let fake = sweep_with_run(last);
+        let out = stdout(&run(&fake, name, &["status-sweep"]));
+        assert!(
+            out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
+            "{name}: {out}"
+        );
+    }
+}
+
+#[test]
+fn status_sweep_without_the_sessions_keeps_the_stop() {
+    // A key the sessions are closed to still sweeps: the stop has no word.
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let out = stdout(&run(&fake, "nosessions", &["status-sweep"]));
+    assert!(
+        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
+        "{out}"
+    );
+}
+
 #[test]
 fn status_sweep_without_a_status_fails() {
     let fake = fake::start(sweep_script(json!({"api": 1})));
