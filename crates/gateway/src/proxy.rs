@@ -408,22 +408,9 @@ fn issue_of(headers: &HeaderMap) -> Option<u64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-/// Headers that belong to one connection, not to the message.
-const HOP: [&str; 9] = [
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
 fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
     for (name, value) in from {
-        if name == header::HOST || HOP.contains(&name.as_str()) {
+        if name == header::HOST || settings::HOP.contains(&name.as_str()) {
             continue;
         }
         to.append(name.clone(), value.clone());
