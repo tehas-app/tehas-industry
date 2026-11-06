@@ -379,8 +379,15 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // The wizard's routes take only its key, so without one they stay shut
     // and foreman does not start.
     let wizard = settings.wizard.as_ref().and_then(|w| {
-        secret(settings::WIZARD_KEY, &mut problems)
-            .map(|key| auth::WizardAccess::new(w.url.clone(), key))
+        secret(settings::WIZARD_KEY, &mut problems).map(|key| {
+            auth::WizardAccess::new(w.url.clone(), key).with_factories(
+                settings
+                    .factories
+                    .keys()
+                    .filter(|f| settings.wizard(f))
+                    .cloned(),
+            )
+        })
     });
     let listen = config::loopback(foreman.listen).to_string();
 

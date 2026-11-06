@@ -291,6 +291,30 @@ impl Store {
         self.set(factory, WAITS, &json)
     }
 
+    /// The issue the wizard filed for `draft` of `factory`, as it answered
+    /// the first time: a retry returns it instead of filing again.
+    pub fn filed(&self, factory: &str, draft: &str) -> Result<Option<serde_json::Value>, String> {
+        match self.get(factory, &format!("wizard-draft:{draft}"))? {
+            Some(v) => serde_json::from_str(&v)
+                .map(Some)
+                .map_err(|e| format!("store: filed draft: {e}")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_filed(
+        &self,
+        factory: &str,
+        draft: &str,
+        issue: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.set(
+            factory,
+            &format!("wizard-draft:{draft}"),
+            &issue.to_string(),
+        )
+    }
+
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
         self.db()
             .query_row(
