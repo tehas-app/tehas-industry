@@ -403,6 +403,7 @@ fn status_shows_what_fails_and_for_how_long() {
         pools: Vec::new(),
         liveness: parts(&state, &down),
         alerts: state.alerts.clone(),
+        features: Vec::new(),
     };
     let text = industry::status::render(&snap, T + 90, None);
     assert!(

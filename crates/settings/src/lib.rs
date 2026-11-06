@@ -288,6 +288,27 @@ impl Settings {
             .or_else(|| self.foreman.as_ref().map(|f| f.tickets))
             .unwrap_or_default()
     }
+
+    /// The optional parts industry runs, by section name, in the order the
+    /// settings hold them: what the landing page and `industry status` list.
+    /// A section is on when it is present, whatever it holds: a `[gateway]`
+    /// with no servers is still on. Developers are on when one is named.
+    /// A section [`load`] refused gives no settings at all, so nothing here
+    /// is ever reported off for being malformed.
+    pub fn features(&self) -> Vec<&'static str> {
+        [
+            ("gateway", self.gateway.is_some()),
+            ("millwright", self.millwright.is_some()),
+            ("foreman", self.foreman.is_some()),
+            ("concierge", self.concierge.is_some()),
+            ("mcp", self.mcp.is_some()),
+            ("developers", !self.developers.is_empty()),
+            ("archive", self.archive.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
+    }
 }
 
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
