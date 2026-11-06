@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcp::Client;
 use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, ALLOWED, Look, Seen, State};
@@ -54,6 +55,12 @@ pub trait Facts: Send + Sync {
         factory: &str,
         words: &str,
     ) -> impl Future<Output = Result<Value, String>> + Send;
+}
+
+/// Whether a factory is open. Apart from [`Facts`], since the server asks this
+/// on every request and a tool never does.
+pub trait Gated: Send + Sync {
+    fn state(&self, factory: &str) -> State;
 }
 
 /// Results for a minute, so a burst does not reach the factory or GitHub.
@@ -103,6 +110,8 @@ pub struct Live {
     github: Anonymous,
     gates: Mutex<BTreeMap<String, State>>,
     kept: Mutex<Kept>,
+    /// Told when a gate closes outside a round, which nobody else would note.
+    closed: Notify,
 }
 
 fn clock() -> i64 {
@@ -187,10 +196,11 @@ impl Live {
             );
         }
         Ok(Live {
+            github: github.reserving(sites.len()),
             sites,
-            github,
             gates: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kept::default()),
+            closed: Notify::new(),
         })
     }
 
@@ -266,6 +276,9 @@ impl Live {
             repo_said: None,
         };
         let state = self.take(factory, &site.repo, &look, now);
+        if matches!(state, State::Closed { .. }) {
+            self.closed.notify_one();
+        }
         match (seen, state) {
             (Seen::Public, state) => state,
             (_, State::Open { .. }) => State::Closed {
@@ -276,11 +289,36 @@ impl Live {
         }
     }
 
+    /// When GitHub's allowance renews, if the gate was refused and told.
+    pub fn renews(&self) -> Option<i64> {
+        self.github.renews()
+    }
+
+    /// Ends when a recheck has found a gate closed.
+    pub async fn closed_outside_a_round(&self) {
+        self.closed.notified().await;
+    }
+
     fn open(&self, factory: &str) -> Result<&Site, String> {
         match (self.sites.get(factory), self.state(factory)) {
             (Some(site), State::Open { .. }) => Ok(site),
             _ => Err(CLOSED.to_owned()),
         }
+    }
+
+    /// `factory_issues`, kept as a result is: it is the same for every number,
+    /// so a run of lookups costs the factory one fetch.
+    async fn stages(&self, factory: &str, site: &Site) -> Result<Value, String> {
+        if let Some(v) = self.kept(factory, ISSUES) {
+            return Ok(v);
+        }
+        let issues = site
+            .client
+            .call(ISSUES, json!({}))
+            .await
+            .map_err(|_| UNREAD.to_owned())?;
+        self.keep(factory, ISSUES, &issues);
+        Ok(issues)
     }
 
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
@@ -289,6 +327,12 @@ impl Live {
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
         locked(&self.kept).put(factory, what, value.clone(), clock());
+    }
+}
+
+impl Gated for Live {
+    fn state(&self, factory: &str) -> State {
+        Live::state(self, factory)
     }
 }
 
@@ -320,11 +364,7 @@ impl Facts for Live {
         }
         let mut found = self.github.issue(&site.repo, number).await?;
         if found["exists"] == json!(true) {
-            let issues = site
-                .client
-                .call(ISSUES, json!({}))
-                .await
-                .map_err(|_| UNREAD.to_owned())?;
+            let issues = self.stages(factory, site).await?;
             found["stage"] = json!(stage_of(&issues, number));
         }
         let v = marked(found, "github and factory_issues");
