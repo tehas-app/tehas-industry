@@ -62,7 +62,8 @@ The chat never pushes, and its memory stays in its container, so there:
 - In place of step 3, put each change worth making in the backlog, where
   the owner's own review reads it. `file-issue search "Skill review:
   <factory>"` first. With an open item of that title, comment on it in the
-  backlog with only what it does not say yet; with none, file one with
+  backlog with only what it does not say yet (`file-issue comment <item>
+  <body-file>`); with none, file one with
   `file-issue new <the skill's component> low "Skill review: <factory>"
   <body-file>`. A line per change: what to change, where in the skill, and
   the cases or lessons that show it. Nothing new: no comment.

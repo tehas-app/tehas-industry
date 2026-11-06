@@ -143,8 +143,9 @@ Read only, apart from labels and one comment per item on the backlog itself.
    its files: a processed ticket that leaves out a known gate stops the run
    on it with the work done, as a pass-written issue would.
 5. **Mark the item:** label it `triaged` (keep `untriaged` off) and comment
-   one line: the verdict and the planned update. A comment on the backlog is
-   the only write phase 1 makes outside the memory.
+   one line, the verdict and the planned update, with `file-issue comment
+   <item> <body-file>`. A comment on the backlog is the only write phase 1
+   makes outside the memory.
 6. **Record:** `mw-mem triage add <item> <verdict> <source> <filed-at>
    "<planned update>" [security]`, where the source is `millwright` (the
    millwright's own findings), `loop` (the factory's proposals) or `other`,
@@ -173,8 +174,8 @@ Only the rows the owner approved, as approved.
   the factory has a planner and the item is a new work item, plan it there;
   where the body is already a cycle's issue (deliverables with paths and
   acceptance criteria), file it as written. Link it from the backlog item.
-- **Merge:** add the newer item's evidence to the older one as a comment,
-  link both ways.
+- **Merge:** add the newer item's evidence to the older one as a comment
+  (`file-issue comment <older item> <body-file>`), link both ways.
 - **Queue:** only rows the plan said to queue, and only through the pass's
   rules (not reserved, no overlap with running work, blockers set).
 - **Close:** a close the harness refuses is the owner's: give the commands
