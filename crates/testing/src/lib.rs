@@ -1,5 +1,5 @@
-//! What the crates' tests share. So far: the one helper that writes a script
-//! and then runs it.
+//! What the crates' tests share: the helper that writes a script and then
+//! runs it, and a scratch directory that removes itself.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -11,8 +11,65 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A fresh, empty directory under the system temp dir, removed with all it
+/// holds when the value drops, so a test leaves nothing behind whether it
+/// passes or panics. Runners keep their `/tmp` for weeks: a directory that
+/// outlives its test piles up until the disk or its inodes run out.
+///
+/// It dereferences to its `Path`, so `dir.join("x")` and `&dir` where a
+/// `&Path` is wanted both work, and it passes as a command's argument or
+/// environment value. Keep the value alive for as long as the test
+/// uses the directory: `let _dir = ...`, never `let _ = ...`.
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    /// `<temp>/<prefix>-<pid>-<n>`, made empty. `n` counts the directories
+    /// this process has made, since every test of a crate shares one process
+    /// id. A runner reuses process ids, so one an earlier run left under the
+    /// same name goes first.
+    pub fn new(prefix: &str) -> TestDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("TestDir: cannot make the directory");
+        TestDir(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TestDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// `body` at `path`, mode 0755, ready to run.
 ///
