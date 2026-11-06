@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use concierge::config::Config;
 use concierge::gate::{Seen, State};
 use concierge::github::{Anonymous, clean_words, last_page};
-use concierge::reach::{Facts, Kept, Live};
+use concierge::reach::{Facts, Kept, Live, OVERVIEW, STAGES, UNKNOWN_STAGE};
 use fake_mcp::Script;
 use serde_json::{Value, json};
 
@@ -421,6 +421,55 @@ async fn issue_finds_its_stage() {
         assert_eq!(v["stage"].as_str(), want, "{n}");
         assert_eq!(v["untrusted"], true);
         assert!(v["source"].is_string());
+    }
+}
+
+// Copied from tehas, console/mcp/src/tools.rs: `STAGES`, which names the
+// lists `factory_issues` gives. A stage tehas adds reads as "unknown" here
+// until this list and the test change with it.
+#[test]
+fn stages_are_the_ones_tehas_lists() {
+    assert_eq!(
+        STAGES,
+        [
+            "queued",
+            "planning",
+            "running",
+            "awaiting",
+            "stopped",
+            "completed"
+        ]
+    );
+}
+
+// Copied from tehas, console/mcp/src/tools.rs: keys `status()` gives for
+// `factory_status`. Only these go on to a visitor; a key tehas adds stays out
+// until someone decides on it here.
+#[test]
+fn overview_keys_are_the_ones_chosen() {
+    assert_eq!(
+        OVERVIEW,
+        ["paused", "planning", "queue", "stale", "hold", "repo"]
+    );
+}
+
+#[tokio::test]
+async fn an_issue_under_a_stage_not_known_is_unknown() {
+    let mut with_new = issues();
+    with_new["merging"] = json!([{"number": 8}]);
+    let s = setup_with(
+        dashboard_script().tool("factory_issues", with_new),
+        fake_mcp::KEY,
+    );
+    s.live.check(now()).await;
+    for (n, want) in [(8, Some(UNKNOWN_STAGE)), (3, Some("running")), (7, None)] {
+        s.github
+            .set(&format!("/repos/acme/web/issues/{n}"), 200, &an_issue());
+        let v = s.live.issue(F, n).await.unwrap();
+        assert_eq!(v["stage"].as_str(), want, "{n}");
+        if want.is_none() {
+            assert!(v["stage"].is_null(), "{n}");
+        }
     }
 }
 

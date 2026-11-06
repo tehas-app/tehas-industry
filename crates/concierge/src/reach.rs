@@ -22,12 +22,22 @@ const STATUS: &str = "factory_status";
 const ISSUES: &str = "factory_issues";
 /// Of `factory_status`, the keys that may go on. Copied by name, so a field
 /// tehas adds later stays out until someone decides on it.
-const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
-/// `factory_issues`'s stages of rows, in the order the dashboard reads them,
-/// with `planning`, which is a list of numbers, between the first two.
-const QUEUED: &str = "queued";
+pub const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
+/// `factory_issues`'s stages, in the order the dashboard reads them. Each is
+/// a list of rows but `planning`, which holds a list of numbers.
+pub const STAGES: [&str; 6] = [
+    "queued",
+    "planning",
+    "running",
+    "awaiting",
+    "stopped",
+    "completed",
+];
 const PLANNING: &str = "planning";
-const AFTER_PLANNING: [&str; 4] = ["running", "awaiting", "stopped", "completed"];
+/// The stage of an issue listed under a key this service does not know: a
+/// stage tehas added later. Not `null`, which says the dashboard lists it
+/// nowhere.
+pub const UNKNOWN_STAGE: &str = "unknown";
 const CLOSED: &str = "the concierge is closed for this project";
 const UNREAD: &str = "the factory could not be read";
 
@@ -116,27 +126,36 @@ fn marked(v: Value, source: &str) -> Value {
     Value::Object(out)
 }
 
-/// The stage the dashboard lists `number` under, if any.
-fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
-    let in_rows = |stage: &str| {
-        issues[stage]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|row| row["number"].as_u64() == Some(number))
-    };
-    if in_rows(QUEUED) {
-        return Some(QUEUED);
-    }
-    let planned = issues[PLANNING]["issues"]
-        .as_array()
+fn in_rows(rows: &Value, number: u64) -> bool {
+    rows.as_array()
         .into_iter()
         .flatten()
-        .any(|n| n.as_u64() == Some(number));
-    if planned {
-        return Some(PLANNING);
+        .any(|row| row["number"].as_u64() == Some(number))
+}
+
+/// The stage the dashboard lists `number` under, if any. Rows under a key
+/// that is not one of `STAGES` give `UNKNOWN_STAGE`.
+fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
+    for stage in STAGES {
+        let found = if stage == PLANNING {
+            issues[PLANNING]["issues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|n| n.as_u64() == Some(number))
+        } else {
+            in_rows(&issues[stage], number)
+        };
+        if found {
+            return Some(stage);
+        }
     }
-    AFTER_PLANNING.into_iter().find(|s| in_rows(s))
+    let elsewhere = issues
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, rows)| !STAGES.contains(&key.as_str()) && in_rows(rows, number));
+    elsewhere.then_some(UNKNOWN_STAGE)
 }
 
 impl Live {
