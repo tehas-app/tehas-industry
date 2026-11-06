@@ -1017,8 +1017,8 @@ check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
 chmod +x "$tmp/bin/industry-foreman"
-check "queue hands its arguments to industry-foreman, with the factory" "chat queue m1 move 12 1" \
-  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" move 12 1)"
+check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
 check "queue with no move is the read, with the factory alone" "chat queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
 rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
@@ -1272,5 +1272,18 @@ check "another salt gives another pick (or the same by chance, never the name)" 
 pick=$(MW_PSEUDONYMS=$tmp/probe.tsv ps "Clash Source")
 printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.tsv"
 check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
+
+# The queue takes no argument (the read) or one move as JSON; anything else
+# is a wrong call, stopped before settings or industry-foreman are looked at,
+# with both forms named.
+q() { MW_FACTORY=f1 "$here/queue" "$@"; }
+err=$(q next 2>&1 >/dev/null)
+check "queue next is not a move: 64" 64 $?
+check "and the usage names the read form" 1 "$(grep -c '^usage: queue  ' <<<"$err")"
+check "and the move's shape" 1 "$(grep -c '{"kind":"loose","issue":9,"at":0}' <<<"$err")"
+check "and says the argument was taken as a move" 1 "$(grep -c "takes a move as JSON, not 'next'" <<<"$err")"
+q '{}' '{}' >/dev/null 2>&1
+check "two arguments: 64" 64 $?
+check "queue --help prints the usage and exits 0" "1" "$("$here/queue" --help | grep -c '^usage: queue  ')"
 
 exit "$fails"
