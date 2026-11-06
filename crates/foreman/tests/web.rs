@@ -974,3 +974,336 @@ async fn queue_cli_fails_closed() {
     assert_eq!(run(&["queue"], Some("127.0.0.1:9")), Some(64));
     assert_eq!(run(&["nonsense"], None), Some(64));
 }
+
+// --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
+
+use foreman::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+
+const LANDING: &str = "industry.example.org";
+const WIZARD: &str = "http://wizard.tehas";
+const WIZARD_KEY: &str = "wizard-key-not-real";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+/// `server` with the sign-in and the wizard's access, and janit's landing
+/// cookie.
+async fn signed_server() -> (Server, Arc<Auth>, String) {
+    let s = server().await;
+    let gh = Arc::new(foreman::github::Gh::new(1, 2, String::new()));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(Arc::clone(&auth));
+    s.app
+        .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let id = auth
+        .session_for(Person::new("janit".into(), "gho_secret".into()), now)
+        .unwrap();
+    (s, auth, format!("industry_session={id}"))
+}
+
+/// A request with `headers`: the status, the headers and the body.
+async fn raw(
+    s: &Server,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (u16, hyper::HeaderMap, String) {
+    let stream = TcpStream::connect(s.addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", LANDING);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let resp = tx
+        .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn frame_path(origin: &str, challenge: &str) -> String {
+    format!(
+        "/auth/frame?origin={}&challenge={challenge}",
+        foreman::auth::form(origin)
+    )
+}
+
+/// The code in the frame page's script.
+fn code_in(page: &str) -> String {
+    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
+    page[at..at + 64].to_owned()
+}
+
+#[tokio::test]
+async fn the_frame_page_posts_only_to_the_wizard_origin() {
+    let (s, auth, cookie) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, _, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page.matches("<script").count(), 1, "{page}");
+    assert!(!page.contains("src="), "{page}");
+    let code = code_in(&page);
+    assert!(
+        page.contains(&format!(
+            "window.opener.postMessage({{code:\"{code}\"}},\"{WIZARD}\")"
+        )),
+        "{page}"
+    );
+    assert!(page.contains("window.close()"), "{page}");
+    assert!(!page.contains("gho_secret"));
+    assert!(auth.frame_take(&code, VERIFIER, now_secs()).is_some());
+
+    // Any other origin is refused before anything else.
+    for other in [
+        "http://evil.example",
+        "http://wizard.tehas/",
+        "http://wizard.tehas:8080",
+        "https://wizard.tehas",
+        "*",
+    ] {
+        let (status, _, body) = raw(
+            &s,
+            "GET",
+            &frame_path(other, &challenge(VERIFIER)),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{other}: {body}");
+        assert!(!body.contains("postMessage"));
+    }
+    for bad in ["", "short", &"A".repeat(44)] {
+        let (status, _, _) = raw(
+            &s,
+            "GET",
+            &frame_path(WIZARD, bad),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{bad}");
+    }
+
+    // Not signed in: the sign-in page, which comes back here.
+    let (status, _, page) = raw(&s, "GET", &path, &[], None).await;
+    assert_eq!(status, 200);
+    assert!(!page.contains("postMessage"), "{page}");
+    assert!(
+        page.contains(&format!(
+            "/auth/signin?back={}",
+            foreman::auth::form(&path).replace('&', "&amp;")
+        )),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn the_frame_page_is_not_framable() {
+    let (s, _, cookie) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, headers, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 200);
+    let csp = headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    // The one script is allowed by its hash, and nothing else inline is.
+    let at = page.find("<script>").unwrap() + "<script>".len();
+    let end = page[at..].find("</script>").unwrap() + at;
+    let hash = {
+        use base64::Engine;
+        use sha2::Digest;
+        base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&page[at..end]))
+    };
+    assert!(
+        csp.contains(&format!("script-src 'sha256-{hash}'")),
+        "{csp}"
+    );
+    assert_eq!(headers["cache-control"], "no-store");
+}
+
+#[tokio::test]
+async fn the_frame_page_is_only_on_the_landing_site() {
+    let (s, _, _) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let resp = s.send("GET", &path, CHAT, None, None).await;
+    assert_ne!(resp.status(), 200);
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A frame session for janit, the way the wizard gets one.
+async fn frame_session(s: &Server, cookie: &str) -> String {
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (_, _, page) = raw(s, "GET", &path, &[("cookie", cookie)], None).await;
+    let code = code_in(&page);
+    let (status, _, body) = raw(
+        s,
+        "POST",
+        "/wizard/take",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        Some(json!({"code": code, "verifier": VERIFIER})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    v["session"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn wizard_routes_without_the_key_are_401() {
+    let (s, _, cookie) = signed_server().await;
+    let session = frame_session(&s, &cookie).await;
+    let (status, _, body) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", &session),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!((status, body.as_str()), (200, "{\"login\":\"janit\"}"));
+
+    let wrong = [
+        vec![("x-industry-session", session.as_str())],
+        vec![
+            ("x-industry-wizard", "nope"),
+            ("x-industry-session", session.as_str()),
+        ],
+        vec![
+            ("x-industry-wizard", ""),
+            ("x-industry-session", session.as_str()),
+        ],
+        vec![
+            ("x-industry-wizard", "nope"),
+            ("x-industry-session", session.as_str()),
+            ("cookie", cookie.as_str()),
+        ],
+    ];
+    for headers in &wrong {
+        for (method, path) in [
+            ("GET", "/wizard/who"),
+            ("POST", "/wizard/take"),
+            ("GET", "/wizard/other"),
+        ] {
+            let (status, _, body) = raw(&s, method, path, headers, Some(json!({}))).await;
+            assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
+            assert!(!body.contains("janit"));
+        }
+    }
+    // The key without a live session is 401 too, and a cookie is no session.
+    for headers in [
+        vec![("x-industry-wizard", WIZARD_KEY)],
+        vec![
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", "nope"),
+        ],
+        vec![
+            ("x-industry-wizard", WIZARD_KEY),
+            ("cookie", cookie.as_str()),
+        ],
+    ] {
+        let (status, _, _) = raw(&s, "GET", "/wizard/who", &headers, None).await;
+        assert_eq!(status, 401, "{headers:?}");
+    }
+    // A code foreman never gave is 401.
+    let (status, _, _) = raw(
+        &s,
+        "POST",
+        "/wizard/take",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        Some(json!({"code": "0".repeat(64), "verifier": VERIFIER})),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_landing_sign_out_ends_the_frame_session() {
+    let (s, _, cookie) = signed_server().await;
+    let session = frame_session(&s, &cookie).await;
+    let (status, _, _) = raw(
+        &s,
+        "POST",
+        "/auth/signout",
+        &[
+            ("cookie", &cookie),
+            ("origin", &format!("http://{LANDING}")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 303);
+    let (status, _, _) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", &session),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
+    let s = server().await;
+    let gh = Arc::new(foreman::github::Gh::new(1, 2, String::new()));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(Arc::clone(&auth));
+    let id = auth
+        .session_for(Person::new("janit".into(), "gho_secret".into()), now_secs())
+        .unwrap();
+    let cookie = format!("industry_session={id}");
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, _, _) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 404);
+    let (status, _, _) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+}

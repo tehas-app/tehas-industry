@@ -156,3 +156,118 @@ fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     auth.start(&site, "/", 1_100 + STATE_TTL + 1).unwrap();
     assert_eq!(auth.pending(), 1);
 }
+
+// --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
+
+use foreman::auth::{Auth, HANDOFF_TTL, Person, challenge};
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+fn auth() -> Auth {
+    let gh = std::sync::Arc::new(foreman::github::Gh::new(1, 2, String::new()));
+    Auth::new(oauth(), gh)
+}
+
+fn janit() -> Person {
+    Person::new("janit".into(), "gho_secret".into())
+}
+
+#[test]
+fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
+    // RFC 7636, appendix B.
+    assert_eq!(
+        challenge(VERIFIER),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+}
+
+#[test]
+fn a_frame_code_is_used_once() {
+    let a = auth();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    let id = a
+        .frame_take(&code, VERIFIER, 1_010)
+        .expect("a frame session");
+    assert_eq!(a.frame_person(&id, 1_020).unwrap().login, "janit");
+    assert_eq!(a.frame_person(&id, 1_020).unwrap().token(), "gho_secret");
+    assert_eq!(a.frame_take(&code, VERIFIER, 1_011), None);
+}
+
+#[test]
+fn a_frame_code_needs_its_verifier() {
+    let a = auth();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    let other = "x".repeat(43);
+    assert_eq!(a.frame_take(&code, &other, 1_001), None);
+    // A wrong verifier uses the code up: no one gets to guess twice.
+    assert_eq!(a.frame_take(&code, VERIFIER, 1_002), None);
+    // A verifier too short to be one is refused, even with its own challenge.
+    let short = "abc";
+    let code = a.frame_code(&janit(), &challenge(short), 1_000).unwrap();
+    assert_eq!(a.frame_take(&code, short, 1_001), None);
+    assert_eq!(a.frame_take("not-a-code", VERIFIER, 1_001), None);
+}
+
+#[test]
+fn a_frame_code_is_dead_after_a_minute() {
+    let a = auth();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    assert_eq!(a.frame_take(&code, VERIFIER, 1_000 + HANDOFF_TTL + 1), None);
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    assert!(a.frame_take(&code, VERIFIER, 1_000 + HANDOFF_TTL).is_some());
+}
+
+#[test]
+fn a_frame_session_ends_when_idle() {
+    let a = auth();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    let id = a.frame_take(&code, VERIFIER, 1_000).unwrap();
+    assert!(a.frame_person(&id, 1_000 + IDLE).is_some());
+    assert!(a.frame_person(&id, 1_000 + 2 * IDLE + 1).is_none());
+    assert!(a.frame_person("nope", 1_000).is_none());
+}
+
+#[test]
+fn sign_out_ends_frame_sessions() {
+    let a = auth();
+    let landing = a.session_for(janit(), 1_000).unwrap();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    let frame = a.frame_take(&code, VERIFIER, 1_001).unwrap();
+    let other = Person::new("someone".into(), "gho_other".into());
+    let code = a.frame_code(&other, &challenge(VERIFIER), 1_000).unwrap();
+    let theirs = a.frame_take(&code, VERIFIER, 1_001).unwrap();
+    a.sign_out(Some(&format!("{COOKIE}={landing}")));
+    assert!(a.frame_person(&frame, 1_002).is_none());
+    assert!(a.frame_person(&theirs, 1_002).is_some());
+    assert!(
+        a.person(Some(&format!("{COOKIE}={landing}")), 1_002)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_frame_session_is_no_cookie_session() {
+    let a = auth();
+    let code = a.frame_code(&janit(), &challenge(VERIFIER), 1_000).unwrap();
+    let frame = a.frame_take(&code, VERIFIER, 1_001).unwrap();
+    assert!(
+        a.person(Some(&format!("{COOKIE}={frame}")), 1_002)
+            .is_none()
+    );
+}
+
+#[test]
+fn the_wizard_key_is_compared_whole_and_never_shown() {
+    let w = foreman::auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
+    assert!(w.admits(Some("k-secret")));
+    for bad in [
+        None,
+        Some(""),
+        Some("k-secre"),
+        Some("k-secret "),
+        Some("K-SECRET"),
+    ] {
+        assert!(!w.admits(bad), "{bad:?}");
+    }
+    assert!(!format!("{w:?}").contains("k-secret"));
+}
