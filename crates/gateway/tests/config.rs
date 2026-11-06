@@ -177,6 +177,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             settings::Pool {
                 ceiling: 1,
                 max_wait: 86_400,
+                stuck_after: settings::STUCK_AFTER_DEFAULT,
                 budget: settings::Budget::default(),
             },
         )]),

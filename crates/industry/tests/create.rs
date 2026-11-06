@@ -922,6 +922,7 @@ impl Dirs {
                 settings::Pool {
                     ceiling: 2,
                     max_wait: 86_400,
+                    stuck_after: settings::STUCK_AFTER_DEFAULT,
                     budget: settings::Budget::default(),
                 },
             )]),

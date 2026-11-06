@@ -441,6 +441,9 @@ fn factory(name: &str) -> industry::status::Factory {
         plan: Some(true),
         why: Some("given".to_owned()),
         held: 0,
+        stuck: false,
+        stuck_for: 0,
+        blockers: Vec::new(),
         problem: None,
         limit_at: Some(T),
     }
