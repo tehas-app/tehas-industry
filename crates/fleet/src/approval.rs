@@ -31,7 +31,7 @@ pub struct Approval {
 }
 
 /// Where the laptop reaches the host, the way `ssh` takes it.
-fn checked(target: &str) -> Result<&str, String> {
+pub(crate) fn checked(target: &str) -> Result<&str, String> {
     if target.is_empty() || target.starts_with('-') || target.contains(char::is_whitespace) {
         return Err(format!("{target:?} is not a host to ssh to"));
     }
