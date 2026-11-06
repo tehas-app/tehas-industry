@@ -7,6 +7,9 @@
 //! said yes to exactly those bytes. Nothing here reads a clock: `now` is
 //! always a parameter.
 //!
+//! Then the rollout's frame on the host: the lock one rollout of an
+//! industry holds for its whole run, and the steps it runs under it.
+//!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
 //! `industry`.
@@ -15,7 +18,9 @@ pub mod approval;
 pub mod hex;
 pub mod keys;
 pub mod layout;
+pub mod lock;
 pub mod plan;
+pub mod rollout;
 pub mod run;
 pub mod ticket;
 
