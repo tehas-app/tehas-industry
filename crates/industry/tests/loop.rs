@@ -190,6 +190,7 @@ fn settings_with(
         archive: None,
         fleet: None,
         developers: Default::default(),
+        apps: Default::default(),
     }
 }
 

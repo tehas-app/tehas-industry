@@ -91,6 +91,14 @@ Authorization: Bearer <key>
 The answer is the millwright's reply text of the turn that took the message. A
 sender reads only its own messages.
 
+- Senders' messages that wait together go in one turn with nothing else in it,
+  and each gets that turn's reply. A turn that says `NOTHING_NEW` answers `""`.
+- `waiting` carries no `answer`. Another sender's id, or an id that is no
+  sender's message, is 404.
+- A message pi did not take is answered with a note that says so. One whose
+  pi stopped before the turn ended goes to the next pi. Waiting messages do not
+  outlive a restart of industry-foreman: they stay `waiting`.
+
 ## Order of work
 
 1. The door. It stands alone and goes first.

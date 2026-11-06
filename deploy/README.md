@@ -688,6 +688,16 @@ curl -sS -H @sender-header -H 'content-type: application/json' \
   https://chat.<domain>/api/tehas/messages
 ```
 
+The answer to it is read with the same key, by the id:
+
+```
+curl -sS -H @sender-header https://chat.<domain>/api/tehas/messages/412
+```
+
+It is `{"state": "waiting"}` until the turn that took the message ends, then
+`{"state": "answered", "answer": "..."}` with the millwright's reply. A sender
+reads only its own messages: another's id is 404.
+
 To add one:
 
 1. Make its key and set it in industry's secrets, by the sender's name in

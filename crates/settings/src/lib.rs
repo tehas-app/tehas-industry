@@ -177,7 +177,27 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
-//! Anything missing or malformed is refused, with every problem listed, so a
+//! The apps industry deploys are optional too, and read by nothing yet: the
+//! deploy and rollback commands that use them are later parts of epic #415.
+//! Each `[[app]]` names one app: its repository, the one factory whose
+//! machine it deploys to, and `schema_floor`, the oldest store schema a
+//! release of it may run against. The floor is required, with no default, as
+//! a default would widen what a deploy accepts. Only a deploy or a rollback
+//! compares it with what a factory runs; [`load`] checks its shape alone. The
+//! name names the app's credential layer, so it is no factory's and none of
+//! industry's own, and no two apps share a factory.
+//! A malformed `[[app]]` does not stop the load: that app is left out and
+//! each of its defects is a note, as every program loads these settings.
+//!
+//! ```toml
+//! [[app]]
+//! name = "billing"
+//! repo = "acme/billing"  # the app's repository, not the factory's TEHAS_REPO
+//! factory = "acme-web"   # a factory of factories/
+//! schema_floor = 3       # a whole number, 0 or more
+//! ```
+//!
+//! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
 //! must set what tehas requires of an instance, because `create` hands those
@@ -284,6 +304,8 @@ pub struct Settings {
     pub archive: Option<Archive>,
     /// The industries and factories industry-fleet drives, when set.
     pub fleet: Option<Fleet>,
+    /// The apps industry deploys, by name.
+    pub apps: BTreeMap<String, App>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -382,6 +404,28 @@ pub struct Developer {
     pub name: String,
     pub project: String,
     pub pool: String,
+}
+
+/// An app industry deploys to one factory's machine: `[[app]]` in
+/// industry.toml. The module doc says what is checked.
+///
+/// ```toml
+/// [[app]]
+/// name = "billing"
+/// repo = "acme/billing"
+/// factory = "acme-web"
+/// schema_floor = 3
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    pub name: String,
+    /// The app's own repository, `owner/name`.
+    pub repo: String,
+    /// The factory whose machine it deploys to.
+    pub factory: String,
+    /// The oldest store schema a release of it may run against. Only a
+    /// deploy or a rollback compares it.
+    pub schema_floor: u64,
 }
 
 /// Headers that belong to one connection, not to the message. The gateway,
@@ -1119,6 +1163,10 @@ struct IndustryFile {
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
     fleet: Option<FleetFile>,
+    /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
+    /// that app alone, not the whole file.
+    #[serde(rename = "app", default)]
+    apps: Vec<toml::Value>,
 }
 
 /// `[fleet]` as written: one table per industry, so any other key directly
@@ -1163,6 +1211,17 @@ struct DeveloperFile {
     name: String,
     project: String,
     pool: String,
+}
+
+/// `schema_floor` is read as any value, so a missing or wrong one is a
+/// defect of its app, listed with its others, not a parse error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFile {
+    name: String,
+    repo: String,
+    factory: String,
+    schema_floor: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2403,6 +2462,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
+    let apps = apps(file.apps, &factories, &mut notes);
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -2418,6 +2478,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             archive,
             fleet,
             developers,
+            apps,
             notes,
         }),
         _ => Err(Problems(problems)),
@@ -2483,6 +2544,115 @@ fn developers(
                     name: d.name,
                     project: d.project,
                     pool: d.pool,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// The apps of `[[app]]`, each checked. A name names the app's credential
+/// layer, so it may be no factory's and none of industry's own; a factory
+/// takes one app.
+///
+/// A refused app is left out and each of its defects goes to `notes`, not to
+/// the problems that stop [`load`]: every program loads these settings, the
+/// loop and the gateway among them, and nothing reads an app yet. The deploy
+/// command refuses an app that is not here on its own.
+fn apps(
+    values: Vec<toml::Value>,
+    factories: &BTreeMap<String, Factory>,
+    notes: &mut Vec<String>,
+) -> BTreeMap<String, App> {
+    let mut out = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    for v in values {
+        let named = v
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        let a: AppFile = match v.try_into() {
+            Ok(a) => a,
+            Err(e) => {
+                let at = match named {
+                    Some(n) => format!("industry.toml: app {n:?}"),
+                    None => "industry.toml: app".to_owned(),
+                };
+                notes.push(format!("{at}: {}", e.message()));
+                continue;
+            }
+        };
+        let at = format!("industry.toml: app {:?}", a.name);
+        let mut ok = true;
+        if !is_name(&a.name) {
+            notes.push(format!(
+                "{at}: not a name (lowercase letters, digits and -)"
+            ));
+            ok = false;
+        } else if !seen.insert(a.name.clone()) {
+            notes.push(format!("{at}: twice"));
+            ok = false;
+        } else if factories.contains_key(&a.name) {
+            notes.push(format!("{at}: factory {:?}'s name; pick another", a.name));
+            ok = false;
+        } else if [
+            MILLWRIGHT,
+            CONCIERGE,
+            CHAT_NAME,
+            INDUSTRY_NAME,
+            GATEWAY_NAME,
+        ]
+        .contains(&a.name.as_str())
+        {
+            notes.push(format!(
+                "{at}: {:?} is one of industry's own names; pick another",
+                a.name
+            ));
+            ok = false;
+        }
+        if !is_repo(&a.repo) {
+            notes.push(format!("{at}: repo {:?} is not owner/name", a.repo));
+            ok = false;
+        }
+        if !factories.contains_key(&a.factory) {
+            notes.push(format!(
+                "{at}: factory {:?} is not a factory of factories/",
+                a.factory
+            ));
+            ok = false;
+        } else if let Some(other) = taken.get(&a.factory) {
+            notes.push(format!(
+                "{at}: factory {:?} is app {other:?}'s already; a factory takes one app",
+                a.factory
+            ));
+            ok = false;
+        } else {
+            taken.insert(a.factory.clone(), a.name.clone());
+        }
+        let floor = match &a.schema_floor {
+            None => {
+                notes.push(format!(
+                    "{at}: no schema_floor; it has no default, so set it"
+                ));
+                None
+            }
+            Some(toml::Value::Integer(n)) if *n >= 0 => Some(*n as u64),
+            Some(v) => {
+                notes.push(format!(
+                    "{at}: schema_floor {v} is not a whole number of 0 or more"
+                ));
+                None
+            }
+        };
+        if let (true, Some(schema_floor)) = (ok, floor) {
+            out.insert(
+                a.name.clone(),
+                App {
+                    name: a.name,
+                    repo: a.repo,
+                    factory: a.factory,
+                    schema_floor,
                 },
             );
         }

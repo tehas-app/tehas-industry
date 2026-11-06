@@ -69,6 +69,7 @@ fn event_and_move_when_idle_are_prompts() {
 
 fn sender(text: &str) -> Input {
     Input::Sender {
+        id: 7,
         name: "work-session".into(),
         text: text.into(),
     }
@@ -1379,4 +1380,40 @@ fn the_shift_in_progress_is_read_for_the_line_record() {
     assert_eq!(next.started, 32 * MIN);
     assert_eq!(next.peak, 0);
     assert_eq!(next.last_end.as_deref(), Some("context"));
+}
+
+fn sender_with(id: i64, text: &str) -> Input {
+    Input::Sender {
+        id,
+        name: "work-session".into(),
+        text: text.into(),
+    }
+}
+
+#[test]
+fn senders_messages_that_wait_together_go_in_one_turn_of_their_own() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(Input::Admin("hello".into())), vec![prompt("hello")]);
+    assert!(p.on(sender_with(3, "hold #12")).is_empty());
+    assert!(p.on(sender_with(4, "lift #9")).is_empty());
+    // The administrator's turn carried none of them.
+    assert!(p.take_asked().is_empty());
+    let both = format!(
+        "{}\n\n> hold #12\n\n{}\n\n> lift #9",
+        sender_frame("work-session"),
+        sender_frame("work-session")
+    );
+    assert_eq!(p.on(Input::TurnEnd), vec![prompt(&both)]);
+    assert_eq!(p.take_asked(), vec![3, 4]);
+    assert!(p.take_asked().is_empty());
+}
+
+#[test]
+fn a_senders_message_no_turn_answered_goes_to_the_next_pi() {
+    let mut p = idle_at(0);
+    assert_eq!(p.on(sender_with(3, "hold #12")), vec![framed("hold #12")]);
+    p.on(Input::Down(10));
+    assert!(p.take_asked().is_empty());
+    assert_eq!(p.on(Input::Up), vec![framed("hold #12")]);
+    assert_eq!(p.take_asked(), vec![3]);
 }
