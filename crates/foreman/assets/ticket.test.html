@@ -208,6 +208,29 @@ check("a_question_is_answered_by_its_buttons", async () => {
   assert(barred.root.querySelector(".tk-choice").disabled, "a barred answer can be pressed");
 });
 
+check("the_assistant_answers_and_its_proposal_is_a_press", async () => {
+  const chat = view().chat.concat([
+    { id: 9, at: 1762300300, kind: "assistant", text: "It waits on #423. <b>bold</b> " + LONG },
+    { id: 10, at: 1762300300, kind: "propose", press: { kind: "plan" }, text: "Plan", enabled: true, why: null },
+    { id: 11, at: 1762300300, kind: "propose", press: { kind: "start" }, text: "Start", enabled: false, why: "It is assigned already." },
+  ]);
+  const { root, server } = await page(view({ chat, assistant: { on: true, thinking: true } }));
+  const them = root.querySelector(".tk-msg.them");
+  assert(them && them.textContent.includes("<b>bold</b>"), "the answer is not shown as text");
+  assert(them.querySelector('a[href="/acme-web/ticket/423"]'), "the answer's #423 is not a link");
+  assert(!them.querySelector(".tk-log"), "an answer can be added to the logbook");
+  assert(root.querySelector(".tk-thinking"), "no sign that the assistant is answering");
+  const buttons = root.querySelectorAll(".tk-propose button");
+  assert(buttons.length === 2, "proposals " + buttons.length);
+  assert(buttons[1].disabled && buttons[1].title === "It is assigned already.", "a refused proposal can be pressed");
+  buttons[0].click();
+  await settle();
+  const posts = server.posts(BASE + "/act");
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ kind: "plan" }), JSON.stringify(posts));
+  const wide = document.documentElement.scrollWidth;
+  assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
+});
+
 check("the_stream_redraws_the_page", async () => {
   const { root, streams } = await page(view());
   assert(streams.all.length === 1 && streams.all[0].url === BASE + "/events", "no stream of this ticket");

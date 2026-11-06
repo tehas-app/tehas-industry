@@ -1124,15 +1124,15 @@ fn held_back_says_why_a_held_issue_does_not_start() {
     for (state, want) in [
         (
             State::Unnamed(Unnamed::NoMarker),
-            "tehas holds it, and no comment names its blockers; the dispatcher counts a marker from an allowed account only",
+            "tehas holds it, and no comment names its blockers; the dispatcher counts a `<!-- tehas:blocked by=N -->` marker from an allowed account only",
         ),
         (
             State::Unnamed(Unnamed::Edited),
             "its blocker marker was edited by another account, so the dispatcher does not count it",
         ),
         (
-            State::Unnamed(Unnamed::Unreadable),
-            "its blocker marker does not read; check the numbers after `tehas:blocked by=`",
+            State::Unreadable,
+            "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it",
         ),
         (
             State::Unnamed(Unnamed::InBody),
@@ -1151,12 +1151,7 @@ fn held_back_says_why_a_held_issue_does_not_start() {
 #[test]
 fn the_page_holds_the_queues_words_for_each_reason() {
     let js = include_str!("../assets/chat.js");
-    for why in [
-        Unnamed::NoMarker,
-        Unnamed::Edited,
-        Unnamed::Unreadable,
-        Unnamed::InBody,
-    ] {
+    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
         let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unnamed(why))).unwrap();
         let line = format!("{why:?}: {},", serde_json::to_string(&said).unwrap());
         assert!(js.contains(&line), "chat.js lacks {line}");
@@ -1165,4 +1160,12 @@ fn the_page_holds_the_queues_words_for_each_reason() {
             json!({ "Unnamed": format!("{why:?}") })
         );
     }
+    // A marker that does not read is a state of its own, a bare string.
+    let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unreadable)).unwrap();
+    let line = format!("Unreadable: {},", serde_json::to_string(&said).unwrap());
+    assert!(js.contains(&line), "chat.js lacks {line}");
+    assert_eq!(
+        serde_json::to_value(State::Unreadable).unwrap(),
+        json!("Unreadable")
+    );
 }

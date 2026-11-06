@@ -1335,3 +1335,70 @@ fn the_chat_page_hands_its_script_who_is_signed_in() {
     assert!(html.contains("data-login=\"\""), "{html}");
     assert!(!html.contains("{{login}}"), "{html}");
 }
+
+fn landing_of(s: &Value) -> String {
+    pages::landing(
+        Some(s),
+        &known(),
+        &[FACTORY.to_owned()],
+        &pages::Landing {
+            login: None,
+            now: 1793280030,
+            domain: Some("example.org".to_owned()),
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    )
+}
+
+/// A stuck factory shows as stuck with what each issue waits on, and not as
+/// held, whatever its held clock kept. A blocker is the factory's text and
+/// is escaped.
+#[test]
+fn the_landing_page_shows_a_stuck_factory_with_its_blockers() {
+    let mut s = status();
+    let api = &mut s["pools"][0]["factories"][1];
+    api["stuck"] = json!(true);
+    api["stuck_for"] = json!(1830);
+    api["blockers"] = json!([
+        "wait #1318: tehas:blocked holds it: #1211 is open",
+        "skip #664: <b>a planning session</b> is open on it",
+    ]);
+    let html = landing_of(&s);
+    for want in [
+        "stuck 1830 s: room and issues in line, nothing started",
+        "<li>wait #1318: tehas:blocked holds it: #1211 is open</li>",
+        "<li>skip #664: &lt;b&gt;a planning session&lt;/b&gt; is open on it</li>",
+    ] {
+        assert!(html.contains(want), "{want:?} not in {html}");
+    }
+    assert!(!html.contains("held 600 s"), "stuck, not held: {html}");
+    assert!(!html.contains("<b>a planning"), "{html}");
+}
+
+/// A stuck factory whose tehas does not say its blockers is still shown
+/// stuck, and the page says where to look.
+#[test]
+fn a_stuck_factory_with_no_blockers_says_where_to_look() {
+    let mut s = status();
+    s["pools"][0]["factories"][1]["stuck"] = json!(true);
+    s["pools"][0]["factories"][1]["stuck_for"] = json!(1830);
+    let html = landing_of(&s);
+    assert!(html.contains("stuck 1830 s"), "{html}");
+    assert!(html.contains("tehas dispatch --dry-run"), "{html}");
+}
+
+/// A factory not reported stuck shows nothing stuck, as one written before
+/// the field existed does.
+#[test]
+fn a_factory_not_stuck_shows_nothing_stuck() {
+    let mut s = status();
+    let html = landing_of(&s);
+    assert!(!html.contains("stuck"), "{html}");
+    s["pools"][0]["factories"][1]["stuck"] = json!(false);
+    s["pools"][0]["factories"][1]["stuck_for"] = json!(90);
+    let html = landing_of(&s);
+    assert!(!html.contains("stuck"), "{html}");
+    assert!(html.contains("held 600 s"), "{html}");
+}

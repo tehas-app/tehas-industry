@@ -36,10 +36,14 @@ const RUNNING: &str = "tehas:running";
 const PLANNING: &str = "tehas:planning";
 const BLOCKED: &str = "tehas:blocked";
 const EPIC: &str = "epic";
-const MARKER: &str = "tehas:blocked by=";
+/// What follows `tehas:blocked` in a marker, before its list.
+const BY: &str = " by=";
 /// The HTML comment a marker may be written in. It is not required.
 const WRAP: &str = "<!-- ";
 const WRAP_END: &str = " -->";
+/// What the dispatcher's `blocked_ok` looks for to count a comment as a
+/// hold: a wrapped marker.
+const COUNTED: &str = "<!-- tehas:blocked";
 /// tehas reads up to 20 numbers from a marker.
 const MARKER_MAX: usize = 20;
 /// Labels of the flows the dispatcher keeps a tehas:blocked issue out of
@@ -165,91 +169,142 @@ enum Marker {
     Unreadable,
 }
 
+/// Which markers a reader takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reads {
+    /// Only wrapped ones, as the dispatcher's `blockers` does for a hold.
+    Wrapped,
+    /// Bare ones too, for an epic's parts.
+    Any,
+}
+
 /// The one reading of a blocked marker, for an epic's parts and for a
 /// hold alike. The rules:
 ///
 /// - The marker is `tehas:blocked by=` and a list of numbers and commas
-///   right after it. A mention followed by no number or comma is prose
-///   naming the marker, not one. The first marker in the text counts.
-/// - The `<!-- ... -->` wrapper is not required. When the marker opens with
-///   `<!-- `, ` -->` must follow the list; without it, the list must end the
-///   text or be followed by white space.
+///   right after it. A bare mention followed by no number or comma is prose
+///   naming the marker, not one.
+/// - When the marker opens with `<!-- `, ` -->` must follow the list. A
+///   bare list must end the text or be followed by white space. A hold reads
+///   only wrapped markers, as the dispatcher does (`Reads::Wrapped`); an
+///   epic's parts read bare ones too (`Reads::Any`).
+/// - A wrapped `<!-- tehas:blocked` is always a marker, even with no
+///   ` by=` or no list after it: the dispatcher counts it as one.
 /// - Each number is 1 to 9 digits with no leading zero, and no part is
 ///   empty. `012` is refused rather than read as 12: it is how a
 ///   hand-edited marker looks when it has gone wrong.
 /// - A list longer than `MARKER_MAX` is refused as a whole, never cut:
 ///   cutting it hides a blocker.
-///
-/// A marker that breaks a rule is `Unreadable`.
-fn marker(body: &str) -> Marker {
+/// - A marker that breaks a rule is skipped, as the dispatcher skips it.
+///   The first wrapped marker that reads counts, else the first bare one
+///   that reads. When there are markers and none of them reads, the text is
+///   `Unreadable`.
+fn marker(body: &str, reads: Reads) -> Marker {
+    let mut seen = false;
+    let mut bare = None;
     let mut from = 0;
-    while let Some(i) = body[from..].find(MARKER) {
+    while let Some(i) = body[from..].find(BLOCKED) {
         let at = from + i;
-        from = at + MARKER.len();
-        let rest = &body[from..];
+        from = at + BLOCKED.len();
+        let wrapped = body[..at].ends_with(WRAP);
+        if !wrapped && reads == Reads::Wrapped {
+            continue;
+        }
+        let rest = body[from..].strip_prefix(BY).unwrap_or("");
         let len = rest
             .bytes()
             .take_while(|b| b.is_ascii_digit() || *b == b',')
             .count();
-        if len == 0 {
+        if len == 0 && !wrapped {
             continue;
         }
+        seen = true;
         let after = &rest[len..];
-        let ends = if body[..at].ends_with(WRAP) {
+        let ends = if wrapped {
             after.starts_with(WRAP_END)
         } else {
             after.chars().next().is_none_or(char::is_whitespace)
         };
         let parts: Vec<&str> = rest[..len].split(',').collect();
-        let ok = ends
+        let ok = len > 0
+            && ends
             && parts.len() <= MARKER_MAX
             && parts
                 .iter()
                 .all(|p| !p.is_empty() && p.len() <= 9 && !p.starts_with('0'));
         if !ok {
-            return Marker::Unreadable;
+            continue;
         }
-        return Marker::On(parts.iter().filter_map(|p| p.parse().ok()).collect());
+        let numbers: Vec<u64> = parts.iter().filter_map(|p| p.parse().ok()).collect();
+        if wrapped {
+            return Marker::On(numbers);
+        }
+        bare.get_or_insert(numbers);
     }
-    Marker::None
+    match bare {
+        Some(numbers) => Marker::On(numbers),
+        None if seen => Marker::Unreadable,
+        None => Marker::None,
+    }
 }
 
 /// What the newest comment with a marker that `counts` says.
 fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Marker {
     nodes(&issue["comments"])
         .filter(|c| counts(c))
-        .map(|c| marker(c["body"].as_str().unwrap_or("")))
+        .map(|c| marker(c["body"].as_str().unwrap_or(""), Reads::Any))
         .filter(|m| *m != Marker::None)
         .last()
         .unwrap_or(Marker::None)
 }
 
-/// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it:
-/// the blockers the newest comment by one of `markers` with a marker names,
-/// or why there are none it can name. A marker in the body is not read by
-/// the dispatcher; it is looked for only to say where the marker went.
-fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Result<Vec<u64>, Unnamed> {
+/// What a hold reads of a blocked issue.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// The blockers its counted marker names.
+    On(Vec<u64>),
+    /// Its counted marker does not read.
+    Unreadable,
+    /// It has no counted marker, for this reason.
+    Unnamed(Unnamed),
+}
+
+/// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it.
+/// It takes the newest comment by one of `markers` that contains
+/// `<!-- tehas:blocked`, as the dispatcher picks it, so a comment with only
+/// a bare marker never holds and a newer wrapped marker that does not read
+/// never falls back to an older one. In that comment it reads only wrapped
+/// markers and takes the first that reads, as the dispatcher's `blockers`
+/// does. When someone else edited that comment it counts for nothing
+/// (`Edited`); a comment none of whose wrapped markers reads is
+/// `Unreadable`. The dispatcher does not read the body: it is looked at only
+/// to say where a marker went (`InBody`), never to hold.
+fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     fn login(v: &Value) -> Option<&str> {
         v["login"].as_str().map(bare)
     }
     let Some(newest) = nodes(&issue["comments"])
         .filter(|c| {
-            login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
-                && marker(c["body"].as_str().unwrap_or("")) != Marker::None
+            c["body"].as_str().is_some_and(|b| b.contains(COUNTED))
+                && login(&c["author"]).is_some_and(|a| markers.iter().any(|m| bare(m) == a))
         })
         .last()
     else {
-        return Err(match marker(issue["body"].as_str().unwrap_or("")) {
-            Marker::None => Unnamed::NoMarker,
-            Marker::On(_) | Marker::Unreadable => Unnamed::InBody,
-        });
+        return Held::Unnamed(
+            match marker(issue["body"].as_str().unwrap_or(""), Reads::Wrapped) {
+                Marker::None => Unnamed::NoMarker,
+                Marker::On(_) | Marker::Unreadable => Unnamed::InBody,
+            },
+        );
     };
     if !newest["editor"].is_null() && login(&newest["editor"]) != login(&newest["author"]) {
-        return Err(Unnamed::Edited);
+        return Held::Unnamed(Unnamed::Edited);
     }
-    match marker(newest["body"].as_str().unwrap_or("")) {
-        Marker::On(on) => Ok(on),
-        Marker::None | Marker::Unreadable => Err(Unnamed::Unreadable),
+    // The comment carries `<!-- tehas:blocked`, which is always a marker, so
+    // no reading here is `None`; were it, nothing would read all the same.
+    match marker(newest["body"].as_str().unwrap_or(""), Reads::Wrapped) {
+        Marker::On(on) => Held::On(on),
+        Marker::None | Marker::Unreadable => Held::Unreadable,
     }
 }
 
@@ -340,8 +395,11 @@ pub fn state(
     // counts says on what. Without one, tehas holds the issue all the same.
     if labels.contains(BLOCKED) {
         match held_by(issue, markers) {
-            Err(why) => return State::Unnamed(why),
-            Ok(on) => {
+            Held::Unnamed(why) => return State::Unnamed(why),
+            // tehas holds it, and it waits on a person to mend the marker,
+            // not on other issues.
+            Held::Unreadable => return State::Unreadable,
+            Held::On(on) => {
                 let on: Vec<u64> = on.into_iter().filter(|b| open.contains(b)).collect();
                 if !on.is_empty() {
                     return State::Waits(on);
@@ -1716,12 +1774,8 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
         .flatten()
         .filter(|c| c["running"].as_bool() == Some(true))
         .count();
-    let building = match &status["queue"]["building"] {
-        Value::Number(n) => usize::try_from(n.as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
-        Value::Array(a) => a.len(),
-        _ => 0,
-    };
-    Ok(u32::try_from(cycles.max(building)).unwrap_or(u32::MAX))
+    let building = mcp::verbs::count(&status["queue"]["building"], "queue.building")?.unwrap_or(0);
+    Ok(u32::try_from((cycles as u64).max(building)).unwrap_or(u32::MAX))
 }
 
 fn names(ns: &[u64]) -> String {
@@ -1876,22 +1930,34 @@ mod tests {
     #[test]
     fn markers_read_by_one_rule_set() {
         let on = Marker::On(vec![12, 34]);
-        assert_eq!(marker("<!-- tehas:blocked by=12,34 -->"), on);
-        assert_eq!(marker("tehas:blocked by=12,34"), on);
-        assert_eq!(marker("Waits. tehas:blocked by=12,34\nmore"), on);
+        assert_eq!(marker("<!-- tehas:blocked by=12,34 -->", Reads::Any), on);
+        assert_eq!(marker("tehas:blocked by=12,34", Reads::Any), on);
         assert_eq!(
-            marker("the `tehas:blocked by=` marker, then tehas:blocked by=12,34"),
+            marker("Waits. tehas:blocked by=12,34\nmore", Reads::Any),
             on
         );
-        assert_eq!(marker("no marker"), Marker::None);
-        assert_eq!(marker("the `tehas:blocked by=` marker"), Marker::None);
+        assert_eq!(
+            marker(
+                "the `tehas:blocked by=` marker, then tehas:blocked by=12,34",
+                Reads::Any
+            ),
+            on
+        );
+        assert_eq!(marker("no marker", Reads::Any), Marker::None);
+        assert_eq!(
+            marker("the `tehas:blocked by=` marker", Reads::Any),
+            Marker::None
+        );
         let twenty: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
         assert_eq!(
-            marker(&format!("tehas:blocked by={}", twenty.join(","))),
+            marker(
+                &format!("tehas:blocked by={}", twenty.join(",")),
+                Reads::Any
+            ),
             Marker::On((1..=20).collect())
         );
         assert_eq!(
-            marker("tehas:blocked by=999999999"),
+            marker("tehas:blocked by=999999999", Reads::Any),
             Marker::On(vec![999_999_999])
         );
         for bad in [
@@ -1905,10 +1971,46 @@ mod tests {
             "tehas:blocked by=12abc",
             "<!-- tehas:blocked by=2 and 3 -->",
             "<!-- tehas:blocked by=2",
+            "<!-- tehas:blocked by=#12 -->",
+            "<!-- tehas:blocked by= 12 -->",
+            "<!-- tehas:blocked -->",
+            "the `<!-- tehas:blocked by=` marker",
             "tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21",
         ] {
-            assert_eq!(marker(bad), Marker::Unreadable, "{bad}");
+            assert_eq!(marker(bad, Reads::Any), Marker::Unreadable, "{bad}");
         }
+        // A hold reads only wrapped markers, and skips one that does not read.
+        assert_eq!(
+            marker("tehas:blocked by=12,34", Reads::Wrapped),
+            Marker::None
+        );
+        assert_eq!(
+            marker(
+                "tehas:blocked by=5 <!-- tehas:blocked by=05 --> <!-- tehas:blocked by=6 -->",
+                Reads::Wrapped
+            ),
+            Marker::On(vec![6])
+        );
+        assert_eq!(
+            marker(
+                "tehas:blocked by=5 <!-- tehas:blocked by=05 -->",
+                Reads::Wrapped
+            ),
+            Marker::Unreadable
+        );
+        // For an epic, the first wrapped marker that reads comes before a
+        // bare one, and a bare one that reads before none.
+        assert_eq!(
+            marker("tehas:blocked by=5 <!-- tehas:blocked by=6 -->", Reads::Any),
+            Marker::On(vec![6])
+        );
+        assert_eq!(
+            marker(
+                "tehas:blocked by=5 <!-- tehas:blocked by=06 -->",
+                Reads::Any
+            ),
+            Marker::On(vec![5])
+        );
     }
 
     /// The window's start as `since` takes it, and the reading back of

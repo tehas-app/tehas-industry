@@ -109,6 +109,12 @@ pub enum ChatKind {
     /// A press that posted to the logbook: its text is what it did, in
     /// plain words. Everyone's chat about the ticket shows it.
     Press,
+    /// The assistant's answer in this person's chat.
+    Assistant,
+    /// A press the assistant proposed, as the JSON of a
+    /// `queue::ticket::Action`: a button in this person's chat that goes
+    /// through the page's own press.
+    Propose,
 }
 
 impl ChatKind {
@@ -116,6 +122,8 @@ impl ChatKind {
         match self {
             ChatKind::Say => "say",
             ChatKind::Press => "press",
+            ChatKind::Assistant => "assistant",
+            ChatKind::Propose => "propose",
         }
     }
 
@@ -123,6 +131,8 @@ impl ChatKind {
         match s {
             "say" => Some(ChatKind::Say),
             "press" => Some(ChatKind::Press),
+            "assistant" => Some(ChatKind::Assistant),
+            "propose" => Some(ChatKind::Propose),
             _ => None,
         }
     }

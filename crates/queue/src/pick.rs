@@ -13,8 +13,11 @@ pub enum State {
     /// Waits for these issues to close first.
     Waits(Vec<u64>),
     /// tehas holds it (`tehas:blocked`) on no blocker industry can name,
-    /// for this reason.
+    /// for this reason. For the fields it stands as a wait does.
     Unnamed(Unnamed),
+    /// Held by a blocked marker that does not read: tehas holds it, and
+    /// nobody can see on what. For the fields it stands as a wait does.
+    Unreadable,
     NeedsApproval,
     /// Held by someone (`MW_RESERVED`, or in review): never marked.
     Reserved,
@@ -24,16 +27,15 @@ pub enum State {
 }
 
 /// Why a held issue names no blocker. Each is one path through the reading
-/// of its markers, so a person knows where to look.
+/// of its markers, so a person knows where to look. A counted marker that
+/// does not read is `State::Unreadable`, not one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unnamed {
-    /// No comment marker from an account the dispatcher counts.
+    /// No wrapped comment marker from an account the dispatcher counts.
     NoMarker,
     /// The newest counted marker was edited by an account other than its
     /// author.
     Edited,
-    /// The newest counted marker does not read.
-    Unreadable,
     /// The only marker is in the issue body, which tehas does not read.
     InBody,
 }

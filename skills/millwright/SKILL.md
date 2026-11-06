@@ -509,6 +509,32 @@ factory's own pull requests only, once each: a person's and a takeover branch
 are not the line's work. A pass that has already labelled before reading still
 reports the list; it just stops there.
 
+### A factory reported stuck
+
+Industry's loop reports a factory stuck when it has room by its own caps,
+issues in line and every slot it could use, and has started nothing for
+longer than its pool's `stuck_after` (1800 s unless the pool sets it). It
+is said once in the loop's journal (`<factory>: stuck: ...`), shown in
+industry's `industry status` as `(stuck <n> s: nothing started)` and on the
+landing page beside the factory, and cleared on its next start (`<factory>:
+no longer stuck`). Stuck is not held: nothing industry decides keeps the
+factory from starting. Every issue in line waits on something.
+
+On a stuck report, in that factory's pass:
+
+1. Read what each issue in line waits on. The landing page lists the blockers
+   when the factory's tehas says them; when it does not, `factory decisions`
+   (the dispatcher's `wait`, `skip` and `hold` lines) does.
+2. Clear what the grant lets you: a blocker that has closed, a stale block,
+   a part that can be queued in its place ("Feed the line").
+3. For each blocker left, the step only a person can take, as one ask per
+   issue: `mw-mem ask add <issue> "<blocker and the one step the person has to take>"`,
+   with the issue's link in the report. Once per blocker: an open ask for
+   the issue already says it, so do not add a second. Then one report line
+   for the factory: stuck, since when, and how many asks wait.
+
+A stuck factory is never fed with work that waits on the same blockers.
+
 ### Epics made ready
 
 A person's ready on an epic asks for the whole epic. The factory starts no
@@ -559,8 +585,8 @@ will start on it; a factory may hold a requeue after a park on any body it
 already ran. A change to the body ends the person's approval, so the
 requeue is the person's. That, and anything else
 that starts work (a new or reshaped issue's first approval, a planning
-session), is prepared by the millwright, then asked of the person in the
-chat with the issue's link.
+session, a refine again after one that failed), is prepared by the
+millwright, then asked of the person in the chat with the issue's link.
 
 With `MW_FEED=1` the grant also lets the millwright give the first ready to
 an issue a person wrote. Take those clear enough to run as they are, in the
@@ -655,6 +681,11 @@ while the URL is wrong.
   comment that does.
 - An approval covers the issue as it was when approved. Change the issue
   first, approve after.
+- A person's `tehas:refine` (the adapter's ask for a refining session) is
+  an approval beside `tehas:ready`, on the same terms: the newest of them
+  from an allowed account counts, and an edit since ends it. A refine that
+  failed or parked is the millwright's to pick up and work to an outcome:
+  a filed issue or a named ask to the owner, never a silent park.
 - Never edit an issue while a run owns it. Never relabel an issue in review.
 - Never stop, pause or resume runs or the factory unless the owner said so
   for this job.

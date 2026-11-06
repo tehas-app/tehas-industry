@@ -5,6 +5,7 @@
 pub mod achievements;
 pub mod activity;
 pub mod ask;
+pub mod assistant;
 pub mod auth;
 pub mod config;
 pub mod fields;

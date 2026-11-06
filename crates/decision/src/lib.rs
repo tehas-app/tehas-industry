@@ -6,7 +6,7 @@
 //! next call. Times are Unix seconds.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,9 @@ pub struct Pool {
     pub ceiling: u32,
     /// How long a factory may be held for priority before it goes first.
     pub max_wait: Seconds,
+    /// How long a factory may have room, issues it could start, and start
+    /// nothing before it is reported stuck.
+    pub stuck_after: Seconds,
 }
 
 /// One factory of the pool as the loop saw it.
@@ -52,8 +55,11 @@ pub struct Report {
     /// Paused by a person, locally or by label.
     pub paused: bool,
     pub all_hands: bool,
-    /// Issues that would start now if there were room.
+    /// Issues in line: accepted for work, whether or not they can start.
     pub waiting: u32,
+    /// Of those, the issues the factory could start now if there were room.
+    /// An issue that waits on a person is in line and not startable.
+    pub startable: u32,
     /// The most new cycles the factory's own caps leave room for. None when
     /// it did not say.
     pub room: Option<u32>,
@@ -81,12 +87,23 @@ pub struct FactoryState {
     pub clock: bool,
     /// The newest start seen.
     pub last_start: Option<Seconds>,
+    /// How long the factory has had room by its own caps, issues it could
+    /// start and every slot it could use, and started nothing. Not `held`:
+    /// that is time lost to other factories, this is time lost to nothing
+    /// industry holds. Default, so a state saved before this existed loads.
+    #[serde(default)]
+    pub stuck_for: Seconds,
+    /// The stuck clock runs until the next call.
+    #[serde(default)]
+    pub stuck_clock: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub allowances: BTreeMap<String, Allowance>,
     pub state: State,
+    /// The factories whose `stuck_for` is past the pool's `stuck_after`.
+    pub stuck: BTreeSet<String>,
 }
 
 /// What a factory may run: `tehas limit set --cycles N --plan on|off`.
@@ -139,10 +156,14 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             if s.clock {
                 s.held += elapsed;
             }
+            if s.stuck_clock {
+                s.stuck_for += elapsed;
+            }
             if let Some(start) = f.report.as_ref().and_then(|r| r.last_start)
                 && s.last_start.is_none_or(|seen| start > seen)
             {
                 s.held = 0;
+                s.stuck_for = 0;
                 s.passed_over = false;
                 s.last_start = Some(start);
             }
@@ -160,7 +181,9 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused && !f.budget_spent => r.waiting.min(r.room.unwrap_or(u32::MAX)),
+            Some(r) if !r.paused && !f.budget_spent => {
+                r.waiting.min(r.startable).min(r.room.unwrap_or(u32::MAX))
+            }
             _ => 0,
         })
         .collect();
@@ -220,6 +243,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let total_given: u32 = given.iter().sum();
     let mut allowances = BTreeMap::new();
     let mut kept = BTreeMap::new();
+    let mut stuck = BTreeSet::new();
     for (i, f) in factories.iter().enumerate() {
         let others_got = total_given > given[i];
         let wanted_more = could_use[i] > given[i];
@@ -235,7 +259,8 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             // reason the owner set.
             Some(r) if f.budget_spent && all_hands && !r.all_hands => Why::AllHands,
             _ if f.budget_spent => Why::BudgetSpent,
-            Some(r) if r.waiting == 0 => Why::NothingWaiting,
+            // In line and waiting on a person is nothing to start.
+            Some(r) if r.waiting == 0 || r.startable == 0 => Why::NothingWaiting,
             Some(r) if r.room == Some(0) => Why::AtOwnLimit,
             Some(r) if all_hands && !r.all_hands => Why::AllHands,
             Some(_) if by_waiting_limit[i] => Why::WaitingLimit,
@@ -250,6 +275,19 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             Why::Given | Why::WaitingLimit | Why::Priority | Why::PoolFull
         );
         s.clock = s.passed_over && can_wait;
+        // The stuck clock runs only while nothing industry decides keeps the
+        // factory from starting: it was given every slot it could use, and
+        // it has room by its own caps and an issue it could start. A factory
+        // held for others is held, not stuck.
+        let has_room = f
+            .report
+            .as_ref()
+            .is_some_and(|r| r.room.is_some_and(|n| n > 0) && r.startable > 0);
+        s.stuck_clock = has_room && matches!(why, Why::Given | Why::WaitingLimit);
+        // Stuck while it lasts: a factory paused or held since is not.
+        if s.stuck_clock && s.stuck_for > pool.stuck_after {
+            stuck.insert(f.name.clone());
+        }
         let in_all_hands = f.report.as_ref().is_some_and(|r| r.all_hands);
         allowances.insert(
             f.name.clone(),
@@ -269,5 +307,6 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             at: Some(now),
             factories: kept,
         },
+        stuck,
     }
 }

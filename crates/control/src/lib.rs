@@ -53,6 +53,11 @@ pub fn observe(
             all_hands,
             // The queue unread is nothing known to be waiting.
             waiting: s.demand.map_or(0, |d| d.waiting),
+            // tehas says only how many wait, not which of them it could
+            // start, so every issue in line counts as startable. A factory
+            // whose line all waits on a person then reads as stuck rather
+            // than busy, which is the report a person can act on.
+            startable: s.demand.map_or(0, |d| d.waiting),
             room: s.room.and_then(|r| r.least()),
             last_start: s.last_start().map(|t| t.timestamp()),
         }),

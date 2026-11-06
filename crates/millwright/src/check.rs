@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::comment::norm;
-use crate::facts::{Facts, NO_PARK_OPTIONS};
+use crate::facts::{Facts, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, REFINE};
 use crate::marker::Action;
 
 pub const WHY_MAX: usize = 1500;
@@ -117,6 +117,11 @@ fn to_person(mut d: Decision, why: String) -> Decision {
 /// The question the script asks itself, without the model.
 pub fn script_ask(f: &Facts) -> Option<Decision> {
     let q = f.script_question.clone()?;
+    let options = if f.approval == REFINE {
+        &NO_PARK_REFINE_OPTIONS
+    } else {
+        &NO_PARK_OPTIONS
+    };
     Some(Decision {
         issue: f.number,
         action: Action::Ask,
@@ -124,7 +129,7 @@ pub fn script_ask(f: &Facts) -> Option<Decision> {
         change: None,
         note: None,
         question: q,
-        options: NO_PARK_OPTIONS.iter().map(|s| (*s).to_owned()).collect(),
+        options: options.iter().map(|s| (*s).to_owned()).collect(),
         precedent: Vec::new(),
         demoted: None,
     })
@@ -195,6 +200,8 @@ fn judge(d: Decision, f: &Facts) -> Decision {
     if !f.actions.contains(&d.action) {
         let why = if let Some(w) = &f.only_person {
             w.clone()
+        } else if f.approval == REFINE && matches!(d.action, Action::Retry | Action::Change) {
+            "a person's `tehas:refine` approved it, and millwright's grant starts no planning session".into()
         } else {
             match d.action {
                 Action::Retry => {

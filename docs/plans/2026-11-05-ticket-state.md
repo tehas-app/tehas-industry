@@ -210,19 +210,24 @@ once the parts it waits on have merged: never stacked.
   ticket only), the logbook (the issue's comments, read only), the lock line
   for Running, Planning and Refreshing, the waits line for an epic's part.
 
-- [ ] Tests: `a_chat_is_seen_only_by_its_person`;
+- [x] Tests: `a_chat_is_seen_only_by_its_person`;
   `a_stream_for_398_carries_nothing_of_399`; `add_to_logbook_posts_one_comment_as_the_person`;
   `a_press_on_a_locked_ticket_is_refused`; `a_waiting_part_cannot_be_started`;
   `a_decision_by_anyone_shows_in_every_chat`; `the_logbook_has_no_box_and_no_buttons`;
   `the_page_names_no_label`; `an_issue_number_out_of_range_is_400_and_unknown_is_404`;
   `a_labels_factory_shows_the_page_without_actions`; in `ticket.test.html`,
   phone and wide layouts without sideways scroll.
-- [ ] The assistant in the chat: a shift as `session.rs` runs one, scoped to
+- [x] The assistant in the chat: a shift as `session.rs` runs one, scoped to
   the ticket, whose tools read this ticket, other tickets and their comments
   (read only), and the run's progress (step, time against the factory's
   usual, tokens, last activity). Tests: `the_assistant_has_no_tool_that_writes`,
   `the_assistant_reads_another_ticket_but_acts_only_on_this_one`.
-- [ ] Implement, `scripts/verify.sh`, commit. Split the assistant into its own
+  Built as `crates/foreman/src/assistant.rs`: a turn per message in Rust with
+  three tools (`read_ticket`, `run_progress`, `propose`), not a pi process,
+  for the reasons the concierge spec gives under "Why not pi". The model is
+  reached through the relay (`serve --relay`). The time is shown without a
+  usual to compare with, as "The progress line" settles.
+- [x] Implement, `scripts/verify.sh`, commit. Split the assistant into its own
   pull request if the page alone fills a cycle.
 
 ### Part 7: GitHub's own fields
