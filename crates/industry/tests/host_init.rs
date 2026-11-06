@@ -425,9 +425,42 @@ fn check_fails_when_millwrights_last_run_failed_under_an_active_timer() {
         "exit-code\n",
     );
     let s = with_millwright(&l, &["acme-web"]);
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(e.len(), 1, "{e:#?}");
     assert!(e[0].contains("last run failed: exit-code"), "{e:#?}");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn the_check_init_and_upgrade_end_with_says_millwrights_failed_last_run() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        0,
+        "exit-code\n",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    let mut said = Vec::new();
+    check::run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    assert!(
+        said.iter().any(|x| x.contains("last run failed: exit-code")),
+        "{said:#?}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
+    let (r, l, h) = ready();
+    h.answer(
+        "systemctl show --property=Result --value industry-millwright.service",
+        1,
+        "",
+    );
+    let s = with_millwright(&l, &["acme-web"]);
+    let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert!(e.iter().any(|x| x.contains("cannot read the last result")), "{e:#?}");
+    check::run(&h, &l, &s, &mut quiet()).unwrap();
     std::fs::remove_dir_all(r).unwrap();
 }
 

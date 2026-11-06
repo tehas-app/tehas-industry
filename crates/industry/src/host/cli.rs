@@ -307,7 +307,7 @@ fn doctor() -> ExitCode {
                 if let Ok(b) = settings_phase::bridge(&s) {
                     bad.extend(preflight::clashes(&facts, b));
                 }
-                if let Err(lines) = check::run(&r, &l, &s, &mut say) {
+                if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
                     bad.extend(lines);
                 }
             }
