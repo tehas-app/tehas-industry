@@ -290,6 +290,46 @@ const tests = {
     check(log.bottom - msg.bottom < 40, "the line is " + Math.round(log.bottom - msg.bottom) + " px above the box");
   },
 
+  async three_priority_cards_sit_two_to_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { epic: 1 }, { issue: 10 }], epics: [], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const cards = [...prio.querySelectorAll(":scope > .item")];
+    check(cards.length === 3, "cards: " + cards.length);
+    const titles = cards.map((c) => c.querySelector(".title").textContent);
+    check(titles[0].includes("Fix the header") && titles[1].includes("Maps") && titles[2].includes("Bump a client"), "titles: " + JSON.stringify(titles));
+    const r = cards.map((c) => c.getBoundingClientRect());
+    check(r[0].top === r[1].top, "the first two are not one row: " + r[0].top + " and " + r[1].top);
+    check(r[2].top >= Math.max(r[0].bottom, r[1].bottom), "the third is not on a row of its own: " + r[2].top);
+    for (const [i, c] of r.entries()) check(c.width >= 240, "card " + i + " is " + Math.round(c.width) + " px wide");
+  },
+
+  async two_priority_cards_share_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[0].top === r[1].top, "two cards took two rows: " + r[0].top + " and " + r[1].top);
+  },
+
+  async a_narrow_priority_strip_is_one_card_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "320px";
+    const inner = prio.clientWidth - 16;
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[1].top >= r[0].bottom, "two cards share a phone's row");
+    for (const [i, c] of r.entries()) check(Math.abs(c.width - inner) < 1, "card " + i + " is " + Math.round(c.width) + " of " + inner + " px");
+  },
+
   async the_log_follows_until_the_reader_scrolls_up() {
     const p = await page();
     const log = p.root.querySelector(".stream");
