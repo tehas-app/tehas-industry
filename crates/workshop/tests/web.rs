@@ -1924,7 +1924,11 @@ fn graph_issue(n: u64, labels: &[String]) -> Value {
 }
 
 impl workshop::ticket_chat::Issues for FramedIssues {
-    fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
+    fn issue<'a>(
+        &'a self,
+        _repo: &'a str,
+        n: u64,
+    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
         let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
         Box::pin(async move { Ok(got) })
     }
