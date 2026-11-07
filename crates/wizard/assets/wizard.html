@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>New ticket</title>
+<link rel="stylesheet" href="/assets/wizard.css">
+<script src="/assets/wizard.js" defer></script>
+</head>
+<body>
+<main id="wizard" class="dock" data-factory="{{factory}}" data-landing="{{landing}}">
+  <header class="top">
+    <h1 id="title">New ticket</h1>
+    <span id="pill" class="pill" hidden></span>
+    <button id="close" class="x" type="button">Close</button>
+  </header>
+  <section id="log" class="log" aria-live="polite"></section>
+  <section id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden></section>
+  <footer class="foot">
+    <p id="said" class="said" role="status" hidden></p>
+    <form id="box" class="box">
+      <label for="text" class="sr">Your message</label>
+      <textarea id="text" rows="2" placeholder="Type a message…"></textarea>
+      <button id="send" class="btn send" type="submit">Send</button>
+    </form>
+    <div id="filebar" class="file" hidden>
+      <button id="back" class="btn" type="button">Back to the talk</button>
+      <button id="file" class="btn file-it" type="button">File it on GitHub</button>
+    </div>
+  </footer>
+</main>
+</body>
+</html>

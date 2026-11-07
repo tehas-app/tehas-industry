@@ -567,7 +567,7 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
 }
 
 /// `owner/name`, checked before it goes into a URL or a query.
-pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), String> {
+pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     let ok = |s: &str| {
         !s.is_empty()
             && s != "."
@@ -764,6 +764,28 @@ impl Gh {
             .filter(|l| settings::is_login(l))
             .map(str::to_owned)
             .ok_or_else(|| "GitHub's answer of who signed in has no login".to_owned())
+    }
+
+    /// One REST call as the person whose user token `token` is: the status
+    /// and the JSON of the answer, `null` when it has none. `path` starts at
+    /// `/repos/`, so the token is never in it. For the wizard's reads and
+    /// writes, which GitHub shows as the person's own.
+    pub async fn as_person(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), String> {
+        if !path.starts_with("/repos/") {
+            return Err(format!("{path:?} is not a repository path"));
+        }
+        let url = format!("{}{path}", self.api);
+        let (status, bytes) = self.ask(method, &url, token, body).await?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
     }
 
     /// Sends `req` with the bounds every request here has.

@@ -1,7 +1,7 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, and the arguments of `tehas limit set` and
-//! `tehas history`. The shapes are
+//! `tehas history --json` and `tehas panel --json`, and the arguments of
+//! `tehas limit set`, `tehas history` and `tehas panel`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -358,4 +358,95 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
         );
     }
     None
+}
+
+/// How many panels tehas keeps; a fifth `set` is refused.
+pub const PANELS_MAX: usize = 4;
+
+/// One entry of `tehas panel --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Panel {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+}
+
+/// `tehas panel --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Panels {
+    pub api: V1,
+    pub panels: Vec<Panel>,
+}
+
+impl Panels {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+fn panel_id_ok(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// tehas's rules for a panel URL (`tehas panel`, host/docs/api.md), minus the
+/// one it checks against `TEHAS_DOMAIN`, which only the factory knows.
+fn panel_url_ok(url: &str) -> bool {
+    if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            authority
+        }
+    });
+    !host.is_empty() && !authority.contains('@')
+}
+
+/// `tehas panel set`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelSet {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+}
+
+impl PanelSet {
+    /// The arguments after `tehas`. None when tehas would refuse a field.
+    pub fn args(&self) -> Option<Vec<String>> {
+        let label_len = self.label.chars().count();
+        let ok = panel_id_ok(&self.id)
+            && (1..=24).contains(&label_len)
+            && !self.label.chars().any(char::is_control)
+            && panel_url_ok(&self.url);
+        ok.then(|| {
+            [
+                "panel",
+                "set",
+                &self.id,
+                "--label",
+                &self.label,
+                "--url",
+                &self.url,
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        })
+    }
+}
+
+/// `tehas panel clear`. None when `id` is not one tehas accepts.
+pub fn panel_clear(id: &str) -> Option<Vec<String>> {
+    panel_id_ok(id).then(|| ["panel", "clear", id].map(str::to_owned).to_vec())
 }

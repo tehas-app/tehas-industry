@@ -42,6 +42,7 @@ use crate::session::Session;
 use crate::store::{ChatKind, Store};
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
 use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::wizard_api;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -250,6 +251,11 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<Arc<Auth>>,
+    /// The ticket wizard's access, once `serve` sets it. Without it there is
+    /// no frame page and every `/wizard/` route is 401.
+    wizard: OnceLock<auth::WizardAccess>,
+    /// What the wizard's calls keep between requests.
+    wizard_kept: wizard_api::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The assistant in their chats, once `serve` sets it. Without it the
@@ -397,6 +403,47 @@ fn page(body: String) -> Response<Out> {
     r
 }
 
+/// `s` as a JavaScript string, with nothing that could end the script.
+fn js_string(s: &str) -> String {
+    Value::from(s)
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+/// The pop-up's page that hands the wizard's frame its code: one inline
+/// script, allowed by its hash alone, that posts the code to `origin` and
+/// nowhere else. Never framed and never kept, since the code is in it.
+fn frame_page(origin: &str, code: &str) -> Response<Out> {
+    use base64::Engine;
+    use sha2::Digest;
+    let script = format!(
+        "if(window.opener)window.opener.postMessage({{code:{}}},{});window.close();",
+        js_string(code),
+        js_string(origin)
+    );
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&script));
+    let body = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>Signing in · tehas industry</title>\n</head>\n<body>\n\
+         <p>Signed in. This window closes by itself.</p>\n<script>{script}</script>\n</body>\n</html>\n"
+    );
+    let policy = POLICY.replace("script-src 'self'", &format!("script-src 'sha256-{hash}'"));
+    let Ok(policy) = HeaderValue::from_str(&policy) else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the page's policy is not a header",
+        );
+    };
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
+    r.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, policy);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
 fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
     full(status, "application/json", v.to_string())
 }
@@ -508,6 +555,8 @@ impl App {
             activity: Mutex::new(activity::Kept::default()),
             achievements: Mutex::new(Achievements::default()),
             auth: OnceLock::new(),
+            wizard: OnceLock::new(),
+            wizard_kept: wizard_api::Kept::default(),
             tickets: OnceLock::new(),
             assistant: OnceLock::new(),
             milestones: OnceLock::new(),
@@ -573,6 +622,132 @@ impl App {
         let _ = self.auth.set(auth);
     }
 
+    /// From now on the ticket wizard's frame may sign in through the landing
+    /// site, and the wizard's service may call the `/wizard/` routes.
+    pub fn wizard_with(&self, wizard: auth::WizardAccess) {
+        let _ = self.wizard.set(wizard);
+    }
+
+    /// The landing site's `/auth/frame`: a one-use code for the wizard's
+    /// frame, posted to the wizard's origin alone. Anything but that origin
+    /// and a challenge is refused before a session is looked at.
+    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
+        let Some(w) = self.wizard.get() else {
+            return not_found();
+        };
+        let origin = param(query, "origin").and_then(auth::unform);
+        if origin.as_deref() != Some(w.origin.as_str()) {
+            return error(StatusCode::BAD_REQUEST, "the origin is not the wizard's");
+        }
+        let challenge = param(query, "challenge").unwrap_or("");
+        if !auth::is_challenge(challenge) {
+            return error(StatusCode::BAD_REQUEST, "the challenge is not one");
+        }
+        let at = now();
+        let Some(person) = auth.person(cookie, at) else {
+            let back = format!(
+                "/auth/frame?origin={}&challenge={challenge}",
+                auth::form(&w.origin)
+            );
+            return page(pages::signin(&format!(
+                "/auth/signin?back={}",
+                auth::form(&back)
+            )));
+        };
+        match auth.frame_code(&person, challenge, at) {
+            Ok(code) => frame_page(&w.origin, &code),
+            Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+        }
+    }
+
+    /// The routes the wizard's service calls. The key comes first: without
+    /// it nothing else of the request is read.
+    async fn wizard_route(
+        &self,
+        method: &Method,
+        path: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let unknown = || {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "the wizard's key is missing or wrong",
+            )
+        };
+        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+            return unknown();
+        };
+        let key = req
+            .headers()
+            .get("x-industry-wizard")
+            .and_then(|v| v.to_str().ok());
+        if !w.admits(key) {
+            return unknown();
+        }
+        if method == Method::POST && path == "/wizard/take" {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            };
+            let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+                return error(StatusCode::BAD_REQUEST, "the body is not JSON");
+            };
+            let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "the body needs a code and a verifier",
+                );
+            };
+            return match auth.frame_take(code, verifier, now()) {
+                Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+                None => error(
+                    StatusCode::UNAUTHORIZED,
+                    "the code is not one foreman gave for this verifier, or it took too long",
+                ),
+            };
+        }
+        let session = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok());
+        let Some(person) = session.and_then(|s| auth.frame_person(s, now())) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let query = req.uri().query().unwrap_or("").to_owned();
+        let body = if method == Method::POST {
+            match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            }
+        } else {
+            Bytes::new()
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.wizard_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: w,
+            now: now(),
+        };
+        match wizard_api::serve(&env, method, path, &query, &body, &person).await {
+            Some(r) => {
+                // Only GitHub refusing the person's token answers 401 here.
+                // Its sessions end, so the wizard asks for a sign-in and the
+                // sign-in mints a new token.
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                )
+            }
+            None => not_found(),
+        }
+    }
+
     /// The programs that may post to `POST /api/<factory>/messages`.
     pub fn senders_with(&self, senders: Vec<Sender>) {
         let _ = self.senders.set(senders);
@@ -623,6 +798,9 @@ impl App {
         // landing site's session (auth.rs).
         let here = auth.oauth.site(site == Site::Chat);
         match (method, path) {
+            (&Method::GET, "/auth/frame") if site == Site::Industry => {
+                return Some(self.frame(auth, query, cookie));
+            }
             (&Method::GET, "/auth/pass") if site == Site::Industry => {
                 let state = param(query, "state").unwrap_or("");
                 return Some(match auth.pass(state, cookie, now()) {
@@ -1161,6 +1339,10 @@ impl App {
             && let Some((kind, bytes)) = pages::asset(&path)
         {
             return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+        }
+        // The wizard's service has no cookie: its routes hold their own gate.
+        if site == Site::Industry && path.starts_with("/wizard/") {
+            return Ok(self.wizard_route(&method, &path, req).await);
         }
         if let Some(answer) = self.gate(site, &method, &path, &query, &req, peer).await {
             return Ok(answer);

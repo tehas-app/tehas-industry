@@ -1,0 +1,338 @@
+//! The wizard's page as it is served: its HTML, script and styles read as
+//! text. What the page does in a browser, its layout above all, is checked
+//! by `assets/wizard.test.html`.
+
+mod common;
+#[path = "../../concierge/tests/fake/mod.rs"]
+mod fake;
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use common::Shared;
+use http_body_util::{BodyExt, Full};
+use hyper::{HeaderMap, Request};
+use settings::WizardLimits;
+use wizard::Secret;
+use wizard::foreman::Foreman;
+use wizard::web::App;
+
+const LANDING: &str = "http://industry.example.org";
+
+struct Served {
+    status: u16,
+    headers: HeaderMap,
+    text: String,
+}
+
+struct Site {
+    app: Arc<App<Shared>>,
+    _dir: common::Tmp,
+}
+
+fn site() -> Site {
+    let dir = common::tmp("pages");
+    let github = fake::start();
+    let f = Foreman::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
+    let mut app = App::new(
+        Shared::default(),
+        common::store(&dir),
+        f,
+        WizardLimits::default(),
+    );
+    let (tools, _) = common::tools(&dir, &github.url);
+    app.add("acme", tools, Some("http://acme.example.org".to_owned()));
+    Site {
+        app: Arc::new(app),
+        _dir: dir,
+    }
+}
+
+impl Site {
+    async fn get(&self, path: &str) -> Served {
+        let req = Request::get(path).body(Full::new(Bytes::new())).unwrap();
+        let res = Arc::clone(&self.app).handle(req).await;
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Served {
+            status,
+            headers,
+            text: String::from_utf8(bytes.to_vec()).unwrap(),
+        }
+    }
+
+    /// The page, its script and its styles, as served.
+    async fn all(&self) -> (String, String, String) {
+        let html = self.get("/f/acme").await;
+        let js = self.get("/assets/wizard.js").await;
+        let css = self.get("/assets/wizard.css").await;
+        for s in [&html, &js, &css] {
+            assert_eq!(s.status, 200);
+        }
+        (html.text, js.text, css.text)
+    }
+}
+
+/// The text of the function `name` in `js`, up to the next one. Enough
+/// for a script written one function after another.
+fn function<'a>(js: &'a str, name: &str) -> &'a str {
+    let start = js
+        .find(&format!("function {name}("))
+        .unwrap_or_else(|| panic!("no function {name}"));
+    let rest = &js[start + 1..];
+    let end = [
+        "\n  function ",
+        "\n  async function ",
+        "\n  const ",
+        "\n  // ",
+    ]
+    .iter()
+    .filter_map(|m| rest.find(m))
+    .min()
+    .map_or(js.len(), |e| start + 1 + e);
+    &js[start..end]
+}
+
+#[tokio::test]
+async fn the_page_names_no_label() {
+    let (html, js, css) = site().all().await;
+    for (name, text) in [("html", &html), ("js", &js), ("css", &css)] {
+        assert!(
+            !text.to_lowercase().contains("tehas:"),
+            "{name} names a label"
+        );
+        assert!(!text.contains('\u{2014}'), "{name} has an em dash");
+    }
+}
+
+#[tokio::test]
+async fn the_page_is_served_with_its_files_and_no_inline_code() {
+    let s = site();
+    let page = s.get("/f/acme").await;
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'self';"), "{csp}");
+    assert!(csp.contains("style-src 'self';"), "{csp}");
+    assert!(csp.contains("connect-src 'self';"), "{csp}");
+    assert!(
+        csp.ends_with("frame-ancestors http://acme.example.org"),
+        "{csp}"
+    );
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    let html = &page.text;
+    // One script and one stylesheet, both from here, and nothing inline.
+    assert_eq!(html.matches("<script").count(), 1);
+    assert!(html.contains("<script src=\"/assets/wizard.js\" defer></script>"));
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/wizard.css\">"));
+    assert!(!html.contains("<style"));
+    assert!(!html.contains(" style="));
+    let handler = html.match_indices(" on").any(|(at, _)| {
+        let name: String = html[at + 3..]
+            .chars()
+            .take_while(char::is_ascii_lowercase)
+            .collect();
+        !name.is_empty() && html[at + 3 + name.len()..].starts_with('=')
+    });
+    assert!(!handler, "an inline handler");
+    let js = s.get("/assets/wizard.js").await;
+    assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
+    let css = s.get("/assets/wizard.css").await;
+    assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
+    for a in [&js, &css] {
+        assert_eq!(a.headers["x-content-type-options"], "nosniff");
+        assert_eq!(a.headers["cache-control"], "no-cache");
+    }
+    // The script sets no style attribute, which the policy would refuse.
+    assert!(!js.text.contains("setAttribute(\"style\""));
+    assert!(!js.text.contains("innerHTML"));
+    assert_eq!(s.get("/assets/other.js").await.status, 404);
+}
+
+#[tokio::test]
+async fn file_it_is_not_among_the_chips() {
+    let (html, js, _) = site().all().await;
+    // The button is in the page, in its own bar, after the chat's log.
+    let bar = html.find("id=\"filebar\"").expect("the file bar");
+    let log = html.find("id=\"log\"").expect("the log");
+    assert!(log < bar);
+    let button = html
+        .find(">File it on GitHub</button>")
+        .expect("the button");
+    assert!(bar < button);
+    // Under the typing box, as the mockup has it.
+    let typing = html.find("id=\"box\"").expect("the typing box");
+    assert!(typing < bar);
+    let between = &html[log..bar];
+    assert!(!between.contains("File it"));
+    // The script never makes it: no chip, no bubble says it.
+    assert!(!js.contains("File it on GitHub"));
+    assert!(!function(&js, "chips").contains("file"));
+}
+
+#[tokio::test]
+async fn typing_yes_does_not_file() {
+    let (_, js, _) = site().all().await;
+    // One call files, in the one function the button runs.
+    assert_eq!(js.matches("/file\"").count(), 1, "one call files");
+    assert!(function(&js, "fileIt").contains("/file\""));
+    assert!(js.contains("fileButton.addEventListener(\"click\", fileIt)"));
+    assert_eq!(js.matches("fileIt").count(), 2, "only the button runs it");
+    // Sending what was typed only says it.
+    let send = function(&js, "send");
+    assert!(send.contains("await say(text, true)"));
+    let say = function(&js, "say");
+    assert!(say.contains("/say\""));
+    for f in [send, say] {
+        assert!(!f.contains("fileIt"));
+        assert!(!f.contains("/file"));
+        assert!(!f.to_lowercase().contains("yes"));
+    }
+}
+
+#[tokio::test]
+async fn a_chip_press_says_its_text() {
+    let (_, js, _) = site().all().await;
+    let chips = function(&js, "choiceChips");
+    // Each choice, and "No, something new", says its own words.
+    assert!(chips.contains("[c, () => say(c, false)]"));
+    assert!(chips.contains("[NOT_THIS, () => say(NOT_THIS, false)]"));
+    assert!(js.contains("const NOT_THIS = \"No, something new\";"));
+    assert!(!chips.contains("file"));
+    // Drawn under the wizard's latest answer, from the line's choices.
+    assert!(function(&js, "renderTalk").contains("choiceChips(l.choices)"));
+}
+
+#[tokio::test]
+async fn only_the_version_shown_is_sent() {
+    let (_, js, _) = site().all().await;
+    for f in ["say", "change", "fileIt"] {
+        assert!(
+            function(&js, f).contains("version: S.shown"),
+            "{f} sends the version shown"
+        );
+    }
+    assert!(!js.contains("S.version"));
+    // A newer one only reads the draft again, and holds back filing.
+    let newer = function(&js, "newer");
+    assert!(newer.contains("S.behind = true"));
+    assert!(newer.contains("reload()"));
+    assert!(function(&js, "canFile").contains("!S.behind"));
+    assert!(function(&js, "fileIt").contains("if (!canFile()) return;"));
+    // Only a drawn snapshot moves the version shown on.
+    assert!(function(&js, "load").contains("S.shown = S.draft.version;"));
+}
+
+#[tokio::test]
+async fn the_review_shows_what_is_filed() {
+    let (_, js, _) = site().all().await;
+    let review = function(&js, "renderReview");
+    assert!(review.contains(
+        "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
+    ));
+    assert!(review.contains("el(\"p\", \"muted\", SHAPED)"));
+    // The words foreman's `wizard_api::SHAPED` starts every body with.
+    assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
+}
+
+#[tokio::test]
+async fn no_review_chip_or_card_without_a_title() {
+    let (_, js, _) = site().all().await;
+    let talk = function(&js, "renderTalk");
+    // A card walked back clears the title, and with it the review.
+    assert!(talk.contains("else if (d.title) log.append(chips([[\"Review ticket\", review]]));"));
+    assert!(talk.contains("l.who === \"card\" && l === lastCard && d.title"));
+    assert!(function(&js, "canFile").contains("!!S.draft.title"));
+}
+
+#[tokio::test]
+async fn discard_all_asks_with_the_count() {
+    let (_, js, _) = site().all().await;
+    let ask = function(&js, "askDiscardAll");
+    assert!(ask.contains("Discard all ${n} ${drafts(n)}?"));
+    assert!(
+        ask.contains("They were never filed, so nothing changes on GitHub. This can't be undone.")
+    );
+    assert!(ask.contains("\"Keep them\""));
+    assert!(ask.contains("`Discard all ${n}`"));
+    // The count it asked about goes with the call, so a list that changed
+    // in between is refused.
+    assert!(ask.contains("\"drafts/discard-all\", { count: n }"));
+}
+
+#[tokio::test]
+async fn close_says_nothing_was_filed() {
+    let (html, js, _) = site().all().await;
+    assert!(html.contains("<button id=\"close\""));
+    let leave = function(&js, "askLeave");
+    assert!(leave.contains("Nothing has been filed. Nothing goes to GitHub."));
+    for b in ["\"Throw it away\"", "\"Keep it for later\"", "\"Stay\""] {
+        assert!(leave.contains(b), "{b}");
+    }
+}
+
+#[tokio::test]
+async fn cannot_file_is_said_before_starting() {
+    let (_, js, _) = site().all().await;
+    let start = function(&js, "showStart");
+    // The notice comes first, and without can_file there is no way to start.
+    let notice = start.find("me.notice").expect("the notice");
+    let kinds = start.find("kindChoice(").expect("the kinds");
+    assert!(notice < kinds);
+    assert!(start.contains("if (me.can_file)"));
+    assert!(function(&js, "kindChoice").contains("Something new or better"));
+    assert!(function(&js, "kindChoice").contains("Something is broken"));
+}
+
+#[tokio::test]
+async fn the_page_takes_a_code_only_from_the_landing_origin() {
+    let (html, js, _) = site().all().await;
+    // The landing origin comes from the config, into the page.
+    assert!(html.contains(&format!("data-landing=\"{LANDING}\"")));
+    assert!(html.contains("data-factory=\"acme\""));
+    assert!(
+        !js.contains("http://"),
+        "no origin is written into the script"
+    );
+    assert!(
+        !js.contains("https://"),
+        "no origin is written into the script"
+    );
+    let take = function(&js, "onMessage");
+    assert!(take.contains("event.origin !== landing"));
+    assert!(take.contains("event.source !== signin.popup"));
+    assert!(take.contains("\"session\", { code, verifier }"));
+    // The pop-up is the landing site's, with this page's origin and a
+    // challenge of a verifier made here.
+    let open = function(&js, "signIn");
+    assert!(open.contains("landing + \"/auth/frame?origin=\""));
+    assert!(open.contains("crypto.getRandomValues"));
+    assert!(open.contains("sha256("));
+    // The session is held in memory and sent as the header the API reads.
+    assert!(!js.contains("localStorage"));
+    assert!(!js.contains("document.cookie"));
+    assert!(js.contains("\"X-Industry-Session\""));
+}
+
+#[tokio::test]
+async fn a_landing_origin_is_written_into_the_page_escaped() {
+    // The config checks it is an origin. The page escapes it all the same.
+    let dir = common::tmp("pages-escape");
+    let github = fake::start();
+    let odd = "http://a.example.org:8\"x<y>";
+    let f = Foreman::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();
+    assert_eq!(f.landing(), odd);
+    let mut app = App::new(
+        Shared::default(),
+        common::store(&dir),
+        f,
+        WizardLimits::default(),
+    );
+    let (tools, _) = common::tools(&dir, &github.url);
+    app.add("acme", tools, None);
+    let s = Site {
+        app: Arc::new(app),
+        _dir: dir,
+    };
+    let html = s.get("/f/acme").await.text;
+    assert!(html.contains("data-landing=\"http://a.example.org:8&quot;x&lt;y&gt;\""));
+}

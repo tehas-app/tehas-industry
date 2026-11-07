@@ -45,8 +45,9 @@ const USAGE: &str =
                      variable: INDUSTRY_FOREMAN_APP_KEY, each factory's MCP
                      key, INDUSTRY_FOREMAN_GATE_KEY, and the App's
                      INDUSTRY_FOREMAN_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_SECRET
-                     for the GitHub sign-in, and each sender's
-                     INDUSTRY_FOREMAN_SENDER_<NAME>. The gateway key must not be
+                     for the GitHub sign-in, each sender's
+                     INDUSTRY_FOREMAN_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
+                     when [wizard] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -362,6 +363,7 @@ struct Ready {
     gate: Gate,
     scrub: Scrub,
     oauth: auth::Oauth,
+    wizard: Option<auth::WizardAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<foreman::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -440,6 +442,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             Vec::new()
         }
     };
+    // The wizard's routes take only its key, so without one they stay shut
+    // and foreman does not start.
+    let wizard = settings.wizard.as_ref().and_then(|w| {
+        secret(settings::WIZARD_KEY, &mut problems).map(|key| {
+            auth::WizardAccess::new(w.url.clone(), key).with_factories(
+                settings
+                    .factories
+                    .keys()
+                    .filter(|f| settings.wizard(f))
+                    .cloned(),
+            )
+        })
+    });
     let listen = config::loopback(foreman.listen).to_string();
 
     let mut known = Known {
@@ -576,6 +591,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         oauth,
+        wizard,
         gh,
         shift,
         foreman,
@@ -678,6 +694,9 @@ async fn serve(s: Serve) -> ExitCode {
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
     app.senders_with(r.senders);
+    if let Some(w) = r.wizard {
+        app.wizard_with(w);
+    }
     app.keep_tickets(
         watched
             .iter()

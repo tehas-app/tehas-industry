@@ -169,6 +169,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
+            wizard: None,
             release: None,
         }
     };
@@ -212,6 +213,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         foreman: None,
         notes: Vec::new(),
         concierge: None,
+        wizard: None,
         mcp: None,
         archive: None,
         warehouse: None,
@@ -339,6 +341,7 @@ fn chat_alone_is_a_gateway_caller() {
         pool: "main".into(),
         url: None,
         tickets: settings::Tickets::Labels,
+        wizard: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

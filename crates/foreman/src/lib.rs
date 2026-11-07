@@ -30,3 +30,4 @@ pub mod tickets;
 pub mod usage;
 pub mod watch;
 pub mod web;
+pub mod wizard_api;
