@@ -129,6 +129,22 @@ impl Host {
         o
     }
 
+    /// `call`, and the environment it was given, by its line.
+    fn call_env(&self, program: &str, args: &[String], env: &[(String, String)]) -> Output {
+        let line = format!("{program} {}", args.join(" "));
+        self.envs.borrow_mut().push((line, env.to_vec()));
+        self.call(program, args)
+    }
+
+    /// The environment of the first call whose line starts so.
+    pub fn env_of(&self, starts: &str) -> Option<Vec<(String, String)>> {
+        self.envs
+            .borrow()
+            .iter()
+            .find(|(l, _)| l.starts_with(starts))
+            .map(|(_, e)| e.clone())
+    }
+
     /// Fails the test when any command, argument, standard input or
     /// environment value the host was given holds `key`, raw or as hex.
     pub fn assert_never_given(&self, key: &[u8]) {
@@ -188,6 +204,33 @@ impl Runner for Host {
             self.disk.borrow_mut().insert(file.clone(), stdin.to_vec());
         }
         Ok(o)
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        Ok(self.call_env(program, args, env))
+    }
+
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        Ok(self.call_env(program, args, env))
+    }
+
+    fn ask_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        Ok(self.call_env(program, args, env))
     }
 }
 
