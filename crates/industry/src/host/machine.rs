@@ -138,7 +138,7 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Vec<Step> {
         )
         .unless_cmd("sh", &["-c", "id -nG industry | grep -qw incus-admin"]),
     );
-    for part in ["loop", "millwright", "gateway"] {
+    for part in ["loop", "millwright", "gateway", "fleet"] {
         out.push(dir("a state directory", &l.state(part), USER, "0750"));
     }
     out.push(dir("the credentials", &l.credstore(), "root", "0700"));
