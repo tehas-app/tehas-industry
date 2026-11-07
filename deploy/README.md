@@ -164,6 +164,18 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
+"Archiving a factory's history") after the drain and before `tehas update`,
+also with `--no-drain`. A run that fails, at the export, the copy or the
+fetch of the analytics, stops the upgrade there: the factory stays drained
+and is not moved, so a release that starts an empty analytics file cannot
+lose what was not copied. A warehouse that does not take the copy does not
+stop it: the copy waits in the archive. The upgrade holds the project's
+`archive.lock` from before the drain to its end, and an archive that holds it
+already stops the upgrade before the drain. A missing archive directory, or
+`[warehouse]` with no key, stops it before anything is written. Without
+`[archive]` the upgrade says that nothing is archived and goes on.
+
 Without `--tag`, an upgrade from a release first asks GitHub for the newest
 release of `release_repo`, with no token, so that repository must be public.
 When it is newer than the tag in `factory.toml`, the upgrade writes it into
@@ -180,8 +192,9 @@ another `upgrade --tag`.
 
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
-holds, a person's or a drain, is left alone. It runs only `tehas update --to
-<tag>` and checks the tag the factory then reports. It does not run the
+holds, a person's or a drain, is left alone. It runs only the archive job
+(with `[archive]`) and `tehas update --to <tag>`, and checks the tag the
+factory then reports. It does not run the
 install again, because `tehas setup` under running cycles is not proven safe,
 so a change to the instance or the tokens needs `industry factory create`.
 Use it only for a release that updates without a drain, and only for a factory
@@ -329,8 +342,9 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-Nothing runs it on a schedule yet (epic #244's part 3). Until the timer
-exists, run it by hand, or from a timer of your own:
+`industry factory upgrade` runs it too, before it moves the factory. Nothing
+runs it on a schedule yet (epic #244's part 3). Until the timer exists, run
+it by hand, or from a timer of your own:
 
 ```
 sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings

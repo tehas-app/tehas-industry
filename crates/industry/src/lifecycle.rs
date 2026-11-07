@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 
+use crate::archive;
 use crate::backend::{Backend, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::edit::{self, FactoryChange};
@@ -520,8 +521,8 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-/// Move the factory to the tag in its `factory.toml`: drain, move tehas to
-/// that tag, run tehas's install again as `create` does, check the factory
+/// Move the factory to the tag in its `factory.toml`: drain, run the archive
+/// job when the settings have `[archive]`, move tehas to that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
 /// `tehas update --to`, run on the machine as the factory's user, which
 /// downloads and checks the release itself; from a checkout, a checkout at
@@ -543,7 +544,8 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// `Stop::Settings`, which the command exits 78 for.
 ///
 /// With `no_drain` no drain, undrain or limit call is made and any limit is
-/// left as it is. Only `tehas update --to` runs, then the tag check: tehas's
+/// left as it is. Only the archive job and `tehas update --to` run, then the
+/// tag check: the archive takes no lock a cycle holds, tehas's
 /// update does not stop a cycle, and the install would run `tehas setup`
 /// under running cycles. Instance or token changes then need a `factory
 /// create`, and a release that needs a drain must not use this flag. It
@@ -560,6 +562,13 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } = target;
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
+    })?;
+    // The archive job's settings before anything is written or asked: a
+    // warehouse with no key, or an archive directory that is not there,
+    // would stop the upgrade later, after the drain (AGENTS.md rule 2).
+    let job = archive::Job::new(settings, Some(target.secrets)).map_err(|e| match e {
+        archive::Unready::Settings(e) => Stop::Settings(e),
+        archive::Unready::Failed(e) => Stop::Failed(e),
     })?;
     let newest;
     let tag = match (tag, &settings.backend) {
@@ -601,7 +610,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             .tag
             .as_str(),
     };
-    let done = move_at(runner, backend, &current, target, to, say)
+    let done = move_at(runner, backend, &current, target, to, job.as_ref(), say)
         .await
         .map_err(Stop::Failed);
     if let Some(tag) = tag {
@@ -620,12 +629,20 @@ pub async fn upgrade<R: Runner, B: Backend>(
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
 /// the factory or its machine refusing the move, never a setting industry
 /// cannot read.
+///
+/// With `job` (`[archive]`) the archive job runs after the drain and before
+/// the move, and a run that fails stops the upgrade there: a release that
+/// raises the analytics' schema starts an empty file, and a move that lost
+/// the history cannot be undone (spec, "The analytics copy", "Upgrades"). A
+/// warehouse that only did not take the copy is no failure: the copy waits
+/// in the archive.
 async fn move_at<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
     to: &str,
+    job: Option<&archive::Job>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let Upgrade {
@@ -688,6 +705,30 @@ async fn move_at<R: Runner, B: Backend>(
         )
     };
     let stays = stays.as_str();
+    // The size is only for the Machine; nothing here changes it.
+    let size = settings
+        .sizes
+        .get(&f.size)
+        .ok_or_else(|| format!("{name}: no size {}", f.size))?;
+    let m = create::Machine {
+        name,
+        user,
+        image,
+        cpus: size.cpus,
+        memory_gib: size.memory_gib,
+    };
+    // Before the drain: an archive another run holds is said with nothing
+    // touched. The lock is held until the upgrade ends, so no run of the
+    // daily job moves the cursor under it.
+    let _lock = match job {
+        Some(job) => Some(archive::lock(&job.dir, name).map_err(|e| match e {
+            crate::Locked::Held(path) => {
+                format!("another archive holds {path}; upgrade {name} once it has ended")
+            }
+            crate::Locked::Failed(e) => e,
+        })?),
+        None => None,
+    };
     say(&format!(
         "upgrade from {} to {to}",
         from.as_deref().unwrap_or("an untagged checkout"),
@@ -698,19 +739,18 @@ async fn move_at<R: Runner, B: Backend>(
             mark_upgrade_drain(runner, name, true, say);
         }
     }
+    match job {
+        Some(job) => {
+            say("archive before the upgrade");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
+                .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
+        }
+        None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
+    }
     if let settings::Source::Release { .. } = source {
-        // The size is only for the Machine; nothing here changes it.
-        let size = settings
-            .sizes
-            .get(&f.size)
-            .ok_or_else(|| format!("{name}: no size {}", f.size))?;
-        let m = create::Machine {
-            name,
-            user,
-            image,
-            cpus: size.cpus,
-            memory_gib: size.memory_gib,
-        };
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
         // `tehas update` builds the image, so the instance files have to be
         // on the machine before it runs: files pushed after it are read by
