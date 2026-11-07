@@ -296,6 +296,40 @@ fn demand_and_room_null_when_not_read() {
 }
 
 #[test]
+fn versions_from_a_tehas_before_them_are_unknown() {
+    let s = status_with(|v| {
+        v.as_object_mut().unwrap().remove("versions");
+    })
+    .unwrap();
+    assert_eq!(s.versions, None);
+}
+
+#[test]
+fn versions_left_out_or_null_are_unknown_never_a_guess() {
+    let s = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {"release": "v0.25.1", "latest": null},
+            "rukas": {"version": null, "latest": "v0.14.54", "behind": null}
+        });
+    })
+    .unwrap();
+    let v = s.versions.unwrap();
+    assert_eq!(v.platform.release.as_deref(), Some("v0.25.1"));
+    assert_eq!((v.platform.latest, v.platform.behind), (None, None));
+    assert_eq!(v.rukas.version, None);
+    assert_eq!(v.rukas.latest.as_deref(), Some("v0.14.54"));
+    assert_eq!(v.rukas.behind, None);
+}
+
+#[test]
+fn a_malformed_behind_is_refused() {
+    let r = status_with(|v| {
+        v["versions"] = json!({"platform": {}, "rukas": {"behind": "yes"}});
+    });
+    assert!(r.is_err());
+}
+
+#[test]
 fn hold_why_is_an_open_word() {
     let s = status_with(|v| v["hold"]["why"] = json!("a-word-from-later")).unwrap();
     assert_eq!(s.hold.unwrap().why, "a-word-from-later");
