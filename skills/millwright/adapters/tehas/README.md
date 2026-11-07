@@ -155,6 +155,33 @@ factory's user. Neither is in the factory API yet: both are marked GAP in
 `factory.sh`, for tehas to take over with a verb of its own. The gate has no
 way to run anything else on the machine.
 
+#### Still read over SSH
+
+With `MW_REACH=mcp`, these reads still go over SSH, each through industry's
+gate (`ssh $MW_GATE factory <verb> <project>`), never as the factory's user:
+
+| Read | Verb | Why it is not over MCP | What would move it |
+| --- | --- | --- | --- |
+| The hold note | `status --sweep` | It is industry's own record of a drain or stop, not the factory's: the factory API has nothing to serve | Nothing in tehas; it stays with industry |
+| The disk | `status --sweep`, `disk` | The machine's file systems are not part of the factory API | A disk tool in tehas; none is filed |
+| `tehas api` | `titles` | The server has no tool for the factory's features and title prefixes | A tool in tehas; none is filed |
+
+`clean` goes through the gate too, but it changes the machine, so it stays off
+the read-only server by design. Without `MW_GATE` nothing is read over SSH at
+all: `disk` and `clean` exit 69, `titles` writes no title, and the sweep leaves
+out its `held` and `disk` lines.
+
+The SSH way in (`MW_REACH` unset) stays for a person's own session, where the
+factory's user is the only account on hand. Its reads of the factory's files
+are marked GAP in `factory.sh`.
+
+The key: `industry foreman create` points each factory's `MW_MCP_KEY_FILE` at
+industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
+makes for each factory in `[foreman]`, which `industry factory create` gives
+the factory's server. A session of a person's own places
+`<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
+or one named for another factory stops the verb with 78 before any call.
+
 ### Grant mode
 
 With `MW_GRANT=millwright` the millwright is its own login under tehas's
