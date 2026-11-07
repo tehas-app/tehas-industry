@@ -276,12 +276,15 @@ fn budget_problems(where_: &str, budget: &Budget) -> Vec<String> {
     problems
 }
 
-/// The files a factory's directory may hold.
-pub const FACTORY_FILES: [&str; 4] = [
+/// The files a factory's directory may hold. `sandbox.Dockerfile` is the
+/// product's layer on tehas's sandbox image, which tehas builds from the
+/// instance directory (tehas's `host/docs/new-project.md`).
+pub const FACTORY_FILES: [&str; 5] = [
     "factory.toml",
     "instance.env",
     "models.json",
     "settings.json",
+    "sandbox.Dockerfile",
 ];
 /// The millwright skill's files beside a factory's: allowed in its
 /// directory, never copied to its instance.
