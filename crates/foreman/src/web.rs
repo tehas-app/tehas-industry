@@ -294,9 +294,8 @@ enum Who {
 /// people open it, by its cookie.
 struct Asker {
     person: auth::Person,
-    /// The frame's session, in the frame form.
+    /// The frame's session, in the frame form; None in the cookie's.
     session: Option<String>,
-    framed: bool,
 }
 
 /// Which site a `Host` header names.
@@ -400,6 +399,16 @@ fn is_frame_form(parts: &[&str], query: &str) -> bool {
             [f, "ticket", _] => *f != "api",
             _ => false,
         }
+}
+
+/// The issue's text without the line the wizard files it with, which a
+/// change keeps by itself.
+fn issue_text(issue: &Value) -> String {
+    let body = issue["body"].as_str().unwrap_or("");
+    body.strip_prefix(wizard_api::SHAPED)
+        .unwrap_or(body)
+        .trim_start()
+        .to_owned()
 }
 
 /// The policy of the ticket page in the wizard's frame: [`POLICY`], framed
@@ -1439,7 +1448,7 @@ impl App {
                     (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
                     (&Method::POST, "say") => Arc::clone(&self).ticket_say(&f, &n, req).await,
                     (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
-                    (&Method::POST, "withdraw" | "change") if framed(&query) => {
+                    (&Method::POST, "withdraw" | "change") => {
                         let what = if rest == "withdraw" {
                             "/wizard/withdraw"
                         } else {
@@ -1701,7 +1710,6 @@ impl App {
             return Ok(Asker {
                 person,
                 session: None,
-                framed: false,
             });
         }
         if self.frame_parents(f).is_none() {
@@ -1717,13 +1725,14 @@ impl App {
         Ok(Asker {
             person,
             session: Some(session.to_owned()),
-            framed: true,
         })
     }
 
-    /// The ticket page's JSON for `a`. The frame form's also says whether
-    /// Withdraw and "Change it" are offered, as foreman's `who` would, and
-    /// never while a cycle, a planning turn or a refresh runs.
+    /// The ticket page's JSON for `a`. Where the wizard is on for the
+    /// factory, it also says whether Withdraw and "Change it" are offered, as
+    /// foreman's `who` would, and never while a cycle, a planning turn or a
+    /// refresh runs. "Change it" needs the assistant, which proposes the new
+    /// text.
     async fn view_for(
         &self,
         t: &Tickets,
@@ -1732,21 +1741,13 @@ impl App {
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
         let mut v = self.ticket_view(t, setup, n, &a.person.login).await?;
-        if a.framed {
+        if self.wizard.get().is_some_and(|w| w.serves(&setup.factory)) {
             let free = v["lock"].is_null();
             let (withdraw, change) = self.may_walk_back(&a.person, &setup.factory, n).await;
-            let body = match self.read_issue(t, setup, n, false).await {
-                Ok(Some(i)) => i["body"].as_str().unwrap_or("").to_owned(),
-                _ => String::new(),
-            };
-            let body = body
-                .strip_prefix(wizard_api::SHAPED)
-                .unwrap_or(&body)
-                .trim_start();
+            let helped = self.assistant.get().is_some();
             v["walk"] = json!({
                 "may_withdraw": withdraw && free,
-                "may_change": change && free,
-                "body": body,
+                "may_change": change && free && helped,
             });
         }
         Ok(v)
@@ -1773,10 +1774,12 @@ impl App {
             .unwrap_or((false, false))
     }
 
-    /// Withdraw or "Change it" from the frame form of the ticket page: the
+    /// Withdraw or "Change it" from the ticket page, in either form: the
     /// wizard's own route `what`, `/wizard/withdraw` or `/wizard/change`,
-    /// with the same checks, written with the person's token. The answer is
-    /// the page's view, read afresh.
+    /// with the same checks, written with the person's token. A change
+    /// names a change the assistant proposed in the person's own chat, and
+    /// the title and text saved are that row's, never ones the page sends.
+    /// The answer is the page's view, read afresh.
     async fn ticket_walk(
         self: Arc<Self>,
         f: &str,
@@ -1808,6 +1811,30 @@ impl App {
         else {
             return error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
         };
+        let mut edit_row = None;
+        if what == "/wizard/change" {
+            let Some(id) = asked["row"].as_i64() else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "the press names no proposed change",
+                );
+            };
+            let kept = match self.store.chat_row(f, n, &a.person.login, id) {
+                Ok(Some(r)) if r.kind == ChatKind::Propose => {
+                    serde_json::from_str::<assistant::KeptEdit>(&r.text).ok()
+                }
+                Ok(_) => None,
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let Some(k) = kept else {
+                return error(
+                    StatusCode::NOT_FOUND,
+                    "That is not a change proposed in your chat.",
+                );
+            };
+            asked = json!({ "title": k.edit.title, "body": k.edit.body });
+            edit_row = Some(id);
+        }
         // The factory and the number are the page's, never the body's.
         asked["factory"] = json!(setup.factory);
         asked["number"] = json!(n);
@@ -1836,6 +1863,11 @@ impl App {
                 StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 &r.body,
             );
+        }
+        if let Some(id) = edit_row
+            && let Err(e) = self.store.chat_logged(id, "saved")
+        {
+            eprintln!("industry-foreman: {f}: #{n}: a saved change: {e}");
         }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, true).await;
@@ -1972,7 +2004,11 @@ impl App {
             return;
         };
         let reply = match self.ticket_view(t, setup, n, login).await {
-            Ok(view) => {
+            Ok(mut view) => {
+                // The ticket's whole text, so a proposed change starts from it.
+                if let Ok(Some(i)) = self.read_issue(t, setup, n, false).await {
+                    view["text"] = json!(issue_text(&i));
+                }
                 let reads = PageReads {
                     app: self,
                     t,
@@ -1992,6 +2028,7 @@ impl App {
             assistant::Reply {
                 text: assistant::NO_ANSWER.to_owned(),
                 proposals: Vec::new(),
+                edit: None,
             }
         });
         let at = now();
@@ -2005,6 +2042,14 @@ impl App {
             let Ok(json) = serde_json::to_string(a) else {
                 continue;
             };
+            kept = kept.and_then(|_| {
+                self.store
+                    .chat_add(f, n, login, at, ChatKind::Propose, &json)
+            });
+        }
+        if let Some(edit) = reply.edit
+            && let Ok(json) = serde_json::to_string(&assistant::KeptEdit { edit })
+        {
             kept = kept.and_then(|_| {
                 self.store
                     .chat_add(f, n, login, at, ChatKind::Propose, &json)
@@ -2187,13 +2232,7 @@ impl App {
                 let Some(setup) = t.setups.get(&f) else {
                     return false;
                 };
-                // A frame's session that ended, by a sign-out on the landing
-                // site, ends its stream: the page asks for a sign-in.
-                if let (Some(s), Some(auth)) = (&a.session, app.auth.get())
-                    && !auth.frame_alive(s, now())
-                {
-                    let why = json!({ "error": "sign in first" });
-                    let _ = tx.send(event("signed_out", None, &why)).await;
+                if !app.frame_live(&a, &tx).await {
                     return false;
                 }
                 match app.view_for(t, setup, n, &a).await {
@@ -2220,6 +2259,9 @@ impl App {
                         Err(broadcast::error::RecvError::Closed) => return,
                     },
                     _ = tick.tick() => {
+                        if !app.frame_live(&a, &tx).await {
+                            return;
+                        }
                         if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
                             return;
                         }
@@ -2239,6 +2281,21 @@ impl App {
         );
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         r
+    }
+
+    /// Whether a stream's frame session is still live. One that ended, by a
+    /// sign-out on the landing site, ends its stream with `signed_out`, so
+    /// the page asks for a sign-in. A cookie's stream is not a frame's.
+    async fn frame_live(&self, a: &Asker, tx: &mpsc::Sender<Bytes>) -> bool {
+        let (Some(s), Some(auth)) = (&a.session, self.auth.get()) else {
+            return true;
+        };
+        if auth.frame_alive(s, now()) {
+            return true;
+        }
+        let why = json!({ "error": "sign in first" });
+        let _ = tx.send(event("signed_out", None, &why)).await;
+        false
     }
 
     fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {

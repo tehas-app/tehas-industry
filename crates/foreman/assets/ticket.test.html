@@ -353,9 +353,12 @@ check("withdraw_and_change_are_not_shown_unless_offered", async () => {
   assert(buttonsNamed(f.root, "Withdraw").length === 0, "Withdraw is shown");
   assert(buttonsNamed(f.root, "Change it").length === 0, "Change it is shown");
   assert(buttonsNamed(f.root, "Ask for a plan").length === 1, "no Ask for a plan");
-  // Outside the frame the page never offers them.
+  // Outside the frame the page offers them too, when foreman says so.
   const plain = await page(walkView(true));
-  assert(buttonsNamed(plain.root, "Withdraw").length === 0, "Withdraw outside the frame");
+  assert(buttonsNamed(plain.root, "Withdraw").length === 1, "no Withdraw outside the frame");
+  assert(buttonsNamed(plain.root, "Change it").length === 1, "no Change it outside the frame");
+  const barred = await page(walkView(false));
+  assert(buttonsNamed(barred.root, "Withdraw").length === 0, "Withdraw shown to someone it is not offered to");
 });
 
 check("withdraw_asks_why_then_posts_once", async () => {
@@ -364,6 +367,11 @@ check("withdraw_asks_why_then_posts_once", async () => {
   buttonsNamed(f.root.querySelector(".tk-opening"), "Withdraw")[0].click();
   await settle();
   assert(f.server.posts(BASE + "/withdraw?frame=1").length === 0, "withdrawn without a reason");
+  f.root.querySelector(".tk-walk input").value = "   ";
+  f.root.querySelector(".tk-walk button[type=submit]").click();
+  f.root.querySelector(".tk-walk").requestSubmit();
+  await settle();
+  assert(f.server.posts(BASE + "/withdraw?frame=1").length === 0, "withdrawn with an empty reason");
   f.root.querySelector(".tk-walk input").value = "Done another way";
   f.root.querySelector(".tk-walk").requestSubmit();
   await settle();
@@ -372,25 +380,57 @@ check("withdraw_asks_why_then_posts_once", async () => {
   assert(!f.root.querySelector(".tk-walk"), "the form stays");
 });
 
-check("change_it_shows_the_text_and_saves_it", async () => {
-  const f = await framed(walkView(true), { ["POST " + BASE + "/change?frame=1"]: [200, walkView(true)] });
-  await f.post({ session: "s1" });
-  f.root.querySelector('.tk-quick button[data-kind="change"]').click();
+check("change_it_asks_in_the_chat_and_saves_only_on_the_press", async () => {
+  const edit = { id: 21, at: 1762300400, kind: "edit", text: "A new title and text", title: "A better title", body: "Better text " + LONG, saved: false };
+  const proposedView = Object.assign(walkView(true), { chat: walkView(true).chat.concat([edit]) });
+  const f = await framed(walkView(true), {
+    ["POST " + BASE + "/say?frame=1"]: [200, proposedView],
+    ["POST " + BASE + "/change?frame=1"]: [200, walkView(true)],
+  });
+  await f.post({ session: "s1", filed: true });
+  buttonsNamed(f.root.querySelector(".tk-opening"), "Change it")[0].click();
   await settle();
-  const form = f.root.querySelector(".tk-change");
-  assert(form.querySelector("input").value === walkView(true).title, "the title is not shown");
-  assert(form.querySelector("textarea").value === "What it asks for.", "the text is not shown");
-  form.querySelector("textarea").value = "Better text";
-  form.requestSubmit();
+  assert(f.root.querySelector(".tk-changing"), "Change it does not ask what to change");
+  assert(f.root.querySelector(".tk-row textarea").placeholder === "What should change in #398?", "the box does not ask");
+  assert(f.server.calls.every((c) => c.method === "GET"), "Change it sent something by itself");
+  const box = f.root.querySelector(".tk-row textarea");
+  box.value = "Make the title clearer";
+  f.root.querySelector(".tk-row button").click();
+  await settle();
+  assert(f.server.posts(BASE + "/say?frame=1").length === 1, "what to change was not said in the chat");
+  const card = f.root.querySelector(".tk-edit");
+  assert(card, "the proposed change is not shown");
+  assert(card.querySelector(".tk-edit-title").textContent === "A better title", "the new title is not shown");
+  assert(card.querySelector(".tk-edit-body").textContent === edit.body, "the whole new text is not shown");
+  // A typed yes only says it.
+  f.root.querySelector(".tk-row textarea").value = "yes";
+  f.root.querySelector(".tk-row button").click();
+  await settle();
+  assert(f.server.posts(BASE + "/change?frame=1").length === 0, "a typed yes saved the change");
+  buttonsNamed(f.root.querySelector(".tk-edit"), "Save to GitHub")[0].click();
   await settle();
   const posts = f.server.posts(BASE + "/change?frame=1");
-  assert(posts.length === 1 && JSON.parse(posts[0].body).body === "Better text", JSON.stringify(posts));
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ row: 21 }), JSON.stringify(posts));
+  const wide = document.documentElement.scrollWidth;
+  assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
+});
+
+check("a_saved_or_locked_change_cannot_be_saved", async () => {
+  const saved = { id: 21, at: 1762300400, kind: "edit", text: "A new title and text", title: "T", body: "B", saved: true };
+  const open = Object.assign({}, saved, { id: 22, saved: false });
+  const v = Object.assign(walkView(false), { chat: [saved, open] });
+  const { root } = await page(v);
+  const cards = root.querySelectorAll(".tk-edit");
+  assert(cards.length === 2, "cards " + cards.length);
+  assert(!cards[0].querySelector("button") && cards[0].textContent.includes("Saved to GitHub."), "a saved change can be saved again");
+  assert(cards[1].querySelector("button").disabled, "a change can be saved while it is not offered");
 });
 
 check("a_signed_out_frame_tells_the_wizard", async () => {
   const f = await framed(walkView(true), { ["GET " + FRAMED]: [401, { error: "sign in first" }] });
   await f.post({ session: "s1" });
   assert(f.sent.some((m) => m.data.signed_out === true && m.origin === WIZARD), JSON.stringify(f.sent));
+  assert(f.root.textContent === "Signed out. Sign in again in the wizard.", "the sign-out is not what the page says: " + f.root.textContent);
   const g = await framed(walkView(true), {}, [["signed_out", { error: "sign in first" }]]);
   await g.post({ session: "s1" });
   await new Promise((r) => setTimeout(r, 80));
