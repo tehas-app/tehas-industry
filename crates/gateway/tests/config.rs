@@ -218,6 +218,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         archive: None,
         warehouse: None,
         fleet: None,
+        disk: Default::default(),
         developers: Default::default(),
         apps: Default::default(),
     }

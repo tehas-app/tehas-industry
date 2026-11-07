@@ -31,6 +31,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
+       industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry concierge create --repo DIR --secrets DIR
        industry concierge status
@@ -147,6 +148,17 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   One read per project: a second one exits 75.
                   Anything else exits 77, and settings without [workshop] exit 78,
                   as does usage --json <project> when it cannot read the totals
+  disk guard      read the disk that holds the Incus storage pool ([disk]
+                  pool, by incus storage get <pool> source and df of it),
+                  each factory's share of it, and in each factory's machine,
+                  as its user, docker ps --size, docker stats and docker
+                  images. Then say which of the three steps (prune, hold,
+                  pause) each line of [disk] calls for, with the last
+                  finding's for the undo lines, and write the finding to
+                  disk.json in --state. It acts on nothing. --once is the
+                  only mode. Malformed settings exit 78 before anything is
+                  read; anything that could not be read is said, its steps
+                  unknown rather than off, and exits 1
   workshop create  make the workshop's container, `workshop`, or bring it
                   up to date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -255,6 +267,10 @@ enum Args {
         repo: PathBuf,
         state: Option<PathBuf>,
     },
+    Disk {
+        repo: PathBuf,
+        state: PathBuf,
+    },
     Workshop {
         repo: PathBuf,
         secrets: PathBuf,
@@ -332,6 +348,25 @@ fn args() -> Option<Args> {
                 }
             }
             return Some(Args::Gate { repo: repo?, state });
+        }
+        "disk" if it.next().as_deref() == Some("guard") => {
+            let (mut repo, mut state, mut once) = (None, None, false);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--once" => once = true,
+                    _ => return None,
+                }
+            }
+            // Part 1 has only the one turn; a guard that loops comes later.
+            if !once {
+                return None;
+            }
+            return Some(Args::Disk {
+                repo: repo?,
+                state: state?,
+            });
         }
         // `foreman` is the workshop's name before the rename, for one
         // release. `chat`, the name before that, is refused in host::cli.
@@ -564,6 +599,7 @@ async fn main() -> ExitCode {
             secrets,
         } => millwright(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
+        Args::Disk { repo, state } => disk_guard(&repo, &state),
         Args::Workshop {
             repo,
             secrets,
@@ -614,6 +650,38 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     })?;
     s.notes.iter().for_each(|n| log(n));
     Ok(s)
+}
+
+/// One turn of the disk guard: read, say, record. It acts on nothing.
+fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let say = |line: &str| println!("industry disk: {line}");
+    // A last finding that does not read is said in the finding, and its
+    // steps count as unknown rather than off.
+    let last = industry::disk::load(state);
+    let at = Utc::now().timestamp();
+    let finding = industry::disk::read_after(
+        &industry::create::System,
+        &s,
+        at,
+        last.as_ref().map(Option::as_ref).map_err(String::as_str),
+    );
+    finding.lines.iter().for_each(|l| say(l));
+    if let Err(e) = industry::disk::save(state, &finding) {
+        say(&format!(
+            "the finding could not be written to {}: {e}",
+            state.join(industry::disk::FINDING).display()
+        ));
+        return ExitCode::from(1);
+    }
+    if finding.unread.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }
 
 /// The flags of a factory command besides its name: only the ones that
