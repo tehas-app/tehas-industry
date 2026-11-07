@@ -26,7 +26,7 @@ use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
-       industry-mcp status
+       industry-mcp status [--json]
        industry-mcp status-sweep
        industry-mcp history [--issue <n>]
        industry-mcp events [--after <cursor>] [--mark <file>]
@@ -35,8 +35,12 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-inbox [--repo <project>]
        industry-mcp chat-send <factory> [--wait <seconds>] < text
   call          the tool's structured content, one line of JSON
-  status        factory_status, one line of JSON; when /mcp refuses (exit
-                77 below), the health page instead, after a first line
+  status        factory_status as short lines: health, the health text,
+                pause, limit, queue, one line a cycle and a planning
+                session, demand, platform; at most 10 lines a list and 200
+                characters a line. With --json, the answer whole, one line
+                of JSON. When /mcp refuses (exit 77 below), the health page
+                instead, after a first line
                 `source health-page (mcp refused: <status>)`
   status-sweep  the lines of `factory status --sweep`: health, free,
                 waiting, queued, stopped; when /mcp refuses, the same
@@ -86,7 +90,9 @@ enum Command {
         tool: String,
         args: Value,
     },
-    Status,
+    Status {
+        json: bool,
+    },
     StatusSweep,
     History {
         issue: Option<u64>,
@@ -192,7 +198,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 args,
             })
         }
-        [verb] if verb == "status" => Ok(Command::Status),
+        [verb] if verb == "status" => Ok(Command::Status { json: false }),
+        [verb, flag] if verb == "status" && flag == "--json" => Ok(Command::Status { json: true }),
         [verb] if verb == "status-sweep" => Ok(Command::StatusSweep),
         [verb] if verb == "history" => Ok(Command::History { issue: None }),
         [verb, flag, n] if verb == "history" && flag == "--issue" => {
@@ -570,6 +577,19 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
     verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)
 }
 
+/// Seconds since the epoch.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 /// The health page, read after `/mcp` refused with `code`. A page that does
 /// not answer either leaves the refusal as the command's failure, with the
 /// page's own reason said first.
@@ -585,29 +605,28 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
         Command::Call { tool, args } => {
             println!("{}", call(client, &tool, args).await?);
         }
-        Command::Status => match call(client, "factory_status", json!({})).await {
+        Command::Status { json } => match call(client, "factory_status", json!({})).await {
             Err(Failure::Mcp(_, McpError::Refused(code))) => {
                 let page = health_page(client, code).await?;
                 println!("source health-page (mcp refused: {code})");
-                println!("{page}");
+                if json {
+                    println!("{page}");
+                } else {
+                    let status = verbs::status_of_health(&page, now()).map_err(Failure::Other)?;
+                    print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
+                }
+            }
+            Ok(status) if !json => {
+                print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
             }
             got => println!("{}", got?),
         },
         Command::StatusSweep => match status_sweep(client).await {
             Err(Failure::Mcp(_, McpError::Refused(code))) => {
                 let page = health_page(client, code).await?;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-                for line in verbs::health_sweep(&page, now, code).map_err(Failure::Other)? {
-                    println!("{line}");
-                }
+                print_lines(&verbs::health_sweep(&page, now(), code).map_err(Failure::Other)?);
             }
-            got => {
-                for line in got? {
-                    println!("{line}");
-                }
-            }
+            got => print_lines(&got?),
         },
         Command::History { issue } => {
             // `factory_issue` would tell the story in one call, but it is a

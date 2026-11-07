@@ -110,7 +110,8 @@ when the server refuses a request.
 
 | Verb | Over MCP |
 | --- | --- |
-| `status` | `factory_status`, as JSON; when `/mcp` refuses, the health page after a `source` line, as below |
+| `status` | `factory_status` as short lines (health, its text, pause, limit, queue, a line a cycle and a planning session, demand, platform), at most 10 lines a list and 200 characters a line; when `/mcp` refuses, the health page after a `source` line, as below |
+| `status --json` | `factory_status` whole, as JSON, for a field the lines leave out; over SSH, `tehas status --json` |
 | `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused`; when `/mcp` refuses, the health page, as below. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
