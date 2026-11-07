@@ -290,7 +290,8 @@ pub fn run<R: Runner>(
         restore(r, l, &kept, &added, say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
-    match settle(r, l, &s, say) {
+    let mut enabled = Vec::new();
+    match settle(r, l, &s, Some(&mut enabled), say) {
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
@@ -314,7 +315,20 @@ pub fn run<R: Runner>(
             say(&format!("{tag} failed its check; putting v{current} back"));
             restore(r, l, &kept, &added, say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
-            let _ = settle(r, l, &s, say);
+            // What the new release turned on goes off again: the old program
+            // may not have what those units run.
+            let off: Vec<Step> = enabled
+                .iter()
+                .map(|u| {
+                    Step::new(
+                        &format!("turn off {u}, which was off before"),
+                        "systemctl",
+                        vec!["disable".into(), "--now".into(), (*u).to_owned()],
+                    )
+                })
+                .collect();
+            let _ = run_steps(r, &off, say);
+            let _ = settle(r, l, &s, None, say);
             Err(failed)
         }
     }
@@ -475,11 +489,16 @@ fn workshop<R: Runner>(
     )
 }
 
-/// The units from the program in place, restarted, then the check.
+/// The units from the program in place, restarted, then the check. With
+/// `enabled`, a unit the host runs that is not enabled yet, such as one the
+/// release adds, is enabled and started as `init` does, and named there so
+/// a rollback can turn it off again. Without it, as in a rollback, nothing
+/// is turned on.
 fn settle<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
+    mut enabled: Option<&mut Vec<&'static str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let industry = l.bin().join("industry").display().to_string();
@@ -489,16 +508,33 @@ fn settle<R: Runner>(
     if !out.ok() {
         return Err(format!("the units: {}", out.failure()));
     }
-    let restart: Vec<Step> = check::running(s)
-        .into_iter()
-        .map(|u| {
+    for u in check::running(s) {
+        let on = enabled.is_some()
+            && !r
+                .ask(
+                    "systemctl",
+                    &["is-enabled".to_owned(), "--quiet".to_owned(), u.to_owned()],
+                )
+                .is_ok_and(|o| o.ok());
+        let step = if on {
+            // Named before the step, so a step that fails halfway is
+            // still turned off by the rollback.
+            if let Some(e) = enabled.as_deref_mut() {
+                e.push(u);
+            }
+            Step::new(
+                &format!("enable and start {u}"),
+                "systemctl",
+                vec!["enable".into(), "--now".into(), u.to_owned()],
+            )
+        } else {
             Step::new(
                 &format!("restart {u}"),
                 "systemctl",
                 vec!["try-restart".into(), u.to_owned()],
             )
-        })
-        .collect();
-    run_steps(r, &restart, say)?;
+        };
+        run_steps(r, &[step], say)?;
+    }
     check::run(r, l, s, say).map_err(|lines| lines.join("\n"))
 }
