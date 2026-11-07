@@ -960,6 +960,7 @@ impl Dirs {
             concierge: None,
             mcp: None,
             archive: None,
+            warehouse: None,
             fleet: None,
             developers: Default::default(),
             apps: Default::default(),

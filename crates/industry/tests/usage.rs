@@ -505,6 +505,7 @@ fn factory(name: &str) -> industry::status::Factory {
         problem: None,
         limit_at: Some(T),
         hold: None,
+        analytics: None,
     }
 }
 

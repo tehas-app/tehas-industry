@@ -23,7 +23,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
        industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
-       industry factory archive <project> --repo DIR
+       industry factory archive <project> --repo DIR [--secrets DIR]
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
@@ -109,7 +109,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   start; an export that finds nothing leaves the cursor as it
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
-                  machine
+                  machine. Then, when the factory's tehas api names
+                  analytics, tehas analytics export into the same directory,
+                  copied to <dir>/analytics/pending/<project>-<time>.db (exit
+                  69 from tehas is analytics off, not a failure), and every
+                  waiting copy posted oldest first to [warehouse] url's
+                  /v1/analytics/<project>, each deleted once the warehouse
+                  answers 200. A warehouse that is down or refuses a copy
+                  leaves it waiting and does not fail the run. With
+                  [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
+                  industry.env is needed, or it exits 78
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml
   millwright        one run of millwright: bring its tickets index up to date,
@@ -379,7 +388,7 @@ fn args() -> Option<Args> {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
             "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
             "--once" if op.is_none() => once = true,
-            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade)) => {
+            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade | Op::Archive)) => {
                 secrets = Some(PathBuf::from(it.next()?))
             }
             "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
@@ -798,6 +807,23 @@ async fn factory(
                 log(&format!("{name}: stopped: {e}"));
                 return ExitCode::from(1);
             }
+            // The key before the machine: a warehouse with no key is a
+            // missing setting (AGENTS.md rule 2).
+            let key = match s.warehouse.as_ref() {
+                None => None,
+                Some(_) => match industry::analytics::key(secrets) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        log(&format!("{name}: stopped: {e}"));
+                        return ExitCode::from(78);
+                    }
+                },
+            };
+            let post = s
+                .warehouse
+                .as_ref()
+                .zip(key.as_deref())
+                .map(|(w, key)| industry::analytics::Post { url: &w.url, key });
             let size = match s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) {
                 Some(size) => size,
                 None => {
@@ -833,7 +859,11 @@ async fn factory(
             };
             // The export of a factory's history takes longer than a command:
             // Runner, with no bound, as move_at runs tehas update.
-            industry::archive::archive(&runner, &m, dir, &mut say).map_err(lifecycle::Stop::Failed)
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            industry::archive::archive(&runner, &m, dir, now, post.as_ref(), &mut say)
+                .map_err(lifecycle::Stop::Failed)
         }
     };
     note(&match &done {
@@ -1477,6 +1507,17 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
                 None
             })
         });
+        if let Some(archive) = &current.archive {
+            let warehouse = current.warehouse.is_some();
+            snapshot.set_analytics(|name| {
+                industry::analytics::read_note(
+                    &archive.dir,
+                    name,
+                    warehouse,
+                    u64::try_from(t).unwrap_or(0),
+                )
+            });
+        }
         snapshot.liveness = industry::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         snapshot.lines = industry::line::gather(&backend, &current).await;

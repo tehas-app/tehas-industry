@@ -94,6 +94,12 @@ pub struct Factory {
     /// written before this existed still reads.
     #[serde(default)]
     pub hold: Option<Hold>,
+    /// What the analytics copy needs said: a copy older than seven days,
+    /// copies that wait, the warehouse's refusal. None while all is well
+    /// or without `[archive]`. Default, so a snapshot written before this
+    /// existed still reads.
+    #[serde(default)]
+    pub analytics: Option<String>,
 }
 
 fn priority_word(p: Priority) -> &'static str {
@@ -134,6 +140,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         problem: memory.problem.get(&f.name).cloned(),
                         limit_at: memory.sent.get(&f.name).map(|s| s.at),
                         hold: None,
+                        analytics: None,
                     }
                 })
                 .collect();
@@ -160,6 +167,13 @@ impl Snapshot {
     pub fn set_holds(&mut self, mut read: impl FnMut(&str) -> Option<Hold>) {
         for f in self.pools.iter_mut().flat_map(|p| &mut p.factories) {
             f.hold = read(&f.name);
+        }
+    }
+
+    /// Give each factory what `read` says of its analytics copy.
+    pub fn set_analytics(&mut self, mut read: impl FnMut(&str) -> Option<String>) {
+        for f in self.pools.iter_mut().flat_map(|p| &mut p.factories) {
+            f.analytics = read(&f.name);
         }
     }
 }
@@ -226,6 +240,9 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
             }
             if let Some(problem) = &f.problem {
                 out.push(format!("  {:width$}  {problem}", ""));
+            }
+            if let Some(a) = &f.analytics {
+                out.push(format!("  {:width$}  {a}", ""));
             }
             if let Some(l) = s.lines.iter().find(|l| l.factory == f.name) {
                 out.push(format!("  {:width$}  {}", "", line::summary(l, now)));

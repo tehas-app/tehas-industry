@@ -4152,6 +4152,86 @@ fn developers_are_on_while_the_developers_field_is_not_empty() {
     feature_follows_its_field(s, "developers", |s| s.developers.clear());
 }
 
+// --- The warehouse ----------------------------------------------------------
+
+const WAREHOUSE: &str = "\n[warehouse]\nurl = \"http://192.0.2.1:7480/\"\n";
+
+#[test]
+fn warehouse_is_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
+    assert_eq!(repo.load().unwrap().warehouse, None);
+}
+
+/// The URL loads with its trailing slash taken off, so the job's path is
+/// added once.
+#[test]
+fn warehouse_loads_its_url() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
+    assert_eq!(
+        repo.load().unwrap().warehouse,
+        Some(settings::Warehouse {
+            url: "http://192.0.2.1:7480".to_owned()
+        })
+    );
+}
+
+/// No key rides in the URL, and nothing that is not an http(s) address loads.
+#[test]
+fn warehouse_refuses_a_url_that_is_not_one() {
+    for bad in [
+        "192.0.2.1:7480",
+        "ftp://192.0.2.1",
+        "http://",
+        "http://key@192.0.2.1:7480",
+        "http://192.0.2.1:7480/?key=x",
+        "http://192.0.2.1 :7480",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
+        );
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: warehouse url {bad:?} is not an http(s) URL without a user or a query"
+            ),
+        );
+    }
+}
+
+/// The copies wait in the archive, so a warehouse with no archive is refused
+/// (AGENTS.md rule 2) rather than loading with nowhere to post from.
+#[test]
+fn warehouse_needs_the_archive() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{WAREHOUSE}"));
+    refused(
+        &repo,
+        "industry.toml: [warehouse] needs [archive]: the analytics copies wait there",
+    );
+}
+
+/// The key is a secret and never a setting: a `key` here is refused.
+#[test]
+fn warehouse_refuses_a_key_or_any_other_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}key = \"x\"\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("unknown field `key`"), "{problems:#?}");
+}
+
 #[test]
 fn archive_is_on_while_the_archive_field_is_some() {
     let repo = Repo::new();

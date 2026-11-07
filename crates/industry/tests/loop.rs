@@ -188,6 +188,7 @@ fn settings_with(
         concierge: None,
         mcp: None,
         archive: None,
+        warehouse: None,
         fleet: None,
         developers: Default::default(),
         apps: Default::default(),
@@ -1355,6 +1356,27 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     assert!(
         text.contains("allowed 0, plan on: token budget spent"),
         "{text}"
+    );
+}
+
+/// What the archive job left of a factory's analytics copy reaches `industry
+/// status` under the factory, as its problem does.
+#[tokio::test]
+async fn the_status_shows_what_the_analytics_copy_needs() {
+    let fake = Fake::default().with("high", machine());
+    let s = settings(1, &[("high", Priority::High)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    let mut snap = industry::status::snapshot(&s, &m, T);
+    snap.set_analytics(|name| {
+        (name == "high").then(|| "analytics: last copied 8 days ago".to_owned())
+    });
+    assert_eq!(
+        industry::status::render(&snap, T + 5, None),
+        "last turn 5 s ago\n\
+         pool main: 0 of 1 cycles running, max wait 86400 s\n\
+         \x20 high  high    0 running  allowed 1, plan on: given\n\
+         \x20       analytics: last copied 8 days ago"
     );
 }
 
