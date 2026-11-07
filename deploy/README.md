@@ -118,6 +118,26 @@ them, and systemd keeps its result until the timer starts the next one.
 `industry status --state /var/lib/industry/state/loop` shows what the loop
 decided on its last turn.
 
+### Docker on the host
+
+Docker's FORWARD chain drops traffic it does not know, and that includes the
+factories' bridge, `incusbr0`. Without an exception the factories cannot
+reach GitHub or the gateway. When Docker is installed, `init` writes
+`industry-forward.service` and enables it with `--now`. It is a oneshot unit
+that runs after `docker.service` and is wanted by it, so it puts the rules
+back after every reboot and every Docker restart. Each rule is inserted into
+`DOCKER-USER` only when `iptables -C` does not find it:
+
+| Rule | Why |
+| --- | --- |
+| `-o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` | Replies reach the factories |
+| `-i incusbr0 -j ACCEPT` | The factories reach out |
+| `-i incusbr0 -o br-+ -j RETURN`, `-i incusbr0 -o docker0 -j RETURN` | Traffic into Docker's own bridges stays under Docker's rules, so a factory cannot reach unpublished ports of the host's containers |
+
+The unit does not restart Docker or edit `daemon.json`. `init --units-only`
+does not write it; a full `init` does, and puts it back if it is missing.
+`systemctl status industry-forward` and `iptables -S DOCKER-USER` show it.
+
 ## Paths
 
 | Path | What |
