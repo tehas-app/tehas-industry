@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use concierge::model::Gateway;
-use wizard::app::App as GithubApp;
 use wizard::checkout::Checkout;
 use wizard::config::{self, Config};
 use wizard::issues::Issues;
@@ -26,10 +25,10 @@ const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --se
           --config   its config.json
           --state    where it keeps its drafts and each factory's checkout
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: millwright's gateway key, and the workshop's
-                     INDUSTRY_WORKSHOP_APP_KEY when the config names an app
+                     variable: millwright's gateway key
   The key the workshop takes from the wizard is INDUSTRY_WIZARD_KEY in the
-  environment.
+  environment. The wizard holds no App key: the workshop mints its read
+  tokens.
 exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or wrong";
 
 /// How often each checkout is refreshed and old drafts are swept.
@@ -80,7 +79,6 @@ struct Ready {
     config: Config,
     gateway_key: String,
     workshop_key: String,
-    app: Option<GithubApp>,
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -98,18 +96,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(format!("{} is not set", settings::WIZARD_KEY));
             String::new()
         });
-    let app = config.app.as_ref().and_then(|a| {
-        let pem = config::secret(&s.secrets.join(config::APP_KEY))
-            .map_err(|e| problems.push(e))
-            .ok()?;
-        match github_app::key_pair(&pem) {
-            Ok(_) => Some(GithubApp::new(a.id, a.installation, pem)),
-            Err(e) => {
-                problems.push(format!("{}: {e}", config::APP_KEY));
-                None
-            }
-        }
-    });
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -117,28 +103,17 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         config,
         gateway_key,
         workshop_key,
-        app,
     })
 }
 
 /// Each checkout refreshed and old drafts swept, every ten minutes, off any
 /// turn's path: a refresh holds the checkout's write lock while `git` runs.
-async fn keep_up(app: Arc<App<Gateway>>, github: Option<GithubApp>, token: Arc<Token>) {
-    let mut minted: Option<tokio::time::Instant> = None;
+/// Each refresh uses its factory's read token, asked of the workshop when the one
+/// held is near its end.
+async fn keep_up(app: Arc<App<Gateway>>) {
     loop {
-        if let Some(g) = &github
-            && minted.is_none_or(|at| at.elapsed() >= wizard::app::RENEW)
-        {
-            match g.mint().await {
-                Ok(t) => {
-                    token.set(t);
-                    minted = Some(tokio::time::Instant::now());
-                }
-                Err(e) => eprintln!("industry-wizard: {e}"),
-            }
-        }
         for (name, site) in app.sites() {
-            let t = token.get();
+            let t = site.tools.token().await;
             let empty = Secret::new("");
             let with = t.as_deref().unwrap_or(&empty);
             if let Err(e) = site.tools.checkout.refresh(with).await {
@@ -180,19 +155,22 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let workshop = match Workshop::new(
-        &r.config.workshop.url,
-        &r.config.workshop.landing,
-        Secret::new(r.workshop_key),
-    ) {
-        Ok(f) => f,
-        Err(e) => {
+    let reach = |key: &str| {
+        Workshop::new(
+            &r.config.workshop.url,
+            &r.config.workshop.landing,
+            Secret::new(key),
+        )
+    };
+    // One client for the people's calls, one for the read tokens.
+    let (workshop, tokens) = match (reach(&r.workshop_key), reach(&r.workshop_key)) {
+        (Ok(f), Ok(t)) => (f, Arc::new(t)),
+        (Err(e), _) | (_, Err(e)) => {
             eprintln!("industry-wizard: {e}");
             return ExitCode::from(78);
         }
     };
     let model = Gateway::new(&r.config.gateway_url, &w.pool, r.gateway_key, &w.model);
-    let token = Arc::new(Token::default());
     let mut app = App::new(model, store, workshop, w.limits);
     for (name, f) in &r.config.factories {
         let checkout = Checkout::at(&checkouts.join(name), &f.repo);
@@ -202,7 +180,7 @@ async fn serve(s: Serve) -> ExitCode {
             &f.repo,
             Arc::new(checkout),
             Issues::default(),
-            Arc::clone(&token),
+            Arc::new(Token::from_workshop(Arc::clone(&tokens), name)),
         )
         .with_limits(w.limits);
         app.add(name, tools, f.dashboard.clone());
@@ -215,7 +193,7 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    tokio::spawn(keep_up(Arc::clone(&app), r.app, token));
+    tokio::spawn(keep_up(Arc::clone(&app)));
     app.serve(listener).await;
     ExitCode::SUCCESS
 }

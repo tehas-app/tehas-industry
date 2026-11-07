@@ -107,7 +107,16 @@ sign-out on either site ends both sessions.
   server and the model gateway are not behind the sign-in.
 - No page of foreman may be framed. The Tokens item in a factory's
   dashboard is dropped (owner, 2026-11-05): over http a session cannot be held
-  in a frame on another name, and tehas has no `panel` command.
+  in a frame on another name, and tehas has no `panel` command. The workshop
+  sends `frame-ancestors 'none'` on every page but one exception, which the
+  ticket wizard needs (`docs/specs/2026-11-06-ticket-wizard.md`, "Sign-in
+  inside a frame"). The ticket page shown in the wizard's dock (`?frame=1`,
+  plan part 7, pull request #642) holds its session in the frame and sends it
+  as a header, never a cookie. It is shown in a frame nested inside the
+  wizard's page, which is itself framed by the dashboard, and a browser checks
+  every ancestor. So it sends `frame-ancestors` naming exactly two origins:
+  the factory's dashboard origin and the wizard's origin, `[wizard] url`.
+  Nothing else may frame it, and without `?frame=1` it is not framed at all.
 - A sign-in is tied to the browser that started it by a nonce cookie, so no
   one can hand a person a callback that signs them in as someone else.
 - The App's client secret is in industry's Secrets. A person's token is held
@@ -272,6 +281,22 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   chat until someone presses "Add to logbook" on it; a decision button or a
   quick action is that press. Each press posts one comment to the ticket on
   GitHub as the person who pressed it, and the bubble then says so.
+- **Withdraw.** A ticket filed with the ticket wizard can be withdrawn from
+  its page until production starts: while it is new, held, queued, or being
+  planned between turns. Withdraw closes the issue as not planned, with a
+  comment saying who withdrew it and the reason they gave, written with the
+  person's own token, and the logbook shows it. It is not offered while a
+  cycle, a planning turn or a refresh runs, or once a cycle has started or a
+  pull request exists (AGENTS.md rule 3). The person can then hold the ticket
+  or ask in the chat instead. It is shown to the person who filed the ticket
+  and to anyone GitHub lets close it: the workshop asks GitHub before it shows the
+  button, so it never shows one that will fail.
+- **"Change it".** The same people can change the filed issue's title or
+  text from the chat. The chat proposes the new text, the person sees it, and
+  only their press on "Save to GitHub" writes it, with their own token. The
+  logbook shows the change. The chat's lock applies: not while a cycle, a
+  planning turn or a refresh runs. The server checks both again when the
+  press arrives (spec `2026-11-06-ticket-wizard.md`, "Walking back").
 
 ### The progress line
 

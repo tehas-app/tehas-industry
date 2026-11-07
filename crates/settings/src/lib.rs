@@ -153,8 +153,9 @@
 //! tokens_per_draft = 200000
 //! ```
 //!
-//! No factory may be named `chat`, `industry`, `concierge` or `gateway`: those are the
-//! chat's, the landing page's, the concierge's and the gateway's names under the domain.
+//! No factory may be named `chat`, `industry`, `concierge`, `gateway` or `wizard`:
+//! those are the chat's, the landing page's, the concierge's, the gateway's and
+//! the ticket wizard's names under the domain.
 //!
 //! The concierge's part is optional too: a customer service bot for anonymous
 //! visitors, read by `concierge create`. Everything in it fails closed. A
@@ -2770,7 +2771,15 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        if name == CHAT_NAME || name == INDUSTRY_NAME || name == CONCIERGE || name == GATEWAY_NAME {
+        if [
+            CHAT_NAME,
+            INDUSTRY_NAME,
+            CONCIERGE,
+            GATEWAY_NAME,
+            WIZARD_NAME,
+        ]
+        .contains(&name.as_str())
+        {
             problems.push(format!(
                 "{at}: {name}.<domain> is industry's own name; pick another project name"
             ));
@@ -4697,6 +4706,9 @@ pub const CHAT_NAME: &str = "chat";
 pub const WORKSHOP: &str = "workshop";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";
+/// The ticket wizard's name, `wizard.<domain>`, and its container's. No
+/// project may take it.
+pub const WIZARD_NAME: &str = "wizard";
 
 /// What the front proxy needs: industry.toml's `[front]` and, per factory,
 /// its repository and whether its dashboard is public.

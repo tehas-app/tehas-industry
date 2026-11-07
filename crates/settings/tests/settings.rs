@@ -3772,6 +3772,13 @@ fn a_developer_whose_key_would_be_a_factorys_is_refused() {
 }
 
 #[test]
+fn no_factory_may_be_called_wizard() {
+    let repo = Repo::new();
+    repo.factory("wizard");
+    refused(&repo, "wizard.<domain> is industry's own name");
+}
+
+#[test]
 fn no_factory_may_be_called_gateway() {
     let repo = Repo::new();
     repo.factory("gateway");

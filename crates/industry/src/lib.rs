@@ -28,6 +28,7 @@ pub mod status;
 pub mod tick;
 pub mod usage;
 pub mod usage_db;
+pub mod wizard;
 pub mod workshop;
 
 use std::fs::{File, OpenOptions, TryLockError};

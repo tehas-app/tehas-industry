@@ -66,6 +66,20 @@ function links(node) {
 
 // --- view ------------------------------------------------------------------
 
+test("wizard_card_links_only_the_wizard", () => {
+  const good = { seq: 3, at: 0, kind: "wizard", text: "Open the ticket wizard", link: "http://wizard.tehas/f/acme-web" };
+  const got = links(view(good, THE_REPO));
+  equal(got.length, 1);
+  equal(got[0], "http://wizard.tehas/f/acme-web");
+  equal(holder(view(good, THE_REPO)).querySelector("a").textContent, "Open the ticket wizard");
+  equal(links(view({ ...good, link: "https://wizard.example.org:8492/f/acme-web" }, THE_REPO)).length, 1);
+  for (const link of [undefined, "javascript:alert(1)", "http://wizard.tehas/f/acme-web?x=1", "https://evil.example.org/",
+    "http://wizard.tehas/prefix/f/acme-web", "http://Wizard.tehas/f/acme-web", "http://user@wizard.tehas/f/acme-web"]) {
+    const bad = holder(view({ ...good, link }, THE_REPO));
+    equal(bad.querySelector("a"), null, String(link));
+  }
+});
+
 test("reply_is_text_not_html", () => {
   for (const kind of ["concierge", "visitor", "note"]) {
     const div = holder(view(line(IMAGE, kind), THE_REPO));

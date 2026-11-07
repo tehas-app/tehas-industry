@@ -30,6 +30,12 @@
 //! port, and each managed factory gets the same site of its own, once
 //! whether it is in `[workshop]` too or not.
 //!
+//! With `[wizard]` (spec `2026-11-06-ticket-wizard.md`), `wizard.<suffix>`
+//! goes to its own container on `[wizard] listen`'s port. The wizard reaches
+//! the workshop through Caddy, as the landing site: the workshop's site lets the
+//! wizard's one fixed address in on `/wizard/*` and nothing else, and every
+//! other site answers that address with 403, as it does the concierge's.
+//!
 //! The concierge must reach Caddy for `/mcp`, and the dashboards have no
 //! login: on the bridge, the name is all that picks them. So every other
 //! site answers its one fixed address, pinned on its container and filtered
@@ -42,7 +48,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use super::layout::Layout;
-use super::settings_phase::concierge_address;
+use super::settings_phase::{concierge_address, wizard_address};
 use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::create::{Runner, Step, run_steps};
 use crate::workshop::CONTAINER;
@@ -96,6 +102,25 @@ impl ConciergeNames {
     }
 }
 
+/// What the names need of `[wizard]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WizardNames {
+    /// The container's fixed address on the bridge.
+    pub address: Ipv4Addr,
+    /// The port of `[wizard] listen`, in the wizard's container.
+    pub port: u16,
+}
+
+impl WizardNames {
+    /// `w`'s names on the bridge at `bridge`.
+    pub fn new(w: &settings::Wizard, bridge: Ipv4Addr) -> Self {
+        Self {
+            address: wizard_address(bridge),
+            port: w.listen.port(),
+        }
+    }
+}
+
 /// The sites besides the factories' wildcards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sites {
@@ -103,6 +128,7 @@ pub struct Sites {
     pub concierge: Option<ConciergeNames>,
     /// See [`gateway_site`].
     pub gateway: Option<std::net::SocketAddr>,
+    pub wizard: Option<WizardNames>,
 }
 
 impl Sites {
@@ -113,6 +139,7 @@ impl Sites {
             chat: s.workshop.as_ref().map(WorkshopNames::from),
             concierge: s.concierge.as_ref().map(|c| ConciergeNames::new(c, bridge)),
             gateway: gateway_site(s),
+            wizard: s.wizard.as_ref().map(|w| WizardNames::new(w, bridge)),
         }
     }
 }
@@ -135,20 +162,37 @@ pub const REFUSED: &str = "refused";
 /// other pair writes a door that refuses the wrong addresses: `settings_phase`
 /// checks the bridge is at `{ip}/{prefix}` before `init` gets here.
 /// `pad` is the site's indentation, the 4 `proxy` uses.
-fn refuse_bridge(ip: Ipv4Addr, prefix: u8, pad: usize) -> String {
+///
+/// `wizard` is the wizard's fixed address, the one exception besides `ip`,
+/// and only for `/wizard/...`, the routes it calls with its key. A regular
+/// expression, as Caddy's `path` matcher ignores case and would let
+/// `/WIZARD/` through too. Caddy matches the cleaned path, so `/wizard/../x`
+/// is `/x` and refused.
+fn refuse_bridge(ip: Ipv4Addr, prefix: u8, wizard: Option<Ipv4Addr>, pad: usize) -> String {
     let p = " ".repeat(pad);
     // The network is the address masked by the prefix, whatever the prefix,
     // so the door covers exactly the bridge's addresses.
     let mask = !u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
     let net = Ipv4Addr::from(u32::from(ip) & mask);
+    let wizard = wizard.map_or_else(String::new, |w| {
+        format!(
+            "{p}    not {{\n{p}        remote_ip {w}\n{p}        path_regexp {WIZARD_PATHS}\n{p}    }}\n"
+        )
+    });
     format!(
-        "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{p}}}\n\
+        "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{wizard}{p}}}\n\
          {p}respond @denied \"{REFUSED}\" 403\n"
     )
 }
 
+/// What of the workshop's the wizard calls (`crates/wizard/src/workshop.rs`), as
+/// Caddy's `path_regexp`, which is case-sensitive.
+pub const WIZARD_PATHS: &str = "^/wizard/";
+
 /// The snippet that shuts a site to the concierge.
 const GUARD: &str = "not_the_concierge";
+/// The snippet that shuts a site to the wizard.
+const WIZARD_GUARD: &str = "not_the_wizard";
 
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
 /// `port`, found by the bridge's dnsmasq, indented by `pad` spaces, with
@@ -176,10 +220,35 @@ pub fn caddyfile(
     concierge: Option<&ConciergeNames>,
     gateway: Option<std::net::SocketAddr>,
 ) -> String {
-    let guard = |pad: usize| match concierge {
-        Some(_) => format!("{}import {GUARD}\n", " ".repeat(pad)),
-        None => String::new(),
+    caddyfile_of(
+        domain,
+        ip,
+        prefix,
+        &Sites {
+            chat: chat.cloned(),
+            concierge: concierge.cloned(),
+            gateway,
+            wizard: None,
+        },
+    )
+}
+
+/// The Caddyfile of `sites`.
+pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
+    let (chat, concierge, gateway) = (sites.chat.as_ref(), sites.concierge.as_ref(), sites.gateway);
+    let wizard = sites.wizard.as_ref();
+    let guard_of = |pad: usize, concierge_too: bool| {
+        let p = " ".repeat(pad);
+        let mut out = String::new();
+        if concierge_too && concierge.is_some() {
+            out.push_str(&format!("{p}import {GUARD}\n"));
+        }
+        if wizard.is_some() {
+            out.push_str(&format!("{p}import {WIZARD_GUARD}\n"));
+        }
+        out
     };
+    let guard = |pad: usize| guard_of(pad, true);
     let site = |pattern: &str, port: u16| {
         format!(
             "http://{pattern}.{domain} {{\n{}{}}}\n",
@@ -187,12 +256,18 @@ pub fn caddyfile(
             proxy("{labels.1}", port, ip, 4)
         )
     };
-    let snippet = concierge.map_or_else(String::new, |c| {
+    let mut snippet = concierge.map_or_else(String::new, |c| {
         format!(
             "({GUARD}) {{\n    @concierge remote_ip {}\n    respond @concierge 403\n}}\n\n",
             c.address
         )
     });
+    if let Some(w) = wizard {
+        snippet.push_str(&format!(
+            "({WIZARD_GUARD}) {{\n    @wizard remote_ip {}\n    respond @wizard 403\n}}\n\n",
+            w.address
+        ));
+    }
     let mut out = format!(
         "# Written by industry init: the factories' names on the tailnet.\n\
          {{\n    auto_https off\n    admin off\n    default_bind {ip}\n}}\n\n{snippet}{}\n{}",
@@ -200,21 +275,38 @@ pub fn caddyfile(
         site("*.*", 8081)
     );
     if let Some(c) = chat {
+        // The wizard is let in by the door alone, on its own paths: its
+        // guard here would shut those too.
         out.push_str(&format!(
             "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
-            refuse_bridge(ip, prefix, 4),
-            guard(4),
+            refuse_bridge(ip, prefix, wizard.map(|w| w.address), 4),
+            match concierge {
+                Some(_) => format!("    import {GUARD}\n"),
+                None => String::new(),
+            },
             proxy(CONTAINER, c.port, ip, 4)
         ));
     }
     if let Some(c) = concierge {
         let peer = [format!("header_up {} {{remote_host}}", c.address_header)];
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n{}}}\n",
+            "\nhttp://{}.{domain} {{\n{}{}}}\n",
             settings::CONCIERGE,
+            guard_of(4, false),
             proxy_with(CONCIERGE_CONTAINER, c.port, ip, 4, &peer)
+        ));
+    }
+    if let Some(w) = wizard {
+        out.push_str(&format!(
+            "\nhttp://{}.{domain} {{\n{}{}}}\n",
+            settings::WIZARD_NAME,
+            match concierge {
+                Some(_) => format!("    import {GUARD}\n"),
+                None => String::new(),
+            },
+            proxy(crate::wizard::CONTAINER, w.port, ip, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
@@ -223,11 +315,7 @@ pub fn caddyfile(
         .iter()
         .filter(|f| !chat_factories.contains(f));
     for f in chat_factories.iter().chain(only_concierge) {
-        let mcp_guard = if concierge_factories.contains(f) {
-            String::new()
-        } else {
-            guard(8)
-        };
+        let mcp_guard = guard_of(8, !concierge_factories.contains(f));
         out.push_str(&format!(
             "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
              max_size 64KB\n        }}\n{mcp_guard}{}    }}\n    handle {{\n{}{}    }}\n}}\n",
@@ -293,14 +381,7 @@ pub fn apply<R: Runner>(
     run_steps(r, &[install], say)?;
     let file = put(
         &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile(
-            domain,
-            ip,
-            prefix,
-            sites.chat.as_ref(),
-            sites.concierge.as_ref(),
-            sites.gateway,
-        ),
+        &caddyfile_of(domain, ip, prefix, sites),
     )?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();

@@ -1002,6 +1002,49 @@ fn the_service_reads_what_config_json_writes() {
     assert_eq!(read.gateway_url, s.gateway.unwrap().url);
 }
 
+#[test]
+fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
+    let section = format!(
+        "{CONCIERGE}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+         app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+         wizard = true\n\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+    );
+    let w = world(&section, &borrowed(&all_secrets()));
+    let web = w.repo.join("factories/acme-web");
+    let env = std::fs::read_to_string(web.join("instance.env")).unwrap();
+    std::fs::write(
+        web.join("instance.env"),
+        format!("{env}TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        web.join("millwright.env"),
+        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+    )
+    .unwrap();
+    let text = concierge::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    let path = w.root.join("config.json");
+    std::fs::write(&path, text).unwrap();
+    let read = concierge_service::config::load(&path).unwrap();
+    // acme-site is not industry's factory, so it has no wizard.
+    assert_eq!(
+        read.wizard.into_iter().collect::<Vec<_>>(),
+        [(
+            "acme-web".to_owned(),
+            "http://wizard.tehas/f/acme-web".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn without_the_wizard_config_json_names_none() {
+    let w = full_world();
+    let text = concierge::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(!text.contains("wizard"), "{text}");
+}
+
 // --- The panel and the label ------------------------------------------------
 
 #[test]
