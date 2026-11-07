@@ -193,13 +193,26 @@ pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
 /// names it to Caddy before its container exists, and `concierge create` pins
 /// it on the container's network device.
 pub fn concierge_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[0]
+}
+
+/// The wizard's address on the bridge: the one below the concierge's, never
+/// the bridge's. Fixed as the concierge's is, and for the same reason: Caddy
+/// lets this one address reach foreman's `/wizard/*`, and shuts every other
+/// site to it.
+pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[1]
+}
+
+/// The top addresses of the bridge's prefix, below its broadcast, leaving out
+/// the bridge's own: the concierge's, then the wizard's.
+fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 2] {
     let host = u32::MAX >> PREFIX;
-    let last = (u32::from(bridge) | host) - 1;
-    Ipv4Addr::from(if last == u32::from(bridge) {
-        last - 1
-    } else {
-        last
-    })
+    let top = (u32::from(bridge) | host) - 1;
+    let mut free = (top - 2..=top).rev().filter(|a| *a != u32::from(bridge));
+    let first = free.next().unwrap_or(top);
+    let second = free.next().unwrap_or(top - 1);
+    [Ipv4Addr::from(first), Ipv4Addr::from(second)]
 }
 
 fn network<R: Runner>(
@@ -394,6 +407,11 @@ fn secrets<R: Runner, P: Prompt>(
         if concierge.app.is_some() {
             asked.push(settings::CONCIERGE_APP_KEY.to_owned());
         }
+    }
+    // The key foreman takes the wizard's calls with: both get it, from
+    // `foreman create` and `wizard create`.
+    if s.wizard.is_some() {
+        generated.push(settings::WIZARD_KEY.to_owned());
     }
     // Foreman calls the gateway with millwright's key.
     if s.millwright.is_some() || s.foreman.is_some() {

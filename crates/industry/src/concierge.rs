@@ -319,7 +319,23 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         .gateway
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".to_owned()))?;
-    let v = json!({"concierge": c, "gateway_url": g.url});
+    // The wizard's page of each factory it is on for, which the concierge's
+    // card links to (spec `2026-11-06-ticket-wizard.md`, "The concierge").
+    let wizard: serde_json::Map<String, serde_json::Value> = s
+        .wizard
+        .as_ref()
+        .map(|w| {
+            c.factories
+                .keys()
+                .filter(|f| s.factories.contains_key(*f) && s.wizard(f))
+                .map(|f| (f.clone(), json!(crate::wizard::page(w, f))))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut v = json!({"concierge": c, "gateway_url": g.url});
+    if !wizard.is_empty() {
+        v["wizard"] = json!(wizard);
+    }
     let mut text =
         serde_json::to_string_pretty(&v).map_err(|e| Stop::Failed(format!("config.json: {e}")))?;
     text.push('\n');

@@ -7,6 +7,33 @@ filed, in `docs/specs/2026-10-30-concierge/tehas-proposal.md`.
 Calls marked *(my call)* are the author's, made without the owner. The rest
 of the design follows from what the owner said or from what was checked.
 
+## The ticket wizard took over drafting and filing (2026-11-07)
+
+The owner decided on 2026-11-06 that the ticket wizard replaces the
+concierge's request shaping and its filing (`docs/specs/2026-11-06-ticket-wizard.md`,
+"The concierge"). Since part 8 of that plan:
+
+- The concierge has no tool that drafts. `propose_issue` is gone from the
+  tools, the turn and the system prompt.
+- In its place, `offer_wizard`, with no arguments, shows the visitor a card,
+  "Open the ticket wizard". The card's link is the wizard's page of the same
+  factory, `<[wizard] url>/f/<factory>`. `concierge create` writes it into
+  `config.json` as `wizard`, one link per factory the wizard is on for. It is
+  never the model's. The tool is offered only where the factory has a link.
+- What was said to the concierge is not carried over. The wizard asks the
+  visitor to sign in, and they start there in their own words.
+- A line of kind `wizard` is the card. The page shows its link only when it
+  has the shape `http(s)://<host>/f/<factory>`.
+- Drafts already in a store still show as cards with the GitHub link, and
+  their lines are left out of the model's context. The filing route,
+  `POST /f/<project>/drafts/<id>/file`, was never built and still answers 404.
+  Taking the old draft cards and the filing gate out of `web.rs` and the page
+  is a follow-up of its own.
+
+What follows about drafts, the neutral pass and filing is the design as it
+was. Where it speaks of `propose_issue`, read `offer_wizard`, which makes a
+card and writes nothing else.
+
 ## Purpose
 
 A factory's public face today is a dashboard that shows and cannot answer. A
@@ -341,8 +368,8 @@ some rows in SQLite, not a process, and an idle visitor costs nothing.
    forbids `unsafe`.
 3. No tool takes a repository, a URL, a path or a conversation. Those come from
    the row of the conversation the visitor's secret opened.
-4. No write exists among the tools. `propose_issue` writes a row in the
-   concierge's own store, which only the visitor's press turns into anything.
+4. No write exists among the tools. `offer_wizard` writes a row in the
+   concierge's own store: a card whose link is the service's.
 5. The container has nothing to escape to: no shell tool, no other program it
    needs, no secret but its own.
 
@@ -460,7 +487,7 @@ Four. The repository is never an argument.
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
 | `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
-| `propose_issue` | `title` up to 120 characters, `body` up to 2,000 | "shown to the visitor". In a later turn, the stored draft as well (see step 3) | The store: a draft and a card |
+| `offer_wizard` | none | "shown to the visitor". Offered only when the factory has the wizard; one card a turn | The store: a card that opens the ticket wizard |
 
 - `search_issues` builds its own query, `repo:<repo> is:issue <words>`, after
   keeping only letters, digits and spaces. A qualifier from the model, such as
@@ -474,8 +501,8 @@ Four. The repository is never an argument.
   stage tehas added later, has the stage `unknown`, and one listed nowhere
   has none. It is a pull request when GitHub's answer has `pull_request`, and the
   result says so. A 404 is "no such issue".
-- `propose_issue` makes at most 5 drafts in a conversation. The sixth is a tool
-  error.
+- `offer_wizard` shows one card a turn. A second call in the same turn is told
+  the card is already shown.
 - Every request to GitHub sends a `User-Agent` of `industry-concierge`, which
   GitHub requires, and `Accept: application/vnd.github+json`. After a 403 or 429
   from GitHub, the service asks it nothing until `x-ratelimit-reset`.
@@ -851,7 +878,7 @@ A real factory's issues and a real gateway have not been measured.
 | | A preview on a sibling name | Another origin. No cookie to set. Cannot frame the page |
 | The millwright | Network | Separate containers, both port isolated, no shared store, no shared key. Port isolation stops only the way between containers. The concierge must reach Caddy on the bridge for `/mcp`, and the chat and the dashboards have no login, so Caddy answers 403 to the concierge's fixed address on every site but its own factories' `/mcp`. The address is pinned and filtered on the container's device, and `concierge create` stops if the container is not at it |
 | | A filed issue the millwright reads | The same path any stranger has on a public repository. The concierge adds no trust: its login is an outsider's. The label says where it came from, and the head says it was not checked |
-| A write | Injection, in the visitor's words or an issue's | The model has no write. `propose_issue` only makes a card |
+| A write | Injection, in the visitor's words or an issue's | The model has no write. `offer_wizard` only makes a card, whose link the model cannot choose |
 | | Trick a visitor into filing | The card shows the exact text and warns. `frame-ancestors` stops other pages framing it |
 | | Script the button | The limits: 2 per address, 5 per factory, per day |
 | Starting work | A filed issue | tehas ignores every label from the login, and the feed requires an allowed author |
