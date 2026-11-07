@@ -4,7 +4,7 @@
 //! One message from the person is one turn. The model is told the ticket as
 //! the page shows it to that person (its state, the lock or waits line, the
 //! decisions made, the logbook and their own chat), and it may call three
-//! tools: two read and one proposes. None of them writes. The tools reach
+//! tools: two read and two propose. None of them writes. The tools reach
 //! GitHub and the factory only through [`Reads`], which has no way to write,
 //! and a proposal is a button in this person's chat that goes through the
 //! page's own press, where the server checks it as it checks every press.
@@ -31,6 +31,7 @@ pub const SYSTEM: &str = include_str!("assistant.md");
 pub const READ_TICKET: &str = "read_ticket";
 pub const RUN_PROGRESS: &str = "run_progress";
 pub const PROPOSE: &str = "propose";
+pub const PROPOSE_CHANGE: &str = "propose_change";
 
 /// How many times one turn asks the model. The last time it is given no
 /// tools, so it answers from what it has.
@@ -39,6 +40,13 @@ pub const ROUNDS: usize = 4;
 pub const CALLS_PER_ROUND: usize = 3;
 /// How many presses one turn may propose.
 pub const PROPOSALS_MAX: usize = 3;
+/// The longest title a proposed change takes, in characters, as GitHub and
+/// the wizard take it.
+pub const EDIT_TITLE_MAX: usize = 256;
+/// The longest text a proposed change takes, in bytes.
+pub const EDIT_BODY_MAX: usize = 60_000;
+/// The longest text of the ticket the model is told, in characters.
+const TEXT_MAX: usize = 8000;
 /// How many rows of the person's chat the model is told, newest kept.
 pub const DIALOG_MAX: usize = 24;
 /// The longest answer kept, in characters.
@@ -67,6 +75,11 @@ const THIS_ONLY: &str = "a proposal is about this ticket only, and takes no numb
 const BAD_PROPOSAL: &str = "kind must be one of start, hold, release, top, retry, plan, \
      refine or answer; hold needs a reason and answer a choice, each of 1 to 300 characters";
 const NO_MORE: &str = "this turn has proposed all it may";
+const BAD_EDIT: &str = "a change takes a title, one line of 1 to 256 characters, and the \
+     whole new text of at most 60000 bytes, and nothing else";
+const ONE_EDIT: &str = "this turn has proposed a change already";
+const EDIT_SHOWN: &str = "shown to the person as a card with the whole new title and text; \
+     nothing is saved until they press Save to GitHub, and a yes in the chat does not save it";
 const SHOWN: &str = "shown to the person as a button in their chat; nothing is done \
      until they press it, and the page checks it again then";
 
@@ -146,7 +159,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-/// The three tools, as the model is told of them.
+/// The four tools, as the model is told of them.
 pub fn schemas() -> Vec<Value> {
     let words = json!({"type": "string", "minLength": 1, "maxLength": WORDS_MAX});
     vec![
@@ -179,7 +192,68 @@ pub fn schemas() -> Vec<Value> {
             }),
             &["kind"],
         ),
+        tool(
+            PROPOSE_CHANGE,
+            "Propose a new title and text for this ticket on GitHub, when the person asks to \
+             change it. Give the whole new title and the whole new text, not only what \
+             changes. The person sees it as a card and saves it with a press of their own.",
+            json!({
+                "title": {"type": "string", "minLength": 1, "maxLength": EDIT_TITLE_MAX},
+                "body": {"type": "string", "maxLength": EDIT_BODY_MAX},
+            }),
+            &["title", "body"],
+        ),
     ]
+}
+
+/// A new title and text for the ticket, as the assistant proposed them. It
+/// is kept in the person's chat and saved only by their press.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub title: String,
+    pub body: String,
+}
+
+/// How a proposed change is kept in a chat row: `{"edit": {...}}`, which no
+/// press reads as.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptEdit {
+    pub edit: Edit,
+}
+
+/// A change as the model asked for it, or why it is refused.
+pub fn edit_of(args: &Value) -> Result<Edit, &'static str> {
+    let Some(o) = args.as_object() else {
+        return Err(BAD_EDIT);
+    };
+    if o.keys().any(|k| !matches!(k.as_str(), "title" | "body")) {
+        return Err(BAD_EDIT);
+    }
+    let title = o.get("title").and_then(Value::as_str).map(str::trim);
+    let body = o.get("body").and_then(Value::as_str);
+    match (title, body) {
+        (Some(t), Some(b))
+            if !t.is_empty()
+                && t.chars().count() <= EDIT_TITLE_MAX
+                && !t.chars().any(char::is_control)
+                && b.len() <= EDIT_BODY_MAX =>
+        {
+            Ok(Edit {
+                title: t.to_owned(),
+                body: b.to_owned(),
+            })
+        }
+        _ => Err(BAD_EDIT),
+    }
+}
+
+/// What one call proposed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Proposed {
+    Press(Action),
+    Edit(Edit),
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -344,13 +418,15 @@ fn error(why: &str) -> Value {
 }
 
 /// One call, run. A proposal comes back beside its result, for the turn to
-/// keep; nothing else comes out of a call.
+/// keep; nothing else comes out of a call. `proposed` is how many presses
+/// the turn has proposed, `edited` whether it proposed a change.
 pub async fn run(
     call: &Call,
     scope: &Scope,
     reads: &dyn Reads,
     proposed: usize,
-) -> (Value, Option<Action>) {
+    edited: bool,
+) -> (Value, Option<Proposed>) {
     match call.name.as_str() {
         READ_TICKET => {
             let n = call.args["number"]
@@ -375,7 +451,15 @@ pub async fn run(
         PROPOSE => match proposal_of(&call.args) {
             Ok(a) => (
                 json!({"proposed": ticket_chat::proposal(&a), "on": scope.number, "shown": SHOWN}),
-                Some(a),
+                Some(Proposed::Press(a)),
+            ),
+            Err(why) => (error(why), None),
+        },
+        PROPOSE_CHANGE if edited => (error(ONE_EDIT), None),
+        PROPOSE_CHANGE => match edit_of(&call.args) {
+            Ok(e) => (
+                json!({"proposed": "a new title and text", "on": scope.number, "shown": EDIT_SHOWN}),
+                Some(Proposed::Edit(e)),
             ),
             Err(why) => (error(why), None),
         },
@@ -411,6 +495,7 @@ fn ticket_context(view: &Value) -> Value {
         "presses": presses,
         "decisions": decisions,
         "logbook": entries(&logbook, ENTRIES_MAX),
+        "text": cut(view["text"].as_str().unwrap_or(""), TEXT_MAX),
         "person": view["you"],
     })
 }
@@ -433,7 +518,12 @@ pub fn messages(view: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| matches!(r["kind"].as_str(), Some("say" | "assistant" | "propose")))
+        .filter(|r| {
+            matches!(
+                r["kind"].as_str(),
+                Some("say" | "assistant" | "propose" | "edit")
+            )
+        })
         .collect();
     let skip = rows.len().saturating_sub(DIALOG_MAX);
     for r in rows.into_iter().skip(skip) {
@@ -443,17 +533,27 @@ pub fn messages(view: &Value) -> Vec<Value> {
             Some("propose") => {
                 json!({"role": "assistant", "content": format!("(proposed: {text})")})
             }
+            Some("edit") => json!({
+                "role": "assistant",
+                "content": format!(
+                    "(proposed a change: the title {:?} and the text {:?})",
+                    r["title"].as_str().unwrap_or(""),
+                    r["body"].as_str().unwrap_or("")
+                ),
+            }),
             _ => json!({"role": "assistant", "content": text}),
         });
     }
     out
 }
 
-/// What a turn gives: the answer, and the presses it proposed.
+/// What a turn gives: the answer, the presses it proposed, and the change
+/// of the ticket's title and text it proposed, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     pub text: String,
     pub proposals: Vec<Action>,
+    pub edit: Option<Edit>,
 }
 
 /// One turn: the model asked, its calls run, until it answers or the
@@ -467,18 +567,20 @@ pub async fn turn(
     let mut messages = messages(view);
     let tools = schemas();
     let mut proposals: Vec<Action> = Vec::new();
+    let mut edit: Option<Edit> = None;
     for round in 0..ROUNDS {
         let last = round + 1 == ROUNDS;
         let answer = ask.ask(&messages, if last { &[] } else { &tools }).await?;
         if answer.calls.is_empty() || last {
             let text = answer.text.unwrap_or_default();
             let text = text.trim();
-            if text.is_empty() && proposals.is_empty() {
+            if text.is_empty() && proposals.is_empty() && edit.is_none() {
                 return Err("the model gave no answer".to_owned());
             }
             return Ok(Reply {
                 text: cut(text, REPLY_MAX),
                 proposals,
+                edit,
             });
         }
         let calls: Vec<Value> = answer
@@ -499,11 +601,12 @@ pub async fn turn(
         }));
         for (i, call) in answer.calls.iter().enumerate() {
             let result = if i < CALLS_PER_ROUND {
-                let (result, proposed) = run(call, scope, reads, proposals.len()).await;
-                if let Some(a) = proposed
-                    && !proposals.contains(&a)
-                {
-                    proposals.push(a);
+                let (result, proposed) =
+                    run(call, scope, reads, proposals.len(), edit.is_some()).await;
+                match proposed {
+                    Some(Proposed::Press(a)) if !proposals.contains(&a) => proposals.push(a),
+                    Some(Proposed::Edit(e)) => edit = Some(e),
+                    _ => {}
                 }
                 result
             } else {

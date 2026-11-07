@@ -275,6 +275,7 @@ fn units_start_once_the_secrets_are_there() {
         "industry-gateway.service",
         "industry-loop.service",
         "industry-pull.timer",
+        "industry-disk.timer",
     ] {
         assert!(h.ran(&format!("systemctl enable --now {u}")), "{u}");
     }
