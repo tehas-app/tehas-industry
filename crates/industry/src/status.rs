@@ -72,6 +72,18 @@ pub struct Factory {
     pub why: Option<String>,
     /// Seconds held for priority.
     pub held: Seconds,
+    /// A slot it could have used went to another factory since its last
+    /// start, which is how two factories of one priority take turns.
+    /// Default, so a snapshot written before this existed still reads.
+    #[serde(default)]
+    pub passed_over: bool,
+    /// Issues in line, as its last fresh answer said. None while it did not
+    /// answer or answered stale.
+    #[serde(default)]
+    pub waiting: Option<u32>,
+    /// Whether it said it is all-hands, from the same answer.
+    #[serde(default)]
+    pub all_hands: Option<bool>,
     /// Reported stuck: room, issues in line and every slot it could use,
     /// and no start for longer than the pool's `stuck_after`. Not held:
     /// nothing industry decides keeps it from starting. Default, so a
@@ -118,6 +130,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                 .map(|f| {
                     let allowed = memory.allowed.get(&f.name);
                     let kept = state.and_then(|s| s.factories.get(&f.name));
+                    let reported = memory.reported.get(&f.name);
                     Factory {
                         name: f.name.clone(),
                         priority: priority_word(f.priority).to_owned(),
@@ -128,6 +141,9 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         plan: allowed.map(|a| a.plan),
                         why: allowed.map(|a| why_text(a.why).to_owned()),
                         held: kept.map_or(0, |s| s.held),
+                        passed_over: kept.is_some_and(|s| s.passed_over),
+                        waiting: reported.map(|r| r.waiting),
+                        all_hands: reported.map(|r| r.all_hands),
                         stuck: memory.stuck.contains(&f.name),
                         stuck_for: kept.map_or(0, |s| s.stuck_for),
                         blockers: Vec::new(),
@@ -153,6 +169,68 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
     }
+}
+
+/// One factory's place in the schedule, as `industry_schedule` answers it
+/// (docs/mcp.md): its row of the snapshot, its pool, and what follows from
+/// the two at the snapshot's own clock. Nothing here is new to the
+/// scheduler: it is what the loop wrote on its last turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Schedule {
+    /// The turn the snapshot was written at, and its age at `now`.
+    pub at: Seconds,
+    pub age: Seconds,
+    /// The snapshot is older than [`STOPPED_AFTER`]: the loop may have
+    /// stopped, and the limits it set have expired.
+    pub stopped: bool,
+    pub pool: SchedulePool,
+    pub factory: Factory,
+    /// When the held clock started, while it holds anything.
+    pub held_since: Option<Seconds>,
+    /// When the last limit set runs out: `limit_at` and the
+    /// `control::LIMIT_FOR` every limit is set for.
+    pub limit_until: Option<Seconds>,
+    /// The last limit set has run out at `now`.
+    pub limit_expired: bool,
+}
+
+/// The pool of a [`Schedule`]: the factory's slots are shared with the rest
+/// of it, so its ceiling and how much of it runs are what hold a factory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SchedulePool {
+    pub name: String,
+    pub ceiling: u32,
+    pub max_wait: Seconds,
+    /// Cycles running across the pool.
+    pub running: u32,
+}
+
+/// `factory`'s place in the schedule of `s`, read at `now`, or none for a
+/// factory the snapshot does not hold.
+pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
+    let (pool, f) = s.pools.iter().find_map(|p| {
+        p.factories
+            .iter()
+            .find(|f| f.name == factory)
+            .map(|f| (p, f))
+    })?;
+    let limit_until = f.limit_at.map(|at| at + Seconds::from(control::LIMIT_FOR));
+    let age = now - s.at;
+    Some(Schedule {
+        at: s.at,
+        age,
+        stopped: age > STOPPED_AFTER,
+        pool: SchedulePool {
+            name: pool.name.clone(),
+            ceiling: pool.ceiling,
+            max_wait: pool.max_wait,
+            running: pool.factories.iter().map(|f| f.running).sum(),
+        },
+        factory: f.clone(),
+        held_since: (f.held > 0).then(|| s.at - f.held),
+        limit_until,
+        limit_expired: limit_until.is_some_and(|until| until <= now),
+    })
 }
 
 impl Snapshot {

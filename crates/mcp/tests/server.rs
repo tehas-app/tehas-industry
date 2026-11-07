@@ -1,6 +1,6 @@
-//! The industry MCP server against stub factories: one caller key, four tools,
+//! The industry MCP server against stub factories: one caller key, six tools,
 //! and nothing that lets the caller's key or a factory's key out (issue #112,
-//! docs/mcp.md).
+//! issue #113, docs/mcp.md).
 //!
 //! The stub factories are the `fake` module's, run one per factory so two
 //! factories can answer differently without a change to that module.
@@ -18,7 +18,7 @@ use hyper::Request;
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper_util::rt::TokioIo;
-use mcp::server::{Config, FactorySecrets, Server, TOOLS};
+use mcp::server::{Config, FactorySecrets, Reader, Records, Server, TOOLS};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -84,13 +84,35 @@ fn factories() -> Vec<(String, fake::Fake)> {
     ]
 }
 
+/// Readers of industry's records that answer with the factory they were
+/// handed, so a test can see the name the server gave them, and say which
+/// tool they are.
+fn records() -> Records {
+    let echo = |tool: &'static str| -> Reader {
+        Arc::new(move |name: &str| Ok(json!({"tool": tool, "asked": name, "factory": "not this"})))
+    };
+    Records {
+        schedule: echo("schedule"),
+        spend: echo("spend"),
+    }
+}
+
+/// Readers for a server that is never asked for industry's records.
+fn unread() -> Records {
+    let fails: Reader = Arc::new(|_: &str| Err("not read in this test".to_owned()));
+    Records {
+        schedule: Arc::clone(&fails),
+        spend: fails,
+    }
+}
+
 /// The server, on a port of its own, with both factories reachable: the
 /// three keys of `[mcp]` as `settings` gives them, plus each factory's URL
 /// and key as the server's reader takes them from industry's secrets. Each
 /// stub answers `fake::KEY` alone, so that is what a call that must be served
 /// is given: see `server_with`.
 async fn server(pairs: &[(String, fake::Fake)]) -> SocketAddr {
-    server_with(pairs, CALLER, factory_key_of).await
+    server_with(pairs, CALLER, factory_key_of, records()).await
 }
 
 /// The server's own reader of industry's secrets, and the one thing a factory
@@ -105,6 +127,7 @@ async fn server_with(
     pairs: &[(String, fake::Fake)],
     caller: &str,
     key: impl Fn(&str) -> String,
+    records: Records,
 ) -> SocketAddr {
     let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let caller = caller.to_owned();
@@ -124,6 +147,7 @@ async fn server_with(
         |_| Some(caller.clone()),
         secrets,
         json!({"industry": "ready", "factories": [WEB, API]}),
+        records,
     )
     .unwrap();
     assert_eq!(config.listen(), listen);
@@ -257,7 +281,7 @@ async fn one_key_reads_both_factories_and_each_answer_says_which() {
     // The stub of a factory answers the key it was started with, so the
     // settings hold that key for both, and the caller's key is the one thing
     // that must not arrive.
-    let addr = server_with(&pairs, CALLER, |_| fake::KEY.to_owned()).await;
+    let addr = server_with(&pairs, CALLER, |_| fake::KEY.to_owned(), records()).await;
     for name in [WEB, API] {
         // One caller per factory: the client keeps one handshake and one list
         // per factory, as it does for a factory that restarts under it.
@@ -431,7 +455,7 @@ async fn only_the_declared_arguments_reach_a_factory() {
     let pairs = factories();
     let addr = server(&pairs).await;
     for tool in TOOLS {
-        if tool == "industry_status" {
+        if !mcp::server::Tool::of(tool).is_some_and(|t| t.reaches_factory()) {
             continue; // industry answers it, and asks no factory
         }
         let before = pairs[0].1.seen().len();
@@ -540,6 +564,105 @@ async fn industry_status_is_industry_s_own_answer() {
     }
 }
 
+/// The two tools of industry's records answer from the readers the server was
+/// given, with the settings' name of the factory, and reach no factory: what
+/// the scheduler decided and what the gateway counted are industry's to say.
+#[tokio::test]
+async fn the_schedule_and_the_spend_are_industry_s_records_and_ask_no_factory() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    for (tool, reader) in [
+        ("industry_schedule", "schedule"),
+        ("industry_spend", "spend"),
+    ] {
+        let args = json!({"factory": WEB, "leak": CALLER});
+        let (status, json) = ask(addr, call(2, tool, args)).await;
+        assert_eq!(status, 200);
+        assert_eq!(json["result"]["isError"], Value::Null, "{tool}: {json}");
+        let content = &json["result"]["structuredContent"];
+        assert_eq!(content["tool"], reader, "{tool}: {content}");
+        assert_eq!(content["asked"], WEB, "{tool}: the settings' name");
+        // The reader's own `factory` is replaced by the one that was matched.
+        assert_eq!(content["factory"], WEB, "{tool}: {content}");
+        assert!(!json.to_string().contains(CALLER), "{tool}: {json}");
+    }
+    for (_, f) in &pairs {
+        assert!(
+            f.seen().is_empty(),
+            "a factory was asked for industry's records"
+        );
+    }
+}
+
+/// The two tools of industry's records refuse a factory as the factory tools
+/// do, and the reader is never asked for a factory the key does not name.
+#[tokio::test]
+async fn the_records_tools_refuse_a_factory_the_same_way_and_read_nothing() {
+    let pairs = factories();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = |asked: &Arc<std::sync::Mutex<Vec<String>>>| -> Reader {
+        let asked = Arc::clone(asked);
+        Arc::new(move |name: &str| {
+            asked.lock().unwrap().push(name.to_owned());
+            Ok(json!({}))
+        })
+    };
+    let records = Records {
+        schedule: seen(&asked),
+        spend: seen(&asked),
+    };
+    let addr = server_with(&pairs, CALLER, factory_key_of, records).await;
+    for tool in ["industry_schedule", "industry_spend"] {
+        for wanted in [
+            json!("millwright"),
+            json!("Not A Name"),
+            json!(""),
+            json!(12),
+        ] {
+            let (_, json) = ask(addr, call(3, tool, json!({"factory": wanted}))).await;
+            assert_eq!(json["result"]["isError"], true, "{tool} {wanted}: {json}");
+            let text = json["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert_eq!(text, "no such factory for this key", "{tool} {wanted}");
+        }
+        let (_, json) = ask(addr, call(3, tool, json!({}))).await;
+        assert_eq!(
+            json["result"]["content"][0]["text"],
+            "no such factory for this key"
+        );
+    }
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "{:?}",
+        asked.lock().unwrap()
+    );
+}
+
+/// A record that does not read is a tool error, never an empty answer or a
+/// total of zero (AGENTS.md rule 2), and the caller is not told why: the
+/// reason names paths on the host, and goes to the operator's log only.
+#[tokio::test]
+async fn a_record_that_does_not_read_is_an_error_and_not_a_zero() {
+    let pairs = factories();
+    let fails: Reader =
+        Arc::new(|_: &str| Err("/srv/state/gateway/records.jsonl: not a file".to_owned()));
+    let records = Records {
+        schedule: Arc::clone(&fails),
+        spend: fails,
+    };
+    let addr = server_with(&pairs, CALLER, factory_key_of, records).await;
+    for tool in ["industry_schedule", "industry_spend"] {
+        let (status, json) = ask(addr, call(2, tool, json!({"factory": API}))).await;
+        assert_eq!(status, 200);
+        assert_eq!(json["result"]["isError"], true, "{tool}: {json}");
+        assert_eq!(json["result"]["structuredContent"], Value::Null, "{tool}");
+        let text = json["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert_eq!(
+            text, "industry's records for the factory could not be read",
+            "{tool}"
+        );
+    }
+}
+
 // --- What the server refuses before anything leaves -------------------------
 
 #[tokio::test]
@@ -614,10 +737,10 @@ async fn every_refusal_of_a_factory_is_the_same_answer() {
     }
 }
 
-/// A call whose name is not one of the four is refused, and the four are all
+/// A call whose name is not one of the six is refused, and the six are all
 /// the server has.
 #[tokio::test]
-async fn four_tools_and_no_more() {
+async fn six_tools_and_no_more() {
     let pairs = factories();
     let addr = server(&pairs).await;
     let (_, list) = ask(addr, rpc(4, "tools/list", json!({}))).await;
@@ -626,15 +749,17 @@ async fn four_tools_and_no_more() {
         .iter()
         .map(|t| t["name"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(names, TOOLS, "exactly the four, in order");
-    assert_eq!(names.len(), 4, "no more and no fewer");
+    assert_eq!(names, TOOLS, "exactly the six, in order");
+    assert_eq!(names.len(), 6, "no more and no fewer");
     assert_eq!(
         names,
         [
             "factory_status",
             "factory_issues",
             "factory_sessions",
-            "industry_status"
+            "industry_status",
+            "industry_schedule",
+            "industry_spend"
         ]
     );
     for t in tools {
@@ -712,7 +837,7 @@ async fn a_request_of_another_revision_is_refused() {
 }
 
 #[tokio::test]
-async fn the_handshake_names_the_revision_and_the_four_tools() {
+async fn the_handshake_names_the_revision() {
     let pairs = factories();
     let addr = server(&pairs).await;
     let (status, json, _) =
@@ -787,6 +912,7 @@ async fn the_listen_address_is_the_section_s_own_and_binds_as_it_is() {
             ))
         },
         json!({}),
+        unread(),
     )
     .unwrap();
     assert_eq!(config.listen(), options.listen);
@@ -805,8 +931,14 @@ async fn a_factory_with_no_key_of_its_own_stops_the_server_starting() {
         key_env: "INDUSTRY_GATEWAY_KEY_MCP_CALLER".to_owned(),
         factories: vec![WEB.to_owned()],
     };
-    let err = Config::from_options(&options, |_| Some(CALLER.to_owned()), |_| None, json!({}))
-        .unwrap_err();
+    let err = Config::from_options(
+        &options,
+        |_| Some(CALLER.to_owned()),
+        |_| None,
+        json!({}),
+        unread(),
+    )
+    .unwrap_err();
     assert!(err.contains(&settings::mcp_key_env(WEB)), "{err}");
     assert!(!err.contains(WEB_KEY), "the problem printed a key: {err}");
 }
@@ -829,6 +961,7 @@ async fn a_short_caller_key_stops_the_server_starting() {
             ))
         },
         json!({}),
+        unread(),
     )
     .expect_err("a caller's key of five characters must be refused");
     assert!(err.contains("mcp key_env"), "{err}");
@@ -855,6 +988,7 @@ async fn a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses() {
             ))
         },
         json!({}),
+        unread(),
     );
     assert!(short.is_ok(), "a factory's short key is tehas's business");
     let err = Config::from_options(
@@ -867,6 +1001,7 @@ async fn a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses() {
             ))
         },
         json!({}),
+        unread(),
     )
     .unwrap_err();
     assert!(err.contains(&settings::mcp_key_env(WEB)), "{err}");
@@ -894,6 +1029,7 @@ async fn the_settings_never_print_a_key() {
             ))
         },
         json!({}),
+        unread(),
     )
     .unwrap();
     let shown = format!("{config:?}");
