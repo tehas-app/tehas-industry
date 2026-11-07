@@ -465,13 +465,6 @@ fn a_bad_setting_stops_create_before_any_machine() {
         "{e}"
     );
 
-    // An App key that is not one.
-    let mut s = all_secrets();
-    s.retain(|(k, _)| *k != "INDUSTRY_FOREMAN_APP_KEY");
-    s.push(("INDUSTRY_FOREMAN_APP_KEY", "bm90IGEga2V5".to_owned()));
-    w.write_secrets(&s);
-    assert!(refused_before_any_machine(&w).contains("INDUSTRY_FOREMAN_APP_KEY"));
-
     // No millwright gateway key.
     let mut s = all_secrets();
     s.retain(|(k, _)| *k != "INDUSTRY_GATEWAY_KEY_MILLWRIGHT");
@@ -556,11 +549,6 @@ fn no_secret_is_on_a_command_line() {
         .input_of(&format!("{SECRETS}/INDUSTRY_GATEWAY_KEY_MILLWRIGHT"))
         .unwrap();
     assert_eq!(gateway.trim(), GATEWAY_KEY);
-    assert!(
-        f.input_of(&format!("{SECRETS}/INDUSTRY_FOREMAN_APP_KEY"))
-            .unwrap()
-            .contains("BEGIN")
-    );
     assert!(
         f.input_of(&format!("{SECRETS}/INDUSTRY_WIZARD_KEY"))
             .is_none()
@@ -791,4 +779,48 @@ fn on_a_host_whose_names_match_create_goes_on() {
     let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
     assert!(caddy.contains("http://wizard.tehas {"), "{caddy}");
     assert!(caddy.contains("path_regexp ^/wizard/"), "{caddy}");
+}
+
+#[test]
+fn create_puts_no_app_key_in_the_container() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
+    for (line, text) in f.inputs.borrow().iter() {
+        assert!(!line.contains("INDUSTRY_FOREMAN_APP_KEY"), "{line}");
+        for key in ["PRIVATE KEY", "BEGIN", b64.as_str()] {
+            assert!(!text.contains(key), "the App's key goes in with {line}");
+        }
+    }
+    for l in f.every_line() {
+        assert!(!l.contains("INDUSTRY_FOREMAN_APP_KEY"), "{l}");
+    }
+    // A key an earlier release put there goes: the sweep keeps only the
+    // secrets written now, and the App's key is not one.
+    let sweep = f
+        .ran()
+        .into_iter()
+        .find(|l| l.contains(&format!("find {SECRETS}")) && l.ends_with("-delete"))
+        .unwrap();
+    assert!(
+        sweep.contains("! -name INDUSTRY_GATEWAY_KEY_MILLWRIGHT"),
+        "{sweep}"
+    );
+    // Nor does the wizard's config name the App.
+    let config = f.input_of(CONFIG).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert!(v.get("app").is_none(), "{config}");
+}
+
+#[test]
+fn the_wizard_needs_no_app_key_in_industry_s_secrets() {
+    let w = world();
+    let mut s = all_secrets();
+    s.retain(|(k, _)| *k != "INDUSTRY_FOREMAN_APP_KEY");
+    w.write_secrets(&s);
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
 }

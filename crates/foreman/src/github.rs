@@ -613,6 +613,12 @@ fn epoch_of(t: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
+/// What a token for the wizard may do: read the code, the issues and the
+/// repository's metadata, and nothing else.
+pub fn wizard_permissions() -> Value {
+    json!({"contents": "read", "issues": "read", "metadata": "read"})
+}
+
 /// A token in hand and when GitHub says it expires.
 struct Token {
     value: String,
@@ -706,6 +712,43 @@ impl Gh {
             expires,
         });
         Ok(value)
+    }
+
+    /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
+    /// "Private repositories"): for `repo` alone, and able only to read. The
+    /// App may write, so the token is narrowed here, where the key is: the
+    /// wizard never holds the key. Not kept: the wizard keeps it until shortly
+    /// before it expires. Gives the token, GitHub's `expires_at` and that time
+    /// in seconds.
+    pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
+        let (_, name) = split_repo(repo)?;
+        let jwt = github_app::jwt(self.app_id, &self.pem, github_app::now())?;
+        let url = format!(
+            "{}/app/installations/{}/access_tokens",
+            self.api, self.installation
+        );
+        let body = json!({
+            "repositories": [name],
+            "permissions": wizard_permissions(),
+        });
+        let (status, answer) = self.ask(Method::POST, &url, &jwt, Some(body)).await?;
+        if status != 201 {
+            return Err(format!(
+                "GitHub did not give the wizard's token for {repo} ({status})"
+            ));
+        }
+        let v: Value = serde_json::from_slice(&answer)
+            .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
+        let token = v["token"]
+            .as_str()
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or("GitHub's answer has no token")?
+            .to_owned();
+        let at = v["expires_at"]
+            .as_str()
+            .ok_or("GitHub's answer does not say when the token expires")?;
+        let expires = epoch_of(at).ok_or("GitHub's answer does not say when the token expires")?;
+        Ok((token, at.to_owned(), expires))
     }
 
     /// A person's user token for the `code` GitHub's sign-in gave, through

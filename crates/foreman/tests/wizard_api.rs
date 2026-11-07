@@ -31,6 +31,12 @@ const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = "gho_secret";
+/// The App's key, for the JWT the token route mints with.
+const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+const SCOPED: &str = "ghs_scoped_read_only";
+const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
+/// A factory foreman knows, whose dashboard does not show the wizard.
+const OFF: &str = "acme-api";
 
 // --- the fake GitHub ----------------------------------------------------------
 
@@ -174,6 +180,16 @@ async fn answer(
         .lock()
         .unwrap()
         .push((method.clone(), path.clone(), auth.clone(), body));
+    // The App's own call, with its JWT: an installation token.
+    if method == "POST" && path == "/app/installations/2/access_tokens" {
+        if !auth.starts_with("Bearer ey") {
+            return Some(reply(401, json!({"message": "Bad credentials"})));
+        }
+        return Some(reply(
+            201,
+            json!({"token": SCOPED, "expires_at": SCOPED_EXPIRES}),
+        ));
+    }
     if auth != format!("Bearer {PERSON_TOKEN}") {
         return Some(reply(401, json!({"message": "Bad credentials"})));
     }
@@ -287,7 +303,7 @@ async fn rig() -> Rig {
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let ghc = Arc::new(foreman::github::Gh::new(1, 2, String::new()).with_api(&gh.url));
+    let ghc = Arc::new(foreman::github::Gh::new(1, 2, APP_KEY.to_owned()).with_api(&gh.url));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -304,7 +320,10 @@ async fn rig() -> Rig {
     );
     app.set_known(Known {
         factories: [FACTORY.to_string()].into(),
-        repos: BTreeMap::from([(FACTORY.to_string(), REPO.to_string())]),
+        repos: BTreeMap::from([
+            (FACTORY.to_string(), REPO.to_string()),
+            (OFF.to_string(), "acme/acme-api".to_string()),
+        ]),
         endpoints: Vec::new(),
     });
     let code = auth
@@ -421,6 +440,108 @@ impl Rig {
         assert_eq!(status, 200, "{v}");
         v
     }
+}
+
+// --- the wizard's read token ---------------------------------------------------------
+
+impl Rig {
+    /// `POST /wizard/token`, with the wizard's key when `key` and no session.
+    async fn token(&self, key: Option<&str>, body: Value) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/wizard/token")
+            .header("host", LANDING);
+        if let Some(k) = key {
+            req = req.header("x-industry-wizard", k);
+        }
+        let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn token_calls(&self) -> Vec<Call> {
+        self.gh
+            .calls()
+            .into_iter()
+            .filter(|(_, p, ..)| p.ends_with("/access_tokens"))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_token_route_needs_the_wizard_s_key() {
+    let r = rig().await;
+    for key in [None, Some("not-the-key")] {
+        let (status, v) = r.token(key, json!({"factory": FACTORY})).await;
+        assert_eq!(status, 401, "{v}");
+        assert!(v.get("token").is_none());
+    }
+    assert!(
+        r.gh.calls().is_empty(),
+        "GitHub was asked: {:?}",
+        r.gh.calls()
+    );
+}
+
+#[tokio::test]
+async fn the_token_route_refuses_another_factory_or_one_the_wizard_is_off_for() {
+    let r = rig().await;
+    for body in [
+        json!({"factory": "nobody-knows"}),
+        json!({"factory": OFF}),
+        json!({"factory": FACTORY, "repo": "acme/other"}),
+        json!({}),
+        json!({"factory": 7}),
+    ] {
+        let (status, v) = r.token(Some(KEY), body.clone()).await;
+        if body.get("repo").is_some() {
+            // A repository in the body is not read: the token is still for
+            // the factory's own.
+            assert_eq!(status, 200, "{v}");
+            continue;
+        }
+        assert!(matches!(status, 400 | 404), "{body}: {status} {v}");
+        assert!(v.get("token").is_none(), "{body}: {v}");
+    }
+    let calls = r.token_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].3["repositories"], json!(["acme-web"]));
+}
+
+#[tokio::test]
+async fn the_token_is_asked_read_only_for_the_one_repository() {
+    let r = rig().await;
+    // No session: the token is the service's, not a person's.
+    let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["token"], SCOPED);
+    assert_eq!(v["expires_at"], SCOPED_EXPIRES);
+    assert_eq!(v["expires"], 4_070_908_800_u64);
+    let calls = r.token_calls();
+    assert_eq!(calls.len(), 1);
+    let (method, path, auth, body) = &calls[0];
+    assert_eq!(method, "POST");
+    assert_eq!(path, "/app/installations/2/access_tokens");
+    assert!(auth.starts_with("Bearer ey"), "the App's JWT: {auth}");
+    assert_eq!(
+        body,
+        &json!({
+            "repositories": ["acme-web"],
+            "permissions": {"contents": "read", "issues": "read", "metadata": "read"},
+        })
+    );
+    // Nothing else was asked of GitHub.
+    assert_eq!(r.gh.calls().len(), 1);
 }
 
 // --- filing -----------------------------------------------------------------------

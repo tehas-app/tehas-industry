@@ -322,7 +322,7 @@ fn repo_of(s: &Settings, factory: &str) -> Result<String, String> {
 /// wizard is on for. No secret is in it. Each factory's dashboard is where
 /// foreman puts it ([`settings::dashboard_origin`]), the one origin that may
 /// frame its page. foreman is reached through Caddy on the bridge, as the
-/// landing site.
+/// landing site, and mints the wizard's read tokens: the config names no App.
 pub fn config_json(s: &Settings) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
     let w = s
@@ -380,7 +380,6 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         "wizard": w,
         "gateway_url": g.url,
         "foreman": {"url": format!("http://{bridge}"), "landing": landing},
-        "app": {"id": f.app_id, "installation": f.installation},
         "factories": factories,
     });
     let mut text =
@@ -427,8 +426,9 @@ pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
 pub const KEY_MIN: usize = 32;
 
 /// The secrets the service reads, and the key for its environment, checked.
-/// Every problem names the variable, never its value.
-fn service_secrets(tokens: &str, app_id: u64) -> Result<(Vec<(String, String)>, String), Stop> {
+/// Every problem names the variable, never its value. The App's key is not
+/// one of them: foreman mints the wizard's read tokens and keeps the key.
+fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop> {
     let mut problems = Vec::new();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
@@ -440,18 +440,6 @@ fn service_secrets(tokens: &str, app_id: u64) -> Result<(Vec<(String, String)>, 
             settings::GATEWAY_KEY_MIN
         )),
         Some(k) => out.push((gateway, k)),
-    }
-    let name = settings::FOREMAN_APP_KEY;
-    match value_of(tokens, name) {
-        None => problems.push(missing(name)),
-        Some(b64) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
-        {
-            Ok(pem) => out.push((name.to_owned(), pem)),
-            Err(_) => problems.push(format!(
-                "{name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
-            )),
-        },
     }
     let key = match value_of(tokens, settings::WIZARD_KEY) {
         None => {
@@ -647,13 +635,9 @@ pub fn create<R: Runner>(
                     return Err(Stop::Settings(problems.join("\n")));
                 }
             }
-            let f = s
-                .foreman
-                .as_ref()
-                .ok_or_else(|| Stop::Settings("industry.toml has no [foreman]".to_owned()))?;
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-            let (secret_files, key) = service_secrets(&tokens, f.app_id)?;
+            let (secret_files, key) = service_secrets(&tokens)?;
             let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
             let bin = l.bin();
             if !bin.join(PROGRAM).is_file() {

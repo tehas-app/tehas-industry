@@ -1,7 +1,9 @@
 //! What the ticket wizard's service asks foreman to do on a person's behalf
 //! (spec `2026-11-06-ticket-wizard.md`, "Walking back", "Nothing reaches
 //! GitHub before the press" and "Private repositories"): who they are to a
-//! repository, file an issue, withdraw it, change it.
+//! repository, file an issue, withdraw it, change it. And, for the service
+//! itself, [`token`]: a short-lived token that reads one factory's
+//! repository, so the wizard never holds the App's key.
 //!
 //! Every call to GitHub is made with the person's own token, so GitHub shows
 //! the work as theirs. foreman keeps no ticket state yet, so the state is
@@ -162,6 +164,31 @@ pub async fn serve(
         },
         _ => return None,
     })
+}
+
+/// `POST /wizard/token {"factory"}`: a token for that factory's one
+/// repository that can only read, minted with the App's key, which stays
+/// here. The repository is foreman's own, from the factory's settings:
+/// nothing in the body but the factory's name is read. No session: the token
+/// is the service's, for its checkout and its reads.
+pub async fn token(env: &Env<'_>, body: &[u8]) -> Reply {
+    let v = match parse(body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(factory) = v["factory"].as_str() else {
+        return fail(400, "the body needs a factory");
+    };
+    let repo = match repo_of(env, factory) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match env.gh.read_token(repo).await {
+        Ok((token, expires_at, expires)) => {
+            ok(json!({"token": token, "expires_at": expires_at, "expires": expires}))
+        }
+        Err(_) => fail(502, "GitHub did not give a token for the wizard"),
+    }
 }
 
 fn parse(body: &[u8]) -> Result<Value, Reply> {
