@@ -73,10 +73,13 @@ With `[wizard]` the door has one exception. The wizard's container, at its
 fixed address on the bridge (the one below the concierge's, pinned and
 filtered by `industry wizard create`), may reach paths that start with
 `/wizard/`, matched with case, on this site and nothing else. The workshop
-answers those routes only with the wizard's key. Every other site, the chat,
-the landing page's other paths, the dashboards, the previews, each factory's
-`/mcp`, the concierge's and the gateway's, answers the wizard's address with
-403. The check:
+answers those routes only with the wizard's key, and refuses with 400 any
+path that holds a `.` or `..` segment or an encoded `/`, `.` or `%`.
+`chat.<suffix>` and `industry.<suffix>` are one Caddy site with one door, so
+the exception holds on both names; the workshop serves the wizard's routes
+on the landing site's name only. Every other site, the landing page's other
+paths, the dashboards, the previews, each factory's `/mcp`, the concierge's
+and the gateway's, answers the wizard's address with 403. The check:
 
 ```sh
 # from the wizard's container (install curl in it first if its image has none):
@@ -1050,11 +1053,27 @@ with millwright's layer, makes the container `wizard`:
 - `industry-wizard.service`, under the same sandbox as the concierge's, which
   `wizard create` checks on the running process.
 
+The workshop reads which factories the wizard is on for when it starts.
+`wizard create` asks the running workshop (`GET /wizard/serves`, with the
+wizard's key) and sets a factory's panel only where it is served. It does not
+restart the workshop, as a restart signs everyone out. A factory turned on
+since the workshop started is named ("the workshop does not serve the wizard
+for <factory> yet"), keeps no panel, and the run exits 1. Then restart the
+workshop, when a sign-out suits people:
+
+```
+sudo incus exec workshop -- systemctl restart industry-workshop.service
+sudo industry wizard create
+```
+
 Then, on every run and as each factory's user, `tehas panel set ticket
 --label "New ticket" --url <[wizard] url>/f/<factory>` where the wizard is on,
 and `tehas panel clear ticket` where it is off. A factory whose tehas has no
-`panels` is named and skipped. One that cannot be asked, or whose panel tehas
-refuses, is named, and the run exits 1 once the others are done. With the
+`panels` is named and skipped. A run whose wizard does not come up (the
+restart, its answer or its sandbox fails) clears every ticket panel before it
+stops, so none points at a stopped wizard. A factory that cannot be asked,
+or whose panel tehas refuses, is named, and the run exits 1 once the others
+are done. With the
 wizard off for every factory, every panel is cleared first. Then a running
 container's unit is turned off and its record of what was applied is
 removed, so turning the wizard on again starts it. A container that is

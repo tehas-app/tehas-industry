@@ -221,7 +221,9 @@ async fn propose_issue_is_no_tool_now() {
 }
 
 #[tokio::test]
-async fn offer_wizard_links_the_same_factory() {
+async fn offer_wizard_writes_a_card_and_reads_nothing_of_the_call() {
+    // The card's link is checked in tests/web.rs,
+    // `offer_wizard_links_the_same_factory`: it is given when the line is shown.
     let s = setup_with(Some(LINK));
     let facts = FakeFacts::default();
     let got = s.run(&facts, "offer_wizard", json!({})).await;

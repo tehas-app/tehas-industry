@@ -118,8 +118,12 @@ pub fn container_steps(image: &str, address: Ipv4Addr) -> Vec<Step> {
         &["limits.cpu=1", "limits.memory=1GiB", BOOTS],
         &[pinned.clone(), FILTERED.to_owned()],
     );
-    let at_address =
-        format!("test \"$(incus config device get {CONTAINER} eth0 ipv4.address)\" = {address}");
+    // Both, on every run: a filter turned off by hand would let the
+    // container take another address, and Caddy trusts this one.
+    let at_address = format!(
+        "test \"$(incus config device get {CONTAINER} eth0 ipv4.address)\" = {address} && \
+         test \"$(incus config device get {CONTAINER} eth0 security.ipv4_filtering)\" = true"
+    );
     let mut install = strings(&[
         "exec",
         CONTAINER,
@@ -515,9 +519,29 @@ pub fn digest(c: &WizardMachine<'_>) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Refused unless the container is at `address`: Caddy lets that one into
-/// the workshop's `/wizard/*`.
+/// Refused unless the container is at `address`, filtered there: Caddy lets
+/// that one into the workshop's `/wizard/*`.
 fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
+    let filtered = asked(
+        r,
+        "incus",
+        &strings(&[
+            "config",
+            "device",
+            "get",
+            CONTAINER,
+            "eth0",
+            "security.ipv4_filtering",
+        ]),
+    );
+    if filtered.as_deref() != Some("true") {
+        return Err(Stop::Failed(format!(
+            "the wizard's container has no address filter on its network device \
+             (security.ipv4_filtering), so it could take another address than the \
+             one Caddy lets into the workshop. Set it with incus config device set \
+             {CONTAINER} eth0 {FILTERED} and run this again"
+        )));
+    }
     let has = asked(r, "incus", &exec_in(CONTAINER, &["hostname", "-I"]));
     let want = address.to_string();
     if has
@@ -581,6 +605,108 @@ fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), Str
          so it is stopped, will not start at boot, and nothing is recorded as applied"
             .to_owned(),
     )
+}
+
+/// The wizard's container up to date: its files, its program, its unit
+/// started under its sandbox, and Caddy's names.
+#[allow(clippy::too_many_arguments)]
+fn bring_up<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    image: &str,
+    w: &settings::Wizard,
+    address: Ipv4Addr,
+    files: Vec<Put>,
+    bin: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let machine = WizardMachine {
+        image,
+        bin,
+        puts: files,
+    };
+    let digest = digest(&machine).map_err(Stop::Failed)?;
+    run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
+    check_address(r, address)?;
+    let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
+    if applied.as_deref() == Some(digest.as_str()) && running(r) {
+        say("the wizard's files and program: already applied");
+    } else {
+        run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
+        let started = run_steps(r, &start_steps(&machine, address, w.listen.port()), say);
+        let sandbox = check_sandbox(r, say);
+        let failed: Vec<String> = [started, sandbox]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if !failed.is_empty() {
+            return Err(Stop::Failed(failed.join("; ")));
+        }
+        let done = Put {
+            path: APPLIED.to_owned(),
+            owner: "root",
+            mode: "0600",
+            text: format!("{digest}\n"),
+        };
+        run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
+    }
+    crate::workshop::names_again(r, l, s, say)
+}
+
+/// The factories the running workshop serves the wizard for, asked in its
+/// container on its own port as the landing site, with the wizard's key on
+/// curl's standard input. The workshop reads them when it starts, so a
+/// factory turned on since is not among them until it restarts.
+fn ask_served<R: Runner>(
+    r: &R,
+    s: &Settings,
+    key: &str,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let w = s.workshop.as_ref().ok_or("no [workshop]")?;
+    let landing = w.url.as_deref().ok_or("no [workshop] url")?;
+    let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
+    let url = format!("http://127.0.0.1:{}/wizard/serves", w.listen.port());
+    let args = exec_in(
+        crate::workshop::CONTAINER,
+        &[
+            "curl",
+            "-q",
+            "-sS",
+            "--max-time",
+            "30",
+            "-H",
+            "@-",
+            "-w",
+            "\n%{http_code}",
+            &url,
+        ],
+    );
+    let headers = format!("Host: {authority}\nx-industry-wizard: {key}\n");
+    let out = r
+        .input("incus", &args, headers.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(format!(
+            "curl in the workshop's container: {}",
+            out.failure()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
+    if status.trim() != "200" {
+        return Err(format!("the workshop answered {}", status.trim()));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "the workshop's answer does not read")?;
+    v["factories"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or_else(|| "the workshop's answer names no factories".to_owned())
 }
 
 /// What a factory is to the panel's step: its machine and user's ids, or why
@@ -651,6 +777,7 @@ pub fn create<R: Runner>(
                 wizard_address(bridge),
                 puts(config, secret_files, &key),
                 bin,
+                key,
             ))
         }
         _ => None,
@@ -676,41 +803,23 @@ pub fn create<R: Runner>(
         .collect();
 
     let wizard_on = container.is_some();
-    if let Some((w, address, files, bin)) = container {
-        let machine = WizardMachine {
-            image,
-            bin: &bin,
-            puts: files,
-        };
-        let digest = digest(&machine).map_err(Stop::Failed)?;
-        run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
-        check_address(r, address)?;
-        let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
-        if applied.as_deref() == Some(digest.as_str()) && running(r) {
-            say("the wizard's files and program: already applied");
-        } else {
-            run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
-            let started = run_steps(r, &start_steps(&machine, address, w.listen.port()), say);
-            let sandbox = check_sandbox(r, say);
-            let failed: Vec<String> = [started, sandbox]
-                .into_iter()
-                .filter_map(Result::err)
-                .collect();
-            if !failed.is_empty() {
-                return Err(Stop::Failed(failed.join("; ")));
+    let mut served = Err(String::new());
+    if let Some((w, address, files, bin, key)) = container {
+        let up = bring_up(r, l, s, image, w, address, files, &bin, say);
+        if let Err(e) = up {
+            // No panel may point at a wizard that did not come up.
+            for (_, reach) in &reached {
+                if let Reach::Ready(m, ids) = reach {
+                    let _ = run_steps(r, &[panel_step(m, *ids, None)?], say);
+                }
             }
-            let done = Put {
-                path: APPLIED.to_owned(),
-                owner: "root",
-                mode: "0600",
-                text: format!("{digest}\n"),
-            };
-            run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
+            return Err(e);
         }
-        crate::workshop::names_again(r, l, s, say)?;
+        served = ask_served(r, s, &key);
     }
 
     let mut failed = Vec::new();
+    let mut unserved = Vec::new();
     for (name, reach) in &reached {
         match reach {
             Reach::NoPanels => say(&format!(
@@ -719,10 +828,29 @@ pub fn create<R: Runner>(
             )),
             Reach::Unreached(why) => failed.push(format!("{name}: {why}")),
             Reach::Ready(m, ids) => {
+                let wanted = on.contains(&name.as_str());
+                // Only where the running workshop serves the wizard: its
+                // calls for any other factory are refused.
+                let ready = match &served {
+                    Ok(set) => set.contains(name.as_str()),
+                    Err(_) => false,
+                };
+                if wanted && !ready {
+                    unserved.push(match &served {
+                        Ok(_) => format!(
+                            "the workshop does not serve the wizard for {name} yet: restart \
+                             the workshop, then run this again"
+                        ),
+                        Err(e) => format!(
+                            "{name}: the workshop could not be asked which factories it \
+                             serves ({e}), so no ticket panel is set"
+                        ),
+                    });
+                }
                 let url = s
                     .wizard
                     .as_ref()
-                    .filter(|_| on.contains(&name.as_str()))
+                    .filter(|_| wanted && ready)
                     .map(|w| page(w, name));
                 let step = panel_step(m, *ids, url.as_deref())?;
                 if let Err(e) = run_steps(r, &[step], say) {
@@ -731,7 +859,7 @@ pub fn create<R: Runner>(
             }
         }
     }
-    let mut problems = Vec::new();
+    let mut problems = unserved;
     if !failed.is_empty() {
         problems.push(format!(
             "the ticket panel was not set or cleared on: {}",
