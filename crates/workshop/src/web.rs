@@ -1072,9 +1072,23 @@ impl App {
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
     }
 
-    /// What `industry status --json` printed last, for the landing page.
+    /// Keep what `industry status --json` printed last, for the landing
+    /// page, and say in each factory's chat
+    /// the alerts that started or ended since the last read
+    /// (`alerts::said`). A factory with no chat has its alerts on the page
+    /// only.
     pub fn set_status(&self, status: Value) {
-        *lock(&self.status) = Some(status);
+        let lines = {
+            let mut kept = lock(&self.status);
+            let lines = crate::alerts::said(kept.as_ref(), &status);
+            *kept = Some(status);
+            lines
+        };
+        for (factory, line) in lines {
+            if self.tabs.contains_key(&factory) {
+                self.note(&factory, &line);
+            }
+        }
     }
 
     /// What the settings say of the factories: the repositories of the ones
