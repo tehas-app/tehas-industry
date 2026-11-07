@@ -51,6 +51,14 @@ url = "http://192.0.2.1:8480"
 # [archive]
 # dir = "/var/lib/industry/archive"
 
+# Where the archive job posts each factory's analytics copy
+# (docs/specs/2026-10-17-industry.md, "The analytics copy"). Optional, and
+# needs [archive]: the copies wait in <dir>/analytics/pending/ until the
+# warehouse takes them. The key is INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the
+# secrets' industry.env, never here.
+# [warehouse]
+# url = "http://192.0.2.1:7480"
+
 # People who call the gateway from their own machines over the tailnet, at
 # gateway.<suffix>. Optional. What each uses counts toward one project, and
 # against no budget. A person's key is made by `sudo industry developer key
@@ -60,6 +68,20 @@ url = "http://192.0.2.1:8480"
 # name = "alice"
 # project = "acme-web"
 # pool = "main"
+
+# An app industry deploys, one [[app]] each. Optional, and read by nothing
+# until the deploy and rollback commands exist. name is the app's, and names
+# its credential layer, so it is no factory's and none of industry's own. repo
+# is the app's own repository, owner/name, not the factory's TEHAS_REPO.
+# factory is the one factory of factories/ whose machine it deploys to; a
+# factory takes one app. schema_floor is required, with no default: the oldest
+# store schema a release of the app may run against, checked only by a deploy
+# or a rollback.
+# [[app]]
+# name = "billing"
+# repo = "example-org/billing"
+# factory = "acme-web"
+# schema_floor = 3
 
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
@@ -92,3 +114,13 @@ url = "http://192.0.2.1:8480"
 # repo = "acme/site"
 # dashboard = "https://acme.example.org"
 # mcp_url = "https://acme.example.org/mcp"
+
+# The industries industry-fleet drives from a laptop, one table each, and the
+# factories of each. Optional, and read by nothing on a host. Every factory
+# must be a project under factories/, and under one industry only; tag, when
+# set, is the release the rollout moves to.
+#
+# [fleet]
+# [fleet.acme]
+# factories = ["acme-web"]
+# tag = "v0.10.2"

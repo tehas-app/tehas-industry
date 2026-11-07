@@ -12,20 +12,39 @@
 #                                           pull request's number (5, not
 #                                           owner/repo#5)
 #   case open                               cases still waiting for an outcome
-#   lesson add <scope> <topic> <rule> <why> [case-id]
+#   lesson add [--under <setting>] [--source <file>:<KEY>|observed]
+#              <scope> <topic> <rule> <why> [case-id]
 #                                           scope: global, industry, factory
 #                                           or trait:<key>=<value>; prints
-#                                           its id
+#                                           its id. --under records the
+#                                           setting's value now (MW_FEED,
+#                                           MW_GRANT or MW_REACH): recall
+#                                           leaves the lesson out once it
+#                                           changes. A lesson that names a
+#                                           setting (MW_*, TEHAS_*) or is
+#                                           --under one needs --source, the
+#                                           settings file and key it read;
+#                                           'observed' is refused for it
 #   lesson seen <id|topic> [case-id]        the lesson held again; prints it
-#   lesson set <id> <candidate|adopted|retired>
+#   lesson set <id> <candidate|adopted>
+#   lesson set <id> retired <who> <evidence>
+#                                           retired, by whom and why; also
+#                                           logged as an act on issue 0
 #   lesson stale <days>                     this factory's own lessons neither
 #                                           seen nor kept in that many days,
-#                                           oldest first, at most 20
+#                                           and those written under a setting
+#                                           that has changed since; and any
+#                                           lesson in scope that names a
+#                                           setting with no source. Oldest
+#                                           first, at most 20; a row that is
+#                                           not only old ends with why
 #   lesson keep <id>                        reviewed and kept: off that list
 #                                           until it ages again
-#   recall [signal] [words]                 lessons in scope (factory, trait,
-#                                           industry, global), then past
-#                                           cases and how each action ended
+#   recall [signal] [words]                 the settings it read and where
+#                                           from, the lessons in scope
+#                                           (factory, trait, industry,
+#                                           global) that hold under them, then
+#                                           past cases and how each action ended
 #   recall <issue>                          every case of the issue on this
 #                                           factory, pending ones too
 #   act <issue> <verb> <detail>             log a change you made (label,
@@ -99,6 +118,15 @@
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
+# The settings a lesson can be written under, each with its value when unset.
+lesson_settings="MW_FEED=0 MW_GRANT=owner MW_REACH=ssh"
+# Which of them came from the environment (the chat sets MW_FEED from the
+# factory's instance.env), so recall can say where each value was read.
+from_env=""
+for p in $lesson_settings; do
+  k=${p%%=*}
+  [ -n "${!k+x}" ] && from_env+=" $k=${!k}"
+done
 mw_load || exit
 db=${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
 mkdir -p "$(dirname "$db")" || exit 1
@@ -124,7 +152,7 @@ hours() {
   fi
 }
 sql() { sqlite3 -bail -cmd '.timeout 5000' "$db" "$@"; }
-usage() { sed -n '6,88p' "$0" >&2; exit 64; }
+usage() { sed -n '6,/^#$/p' "$0" >&2; exit 64; }
 I=$(q "$MW_INDUSTRY")
 F=$(q "$MW_FACTORY")
 now="strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -153,7 +181,11 @@ CREATE TABLE IF NOT EXISTS $1 (
   status TEXT NOT NULL DEFAULT 'candidate'
     CHECK (status IN ('candidate', 'adopted', 'retired')),
   trait TEXT CHECK ((scope = 'trait') = (trait IS NOT NULL)),
-  reviewed_at TEXT
+  reviewed_at TEXT,
+  setting TEXT,
+  source TEXT,
+  retired_at TEXT,
+  retired_by TEXT
 );
 SQL
 }
@@ -205,8 +237,9 @@ SQL
 }
 
 # What an older memory lacks: cases.traits, lessons.trait, the trait scope in
-# the lessons CHECK, lessons.reviewed_at, cases.skills and actions.skills.
-# Prints six 0/1 flags.
+# the lessons CHECK, lessons.reviewed_at, cases.skills, actions.skills,
+# asks.options and the lessons' setting, source and retired columns.
+# Prints eight 0/1 flags.
 schema_flags() {
   sql -separator ' ' "SELECT
     (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'traits'),
@@ -216,7 +249,9 @@ schema_flags() {
     (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'reviewed_at'),
     (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'skills'),
     (SELECT count(*) FROM pragma_table_info('actions') WHERE name = 'skills'),
-    (SELECT count(*) FROM pragma_table_info('asks') WHERE name = 'options')"
+    (SELECT count(*) FROM pragma_table_info('asks') WHERE name = 'options'),
+    (SELECT count(*) = 4 FROM pragma_table_info('lessons')
+      WHERE name IN ('setting', 'source', 'retired_at', 'retired_by'))"
 }
 
 # Brings an older memory up to date in place; every row stays. A column is
@@ -294,29 +329,35 @@ migrate() {
   sql "$holds_ddl" || return 1
   sql "$audits_ddl" || return 1
   sql "$triage_ddl" || return 1
-  local has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills has_ask_options steps=""
+  local has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills has_ask_options \
+    has_setting steps=""
   read -r has_traits has_trait has_scope has_reviewed has_case_skills has_action_skills has_ask_options \
-    < <(schema_flags) || return 1
-  [ "$has_traits$has_trait$has_scope$has_reviewed$has_case_skills$has_action_skills$has_ask_options" = 1111111 ] &&
-    return 0
+    has_setting < <(schema_flags) || return 1
+  [ "$has_traits$has_trait$has_scope$has_reviewed$has_case_skills$has_action_skills$has_ask_options$has_setting" = \
+    11111111 ] && return 0
   [ "$has_ask_options" = 1 ] || steps+="ALTER TABLE asks ADD COLUMN options TEXT NOT NULL DEFAULT '';"
   [ "$has_case_skills" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN skills TEXT NOT NULL DEFAULT '';"
   [ "$has_action_skills" = 1 ] || steps+="ALTER TABLE actions ADD COLUMN skills TEXT NOT NULL DEFAULT '';"
   [ "$has_traits" = 1 ] || steps+="ALTER TABLE cases ADD COLUMN traits TEXT NOT NULL DEFAULT '';"
   [ "$has_trait" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN trait TEXT;"
   [ "$has_reviewed" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN reviewed_at TEXT;"
+  [ "$has_setting" = 1 ] || steps+="ALTER TABLE lessons ADD COLUMN setting TEXT;
+    ALTER TABLE lessons ADD COLUMN source TEXT;
+    ALTER TABLE lessons ADD COLUMN retired_at TEXT;
+    ALTER TABLE lessons ADD COLUMN retired_by TEXT;"
   if [ "$has_scope" != 1 ]; then
     steps+="$(lessons_ddl lessons_new)
       INSERT INTO lessons_new (id, at, scope, industry, factory, topic, rule, why,
-          seen, last_seen, status, trait, reviewed_at)
+          seen, last_seen, status, trait, reviewed_at, setting, source, retired_at, retired_by)
         SELECT id, at, scope, industry, factory, topic, rule, why,
-          seen, last_seen, status, trait, reviewed_at FROM lessons;
+          seen, last_seen, status, trait, reviewed_at, setting, source, retired_at, retired_by
+        FROM lessons;
       DROP TABLE lessons;
       ALTER TABLE lessons_new RENAME TO lessons;"
   fi
   if ! sql "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; $steps COMMIT;" 2>/dev/null; then
     # Another run may have migrated it first.
-    [ "$(schema_flags | tr -d ' ')" = 111111 ] && return 0
+    [ "$(schema_flags | tr -d ' ')" = 11111111 ] && return 0
     echo "millwright: could not bring $db up to date" >&2
     return 1
   fi
@@ -352,6 +393,32 @@ in_scope="(scope = 'global' OR (scope = 'industry' AND industry = $I)
   OR (scope = 'trait' AND trait IN ($traits_in)))"
 scope_name="CASE scope WHEN 'trait' THEN 'trait:' || trait ELSE scope END"
 
+# Each setting a lesson can be written under, as KEY=value now, and where
+# that value was read. A lesson written under another value does not hold
+# here: recall and export leave it out, and lesson stale lists it.
+now_in="" now_case="CASE substr(setting, 1, instr(setting, '=') - 1)" now_lines="" setting_keys=""
+for p in $lesson_settings; do
+  k=${p%%=*} def=${p#*=}
+  setting_keys+="${setting_keys:+, }$k"
+  if [ -z "${!k:-}" ]; then
+    v=$def from="unset, so $def"
+  elif [[ " $from_env " == *" $k=${!k} "* ]]; then
+    v=${!k} from="the environment"
+  else
+    v=${!k} from="the factory's settings files"
+  fi
+  now_in+="${now_in:+, }$(q "$k=$v")"
+  now_case+=" WHEN $(q "$k") THEN $(q "$k=$v")"
+  now_lines+="$k=$v ($from)"$'\n'
+done
+now_case+=" END"
+holds_now="(setting IS NULL OR setting IN ($now_in))"
+# A lesson that names a setting reads like a claim about it. Without a source
+# it may have been inferred from behaviour (who wrote a label, what a bot
+# did), which is how a feed-off rule outlived the feed being set on.
+names_setting="((topic || ' ' || rule || ' ' || why) GLOB '*MW_[A-Z]*'
+  OR (topic || ' ' || rule || ' ' || why) GLOB '*TEHAS_[A-Z]*')"
+
 case "${1:-}" in
   init) init ;;
   case)
@@ -384,7 +451,38 @@ case "${1:-}" in
   lesson)
     case "${2:-}" in
       add)
+        shift 2
+        under="" source=""
+        while :; do
+          case "${1:-}" in
+            --under) [ $# -ge 2 ] || usage; under=$2; shift 2 ;;
+            --source) [ $# -ge 2 ] || usage; source=$2; shift 2 ;;
+            *) break ;;
+          esac
+        done
+        set -- lesson add "$@"
         [ $# -ge 6 ] || usage
+        setting=NULL
+        if [ -n "$under" ]; then
+          [[ " $lesson_settings " == *" $under="* ]] ||
+            { echo "millwright: --under takes one of $setting_keys, not $under" >&2; exit 64; }
+          # The value now, never one the caller names: a lesson is written
+          # under the setting as the factory has it.
+          now_v=$(grep -o "^$under=.*" <<<"$now_lines" | sed 's/ (.*//')
+          setting=$(q "$now_v")
+        fi
+        if [ -n "$under" ] || [[ "$4 $5 $6" =~ (MW|TEHAS)_[A-Z] ]]; then
+          [[ $source =~ ^[^:[:space:]]+:[A-Z][A-Z0-9_]*$ ]] || {
+            echo "millwright: a lesson that names a setting or is --under one needs --source <file>:<KEY>, the settings read it rests on; behaviour (who wrote a label, what a bot did) is not a source" >&2
+            exit 64
+          }
+        elif [ -n "$source" ] && [ "$source" != observed ] &&
+          ! [[ $source =~ ^[^:[:space:]]+:[A-Z][A-Z0-9_]*$ ]]; then
+          echo "millwright: --source is <file>:<KEY> or observed, not $source" >&2
+          exit 64
+        fi
+        src=NULL
+        [ -z "$source" ] || src=$(q "$source")
         scope=$3 tr=NULL
         case "$3" in
           global) ind=NULL fac=NULL ;;
@@ -403,8 +501,10 @@ case "${1:-}" in
           link="INSERT INTO lesson_cases VALUES (last_insert_rowid(), $7);"
         fi
         sql "BEGIN;
-          INSERT INTO lessons (at, scope, industry, factory, trait, topic, rule, why, last_seen)
-          VALUES ($now, $(q "$scope"), $ind, $fac, $tr, $(q "$4"), $(q "$5"), $(q "$6"), $now);
+          INSERT INTO lessons (at, scope, industry, factory, trait, topic, rule, why, last_seen,
+            setting, source)
+          VALUES ($now, $(q "$scope"), $ind, $fac, $tr, $(q "$4"), $(q "$5"), $(q "$6"), $now,
+            $setting, $src);
           SELECT last_insert_rowid();
           $link
           COMMIT;"
@@ -426,8 +526,28 @@ case "${1:-}" in
       set)
         [ $# -ge 4 ] || usage
         num "$3"
-        case "$4" in candidate | adopted | retired) ;; *) usage ;; esac
-        sql "UPDATE lessons SET status = $(q "$4") WHERE id = $3"
+        case "$4" in
+          candidate | adopted)
+            sql "UPDATE lessons SET status = $(q "$4") WHERE id = $3;
+              SELECT changes();" | grep -qx 1 || { echo "millwright: no lesson $3" >&2; exit 1; }
+            ;;
+          retired)
+            # A retired rule stops steering passes, so who retired it and on
+            # what evidence is kept with it and in the actions.
+            [ -n "${5:-}" ] && [ -n "${6:-}" ] ||
+              { echo "millwright: lesson set <id> retired <who> <evidence>" >&2; exit 64; }
+            sql -separator ' ' "BEGIN;
+              UPDATE lessons SET status = 'retired', retired_at = $now, retired_by = $(q "$5")
+                WHERE id = $3;
+              INSERT INTO actions (at, industry, factory, issue, verb, detail, skills)
+                SELECT $now, $I, $F, 0, 'lesson-retired', $(q "#$3 by $5: $6"), $(q "$(skills_commit)")
+                WHERE changes() = 1;
+              SELECT 'retired #' || id, 'by', retired_by FROM lessons
+                WHERE id = $3 AND changes() = 1;
+              COMMIT;" | grep . || { echo "millwright: no lesson $3" >&2; exit 1; }
+            ;;
+          *) usage ;;
+        esac
         ;;
       stale)
         [ $# -ge 3 ] || usage
@@ -435,10 +555,19 @@ case "${1:-}" in
         cutoff="strftime('%Y-%m-%dT%H:%M:%SZ','now','-$3 days')"
         # Only this factory's: one factory must not retire what another,
         # or a trait's other factories, rely on.
-        sql -separator ' | ' "SELECT '#' || id, last_seen, topic, rule, why FROM lessons
-          WHERE scope = 'factory' AND industry = $I AND factory = $F
-            AND status != 'retired' AND last_seen < $cutoff
-            AND (reviewed_at IS NULL OR reviewed_at < $cutoff)
+        # A lesson written under a value the factory no longer has, and one
+        # that names a setting with no source, are listed too, with why. The
+        # latter in every scope here: inferred, it is wrong wherever it is read.
+        mine="scope = 'factory' AND industry = $I AND factory = $F"
+        sql -separator ' | ' "SELECT '#' || id, last_seen, topic, rule,
+            why || CASE
+              WHEN NOT $holds_now THEN ' | written under ' || setting || ', now ' || $now_case
+              WHEN source IS NULL AND $names_setting THEN ' | names a setting with no source'
+              ELSE '' END
+          FROM lessons
+          WHERE status != 'retired' AND (reviewed_at IS NULL OR reviewed_at < $cutoff)
+            AND (($mine AND (last_seen < $cutoff OR NOT $holds_now))
+              OR ($in_scope AND source IS NULL AND $names_setting))
           ORDER BY last_seen, id LIMIT 20"
         ;;
       keep)
@@ -478,9 +607,11 @@ case "${1:-}" in
         match="$match OR topic LIKE $(q "%$w%") OR rule LIKE $(q "%$w%") OR why LIKE $(q "%$w%")"
       done
     fi
+    echo "== settings read (a lesson written under another value is left out)"
+    printf '%s' "$now_lines"
     echo "== lessons (factory, then trait, then industry, then global)"
     sql -separator ' | ' "SELECT '#' || id, $scope_name, status, 'seen ' || seen, topic, rule
-      FROM lessons WHERE status != 'retired' AND $in_scope AND ($match)
+      FROM lessons WHERE status != 'retired' AND $in_scope AND $holds_now AND ($match)
       ORDER BY CASE scope WHEN 'factory' THEN 0 WHEN 'trait' THEN 1
           WHEN 'industry' THEN 2 ELSE 3 END,
         status = 'adopted' DESC, seen DESC LIMIT 30"
@@ -803,7 +934,7 @@ case "${1:-}" in
     sql -separator '' "SELECT '- **' || topic || '** (' || $scope_name ||
         coalesce(' ' || industry, '') || coalesce('/' || factory, '') ||
         ', seen ' || seen || ', ' || status || '): ' || rule || ' Why: ' || why
-      FROM lessons WHERE status != 'retired' AND seen >= $min AND $in_scope
+      FROM lessons WHERE status != 'retired' AND seen >= $min AND $in_scope AND $holds_now
       ORDER BY scope, topic"
     ;;
   *) usage ;;

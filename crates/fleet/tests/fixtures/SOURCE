@@ -1,0 +1,16 @@
+plan.bin and plan.hex were made at commit 3f07596 of this repository, the
+commit that added crates/fleet.
+
+plan.bin  the canonical bytes of fixture_plan() in tests/plan.rs: industry
+          tehas, settings 0123456789abcdef0123456789abcdef01234567, release
+          v0.9.2 to v0.9.3, factories tehas and acme-web from v0.24.0 to
+          v0.25.0, in that order. No trailing newline.
+plan.hex  HMAC-SHA256 over plan.bin with the key bytes 0 to 31, as
+          lowercase hex, computed outside this crate (Python's hmac).
+
+A change to the serialiser or the plan type changes these on purpose:
+remake both and name the new commit here.
+
+report.txt  the lines of fixture_report() in tests/report.rs, one per line
+            with a trailing newline: written by hand from the report's
+            wording. A change to the wording changes it on purpose.

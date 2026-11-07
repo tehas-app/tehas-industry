@@ -180,3 +180,41 @@ pub fn developer_key<R: Runner>(
     set(r, l, None, &settings::developer_key_env(name), &key, say)?;
     Ok(key)
 }
+
+/// The name of an app's deploy token in the app's own layer. A name of its
+/// own, not `GH_TOKEN`, so a read that fell back to another layer's token
+/// could not pass unnoticed.
+pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
+
+/// The deploy token of `app`, read only from the app's own layer,
+/// `<app>.env`. A missing layer, or one without the token, stops this app's
+/// deploy and nothing else, and the refusal names the app and its layer.
+///
+/// Unlike [`super::upgrade::github_token`], this never falls back: not to
+/// the GitHub App's credentials, not to the shared layer. An app's releases
+/// are read as the app, or not at all.
+pub fn deploy_token<R: Runner>(r: &R, l: &Layout, app: &str) -> Result<String, String> {
+    // `industry` would name the shared layer.
+    if !settings::is_name(app) || app == "industry" {
+        return Err(format!("{app:?} is not an app name"));
+    }
+    let layer = layer(Some(app));
+    let text = read(r, l, &layer).map_err(|e| format!("{app}: {e}"))?;
+    match settings::envfile::value_of(&text, DEPLOY_TOKEN) {
+        Some(t) if !t.trim().is_empty() => Ok(t),
+        _ => Err(format!(
+            "{app}: {DEPLOY_TOKEN} is not in its layer {layer}; set it with \
+             `industry secrets set {DEPLOY_TOKEN} --factory {app}`"
+        )),
+    }
+}
+
+/// The GitHub reader a deploy or rollback of `app` reads tags and files
+/// with, built from the app's own token only.
+pub fn deploy_reader<R: Runner>(
+    r: &R,
+    l: &Layout,
+    app: &str,
+) -> Result<millwright::github::Gh, String> {
+    deploy_token(r, l, app).map(millwright::github::Gh::new)
+}

@@ -270,7 +270,9 @@ change while waiting on an answer they did not need.
 2. `mw-mem recall <cap>`. Read the lessons in scope and how each action ended
    for this cap before. A lesson scoped to this factory beats one scoped to
    one of its traits, which beats one scoped to the industry, which beats a
-   global one.
+   global one. Recall first prints the settings it read, such as
+   `MW_FEED=1 (the environment)`; when you act on one, state its value and
+   that source. A lesson written under another value is left out.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
    cap, and its `causes.md` says how to tell them apart. Check the claim against the code on the
    default branch; run the code when the claim is about behaviour. When the
@@ -482,6 +484,34 @@ and a lift reaches a session that never got the message. Its scope is `all`
   (`<pr> merged`) when the pass checked it. Each pass checks the conditions it
   can check (step 2).
 
+### Messages to a factory's chat session
+
+Each factory's chat session owns that factory's line: its readies, holds,
+asks and takeovers. Any other session, a millwright run by hand or a work
+session, does not act on that line itself while the chat runs. It tells the
+owning session, as a sender with a key of its own (`deploy/README.md`,
+"Senders"):
+
+```
+printf '%s\n' "hold #12 until #40 merges" |
+  MW_CHAT_URL=https://chat.<domain> MW_CHAT_KEY_FILE=<key file> \
+  industry-mcp chat-send <factory> --wait 600
+```
+
+The text comes on standard input and the key from the file, never on the
+command line. It prints the session's answer once the turn that took the
+message ends; an empty answer means the session had nothing to add. Exit 75
+means the message was delivered but no answer came within the wait (300
+seconds unless `--wait` says, at most 3600): do not send it again, read the
+answer in the chat. 77 is a key the chat refused or a factory the sender is
+not listed for. 78 is a missing `MW_CHAT_URL` or key file, and then nothing
+was sent.
+
+A message from a sender reaches the session framed as a program's, never
+the administrator's: it approves nothing and widens nothing. Act on it as
+on any other session's word, so a hold it gives is recorded with
+`mw-mem hold add` before it is honoured.
+
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too, and before naming an issue to the owner as waiting on
 their tick: a ready they give on an overlapping issue parks as surely as
@@ -683,6 +713,14 @@ how many of its cycles run at once, and what to do with a ready that does not
 start. A fed cycle rests on no person's approval, so
 once it ends the grant cannot start it again: the next cycle is the person's.
 With `MW_FEED=0` every first approval is the person's.
+
+The feed's value is the settings', as they are now. In the chat, each pass's
+prompt says it and where it was read, from the factory's `instance.env`, read
+again for that pass: that reading wins over `MW_FEED` in the environment, a
+handover, `millwright.md`, a lesson or an older copy of this skill. Begin the
+pass's report with `feed: on` or `feed: off` and that source. When one of those
+copies says otherwise, it is older than the settings: name it as stale in the
+report and do not act on it.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, the factory's

@@ -1,0 +1,235 @@
+//! A sender's client of the chat (foreman): post a message to one factory's
+//! session and read the answer to it (spec `docs/specs/2026-11-01-chat-messages.md`,
+//! "The route" and "The answer"). The key is the sender's own, sent as a
+//! bearer header and never printed.
+
+use std::fmt;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Uri};
+use hyper_util::client::legacy::Client as HttpClient;
+use serde_json::{Value, json};
+
+use super::{Bounded, TIMEOUT, connect_of, http_client, system_lookup};
+
+/// The longest text the chat takes from a sender (foreman's `MESSAGE_MAX`).
+pub const TEXT_MAX: usize = 8 << 10;
+/// An answer is a reply of one turn; far past this it is not one.
+const ANSWER_MAX: usize = 1 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatError {
+    /// 401 or 403: the key is not one the chat knows, or it may not message
+    /// this factory. Asking again does not change that.
+    Refused(u16),
+    /// 404 on the answer: no message of this sender has that id, or the chat
+    /// has no such factory.
+    NotFound,
+    /// The chat did not answer, or answered something else. The words say
+    /// what, with the chat's own `error` when it gave one.
+    Failed(String),
+}
+
+impl fmt::Display for ChatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChatError::Refused(status) => write!(f, "the chat refused the key: {status}"),
+            ChatError::NotFound => f.write_str("the chat has no such message of this sender"),
+            ChatError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for ChatError {}
+
+/// What `GET /api/<factory>/messages/<id>` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Waiting,
+    Answered(String),
+}
+
+pub struct Chat {
+    http: HttpClient<Bounded, Full<Bytes>>,
+    /// The chat's address with no trailing `/`.
+    base: String,
+    auth: HeaderValue,
+}
+
+// The key is left out, so a log line of a client never holds it (rule 5).
+impl fmt::Debug for Chat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Chat")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Chat {
+    /// A client of the chat at `url` (http or https, no query) with the
+    /// sender's key `key`.
+    pub fn new(url: &str, key: String) -> Result<Chat, String> {
+        let uri: Uri = url
+            .parse()
+            .map_err(|_| format!("the chat URL is not a URL: {url}"))?;
+        match uri.scheme_str() {
+            Some("http" | "https") => {}
+            _ => return Err(format!("the chat URL is not http or https: {url}")),
+        }
+        if uri.host().is_none_or(str::is_empty) {
+            return Err(format!("the chat URL has no host: {url}"));
+        }
+        if uri.query().is_some() {
+            return Err(format!("the chat URL has a query: {url}"));
+        }
+        if key.is_empty() {
+            return Err("the chat key is empty".into());
+        }
+        let mut auth = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| "the chat key is not a header value".to_owned())?;
+        auth.set_sensitive(true);
+        Ok(Chat {
+            http: http_client(system_lookup()),
+            base: url.trim_end_matches('/').to_owned(),
+            auth,
+        })
+    }
+
+    /// Posts `text` to the session of `factory`. Gives the message's id.
+    pub async fn send(&self, factory: &str, text: &str) -> Result<u64, ChatError> {
+        let body = json!({"text": text}).to_string();
+        let path = format!("/api/{factory}/messages");
+        let (status, answer) = self.request(Method::POST, &path, Some(body)).await?;
+        if status != 202 {
+            return Err(self.failure("posting the message", status, &answer));
+        }
+        id_of(&answer)
+            .ok_or_else(|| ChatError::Failed("posting the message: the answer has no id".into()))
+    }
+
+    /// The state of the message `id` to `factory`.
+    pub async fn answer(&self, factory: &str, id: u64) -> Result<Answer, ChatError> {
+        let path = format!("/api/{factory}/messages/{id}");
+        let (status, answer) = self.request(Method::GET, &path, None).await?;
+        match status {
+            200 => answer_of(&answer)
+                .map_err(|why| ChatError::Failed(format!("reading the answer: {why}"))),
+            404 => Err(ChatError::NotFound),
+            _ => Err(self.failure("reading the answer", status, &answer)),
+        }
+    }
+
+    fn failure(&self, what: &str, status: u16, answer: &Value) -> ChatError {
+        if matches!(status, 401 | 403) {
+            return ChatError::Refused(status);
+        }
+        match answer["error"].as_str() {
+            Some(why) => ChatError::Failed(format!("{what}: the chat answered {status}: {why}")),
+            None => ChatError::Failed(format!("{what}: the chat answered {status}")),
+        }
+    }
+
+    /// One request under `TIMEOUT`, its answer read as JSON. An answer that
+    /// is not JSON reads as `null`, so the status still says what happened.
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, Value), ChatError> {
+        let uri: Uri = format!("{}{path}", self.base)
+            .parse()
+            .map_err(|_| ChatError::Failed(format!("not a URL: {}{path}", self.base)))?;
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT, "application/json")
+            .header(header::AUTHORIZATION, self.auth.clone());
+        if body.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        let req = req
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
+            .map_err(|e| ChatError::Failed(e.to_string()))?;
+        let (status, bytes) = tokio::time::timeout(TIMEOUT, async {
+            let res = self.http.request(req).await.map_err(|e| {
+                ChatError::Failed(if e.is_connect() {
+                    connect_of(&e)
+                } else {
+                    format!("the chat: {e}")
+                })
+            })?;
+            let status = res.status().as_u16();
+            let bytes = Limited::new(res.into_body(), ANSWER_MAX)
+                .collect()
+                .await
+                .map_err(|_| ChatError::Failed("the answer is too long or broke off".into()))?
+                .to_bytes();
+            Ok::<_, ChatError>((status, bytes))
+        })
+        .await
+        .map_err(|_| {
+            ChatError::Failed(format!(
+                "the chat gave no answer in {} seconds",
+                TIMEOUT.as_secs()
+            ))
+        })??;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+}
+
+/// The id of a posted message, `{"id": 412}`.
+pub fn id_of(answer: &Value) -> Option<u64> {
+    answer["id"].as_u64()
+}
+
+/// The state of a message, `{"state": "waiting"}` or
+/// `{"state": "answered", "answer": "..."}`. An answered state with no text
+/// is not taken as an empty answer: `NOTHING_NEW` is `""`, said so.
+pub fn answer_of(answer: &Value) -> Result<Answer, String> {
+    match answer["state"].as_str() {
+        Some("waiting") => Ok(Answer::Waiting),
+        Some("answered") => answer["answer"]
+            .as_str()
+            .map(|a| Answer::Answered(a.to_owned()))
+            .ok_or_else(|| "answered, but with no answer".to_owned()),
+        Some(other) => Err(format!("not a state: {other}")),
+        None => Err("the answer has no state".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_is_read_as_the_chat_writes_it() {
+        assert_eq!(answer_of(&json!({"state": "waiting"})), Ok(Answer::Waiting));
+        assert_eq!(
+            answer_of(&json!({"state": "answered", "answer": ""})),
+            Ok(Answer::Answered(String::new()))
+        );
+        assert!(answer_of(&json!({"state": "answered"})).is_err());
+        assert!(answer_of(&json!({"state": "lost"})).is_err());
+        assert!(answer_of(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn a_chat_url_is_checked_before_a_request() {
+        assert!(Chat::new("ftp://chat.example", "k".into()).is_err());
+        assert!(Chat::new("http://chat.example/?a=b", "k".into()).is_err());
+        assert!(Chat::new("http://chat.example", String::new()).is_err());
+        assert!(Chat::new("http://chat.example/", "k".into()).is_ok());
+    }
+
+    #[test]
+    fn the_key_is_not_in_a_debug_line() {
+        let chat = Chat::new("http://chat.example", "secret-key".into()).unwrap();
+        assert!(!format!("{chat:?}").contains("secret-key"));
+    }
+}

@@ -190,7 +190,10 @@ fn settings_with(
         wizard: None,
         mcp: None,
         archive: None,
+        warehouse: None,
+        fleet: None,
         developers: Default::default(),
+        apps: Default::default(),
     }
 }
 
@@ -1333,6 +1336,59 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     );
 }
 
+/// The snapshot carries what the decision read and kept, so
+/// `industry_schedule` answers from the scheduler's own record: what each
+/// factory said of itself, and the turn two of one priority take.
+#[tokio::test]
+async fn the_snapshot_carries_what_the_decision_saw() {
+    let fake = Fake::default()
+        .with("a", machine())
+        .with("b", machine())
+        .with("gone", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| v["demand"]["waiting"] = json!(3))
+    });
+    fake.set("gone", |m| m.status = failed(78, "tehas: no instance"));
+    let s = settings(
+        1,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("gone", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    let row = |m: &Memory, name: &str| {
+        industry::status::snapshot(&s, m, T).pools[0]
+            .factories
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .clone()
+    };
+    let a = row(&m, "a");
+    assert_eq!((a.waiting, a.all_hands), (Some(3), Some(false)));
+    assert!(!a.passed_over, "a got the slot");
+    let b = row(&m, "b");
+    assert_eq!((b.waiting, b.all_hands), (Some(1), Some(false)));
+    assert!(b.passed_over, "the slot b could use went to a");
+
+    fake.set("a", |m| m.status = status(|v| v["allHands"] = json!(true)));
+    tick(&fake, &s, None, &mut m, T + 30).await;
+    assert_eq!(row(&m, "a").all_hands, Some(true));
+    assert_eq!(
+        row(&m, "b").why.as_deref(),
+        Some("another factory is all-hands")
+    );
+    let gone = row(&m, "gone");
+    assert_eq!(
+        (gone.waiting, gone.all_hands),
+        (None, None),
+        "no answer, nothing said"
+    );
+}
+
 #[tokio::test]
 async fn the_status_shows_a_factory_at_its_token_budget() {
     // The reason is the spec's own words ("Limits, later"), and it reaches
@@ -1355,6 +1411,27 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     assert!(
         text.contains("allowed 0, plan on: token budget spent"),
         "{text}"
+    );
+}
+
+/// What the archive job left of a factory's analytics copy reaches `industry
+/// status` under the factory, as its problem does.
+#[tokio::test]
+async fn the_status_shows_what_the_analytics_copy_needs() {
+    let fake = Fake::default().with("high", machine());
+    let s = settings(1, &[("high", Priority::High)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    let mut snap = industry::status::snapshot(&s, &m, T);
+    snap.set_analytics(|name| {
+        (name == "high").then(|| "analytics: last copied 8 days ago".to_owned())
+    });
+    assert_eq!(
+        industry::status::render(&snap, T + 5, None),
+        "last turn 5 s ago\n\
+         pool main: 0 of 1 cycles running, max wait 86400 s\n\
+         \x20 high  high    0 running  allowed 1, plan on: given\n\
+         \x20       analytics: last copied 8 days ago"
     );
 }
 

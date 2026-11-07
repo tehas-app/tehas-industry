@@ -6,6 +6,7 @@
 //! restarted under a long-lived client, so they are made again when a tool is
 //! not on the list or a call fails.
 
+pub mod chat;
 pub mod records;
 pub mod server;
 pub mod verbs;
@@ -139,25 +140,8 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "the MCP key is not a header value".to_owned())?;
         auth.set_sensitive(true);
-        let mut http = HttpConnector::new_with_resolver(Lookup(find));
-        // The outer bound is the one that fires. hyper-util divides a connect
-        // timeout over the addresses of one host and starts the second address
-        // family only after its own happy-eyeballs wait, so the inner bound is
-        // a backstop kept short on purpose: given the whole of
-        // `CONNECT_TIMEOUT` it ends the wait itself, at the preferred family,
-        // and never lets a working address of the other family be tried.
-        http.set_connect_timeout(Some(CONNECT_TIMEOUT / 4));
-        http.set_happy_eyeballs_timeout(Some(Duration::from_millis(200)));
-        // The request is small and the answer follows it, so waiting for the
-        // answer before the bytes are sent costs a round trip on every call.
-        http.set_nodelay(true);
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(http);
         Ok(Client {
-            http: HttpClient::builder(TokioExecutor::new()).build(Bounded { inner: https }),
+            http: http_client(find),
             url: uri,
             auth,
             next_id: AtomicU64::new(1),
@@ -405,6 +389,29 @@ impl Client {
             None => Err(Rpc::Failed(format!("{method}: the answer has no result"))),
         }
     }
+}
+
+/// The HTTP client of every request this crate makes: the name lookup and
+/// the connect bounded as `Bounded` says, http or https.
+fn http_client(find: Find) -> HttpClient<Bounded, Full<Bytes>> {
+    let mut http = HttpConnector::new_with_resolver(Lookup(find));
+    // The outer bound is the one that fires. hyper-util divides a connect
+    // timeout over the addresses of one host and starts the second address
+    // family only after its own happy-eyeballs wait, so the inner bound is
+    // a backstop kept short on purpose: given the whole of
+    // `CONNECT_TIMEOUT` it ends the wait itself, at the preferred family,
+    // and never lets a working address of the other family be tried.
+    http.set_connect_timeout(Some(CONNECT_TIMEOUT / 4));
+    http.set_happy_eyeballs_timeout(Some(Duration::from_millis(200)));
+    // The request is small and the answer follows it, so waiting for the
+    // answer before the bytes are sent costs a round trip on every call.
+    http.set_nodelay(true);
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(http);
+    HttpClient::builder(TokioExecutor::new()).build(Bounded { inner: https })
 }
 
 /// `/health` on the origin of the MCP URL: the docs server publishes the

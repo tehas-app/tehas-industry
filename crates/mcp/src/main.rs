@@ -11,10 +11,17 @@
 //! database through the settings and ask no factory's server. The factory
 //! settings name the client for `call` and the factory verbs, and nothing
 //! else.
+//!
+//! `chat-send` asks no factory either: it posts to the chat (foreman) as a
+//! sender, with the address from `MW_CHAT_URL` and the sender's key from the
+//! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
+use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
 
@@ -26,6 +33,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
                                           [--kind <retry|change|person|ask>]
        industry-mcp millwright-inbox [--repo <project>]
+       industry-mcp chat-send <factory> [--wait <seconds>] < text
   call          the tool's structured content, one line of JSON
   status        factory_status, one line of JSON; when /mcp refuses (exit
                 77 below), the health page instead, after a first line
@@ -42,20 +50,36 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 ended; read from millwright's tickets index, not the factory
   millwright-inbox      what millwright left to a person, one JSON record a
                 line, of every factory the settings allow
+  chat-send     the text on standard input, as a message to the factory's
+                chat session from this sender; prints the session's answer
+                once the turn that took it ends. Waits 300 seconds unless
+                --wait says otherwise, at most 3600
   MW_MCP_URL       the factory's MCP URL, http or https
   MW_MCP_KEY_FILE  a file that holds the key
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
   MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
                    when MW_SETTINGS_DIR does not say where it is
+  MW_CHAT_URL      the chat's address, http or https, for chat-send
+  MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
-      77 the MCP server refused the request (401, 403, 405, or 502 from the
-      proxy in front of it) and, for status and status-sweep, the health
-      page did not answer either, 78 a setting missing or wrong";
+      75 chat-send delivered the message but no answer came in time: do
+      not send it again, 77 the MCP server refused the request (401, 403,
+      405, or 502 from the proxy in front of it) and, for status and
+      status-sweep, the health page did not answer either; for chat-send,
+      the chat refused the key (401, 403), 78 a setting missing or wrong";
 
 /// The most pages of sessions read, so a server that keeps giving a `next`
 /// cannot keep the command going.
 const PAGES_MAX: usize = 100;
+
+/// How long `chat-send` waits for the answer when `--wait` is not given. A
+/// turn of the session reads the factory first, which takes minutes.
+const CHAT_WAIT: Duration = Duration::from_secs(300);
+/// The longest `--wait` taken, so a typo cannot keep a caller for a day.
+const CHAT_WAIT_MAX: Duration = Duration::from_secs(3600);
+/// How often the answer is read while the message waits.
+const CHAT_POLL: Duration = Duration::from_secs(1);
 
 enum Command {
     Call {
@@ -78,6 +102,10 @@ enum Command {
     },
     Inbox {
         project: Option<String>,
+    },
+    ChatSend {
+        factory: String,
+        wait: Duration,
     },
 }
 
@@ -203,6 +231,32 @@ fn parse(args: &[String]) -> Result<Command, String> {
         [verb, rest @ ..] if verb == "millwright-inbox" => {
             let f = flags(verb, rest, false)?;
             Ok(Command::Inbox { project: f.project })
+        }
+        [verb, factory, rest @ ..] if verb == "chat-send" => {
+            if !settings::is_name(factory) {
+                return Err(format!("not a factory name: {factory}"));
+            }
+            let wait = match rest {
+                [] => CHAT_WAIT,
+                [flag, n] if flag == "--wait" => match n.parse::<u64>() {
+                    Ok(s) if s > 0 && n.bytes().all(|b| b.is_ascii_digit()) => {
+                        let wait = Duration::from_secs(s);
+                        if wait > CHAT_WAIT_MAX {
+                            return Err(format!(
+                                "--wait is at most {} seconds",
+                                CHAT_WAIT_MAX.as_secs()
+                            ));
+                        }
+                        wait
+                    }
+                    _ => return Err(format!("not a number of seconds: {n}")),
+                },
+                _ => return Err(USAGE.into()),
+            };
+            Ok(Command::ChatSend {
+                factory: factory.clone(),
+                wait,
+            })
         }
         _ => Err(USAGE.into()),
     }
@@ -348,6 +402,9 @@ async fn main() -> ExitCode {
             }
         };
     }
+    if let Command::ChatSend { factory, wait } = &command {
+        return chat_send(factory, *wait).await;
+    }
     let (client, pair) = match client() {
         Ok(c) => c,
         Err(why) => {
@@ -373,6 +430,112 @@ async fn main() -> ExitCode {
             eprintln!("industry-mcp: {why}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// The chat client the environment names, and the words a refusal names it
+/// by. Anything missing stops here, before a request is made (rule 2).
+fn chat_client() -> Result<(Chat, String), String> {
+    let url = std::env::var("MW_CHAT_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_CHAT_URL is not set")?;
+    let path = std::env::var("MW_CHAT_KEY_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_CHAT_KEY_FILE is not set")?;
+    let key = std::fs::read_to_string(&path)
+        .map_err(|e| format!("MW_CHAT_KEY_FILE {path}: {e}"))?
+        .trim()
+        .to_owned();
+    if key.is_empty() {
+        return Err(format!("MW_CHAT_KEY_FILE {path} is empty"));
+    }
+    let chat = Chat::new(&url, key).map_err(|e| format!("MW_CHAT_URL: {e}"))?;
+    let base = std::path::Path::new(&path)
+        .file_name()
+        .map_or_else(|| path.clone(), |b| b.to_string_lossy().into_owned());
+    Ok((chat, format!("MW_CHAT_URL {url}, MW_CHAT_KEY_FILE {base}")))
+}
+
+/// The message on standard input: text, not only blank, and no longer than
+/// the chat takes. Read only up to one byte past that bound.
+fn chat_text() -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(chat::TEXT_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("standard input: {e}"))?;
+    if bytes.len() > chat::TEXT_MAX {
+        return Err(format!("a message is at most {} bytes", chat::TEXT_MAX));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "the message is not UTF-8".to_owned())?;
+    if text.trim().is_empty() {
+        return Err("the message on standard input is empty".into());
+    }
+    Ok(text)
+}
+
+/// `chat-send`: post the message, then read its answer until the turn that
+/// took it ends or `wait` runs out. Once posted, the message is delivered
+/// whatever comes after, and every failure says so, so a caller does not
+/// send it twice.
+async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
+    let fail = |code: u8, why: &str| {
+        eprintln!("industry-mcp: chat-send: {why}");
+        ExitCode::from(code)
+    };
+    let (chat, pair) = match chat_client() {
+        Ok(c) => c,
+        Err(why) => return fail(78, &why),
+    };
+    let text = match chat_text() {
+        Ok(t) => t,
+        Err(why) => return fail(64, &why),
+    };
+    let id = match chat.send(factory, &text).await {
+        Ok(id) => id,
+        Err(e @ ChatError::Refused(_)) => return fail(77, &format!("{e} ({pair})")),
+        Err(e) => return fail(1, &format!("{factory}: {e}; the message was not delivered")),
+    };
+    let delivered = format!("message {id} was delivered to {factory}");
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let last = match chat.answer(factory, id).await {
+            Ok(Answer::Answered(answer)) => {
+                if !answer.is_empty() {
+                    if answer.ends_with('\n') {
+                        print!("{answer}");
+                    } else {
+                        println!("{answer}");
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+            Ok(Answer::Waiting) => None,
+            Err(e @ ChatError::Refused(_)) => {
+                return fail(77, &format!("{delivered}, but {e} ({pair})"));
+            }
+            Err(ChatError::NotFound) => {
+                return fail(1, &format!("{delivered}, but the chat no longer knows it"));
+            }
+            // The chat may be restarting; the bound below still holds.
+            Err(ChatError::Failed(why)) => Some(why),
+        };
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            let why = last.map(|w| format!(" (the last read failed: {w})"));
+            return fail(
+                75,
+                &format!(
+                    "{delivered}; no answer in {} seconds{}. Do not send it again: \
+                     the session answers it in the chat",
+                    wait.as_secs(),
+                    why.unwrap_or_default()
+                ),
+            );
+        }
+        tokio::time::sleep(CHAT_POLL.min(deadline - now)).await;
     }
 }
 
@@ -500,7 +663,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
         }
         // Handled in `main`, which does not make a client for them.
-        Command::Decisions { .. } | Command::Inbox { .. } => {}
+        Command::Decisions { .. } | Command::Inbox { .. } | Command::ChatSend { .. } => {}
     }
     Ok(())
 }

@@ -265,6 +265,22 @@ const tests = {
     check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
   },
 
+  async a_senders_message_is_named_and_apart_from_the_administrators() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "mine", links: [], at: 1 } });
+    p.stream().send("line", { seq: 2, line: { kind: "sender", from: "work-session", text: "hold **#12**\n\n<img src=x onerror=boom>", links: [], at: 2 } });
+    await settle();
+    const node = p.root.querySelector(".stream .msg.sender");
+    check(node, "no sender line");
+    check(!node.classList.contains("me"), "a sender's line reads as the administrator's");
+    check(node.querySelector(".who").textContent.startsWith("work-session"), "no sender's name: " + node.textContent);
+    check(node.querySelector(".who").textContent.includes("not the administrator"), "not said apart: " + node.textContent);
+    check(node.querySelector(".body strong").textContent === "#12", "not Markdown");
+    check(!node.querySelector("img"), "a sender's HTML ran");
+    check(getComputedStyle(node).alignSelf === "flex-start", "on the administrator's side");
+    check(p.root.querySelectorAll(".stream .msg.me").length === 1, "the administrator's line is gone");
+  },
+
   async a_short_log_sits_at_the_bottom() {
     const p = await page();
     p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Hello.", links: [], at: 1 } });
@@ -272,6 +288,46 @@ const tests = {
     const log = p.root.querySelector(".stream").getBoundingClientRect();
     const msg = p.root.querySelector(".stream .msg").getBoundingClientRect();
     check(log.bottom - msg.bottom < 40, "the line is " + Math.round(log.bottom - msg.bottom) + " px above the box");
+  },
+
+  async three_priority_cards_sit_two_to_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { epic: 1 }, { issue: 10 }], epics: [], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const cards = [...prio.querySelectorAll(":scope > .item")];
+    check(cards.length === 3, "cards: " + cards.length);
+    const titles = cards.map((c) => c.querySelector(".title").textContent);
+    check(titles[0].includes("Fix the header") && titles[1].includes("Maps") && titles[2].includes("Bump a client"), "titles: " + JSON.stringify(titles));
+    const r = cards.map((c) => c.getBoundingClientRect());
+    check(r[0].top === r[1].top, "the first two are not one row: " + r[0].top + " and " + r[1].top);
+    check(r[2].top >= Math.max(r[0].bottom, r[1].bottom), "the third is not on a row of its own: " + r[2].top);
+    for (const [i, c] of r.entries()) check(c.width >= 240, "card " + i + " is " + Math.round(c.width) + " px wide");
+  },
+
+  async two_priority_cards_share_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[0].top === r[1].top, "two cards took two rows: " + r[0].top + " and " + r[1].top);
+  },
+
+  async a_narrow_priority_strip_is_one_card_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "320px";
+    const inner = prio.clientWidth - 16;
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[1].top >= r[0].bottom, "two cards share a phone's row");
+    for (const [i, c] of r.entries()) check(Math.abs(c.width - inner) < 1, "card " + i + " is " + Math.round(c.width) + " of " + inner + " px");
   },
 
   async the_log_follows_until_the_reader_scrolls_up() {

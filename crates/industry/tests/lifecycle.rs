@@ -41,6 +41,10 @@ struct Fake {
     clear_keeps: bool,
     /// The hold notes Incus keeps, by machine.
     notes: Mutex<BTreeMap<String, String>>,
+    /// Answers for any line that has the text, asked before the others, the
+    /// last one registered first: a command the factory's user runs has the
+    /// working directory and the environment in front of it.
+    containing: Mutex<Vec<(String, Output)>>,
 }
 
 impl Fake {
@@ -52,8 +56,24 @@ impl Fake {
         self
     }
 
+    /// Answer any command whose line contains `text`.
+    fn containing(&self, text: &str, o: Output) -> &Self {
+        self.containing.lock().unwrap().push((text.to_owned(), o));
+        self
+    }
+
     fn reply(&self, line: String) -> Output {
         self.calls.lock().unwrap().push(line.clone());
+        if let Some((_, o)) = self
+            .containing
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(t, _)| line.contains(t.as_str()))
+        {
+            return o.clone();
+        }
         if let Some(answer) = self.note(&line) {
             return answer;
         }
@@ -955,7 +975,10 @@ impl Dirs {
             wizard: None,
             mcp: None,
             archive: None,
+            warehouse: None,
+            fleet: None,
             developers: Default::default(),
+            apps: Default::default(),
         };
         Dirs {
             root,
@@ -2102,4 +2125,222 @@ async fn no_drain_writes_no_env_so_it_needs_no_key() {
     let f = upgradable("v0.8.0", "v0.9.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
+}
+
+/// Factory `a` with `[archive]` in a directory of the test's own, and its
+/// archive job's answers: `mktemp` names the export's directory, the export
+/// moves the cursor on, and the factory's tehas has no analytics.
+fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
+    let dir = d.root.join("archive");
+    std::fs::create_dir_all(&dir).unwrap();
+    d.settings.archive = Some(settings::Archive { dir: dir.clone() });
+    f.containing(
+        "-- runuser -u tehas -- mktemp -d",
+        out(0, "/tmp/industry-archive.up\n", ""),
+    );
+    f.containing(
+        "tehas export --json",
+        out(0, r#"{"cycles":2,"next":"5-1-1"}"#, ""),
+    );
+    f.containing(
+        "tehas/current/bin/tehas api --json",
+        out(
+            0,
+            r#"{"api":1,"tehas":"v0.8.0","repo":"acme/a","features":["status"]}"#,
+            "",
+        ),
+    );
+    dir
+}
+
+#[tokio::test]
+async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let dir = archived(&mut d, &f);
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "incus config set a user.industry.drain upgrade",
+            "mktemp -d",
+            "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
+            "incus file pull",
+            "rm -rf -- /tmp/industry-archive.up",
+            "tehas update --to v0.9.0",
+            "tehas@a limit clear",
+        ],
+    );
+    assert_eq!(
+        std::fs::read_to_string(industry::archive::cursor_path(&dir, "a")).unwrap(),
+        "5-1-1\n"
+    );
+    assert!(
+        said.contains(&"archive before the upgrade".to_owned()),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    archived(&mut d, &f);
+    f.containing("tehas export --json", out(1, "", "export: disk full"));
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+    assert!(
+        e.contains("disk full") && e.contains("stays drained"),
+        "{e}"
+    );
+    let calls = f.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("tehas update") || c.contains("incus file push")),
+        "the factory is not touched after a failed archive: {calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+    assert!(!f.ran("incus config unset a user.industry.drain"));
+}
+
+#[tokio::test]
+async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    archived(&mut d, &f);
+    f.containing(
+        "tehas/current/bin/tehas api --json",
+        out(1, "", "tehas: not found"),
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+    assert!(!f.calls().iter().any(|c| c.contains("tehas update")));
+}
+
+#[tokio::test]
+async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let dir = archived(&mut d, &f);
+    d.settings.warehouse = Some(settings::Warehouse {
+        url: "http://192.0.2.1:7480".to_owned(),
+    });
+    let env = d.secrets.join("industry.env");
+    std::fs::write(&env, "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=k\n").unwrap();
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // A copy an earlier run left: this fake gives no standard input, so its
+    // post does not reach the warehouse.
+    let pending = industry::analytics::pending_dir(&dir);
+    std::fs::create_dir_all(&pending).unwrap();
+    let copy = pending.join(industry::analytics::pending_name("a", 1_792_000_000));
+    std::fs::write(&copy, b"SQLite format 3\0").unwrap();
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(copy.is_file(), "the copy waits for the next run");
+    assert!(said.iter().any(|l| l.contains("did not take")), "{said:?}");
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.contains("tehas update --to v0.9.0"))
+    );
+}
+
+#[tokio::test]
+async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    archived(&mut d, &f);
+    d.settings.warehouse = Some(settings::Warehouse {
+        url: "http://192.0.2.1:7480".to_owned(),
+    });
+    let (r, _) = run_tag(&f, &d, "v0.9.1").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("industry.env"), "{e}");
+    assert_eq!(f.calls(), Vec::<String>::new());
+    assert_eq!(d.factory(), factory_toml("v0.9.0"), "nothing is written");
+}
+
+#[tokio::test]
+async fn an_archive_directory_that_is_not_there_stops_the_upgrade_before_anything() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let dir = archived(&mut d, &f);
+    std::fs::remove_dir(&dir).unwrap();
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("no archive directory"), "{e}");
+    assert_eq!(f.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let dir = archived(&mut d, &f);
+    let _held = industry::archive::lock(&dir, "a").unwrap();
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("another archive holds"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+}
+
+#[tokio::test]
+async fn an_upgrade_without_a_drain_still_archives_before_the_move() {
+    let mut d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    archived(&mut d, &f);
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    r.unwrap();
+    let calls = f.calls();
+    in_order(&calls, &["tehas export --json", "tehas update --to v0.9.0"]);
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a drain")),
+        "{calls:#?}"
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_without_an_archive_says_so_and_goes_on() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.8.0", "v0.9.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("nothing is archived")),
+        "{said:?}"
+    );
+    assert!(!f.calls().iter().any(|c| c.contains("tehas export")));
+}
+
+#[tokio::test]
+async fn an_upgrade_at_its_tag_already_archives_nothing() {
+    let mut d = Dirs::release("v0.8.0");
+    let f = upgradable("v0.8.0", "v0.8.0");
+    archived(&mut d, &f);
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert!(!f.calls().iter().any(|c| c.contains("tehas export")));
+}
+
+/// The first run of a factory never archived finds no history directory:
+/// the lock makes it, at the history's mode.
+#[test]
+fn the_archive_lock_makes_the_history_directory() {
+    let d = Dirs::release("v0.9.0");
+    let dir = d.root.join("archive");
+    std::fs::create_dir_all(&dir).unwrap();
+    let _lock = industry::archive::lock(&dir, "a").unwrap();
+    let history = industry::archive::history_dir(&dir, "a");
+    let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, industry::archive::HISTORY_DIR_MODE);
 }

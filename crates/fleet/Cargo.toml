@@ -1,0 +1,30 @@
+[package]
+name = "fleet"
+version = "0.1.0"
+description = "industry-fleet, the laptop program that rolls an industry forward: the plan it shows and the ticket that proves a person approved it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "industry-fleet"
+path = "src/main.rs"
+
+[dependencies]
+factory-api = { path = "../factory-api" }
+ring = "0.17"
+serde_json = "1"
+settings = { path = "../settings" }
+
+[dev-dependencies]
+front = { path = "../front" }
+# Only the tests: they pin the release names `releases` copies against
+# the originals, and the report tests use the host program's own version.
+# The library itself does not depend on `industry`.
+industry = { path = "../industry" }
+regex = "1"
+testing = { path = "../testing" }
+
+[lints]
+workspace = true

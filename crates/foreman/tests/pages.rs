@@ -168,6 +168,10 @@ async fn chat_page_is_served() {
     assert!(js.text().contains("textContent"));
     // The page sets no text from GitHub or pi as HTML.
     assert!(!js.text().contains("innerHTML"));
+    // A sender's line is drawn apart from the administrator's, with its
+    // name (chat.test.html checks how).
+    assert!(js.text().contains("case \"sender\":"));
+    assert!(js.text().contains("class: \"msg sender\""));
 
     for css in ["/chat.css", "/theme.css"] {
         let a = s.get(css, "chat.example.org").await;
