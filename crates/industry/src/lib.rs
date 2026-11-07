@@ -18,6 +18,7 @@ pub mod journal;
 pub mod lifecycle;
 pub mod line;
 pub mod liveness;
+pub mod mcp;
 pub mod millwright;
 /// The factory commands, as `industry factory <op>` names them. Lives here
 /// rather than in `main.rs` so `host::cli` can take its host command set from

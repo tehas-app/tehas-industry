@@ -4,8 +4,8 @@
 //! A caller presents one bearer key of its own. Its own key never goes on to a
 //! factory: for a factory the caller may read, the request carries that
 //! factory's key from industry's secrets, the way the gateway swaps a caller's
-//! key for a model server's token. `industry_status` is industry's own answer
-//! and asks no factory.
+//! key for a model server's token. `industry_status`, `industry_schedule` and
+//! `industry_spend` are industry's own answers and ask no factory.
 //!
 //! Transport follows what tehas's own server enforces and what the client of
 //! this crate already sends: POST only, a bearer required, no `Origin` (tehas
@@ -49,11 +49,13 @@ use crate::{Client, PROTOCOL};
 /// else is refused, and `tools/list` names no more than these. Each name is
 /// written once, as a row of [`Tool`], and derived here so the two cannot
 /// drift.
-pub const TOOLS: [&str; 4] = [
+pub const TOOLS: [&str; 6] = [
     Tool::FactoryStatus.name(),
     Tool::FactoryIssues.name(),
     Tool::FactorySessions.name(),
     Tool::IndustryStatus.name(),
+    Tool::IndustrySchedule.name(),
+    Tool::IndustrySpend.name(),
 ];
 /// The largest answer the server reads from a factory, copied from the client
 /// of this crate. The bound that does the work is `ANSWER_MAX` in `lib.rs`,
@@ -96,6 +98,11 @@ const NOT_JSONRPC: &str = "the request is not JSON-RPC";
 /// A factory whose own key is missing or malformed in industry's secrets. The
 /// caller is told the factory was not read, never which variable was wanted.
 const NO_KEY: &str = "the factory could not be read";
+/// A record of industry's own that did not read for a factory the caller may
+/// read. The reason goes to the operator's log, since it names paths on the
+/// host; the caller is told only that there is no answer, never a total of
+/// zero in its place.
+const NO_RECORDS: &str = "industry's records for the factory could not be read";
 /// A JSON-RPC error whose meaning is "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -212,8 +219,24 @@ impl std::fmt::Debug for FactorySecrets {
     }
 }
 
+/// How a tool of industry's own reads one factory's records: the answer, or
+/// why it could not, which [`Server`] logs and does not hand on. A reader holds
+/// its own clock and paths, so the server has neither.
+pub type Reader = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
+
+/// The readers of industry's own records, one per tool that answers from
+/// them. `industry::mcp` holds the two the server is meant to be given: the
+/// scheduler's snapshot and the gateway's totals.
+pub struct Records {
+    /// What `industry_schedule` answers: `industry::mcp::schedule`.
+    pub schedule: Reader,
+    /// What `industry_spend` answers: `industry::mcp::spend`.
+    pub spend: Reader,
+}
+
 /// The server's settings: the one caller key that gets in, the factories that
-/// key may read, and what `industry_status` answers with.
+/// key may read, what `industry_status` answers with, and the readers of
+/// industry's own records.
 ///
 /// The caller's key is held as its SHA-256 digest, the way
 /// `gateway::config::Config::caller` looks a key up: the cost of a wrong key
@@ -224,6 +247,7 @@ pub struct Config {
     caller: KeyDigest,
     factories: Vec<Factory>,
     industry: Value,
+    records: Records,
 }
 
 impl std::fmt::Debug for Config {
@@ -277,7 +301,8 @@ impl Config {
     /// names: `key` gives the value of the section's `key_env` and
     /// `factory_secrets` each factory's MCP URL and the value of
     /// `settings::mcp_key_env(name)`; `industry` is what `industry_status`
-    /// answers with.
+    /// answers with, and `records` what the scheduler and gateway tools
+    /// read.
     ///
     /// Every key is checked here, so a server that starts can answer: a
     /// factory whose key is missing or malformed is refused before the
@@ -287,6 +312,7 @@ impl Config {
         key: impl Fn(&str) -> Option<String>,
         factory_secrets: impl Fn(&str) -> Option<FactorySecrets>,
         industry: Value,
+        records: Records,
     ) -> Result<Config, String> {
         let value = key(&options.key_env)
             .ok_or_else(|| format!("mcp key_env: {} is not set", options.key_env))?;
@@ -315,6 +341,7 @@ impl Config {
             caller,
             factories: out,
             industry,
+            records,
         })
     }
 
@@ -469,7 +496,10 @@ impl Server {
         let wanted = args.get(FACTORY).and_then(Value::as_str);
         match wanted.filter(|w| settings::is_name(w)) {
             Some(wanted) => match self.config.factory(wanted) {
-                Some(f) => self.forward(f, tool, &args, id).await,
+                Some(f) => match tool.reader(&self.config.records) {
+                    Some(read) => records(f, tool, read, id).await,
+                    None => self.forward(f, tool, &args, id).await,
+                },
                 None => tool_error(id, NO_FACTORY),
             },
             None => tool_error(id, NO_FACTORY),
@@ -529,6 +559,36 @@ impl Server {
     }
 }
 
+/// A tool of industry's own for one factory the caller may read. The reader
+/// is handed the settings' name of the factory, never the caller's string, and
+/// runs off the server's threads because it reads files. Its answer goes back
+/// whole with `factory` set to that name; its failure is logged with its
+/// reason and reaches the caller as [`NO_RECORDS`].
+async fn records(factory: &Factory, tool: Tool, read: Reader, id: &Value) -> Response<Body> {
+    let name = factory.name.clone();
+    let answer = tokio::task::spawn_blocking(move || read(&name))
+        .await
+        .unwrap_or_else(|e| Err(format!("the reader stopped: {e}")));
+    match answer {
+        Ok(content) => {
+            let mut answer = match content {
+                Value::Object(map) => Value::Object(map),
+                other => json!({ VALUE: other }),
+            };
+            answer[FACTORY] = json!(factory.name);
+            rpc_result(id.clone(), json!({"structuredContent": answer}))
+        }
+        Err(why) => {
+            eprintln!(
+                "industry-mcp: {}: {}: {NO_RECORDS}: {why}",
+                factory.name,
+                tool.name()
+            );
+            tool_error(id, NO_RECORDS)
+        }
+    }
+}
+
 /// The `arguments` a factory is given: the declared keys of `tool`, and only
 /// those, from what the caller sent. Anything the caller added is left behind
 /// (rule 5). `factory` is the one key that is declared but not taken from the
@@ -568,28 +628,33 @@ fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// The four tools, in the shape the client of this crate reads.
+/// The six tools, in the shape the client of this crate reads.
 ///
-/// One tool answers for industry and takes no `factory`; the other three reach
-/// a factory. Every name, argument and description of a tool is one row of
+/// One tool answers for industry and takes no `factory`; three reach a
+/// factory; two answer one factory from industry's own records and reach
+/// none. Every name, argument and description of a tool is one row of
 /// [`Tool`], so `tools/list` and what [`declared`] forwards come from the same
-/// list and a fifth tool that is not described is a compile error here rather
-/// than a tool that silently takes only `factory`.
+/// list and a seventh tool that is not described is a compile error here
+/// rather than a tool that silently takes only `factory`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     FactoryStatus,
     FactoryIssues,
     FactorySessions,
     IndustryStatus,
+    IndustrySchedule,
+    IndustrySpend,
 }
 
 impl Tool {
-    /// The four, in the order `tools/list` gives them.
-    pub const ALL: [Tool; 4] = [
+    /// The six, in the order `tools/list` gives them.
+    pub const ALL: [Tool; 6] = [
         Tool::FactoryStatus,
         Tool::FactoryIssues,
         Tool::FactorySessions,
         Tool::IndustryStatus,
+        Tool::IndustrySchedule,
+        Tool::IndustrySpend,
     ];
 
     /// The name the caller and `tools/list` give this tool. `const`, so
@@ -601,6 +666,8 @@ impl Tool {
             Tool::FactoryIssues => "factory_issues",
             Tool::FactorySessions => "factory_sessions",
             Tool::IndustryStatus => INDUSTRY_STATUS,
+            Tool::IndustrySchedule => "industry_schedule",
+            Tool::IndustrySpend => "industry_spend",
         }
     }
 
@@ -614,7 +681,7 @@ impl Tool {
     /// factory's name; `industry_status` reaches nothing.
     pub fn keys(&self) -> &'static [&'static str] {
         match self {
-            Tool::FactoryStatus => &[FACTORY],
+            Tool::FactoryStatus | Tool::IndustrySchedule | Tool::IndustrySpend => &[FACTORY],
             Tool::FactoryIssues => &[FACTORY, "stage"],
             Tool::FactorySessions => &[FACTORY, "cursor"],
             Tool::IndustryStatus => &[],
@@ -625,6 +692,41 @@ impl Tool {
     /// it cannot do without.
     fn takes_factory(&self) -> bool {
         *self != Tool::IndustryStatus
+    }
+
+    /// Whether a call of this tool goes on to the factory it names. The two
+    /// that answer from industry's records name a factory and reach none.
+    pub fn reaches_factory(&self) -> bool {
+        matches!(
+            self,
+            Tool::FactoryStatus | Tool::FactoryIssues | Tool::FactorySessions
+        )
+    }
+
+    /// The reader of industry's records this tool answers from, if it is one
+    /// of the two that do.
+    fn reader(&self, records: &Records) -> Option<Reader> {
+        match self {
+            Tool::IndustrySchedule => Some(Arc::clone(&records.schedule)),
+            Tool::IndustrySpend => Some(Arc::clone(&records.spend)),
+            _ => None,
+        }
+    }
+
+    /// What `tools/list` says the tool is.
+    fn description(&self) -> &'static str {
+        match self {
+            Tool::FactoryStatus | Tool::FactoryIssues | Tool::FactorySessions => {
+                "one factory's read-only state"
+            }
+            Tool::IndustryStatus => "industry's own state",
+            Tool::IndustrySchedule => {
+                "one factory's place in industry's schedule: priority, waiting, held, ceiling, limit and the last decision with its reason"
+            }
+            Tool::IndustrySpend => {
+                "one factory's gateway token totals per pool and model, by hour and by day; unknown usage is counted, not zero"
+            }
+        }
     }
 }
 
@@ -658,11 +760,7 @@ fn tools() -> Vec<Value> {
             };
             json!({
                 "name": tool.name(),
-                "description": if tool.takes_factory() {
-                    "one factory's read-only state"
-                } else {
-                    "industry's own state"
-                },
+                "description": tool.description(),
                 "inputSchema": {
                     "type": "object",
                     "properties": properties,
