@@ -968,6 +968,7 @@ impl Dirs {
                     alerts: settings::Alerts::default(),
                     repo: "acme/web".to_owned(),
                     domain: None,
+                    remanufacture: settings::Remanufacture::default(),
                 },
             )]),
             gateway: None,

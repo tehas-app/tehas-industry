@@ -22,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 settings = { path = "../settings" }
 queue = { path = "../queue" }
+remanufacture = { path = "../remanufacture" }
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
 toml_edit = "0.22"
 toml = "0.8"

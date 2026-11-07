@@ -36,6 +36,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry concierge create --repo DIR --secrets DIR
        industry concierge status
        industry wizard create --repo DIR --secrets DIR
+       industry remanufacture count <project> --repo DIR --clone DIR [--json]
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -222,6 +223,22 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   each factory's counts for today and yesterday and its gate,
                   as JSON from industry-concierge stats, run in the container
                   as its user
+  remanufacture count
+                  the inventory of a factory's product, read only, from a
+                  local clone (--clone) of its TEHAS_REPO: at its newest
+                  release tag vX.Y.Z, or at the branch origin/HEAD names
+                  when it has none. Nothing is fetched or written; bring
+                  the clone up to date first. Per module, a directory
+                  [remanufacture] depth levels deep in factory.toml (2 by
+                  default), the files, the lines of its text files, the
+                  date of its last commit, its commits in the last 90 days
+                  and how many other modules name it. Ranked old and large
+                  first; a module idle a year that nothing names is listed
+                  last, for removal. A table, or JSON with --json. An
+                  unknown factory, malformed settings, or a clone that is
+                  not the factory's repository, is shallow or has neither
+                  a tag nor origin/HEAD exit 78 before it is read; git
+                  failing while reading exits 1
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -309,6 +326,12 @@ enum Args {
     WizardCreate {
         repo: PathBuf,
         secrets: PathBuf,
+    },
+    Remanufacture {
+        name: String,
+        repo: PathBuf,
+        clone: PathBuf,
+        json: bool,
     },
     Factory {
         op: Op,
@@ -447,6 +470,24 @@ fn args() -> Option<Args> {
             return Some(Args::WizardCreate {
                 repo: repo?,
                 secrets: credentials(secrets)?,
+            });
+        }
+        "remanufacture" if it.next().as_deref() == Some("count") => {
+            let name = it.next()?;
+            let (mut repo, mut clone, mut json) = (None, None, false);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--clone" => clone = Some(PathBuf::from(it.next()?)),
+                    "--json" => json = true,
+                    _ => return None,
+                }
+            }
+            return Some(Args::Remanufacture {
+                name,
+                repo: repo?,
+                clone: clone?,
+                json,
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
@@ -651,6 +692,12 @@ async fn main() -> ExitCode {
         Args::ConciergeCreate { repo, secrets } => concierge_create(&repo, &secrets),
         Args::ConciergeStatus => concierge_status(),
         Args::WizardCreate { repo, secrets } => wizard_create(&repo, &secrets),
+        Args::Remanufacture {
+            name,
+            repo,
+            clone,
+            json,
+        } => remanufacture_count(&name, &repo, &clone, json),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -679,6 +726,39 @@ async fn main() -> ExitCode {
                 },
             )
             .await
+        }
+    }
+}
+
+/// `industry remanufacture count`: 78 for what is refused before the
+/// product is read, 1 for git failing while it is.
+fn remanufacture_count(name: &str, repo: &Path, clone: &Path, json: bool) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    match industry::remanufacture::count(&s, name, clone, now()) {
+        Ok(report) if json => match serde_json::to_string_pretty(&report) {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                log(&format!("remanufacture: {e}"));
+                ExitCode::FAILURE
+            }
+        },
+        Ok(report) => {
+            print!("{}", remanufacture::table(&report));
+            ExitCode::SUCCESS
+        }
+        Err(remanufacture::read::Stop::Refused(why)) => {
+            log(&format!("remanufacture: {why}"));
+            ExitCode::from(78)
+        }
+        Err(remanufacture::read::Stop::Failed(why)) => {
+            log(&format!("remanufacture: {why}"));
+            ExitCode::FAILURE
         }
     }
 }

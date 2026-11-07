@@ -73,6 +73,11 @@
 //! ssh_keys = ["ssh-ed25519 AAAA... name"] # may log in as the factory's user:
 //!                        # sshd, keys only, that user only. These public keys
 //!                        # are all of its authorized_keys
+//!
+//! [remanufacture]        # optional; how `industry remanufacture count`
+//! depth = 2              # splits the product into modules: a module is a
+//!                        # directory this many levels deep, 1 to 6, 2 by
+//!                        # default (crates/x, src)
 //! ```
 //!
 //! The front proxy's part of `industry.toml` is optional for every other
@@ -1447,6 +1452,26 @@ pub struct Factory {
     /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one that is a
     /// domain.
     pub domain: Option<String>,
+    /// How `industry remanufacture count` splits its product into modules.
+    pub remanufacture: Remanufacture,
+}
+
+/// A factory's `[remanufacture]` (issue #658, part 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remanufacture {
+    /// A module is a directory this many levels deep, or the directory of a
+    /// file that sits less deep.
+    pub depth: u8,
+}
+
+/// The deepest module directory a factory may set.
+pub const REMANUFACTURE_DEPTH_MAX: u8 = 6;
+
+impl Default for Remanufacture {
+    /// Two levels: `crates/x` in a workspace, `src` in a single crate.
+    fn default() -> Self {
+        Self { depth: 2 }
+    }
 }
 
 /// A factory's `[release]`: the files that carry the project's version, and
@@ -1803,6 +1828,14 @@ struct FactoryFile {
     foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
+    remanufacture: Option<RemanufactureFile>,
+}
+
+/// A factory's `[remanufacture]` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemanufactureFile {
+    depth: Option<u8>,
 }
 
 /// A factory's `[release]` as written; [`release_of`] checks it.
@@ -3382,6 +3415,16 @@ fn factory(
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
     let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| is_domain(d));
+    let remanufacture = match file.remanufacture.and_then(|r| r.depth) {
+        None => Remanufacture::default(),
+        Some(depth) if (1..=REMANUFACTURE_DEPTH_MAX).contains(&depth) => Remanufacture { depth },
+        Some(depth) => {
+            problems.push(format!(
+                "{at}/factory.toml: remanufacture depth {depth} is not 1 to {REMANUFACTURE_DEPTH_MAX}"
+            ));
+            Remanufacture::default()
+        }
+    };
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -3400,6 +3443,7 @@ fn factory(
         alerts,
         repo,
         domain,
+        remanufacture,
     })
 }
 

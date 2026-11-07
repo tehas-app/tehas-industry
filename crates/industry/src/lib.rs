@@ -25,6 +25,7 @@ pub mod millwright;
 /// rather than in `main.rs` so `host::cli` can take its host command set from
 /// the same list (`host::cli::factory_ops`).
 pub mod ops;
+pub mod remanufacture;
 pub mod status;
 pub mod tick;
 pub mod usage;
