@@ -336,3 +336,75 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
     let html = s.get("/f/acme").await.text;
     assert!(html.contains("data-landing=\"http://a.example.org:8&quot;x&lt;y&gt;\""));
 }
+
+/// the workshop's ticket page script, which the wizard's frame holds after filing.
+const TICKET_JS: &str = include_str!("../../workshop/assets/ticket.js");
+/// the workshop's chat site beside `LANDING`, where the ticket pages are.
+const TICKETS: &str = "http://chat.example.org";
+
+#[tokio::test]
+async fn after_filing_the_frame_shows_the_ticket() {
+    let s = site();
+    let page = s.get("/f/acme").await;
+    // The page may frame the workshop's ticket pages, and nothing else, and is
+    // still framed by its dashboard alone.
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains(&format!("frame-src {TICKETS};")), "{csp}");
+    assert!(
+        csp.ends_with("frame-ancestors http://acme.example.org"),
+        "{csp}"
+    );
+    assert!(page.text.contains(&format!("data-tickets=\"{TICKETS}\"")));
+    let js = s.get("/assets/wizard.js").await.text;
+
+    // Filing draws the filed view, which holds the ticket's page in the
+    // frame form, by its number, with no session in its address.
+    let file = function(&js, "fileIt");
+    assert!(file.contains("S.filed = { number: r.body.number"), "{file}");
+    assert!(file.contains("fresh: true"), "{file}");
+    assert!(file.contains("render()"), "{file}");
+    let filed = function(&js, "renderFiled");
+    assert!(filed.contains("showTicket(f)"), "{filed}");
+    let show = function(&js, "showTicket");
+    assert!(
+        show.contains(
+            "tickets + \"/\" + encodeURIComponent(factory) + \"/ticket/\" + f.number + \"?frame=1\""
+        ),
+        "{show}"
+    );
+    assert!(
+        !show.contains("session"),
+        "the session is in the address: {show}"
+    );
+    assert!(show.contains("allow-scripts allow-same-origin allow-forms allow-popups"));
+    // The session goes by message to the ticket page's exact origin, and
+    // only when that frame asks for it.
+    let pass = function(&js, "onTicket");
+    assert!(pass.contains("event.origin !== tickets"), "{pass}");
+    assert!(
+        pass.contains("event.source !== S.ticket.frame.contentWindow"),
+        "{pass}"
+    );
+    assert!(
+        pass.contains("postMessage({ session: S.session, filed: S.ticket.fresh }, tickets)"),
+        "{pass}"
+    );
+    assert!(pass.contains("signedOut("), "{pass}");
+    assert!(!js.contains("\"*\""), "a message to any origin");
+    assert!(function(&js, "onMessage").contains("onTicket(event)"));
+
+    // The ticket page takes the session from the wizard's origin alone, and
+    // opens with what was filed and the next steps.
+    assert!(TICKET_JS.contains("event.origin !== parent || event.source !== deps.parent"));
+    assert!(TICKET_JS.contains("deps.parent.postMessage({ ready: true }, parent)"));
+    assert!(TICKET_JS.contains("\"Filed as #\" + n + \". Nothing is being worked on yet.\""));
+    for b in ["\"Ask for a plan\"", "\"Change it\"", "\"Withdraw\""] {
+        assert!(TICKET_JS.contains(b), "{b}");
+    }
+    assert!(TICKET_JS.contains("\"X-Industry-Session\""));
+    assert!(!TICKET_JS.contains("localStorage"));
+
+    // Without a ticket site to frame, the filed view says so plainly and
+    // frames nothing.
+    assert!(show.contains("if (!ticketsOk())"), "{show}");
+}
