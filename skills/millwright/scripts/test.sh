@@ -1338,7 +1338,7 @@ check "mcp reach: overlap reads GitHub the same way" "0 overlap --repo o/r 12" "
 : >"$MWB_LOG"
 err=$(mf takeover 12 2>&1 >/dev/null)
 check "mcp reach: takeover exits 69" 69 $?
-check "and names the tehas issue for it" 1 "$(grep -c 'until tehas has tehas-app/tehas#1131' <<<"$err")"
+check "and names the finish ask instead" 1 "$(grep -c 'ask the factory to finish the cycle' <<<"$err")"
 check "and industry-millwright was not run" 0 "$(wc -l <"$MWB_LOG")"
 to() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" takeover "$@"; }
 to 12 >/dev/null 2>&1
