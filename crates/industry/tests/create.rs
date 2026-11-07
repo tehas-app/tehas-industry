@@ -960,6 +960,7 @@ impl Dirs {
             concierge: None,
             mcp: None,
             archive: None,
+            warehouse: None,
             fleet: None,
             developers: Default::default(),
             apps: Default::default(),
@@ -3084,6 +3085,46 @@ fn a_question_given_more_than_a_pipe_holds_and_no_answer_times_out_too() {
     assert!(e.to_string().contains("sleep: no answer in"), "{e}");
     assert!(spent >= ASK_BOUND, "it gave up before the bound: {spent:?}");
     assert!(spent < ASK_SLOP, "it waited {spent:?}, not {ASK_BOUND:?}");
+}
+
+/// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
+/// the command sooner, and a longer one lets it run past the bound on a
+/// question. The warehouse post is the command that needs the longer one.
+#[test]
+fn input_within_waits_its_own_bound() {
+    let alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let short = Duration::from_secs(1);
+    let began = Instant::now();
+    let e = industry::create::System
+        .input_within("sleep", &line(&["60"]), b"", short)
+        .unwrap_err();
+    let spent = began.elapsed();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+    assert!(e.to_string().contains("sleep: no answer in 1s"), "{e}");
+    assert!(spent >= short, "it gave up before the bound: {spent:?}");
+    assert!(spent < ASK_BOUND, "it waited {spent:?}, not {short:?}");
+    assert_eq!(
+        still_running("sleep", "60"),
+        0,
+        "the child was left running"
+    );
+    // The rest runs no `sleep 60`, so the other never-answered tests need
+    // not wait for it.
+    drop(alone);
+
+    let past = ASK_BOUND + Duration::from_secs(2);
+    let began = Instant::now();
+    let out = industry::create::System
+        .input_within(
+            "sh",
+            &line(&["-c", &format!("sleep {}; cat", past.as_secs())]),
+            b"done\n",
+            ASK_SLOP + Duration::from_secs(10),
+        )
+        .unwrap();
+    assert!(began.elapsed() >= past, "{:?}", began.elapsed());
+    assert_eq!(out.status, Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
 }
 
 /// The bytes of a question that answered still go, in whole, and the child

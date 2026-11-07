@@ -286,7 +286,27 @@ What it does, in order:
 4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
    `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
 5. writes the export's `next` as the new cursor, only after the copy is in
-   place, and by a temporary file of the run's own renamed over the name.
+   place, and by a temporary file of the run's own renamed over the name;
+6. when the factory's `tehas api --json` names `analytics`, runs `tehas
+   analytics export <tmp>/analytics.db --json` before `<tmp>` is removed and
+   pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
+   being ten digits of Unix seconds. Exit 69 from tehas is analytics off and
+   is said, not a failure; any other failure of the fetch fails the run,
+   after the cursor has moved;
+7. posts every waiting copy of the project, oldest first, to `[warehouse]
+   url`'s `/v1/analytics/<project>` with `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`
+   from the secrets' `industry.env`, and deletes each one the warehouse
+   answers 200. A warehouse that does not answer or answers 5xx leaves the
+   rest waiting for the next run; a 4xx (422: an unknown schema version)
+   leaves that copy and keeps the reason for `industry status`. Neither fails
+   the run. Without `[warehouse]` the copies wait and the run says so.
+
+The loop shows under a factory on `industry status` a last copy older than
+seven days, copies that waited longer than seven days, copies no
+`[warehouse]` takes, and the warehouse's last refusal while its copy waits.
+With `[warehouse]`, the run reads the key from `industry.env` in `--secrets
+DIR` or in the unit's credentials (`CREDENTIALS_DIRECTORY`), and exits 78
+before it touches the machine when there is none.
 
 So a run that fails at the export or the copy leaves the cursor where it was
 and those cycles are copied again next time; it never skips a cycle. What a
@@ -309,9 +329,8 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-Nothing runs it on a schedule yet (epic #244's part 3), and it does not copy
-the analytics database (#58). Until the timer exists, run it by hand, or from
-a timer of your own:
+Nothing runs it on a schedule yet (epic #244's part 3). Until the timer
+exists, run it by hand, or from a timer of your own:
 
 ```
 sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings
