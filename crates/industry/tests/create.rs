@@ -450,6 +450,9 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         tickets: None,
         wizard: None,
         release: None,
+        alerts: settings::Alerts::default(),
+        repo: "acme/web".to_owned(),
+        domain: None,
         remanufacture: settings::Remanufacture::default(),
     };
     let size = settings::Size {
@@ -528,6 +531,9 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         tickets: None,
         wizard: None,
         release: None,
+        alerts: settings::Alerts::default(),
+        repo: "acme/web".to_owned(),
+        domain: None,
         remanufacture: settings::Remanufacture::default(),
     };
     let size = settings::Size {
@@ -966,6 +972,9 @@ impl Dirs {
                     tickets: None,
                     wizard: None,
                     release: None,
+                    alerts: settings::Alerts::default(),
+                    repo: "acme/web".to_owned(),
+                    domain: None,
                     remanufacture: settings::Remanufacture::default(),
                 },
             )]),

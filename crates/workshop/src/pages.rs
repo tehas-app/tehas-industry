@@ -586,7 +586,8 @@ fn disk_panel(status: &Value) -> String {
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
-/// The page opens with how long ago industry last turned, then the pools
+/// The page opens with how long ago industry last turned, then a banner per
+/// factory with alerts (`alerts::banners`), then the pools
 /// with their factories, then the workshop's liveness and the line's record, then
 /// the panels of `opts`,
 /// each drawn already: the
@@ -613,6 +614,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
             opts.now.saturating_sub(at).max(0)
         );
     }
+    body.push_str(&crate::alerts::banners(status, opts.now));
     match status {
         None => body.push_str(
             "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div>\

@@ -585,6 +585,91 @@ fn a_malformed_budget_is_refused() {
     }
 }
 
+/// The alerts' settings (tehas-industry#470): defaults, industry.toml's
+/// `[alerts]`, and a factory's own keys over them, each a span or "off".
+#[test]
+fn alerts_default_and_a_factorys_own_keys_win() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"].alerts,
+        settings::Alerts {
+            pause_after: Some(2 * 3600),
+            freeze_after: Some(90 * 60),
+        }
+    );
+    assert_eq!(s.factories["acme-web"].repo, "acme/web");
+    assert_eq!(s.factories["acme-web"].domain, None);
+
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[alerts]\npause_after = \"30m\"\nfreeze_after = \"1d\"\n"),
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[alerts]\nfreeze_after = \"off\"\n"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_DOMAIN=web.example.org\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"].alerts,
+        settings::Alerts {
+            pause_after: Some(30 * 60),
+            freeze_after: None,
+        },
+        "its own key wins, the other is industry's"
+    );
+    assert_eq!(
+        s.factories["acme-api"].alerts,
+        settings::Alerts {
+            pause_after: Some(30 * 60),
+            freeze_after: Some(86_400),
+        }
+    );
+    assert_eq!(
+        s.factories["acme-web"].domain.as_deref(),
+        Some("web.example.org")
+    );
+}
+
+#[test]
+fn a_malformed_alert_span_is_refused() {
+    for body in [
+        "pause_after = \"2 hours\"",
+        "pause_after = \"30s\"",
+        "freeze_after = \"31d\"",
+        "freeze_after = \"h\"",
+        "freeze_after = \"-5m\"",
+        "pause_after = \"\"",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[alerts]\n{body}\n"),
+        );
+        refused(&repo, "is not off or a span");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[alerts]\n{body}\n"));
+        refused(&repo, "industry.toml: alerts");
+    }
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[alerts]\nstuck_after = \"1h\"\n"),
+    );
+    refused(&repo, "unknown field");
+    assert_eq!(settings::alert_span("90m"), Some(Some(5400)));
+    assert_eq!(settings::alert_span("off"), Some(None));
+    assert_eq!(settings::alert_span("1m"), Some(Some(60)));
+}
+
 #[test]
 fn the_machine_table_is_optional_and_carries_packages_and_keys() {
     let repo = Repo::new();
