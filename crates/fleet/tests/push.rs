@@ -19,7 +19,7 @@ use fleet::run::{Output, Runner, System};
 use testing::TestDir;
 
 const TOKEN: &str = "gho_fleettesttoken0123456789";
-const URL: &str = "https://github.com/tehas-app/tehas-settings.git";
+const URL: &str = "https://github.com/example-org/industry-settings.git";
 
 /// 2025-11-06 12:02 UTC.
 fn now() -> SystemTime {
@@ -616,6 +616,10 @@ fn retag_changes_the_top_level_tag_only() {
 struct RealGit {
     gh: Host,
     env: Vec<(String, String)>,
+    /// When set, a file of this checkout is staged right after the fleet's
+    /// own `git add`, past the pre-flight, to show the commit's pathspec
+    /// keeps it out.
+    stage_after_add: Option<PathBuf>,
 }
 
 impl RealGit {
@@ -647,7 +651,14 @@ impl Runner for RealGit {
             return self.gh.ask_env(program, args, env);
         }
         assert_eq!(program, "git", "only git runs for real");
-        System.ask_env(program, args, &self.env(env))
+        let out = System.ask_env(program, args, &self.env(env))?;
+        if let Some(ck) = &self.stage_after_add
+            && args.get(2).map(String::as_str) == Some("add")
+        {
+            std::fs::write(ck.join("other"), "not the fleet's\n").unwrap();
+            git(ck, &self.env, &["add", "other"]);
+        }
+        Ok(out)
     }
 }
 
@@ -738,6 +749,7 @@ impl Fixture {
         RealGit {
             gh,
             env: self.env.clone(),
+            stage_after_add: None,
         }
     }
 
@@ -933,4 +945,30 @@ fn real_git_refuses_a_staged_change_in_another_file() {
         std::fs::read_to_string(ck.join(factory_file("alpha"))).unwrap(),
         factory_toml("v0.9.0")
     );
+}
+
+#[test]
+fn real_git_keeps_a_file_staged_past_the_pre_flight_out_of_the_commit() {
+    let f = Fixture::new("fleet-push-real-pathspec");
+    let ck = f.checkout();
+    let r = RealGit {
+        stage_after_add: Some(ck.clone()),
+        ..f.runner()
+    };
+    let out = push_moved(
+        &r,
+        &ck,
+        "tehas",
+        &[moved("alpha", "v0.9.0", "v0.9.1")],
+        now(),
+    )
+    .unwrap();
+    assert_eq!(out.code(), 0);
+    let o = f.origin();
+    assert_eq!(
+        git(&o, &f.env, &["diff", "--name-only", "main", BRANCH]),
+        "factories/alpha/factory.toml"
+    );
+    // The other change is the developer's still: staged, not committed.
+    assert_eq!(git(&ck, &f.env, &["status", "--porcelain"]), "A  other");
 }
