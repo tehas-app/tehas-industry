@@ -47,6 +47,11 @@ pub struct Factory {
     /// set) and passes the answer in. A factory at its budget starts nothing
     /// new; what runs keeps running.
     pub budget_spent: bool,
+    /// The host's disk guard holds every factory: the disk is over its hold
+    /// line, or could not be shown not to be. The factory gets a limit of
+    /// 0, so it starts nothing new; what runs keeps running (AGENTS.md rule
+    /// 3), since a limit never stops a cycle.
+    pub disk_held: bool,
 }
 
 /// What a factory that answered says about itself.
@@ -138,6 +143,9 @@ pub enum Why {
     /// At its token budget: no new cycle, and what runs keeps running
     /// (spec, "Limits, later").
     BudgetSpent,
+    /// The host's disk is over the guard's hold line: a limit of 0, and
+    /// what runs keeps running.
+    DiskHeld,
 }
 
 /// Decide the allowances of one pool's factories at `now`.
@@ -181,7 +189,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused && !f.budget_spent => {
+            Some(r) if !r.paused && !f.budget_spent && !f.disk_held => {
                 r.waiting.min(r.startable).min(r.room.unwrap_or(u32::MAX))
             }
             _ => 0,
@@ -253,6 +261,9 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         }
         let why = match &f.report {
             None => Why::Down,
+            // The host's disk, before anything the factory says: it holds
+            // every factory alike, and is what a person must fix first.
+            _ if f.disk_held => Why::DiskHeld,
             Some(r) if r.paused => Why::Paused,
             // All-hands already took the slots, and an escalation nobody asked
             // for is the fact to show. Otherwise the budget, which is the
@@ -289,11 +300,21 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             stuck.insert(f.name.clone());
         }
         let in_all_hands = f.report.as_ref().is_some_and(|r| r.all_hands);
+        // A disk hold is a limit of 0, not of what runs: a cycle that ends
+        // under it is not replaced, and the hold stops planning too.
+        let (cycles, plan) = if f.disk_held {
+            (0, false)
+        } else {
+            (
+                f.running.saturating_add(given[i]),
+                in_all_hands || !all_hands,
+            )
+        };
         allowances.insert(
             f.name.clone(),
             Allowance {
-                cycles: f.running.saturating_add(given[i]),
-                plan: in_all_hands || !all_hands,
+                cycles,
+                plan,
                 slots: given[i],
                 why,
             },

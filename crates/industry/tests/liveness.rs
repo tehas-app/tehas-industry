@@ -405,6 +405,7 @@ fn status_shows_what_fails_and_for_how_long() {
         alerts: state.alerts.clone(),
         features: Vec::new(),
         lines: Vec::new(),
+        disk: None,
     };
     let text = industry::status::render(&snap, T + 90, None);
     assert!(

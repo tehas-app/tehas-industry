@@ -44,6 +44,22 @@ pub struct Snapshot {
     /// left. Default, so a snapshot written before this existed still reads.
     #[serde(default)]
     pub lines: Vec<line::Line>,
+    /// Whether the disk guard holds every factory, as the loop read its
+    /// finding this turn. None from a loop without `--state`. Default, so a
+    /// snapshot written before this existed still reads.
+    #[serde(default)]
+    pub disk: Option<Disk>,
+}
+
+/// The disk guard's hold in the snapshot, with the host it is on. Every
+/// field is written, null where it is not known, so a reader can tell a
+/// field not known from a snapshot that lacks it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disk {
+    /// The host's name as the loop read it, or None when it could not.
+    pub host: Option<String>,
+    #[serde(flatten)]
+    pub hold: crate::disk::Hold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +199,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         alerts: Vec::new(),
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
+        disk: memory.disk.clone().map(|hold| Disk { host: None, hold }),
     }
 }
 
@@ -373,6 +390,20 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                     out.push(format!("  {:width$}  {b}", ""));
                 }
             }
+        }
+    }
+    if let Some(d) = &s.disk {
+        let on = d
+            .host
+            .as_deref()
+            .map_or_else(String::new, |h| format!(" on {h}"));
+        if d.hold.holding {
+            out.push(format!(
+                "disk{on}: held, every factory gets a limit of 0 and running cycles go on: {}",
+                d.hold.why
+            ));
+        } else {
+            out.push(format!("disk{on}: no hold: {}", d.hold.why));
         }
     }
     if !s.liveness.is_empty() {

@@ -190,6 +190,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
         Why::Priority,
         Why::PoolFull,
         Why::BudgetSpent,
+        Why::DiskHeld,
     ] {
         let mut a = allowance(1, true);
         a.why = why;
@@ -198,4 +199,26 @@ fn every_reason_is_one_short_line_tehas_takes() {
             "{why:?}"
         );
     }
+}
+
+#[test]
+fn a_disk_hold_is_sent_as_a_limit_of_0_that_expires() {
+    let mut a = allowance(0, false);
+    a.why = Why::DiskHeld;
+    let args = limit_to_send(&a, None, 0).unwrap().args().unwrap();
+    assert_eq!(
+        args,
+        [
+            "limit",
+            "set",
+            "--cycles",
+            "0",
+            "--plan",
+            "off",
+            "--for",
+            &LIMIT_FOR.to_string(),
+            "--reason",
+            "industry: the host's disk is over its hold line",
+        ]
+    );
 }
