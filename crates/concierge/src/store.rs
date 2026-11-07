@@ -159,6 +159,8 @@ pub enum Kind {
     Concierge,
     Note,
     Draft,
+    /// A card that opens the ticket wizard.
+    Wizard,
 }
 
 impl Kind {
@@ -168,6 +170,7 @@ impl Kind {
             Kind::Concierge => "concierge",
             Kind::Note => "note",
             Kind::Draft => "draft",
+            Kind::Wizard => "wizard",
         }
     }
 
@@ -177,6 +180,7 @@ impl Kind {
             "concierge" => Ok(Kind::Concierge),
             "note" => Ok(Kind::Note),
             "draft" => Ok(Kind::Draft),
+            "wizard" => Ok(Kind::Wizard),
             other => Err(format!("store: a line of kind {other:?}")),
         }
     }

@@ -1891,6 +1891,81 @@ async fn a_sender_reads_only_its_own_messages() {
     assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
 }
 
+// --- The raw path (behind Caddy's door, which reads the cleaned one) ---------
+
+#[tokio::test]
+async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
+    let (s, _, cookie) = signed_server().await;
+    for path in [
+        "/api/acme-web/messages/..%2F..%2Fwizard%2Fa",
+        "/wizard/../api/acme-web/messages",
+        "/wizard/./who",
+        "/wizard/%2e%2e/auth/x",
+        "/wizard/%2E%2E/auth/x",
+        "/a%2fb",
+        "/a%252fb",
+        "/wizard/who%25",
+        "/.",
+        "/..",
+    ] {
+        let (status, _, body) = raw(
+            &s,
+            "GET",
+            path,
+            &[("cookie", &cookie), ("x-industry-wizard", WIZARD_KEY)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{path}: {body}");
+    }
+    // A plain path is routed as before.
+    let (status, _, _) = raw(&s, "GET", "/health", &[], None).await;
+    assert_eq!(status, 200);
+    // A dot inside a segment is a name, not a climb.
+    let (status, _, _) = raw(&s, "GET", "/assets/theme.css", &[], None).await;
+    assert_eq!(status, 200);
+}
+
+// --- What the wizard is served for -------------------------------------------
+
+#[tokio::test]
+async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
+    let s = server().await;
+    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(auth);
+    s.app.wizard_with(
+        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
+            .with_factories(["acme-web".to_owned(), "acme-api".to_owned()]),
+    );
+    for key in [None, Some("not-the-key")] {
+        let headers: Vec<(&str, &str)> =
+            key.map(|k| ("x-industry-wizard", k)).into_iter().collect();
+        let (status, _, body) = raw(&s, "GET", "/wizard/serves", &headers, None).await;
+        assert_eq!(status, 401, "{body}");
+        assert!(!body.contains("acme"), "{body}");
+    }
+    let (status, _, body) = raw(
+        &s,
+        "GET",
+        "/wizard/serves",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, json!({"factories": ["acme-api", "acme-web"]}));
+}
+
 // --- The ticket page in the wizard's frame (spec 2026-11-06-ticket-wizard.md,
 // "The conversation", step 7, and "Walking back") ------------------------------
 

@@ -60,8 +60,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run that died left. status says what holds the industry.
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, workshop create as root with
-  millwright's, and concierge create as industry with the shared secrets";
+  run as industry with that factory's secrets, workshop create and wizard
+  create as root with millwright's, and concierge create as industry with
+  the shared secrets";
 
 fn say(line: &str) {
     eprintln!("industry: {line}");
@@ -128,6 +129,17 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
 /// industry is in incus-admin, root on the host, so this gives nothing
 /// away.
 pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "workshop")
+}
+
+/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
+/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
+/// which are root's.
+pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "wizard")
+}
+
+fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
         "--wait",
@@ -149,11 +161,7 @@ pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> 
     }
     a.push("--".to_owned());
     a.push(l.bin().join("industry").display().to_string());
-    a.extend([
-        "workshop".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-    ]);
+    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
     a.push(settings.display().to_string());
     a
 }
@@ -189,6 +197,15 @@ pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
 
 /// `workshop create` on a host init set up: run as root, without `--repo`.
 fn workshop(rest: &[String]) -> Option<ExitCode> {
+    as_root(rest, elevate_workshop)
+}
+
+/// `wizard create` on a host init set up: run as root, without `--repo`.
+fn wizard(rest: &[String]) -> Option<ExitCode> {
+    as_root(rest, elevate_wizard)
+}
+
+fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
@@ -204,7 +221,7 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
         .join(creds::layer(Some(settings::MILLWRIGHT)))
         .is_file();
     let ran = std::process::Command::new("systemd-run")
-        .args(elevate_workshop(&l, &dir, layer))
+        .args(elevate(&l, &dir, layer))
         .status();
     Some(match ran {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
@@ -684,6 +701,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::from(78));
         }
         "concierge" => return concierge(rest),
+        "wizard" => return wizard(rest),
         "version" if rest.is_empty() => {
             println!("{}", release::tag());
             Some(ExitCode::SUCCESS)

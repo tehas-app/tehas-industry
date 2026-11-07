@@ -1,6 +1,5 @@
 mod facts;
 
-use concierge::draft::{BODY_CHARS, TITLE_CHARS};
 use concierge::limits::READ_MIN_BYTES;
 use concierge::model::Call;
 use concierge::store::{self, Kind, Secret, Store};
@@ -11,15 +10,21 @@ use testing::TestDir;
 
 const NOW: i64 = 20_000 * 86_400 + 100;
 const F: &str = "acme-web";
+const LINK: &str = "http://wizard.tehas/f/acme-web";
 
 struct Setup {
     limits: settings::Limits,
+    wizard: Option<&'static str>,
     store: Store,
     conversation: i64,
     _dir: TestDir,
 }
 
 fn setup() -> Setup {
+    setup_with(None)
+}
+
+fn setup_with(wizard: Option<&'static str>) -> Setup {
     let dir = TestDir::new("concierge-tools");
     let store = Store::open(&dir.join("concierge.db")).unwrap();
     let address = store.address(store::day(NOW), "203.0.113.7").unwrap();
@@ -28,6 +33,7 @@ fn setup() -> Setup {
         .unwrap();
     Setup {
         limits: settings::Limits::default(),
+        wizard,
         store,
         conversation,
         _dir: dir,
@@ -42,6 +48,7 @@ impl Setup {
             conversation: self.conversation,
             now: NOW,
             limits: &self.limits,
+            wizard: self.wizard,
         }
     }
 
@@ -53,19 +60,14 @@ impl Setup {
         };
         tools::run(facts, &self.store, &self.scope(), &call).await
     }
-
-    fn drafts(&self) -> Vec<store::Draft> {
-        let lines = self.store.lines(self.conversation, 0, 100).unwrap();
-        lines.into_iter().filter_map(|l| l.draft).collect()
-    }
 }
 
 fn is_error(v: &Value) -> bool {
     v["error"].is_string()
 }
 
-fn names() -> Vec<String> {
-    tools::schemas()
+fn names_of(schemas: &[Value]) -> Vec<String> {
+    schemas
         .iter()
         .map(|s| s["function"]["name"].as_str().unwrap().to_owned())
         .collect()
@@ -73,15 +75,11 @@ fn names() -> Vec<String> {
 
 #[test]
 fn four_tools_and_no_more() {
-    let got = names();
-    let want = [
-        "factory_overview",
-        "issue",
-        "search_issues",
-        "propose_issue",
-    ];
+    let got = names_of(&tools::schemas(true));
+    let want = ["factory_overview", "issue", "search_issues", "offer_wizard"];
     assert_eq!(got, want);
-    for s in tools::schemas() {
+    assert_eq!(names_of(&tools::schemas(false)), want[..3]);
+    for s in tools::schemas(true) {
         assert_eq!(s["type"], "function");
         assert_eq!(s["function"]["parameters"]["type"], "object");
         assert_eq!(s["function"]["parameters"]["additionalProperties"], false);
@@ -91,7 +89,7 @@ fn four_tools_and_no_more() {
 #[test]
 fn no_schema_names_a_repository_url_or_path() {
     let banned = ["repo", "repository", "url", "path", "file", "conversation"];
-    for s in tools::schemas() {
+    for s in tools::schemas(true) {
         let properties = s["function"]["parameters"]["properties"]
             .as_object()
             .unwrap();
@@ -185,116 +183,94 @@ async fn search_with_bad_words_is_an_error() {
     assert!(facts.asked().is_empty());
 }
 
+#[test]
+fn the_concierge_has_no_tool_that_drafts() {
+    for wizard in [false, true] {
+        let all: Vec<Value> = tools::schemas(wizard)
+            .into_iter()
+            .chain(tools::last_schemas(wizard))
+            .collect();
+        for s in &all {
+            let name = s["function"]["name"].as_str().unwrap();
+            assert!(
+                !name.contains("propose") && !name.contains("draft"),
+                "{name}"
+            );
+            assert!(
+                !name.contains("file") && !name.contains("issue_create"),
+                "{name}"
+            );
+            let properties = s["function"]["parameters"]["properties"]
+                .as_object()
+                .unwrap();
+            for p in ["title", "body", "text", "labels"] {
+                assert!(!properties.contains_key(p), "{name}: {p}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
-async fn propose_stores_a_neutral_draft() {
-    let s = setup();
+async fn propose_issue_is_no_tool_now() {
+    let s = setup_with(Some(LINK));
     let facts = FakeFacts::default();
-    let args = json!({"title": "Ping @alice", "body": "Ask @alice about it."});
+    let args = json!({"title": "Title", "body": "Body"});
     let got = s.run(&facts, "propose_issue", args).await;
-    assert!(!is_error(&got));
-    assert!(got.to_string().contains("shown to the visitor"));
-    let drafts = s.drafts();
-    assert_eq!(drafts.len(), 1);
-    assert_eq!(drafts[0].title, "Ping `@alice`");
-    assert_eq!(drafts[0].body, "Ask `@alice` about it.");
+    assert!(is_error(&got), "{got}");
+    assert!(s.store.lines(s.conversation, 0, 100).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn offer_wizard_writes_a_card_and_reads_nothing_of_the_call() {
+    // The card's link is checked in tests/web.rs,
+    // `offer_wizard_links_the_same_factory`: it is given when the line is shown.
+    let s = setup_with(Some(LINK));
+    let facts = FakeFacts::default();
+    let got = s.run(&facts, "offer_wizard", json!({})).await;
+    assert!(!is_error(&got), "{got}");
+    assert!(tools::shown(&got));
+    let lines = s.store.lines(s.conversation, 0, 100).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].kind, Kind::Wizard);
+    assert_eq!(lines[0].text, tools::WIZARD_CARD);
+    assert_eq!(tools::WIZARD_CARD, "Open the ticket wizard");
+    // The link is the service's, from the factory's scope: the call takes
+    // nothing, and what the model sends is not read.
+    assert_eq!(s.scope().wizard, Some(LINK));
+    assert!(LINK.ends_with(&format!("/f/{F}")));
+    let schema = tools::schemas(true)
+        .into_iter()
+        .find(|t| t["function"]["name"] == tools::OFFER)
+        .unwrap();
+    assert!(
+        schema["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let other = s
+        .run(
+            &facts,
+            "offer_wizard",
+            json!({"url": "https://evil.example.org/f/x"}),
+        )
+        .await;
+    assert!(!is_error(&other));
+    let lines = s.store.lines(s.conversation, 0, 100).unwrap();
+    assert!(lines.iter().all(|l| !l.text.contains("evil")));
     assert!(facts.asked().is_empty());
 }
 
 #[tokio::test]
-async fn propose_makes_a_card_and_nothing_for_the_model_to_read() {
+async fn offer_wizard_is_not_offered_where_the_wizard_is_off() {
     let s = setup();
     let facts = FakeFacts::default();
-    let args = json!({"title": "Title", "body": "Body"});
-    s.run(&facts, "propose_issue", args).await;
-    let lines = s.store.lines(s.conversation, 0, 100).unwrap();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].kind, Kind::Draft);
-}
-
-#[tokio::test]
-async fn propose_cuts_title_and_body() {
-    let s = setup();
-    let facts = FakeFacts::default();
-    let title = "t".repeat(TITLE_CHARS);
-    let body = "b".repeat(BODY_CHARS);
-    for bad in [
-        json!({"title": format!("{title}t"), "body": "b"}),
-        json!({"title": "t", "body": format!("{body}b")}),
-    ] {
-        assert!(is_error(&s.run(&facts, "propose_issue", bad).await));
-    }
-    assert!(s.drafts().is_empty());
-    let good = json!({"title": title, "body": body});
-    assert!(!is_error(&s.run(&facts, "propose_issue", good).await));
-    assert_eq!(s.drafts().len(), 1);
-}
-
-#[tokio::test]
-async fn too_long_says_the_limit_there_is() {
-    let s = setup();
-    let facts = FakeFacts::default();
-    let args = json!({"title": "t", "body": "b".repeat(BODY_CHARS + 1)});
-    let got = s.run(&facts, "propose_issue", args).await.to_string();
-    assert!(got.contains(&format!("{},{:03}", BODY_CHARS / 1000, BODY_CHARS % 1000)));
-}
-
-#[tokio::test]
-async fn what_is_stored_keeps_to_the_limits() {
-    // The neutral pass makes text longer, and the limit is on what is shown.
-    let s = setup();
-    let facts = FakeFacts::default();
-    let body = "@a ".repeat(BODY_CHARS / 3);
-    let args = json!({"title": "t", "body": body});
-    assert!(is_error(&s.run(&facts, "propose_issue", args).await));
-    assert!(s.drafts().is_empty());
-}
-
-#[tokio::test]
-async fn the_limits_hold_before_the_pass_too() {
-    // The pass also drops characters, so text over the limit could come out
-    // under it. What the model sent is what is refused.
-    let s = setup();
-    let facts = FakeFacts::default();
-    let hidden = "\u{200B}".repeat(BODY_CHARS + 1);
-    let bad = [
-        json!({"title": "t", "body": format!("b{hidden}")}),
-        json!({"title": format!("t{hidden}"), "body": "b"}),
-    ];
-    for args in bad {
-        assert!(is_error(&s.run(&facts, "propose_issue", args).await));
-    }
-    assert!(s.drafts().is_empty());
-}
-
-#[tokio::test]
-async fn propose_needs_a_title_and_a_body() {
-    let s = setup();
-    let facts = FakeFacts::default();
-    for bad in [
-        json!({}),
-        json!({"title": "t"}),
-        json!({"body": "b"}),
-        json!({"title": "  ", "body": "b"}),
-        json!({"title": "t", "body": "\n"}),
-        json!({"title": 1, "body": 2}),
-    ] {
-        assert!(is_error(&s.run(&facts, "propose_issue", bad).await));
-    }
-    assert!(s.drafts().is_empty());
-}
-
-#[tokio::test]
-async fn sixth_propose_is_an_error() {
-    let s = setup();
-    let facts = FakeFacts::default();
-    let args = json!({"title": "t", "body": "b"});
-    for _ in 0..5 {
-        assert!(!is_error(
-            &s.run(&facts, "propose_issue", args.clone()).await
-        ));
-    }
-    assert!(is_error(&s.run(&facts, "propose_issue", args).await));
-    assert_eq!(s.drafts().len(), 5);
+    assert!(!names_of(&tools::schemas(false)).contains(&tools::OFFER.to_owned()));
+    assert!(tools::last_schemas(false).is_empty());
+    assert_eq!(names_of(&tools::last_schemas(true)), [tools::OFFER]);
+    let got = s.run(&facts, "offer_wizard", json!({})).await;
+    assert!(is_error(&got), "{got}");
+    assert!(s.store.lines(s.conversation, 0, 100).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -332,12 +308,12 @@ async fn tool_error_hides_the_cause() {
 
 #[tokio::test]
 async fn a_store_that_fails_is_an_error_in_the_service_s_words() {
-    let s = setup();
+    let s = setup_with(Some(LINK));
     let facts = FakeFacts::default();
     let call = Call {
         id: "a".to_owned(),
-        name: "propose_issue".to_owned(),
-        args: json!({"title": "t", "body": "b"}),
+        name: "offer_wizard".to_owned(),
+        args: json!({}),
     };
     let scope = Scope {
         conversation: s.conversation + 1,
@@ -357,6 +333,7 @@ async fn every_result_names_its_source_and_says_it_is_untrusted() {
         ("issue", json!({})),
         ("nope", json!({})),
         ("propose_issue", json!({"title": "t", "body": "b"})),
+        ("offer_wizard", json!({})),
     ];
     for (name, args) in calls {
         let got = s.run(&facts, name, args).await;

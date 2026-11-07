@@ -753,6 +753,31 @@ impl App {
                 ),
             };
         }
+        // What this run serves the wizard for: `wizard create` sets a
+        // factory's panel only once the workshop serves it.
+        if method == Method::GET && path == "/wizard/serves" {
+            let factories: Vec<&str> = w.served().collect();
+            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        }
+        // The service's own read token: the key is all it needs.
+        if method == Method::POST && path == "/wizard/token" {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            };
+            let repos = lock(&self.known).repos.clone();
+            let env = wizard_api::Env {
+                kept: &self.wizard_kept,
+                gh: auth.gh(),
+                store: &self.store,
+                repos: &repos,
+                access: w,
+                now: now(),
+            };
+            let r = wizard_api::token(&env, &body).await;
+            let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return json_answer(status, &r.body);
+        }
         let session = req
             .headers()
             .get("x-industry-session")
@@ -1382,6 +1407,15 @@ impl App {
             return Ok(not_found());
         };
         let path = req.uri().path().to_owned();
+        // Caddy's door matches the cleaned path, and this routes on the raw
+        // one: a path that climbs, or hides a slash, a dot or a percent, could
+        // pass the door as one route and reach another here.
+        if !plain_path(&path) {
+            return Ok(error(
+                StatusCode::BAD_REQUEST,
+                "the path is not a plain one",
+            ));
+        }
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
         if method == Method::GET && path == "/health" {
@@ -3183,6 +3217,14 @@ impl Stream {
             }
         }
     }
+}
+
+/// Whether `path`, as it came, has no `.` or `..` segment and no encoded
+/// `/`, `.` or `%`, in either case.
+pub fn plain_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
+        && !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 #[cfg(test)]

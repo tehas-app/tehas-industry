@@ -128,6 +128,27 @@ impl Workshop {
             .await
     }
 
+    /// A token that reads `factory`'s repository and nothing else, and when
+    /// it expires in seconds. The workshop mints it with the App's key, which the
+    /// wizard never holds. The token is in the answer's body only.
+    pub async fn token(&self, factory: &str) -> Result<(Secret, u64), String> {
+        let body = json!({"factory": factory});
+        let a = self
+            .call(Method::POST, "/wizard/token", None, Some(body))
+            .await?;
+        if a.status != 200 {
+            return Err(format!("the workshop gave no token ({})", a.status));
+        }
+        let token = a.body["token"]
+            .as_str()
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or("the workshop's answer has no token")?;
+        let expires = a.body["expires"]
+            .as_u64()
+            .ok_or("the workshop's answer does not say when the token expires")?;
+        Ok((Secret::new(token), expires))
+    }
+
     /// Who the session is, and what they may do on `factory`'s repository.
     pub async fn who(&self, session: &str, factory: &str) -> Result<Answer, String> {
         let path = format!("/wizard/who?factory={factory}");
