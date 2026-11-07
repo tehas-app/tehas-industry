@@ -1,8 +1,11 @@
-# One turn of the host disk guard, part 1: read the disk that holds the
-# Incus storage pool, each factory's share and its Docker, and write the
-# finding to disk.json. It acts on nothing: no prune, no hold, no pause. It
-# reaches the pool and the factories' machines through Incus, so it runs
-# with the incus-admin group. It needs no secret.
+# One turn of the host disk guard: read the disk that holds the Incus
+# storage pool, each factory's share and its Docker, and write the finding
+# to disk.json. When the prune step is on it prunes each factory's build
+# cache and keeps its two newest sandbox images, each action bounded inside
+# the guard; a oneshot has no start timeout of its own, so none is set here
+# to cut an action short. No hold, no pause. It reaches the pool and the
+# factories' machines through Incus, so it runs with the incus-admin group.
+# It needs no secret.
 [Unit]
 Description=industry: one turn of the host disk guard
 

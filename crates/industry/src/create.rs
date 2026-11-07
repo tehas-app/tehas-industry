@@ -162,6 +162,13 @@ pub trait Runner {
         let _ = bound;
         self.input(program, args, stdin)
     }
+    /// `ask`, waiting up to `bound` rather than the bound on a question: for
+    /// a command that does work, such as a prune of a large build cache. A
+    /// fake that has no clock keeps `ask`.
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        let _ = bound;
+        self.ask(program, args)
+    }
     /// Let `time` pass between two questions. A fake lets none pass.
     fn pause(&self, time: Duration) {
         let _ = time;
@@ -211,6 +218,12 @@ impl Runner for System {
         let mut command = Command::new(program);
         command.args(args);
         bounded(program, command, None, ASK_BOUND)
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        let mut command = Command::new(program);
+        command.args(args);
+        bounded(program, command, None, bound)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
