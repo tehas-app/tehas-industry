@@ -965,6 +965,7 @@ impl Dirs {
                     tickets: None,
                     wizard: None,
                     release: None,
+                    remanufacture: settings::Remanufacture::default(),
                 },
             )]),
             gateway: None,
