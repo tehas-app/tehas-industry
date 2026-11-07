@@ -54,9 +54,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   to run again
   factory upgrade move the factory to the newest release, or to the tag in
                   its factory.toml when that is newer or the factory is from
-                  a checkout: drain, tehas update --to that tag (or a
-                  checkout at it put in place), install again, check the
-                  tag, undrain. A factory drained before stays drained, and
+                  a checkout: drain, factory archive when industry.toml has
+                  [archive] (a run that fails stops the upgrade before the
+                  move), tehas update --to that tag (or a checkout at it put
+                  in place), install again, check the tag, undrain. A factory drained before stays drained, and
                   one that fails stays drained. A newer release, and --tag
                   vX.Y.Z, write that tag into
                   factories/<project>/factory.toml first, and the machine
@@ -65,9 +66,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   exit 78 before anything is written, and the new tag is left
                   for you to commit and open a pull request for. --no-drain,
                   for a release only, skips the drain, the undrain and the
-                  install: just tehas update --to and the tag check, any
-                  limit left as it is. Instance or token changes then need
-                  factory create
+                  install: just the archive, tehas update --to and the tag
+                  check, any limit left as it is. Instance or token changes
+                  then need factory create
   factory adopt   move a standalone tehas factory into the machine create
                   made: stop the machine's timers and paths (a running
                   cycle is not stopped), then pipe tehas state pack on the
@@ -796,34 +797,24 @@ async fn factory(
         Op::Archive => {
             // Fail closed: the archive is the whole point of the command, so
             // without it nothing runs on the machine (AGENTS.md rule 2).
-            let Some(archive) = s.archive.as_ref() else {
-                log(&format!(
-                    "{name}: no [archive] dir in industry.toml: the archive has nowhere to be copied"
-                ));
-                return ExitCode::from(78);
+            let job = match industry::archive::Job::new(&s, secrets) {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    log(&format!(
+                        "{name}: no [archive] dir in industry.toml: the archive has nowhere to be copied"
+                    ));
+                    return ExitCode::from(78);
+                }
+                Err(industry::archive::Unready::Settings(e)) => {
+                    log(&format!("{name}: stopped: {e}"));
+                    return ExitCode::from(78);
+                }
+                Err(industry::archive::Unready::Failed(e)) => {
+                    log(&format!("{name}: stopped: {e}"));
+                    return ExitCode::from(1);
+                }
             };
-            let dir = &archive.dir;
-            if let Err(e) = industry::archive::check_dir(dir) {
-                log(&format!("{name}: stopped: {e}"));
-                return ExitCode::from(1);
-            }
-            // The key before the machine: a warehouse with no key is a
-            // missing setting (AGENTS.md rule 2).
-            let key = match s.warehouse.as_ref() {
-                None => None,
-                Some(_) => match industry::analytics::key(secrets) {
-                    Ok(k) => Some(k),
-                    Err(e) => {
-                        log(&format!("{name}: stopped: {e}"));
-                        return ExitCode::from(78);
-                    }
-                },
-            };
-            let post = s
-                .warehouse
-                .as_ref()
-                .zip(key.as_deref())
-                .map(|(w, key)| industry::analytics::Post { url: &w.url, key });
+            let dir = &job.dir;
             let size = match s.factories.get(name).and_then(|f| s.sizes.get(&f.size)) {
                 Some(size) => size,
                 None => {
@@ -843,8 +834,7 @@ async fn factory(
             // and "each cycle is copied once" is only true while one run of
             // a project holds it. 75: try again later, as for a transient
             // failure, since the other run is doing the same work.
-            let history = industry::archive::history_dir(dir, name);
-            let _lock = match industry::lock_as(&history, industry::archive::LOCK) {
+            let _lock = match industry::archive::lock(dir, name) {
                 Ok(l) => l,
                 Err(industry::Locked::Held(path)) => {
                     log(&format!(
@@ -862,7 +852,7 @@ async fn factory(
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            industry::archive::archive(&runner, &m, dir, now, post.as_ref(), &mut say)
+            industry::archive::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)
         }
     };
