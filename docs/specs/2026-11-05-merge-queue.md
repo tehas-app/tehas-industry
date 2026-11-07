@@ -355,6 +355,63 @@ In short:
 - Close epics on every merge, not inside the batch that happened to carry the
   last part.
 
+## Learnings after the spec (2026-11-05 evening to 2026-11-06)
+
+The run went on overnight, merging about 30 more PRs and closing epic
+tehas-app/tehas#1596. What it added to the rules above:
+
+- **The track-worker fits a PR to current main, not only resolves git
+  conflicts.** A PR can be green alone and red on top of main with no git
+  conflict (tehas-app/tehas#1617: a new workspace crate that a test helper's
+  fixed list of members left out). Such a PR goes to the track-worker with the
+  failing test. It decides by the kind of block, and a repair is done when
+  verify is green on current main, not when git says "mergeable".
+- **The track-worker is a service that sleeps when idle, never a run that
+  ends.** It stopped once with an empty queue, and new conflicts then waited
+  an hour.
+- **When lanes idle and PRs wait on repairs, repairs get the capacity.** At
+  the tail of a backlog the slowest repair, not the number of lanes, sets the
+  pace.
+- **A PR held for review is still kept up to date.** "Held" stops the merge,
+  not the upkeep (tehas-app/tehas#1612 went stale in a night).
+- **A value each PR recomputes is recomputed after the merge.**
+  `scripts/bash-lines.max` became a second CHANGELOG.md: every part of an
+  epic that lowers the bash count conflicted there.
+- **A lane waits for `min_size` up to a timeout; a batch of one is the PR
+  itself.** Overnight, with tickets arriving one at a time, batches averaged
+  1.6 PRs, and a one-PR batch PR only added a step. A tree that verify has
+  already passed is not run again.
+- **Scale to the runner pool.** For hours one runner carried all CI; with few
+  runners, fewer lanes and larger batches.
+- **One merger, which records its own merges first.** A lane's merge step and
+  the continuous merger raced once, and the lane took the other's merge for a
+  hand merge.
+- **Approvals, claims and outcomes are records in the state store.** A
+  review's approval once never reached the queue (a file a step failed to
+  write), "finished" was used for states that were not finished three times,
+  and a general safety check flagged the queue's own claim releases as
+  destructive. Queue states are data with names (queued, claimed, fixing,
+  waiting-for-CI, flaky-red, blocked, held, merged, dropped); only merged and
+  dropped leave the queue, and "the pool is done" is a count of open work.
+- **A ticket that ships in pieces lists its pieces.** Three rounds re-handed
+  an already merged piece of tehas-app/tehas#1592 until the next piece was
+  named.
+- **An epic's parts say what each needs**, and the queue reads that column:
+  epic tehas-app/tehas#1596 went from filing to closed in about seven hours
+  because the free parts ran at once and each owner decision freed the next.
+- **Retry forge faults into minutes.** A push was refused with "fatal error in
+  commit_refs_rules" for three minutes while the forge's status page said all
+  was well.
+- **Flaky tests come as a family.** Three tests in one module that wait on a
+  clock or a lock failed by turns; fix the module's clock and lock helpers,
+  not one test at a time.
+- **An empty queue's last job** is one list of what only a person can answer,
+  with what each blocks.
+
+The full log and a numbered production checklist are in
+https://github.com/tehas-app/tehas-settings/blob/main/backlog-run/merge-trains.md
+(the checklist is on its notes branch until the owner merges it).
+
 ## Decided by the owner (2026-11-05)
 
 - **A CHANGELOG.md-only conflict skips the fresh CI run.** When the only
