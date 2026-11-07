@@ -30,6 +30,11 @@ impl Layout {
         }
     }
 
+    /// The programs.
+    pub fn bin(&self) -> PathBuf {
+        self.root.join("usr/local/bin")
+    }
+
     /// The state of one part, as industry keeps it.
     pub fn state(&self, part: &str) -> PathBuf {
         self.root.join("var/lib/industry/state").join(part)

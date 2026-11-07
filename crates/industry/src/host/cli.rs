@@ -27,6 +27,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry settings check --repo DIR
+       industry version
+       industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
   init            set this host up, or bring it up to date: Incus, the
                   industry user, the settings checkout, the secrets, the
@@ -51,6 +53,12 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
+  version         the release this program is, as vX.Y.Z
+  fleet           industry-fleet's host side, run as industry: unlock voids
+                  the rollout's ticket so a running rollout stops before its
+                  next step, never killed; --force also clears the lock a
+                  run that died left. status says what holds the industry.
+                  It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, foreman create as root with
   millwright's, and concierge create as industry with the shared secrets";
@@ -611,6 +619,32 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     )
 }
 
+/// `industry fleet ...`: only the forms `fleet::unlock::parse` takes, run
+/// on the fleet state directory and nothing else. It needs no root: the
+/// laptop runs it as industry, which owns that directory.
+fn fleet_command(rest: &[String]) -> ExitCode {
+    let form = match fleet::unlock::parse(rest) {
+        Ok(f) => f,
+        Err(e) => {
+            e.lines().for_each(say);
+            return ExitCode::from(fleet::unlock::USAGE);
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
+        Ok((lines, code)) => {
+            lines.iter().for_each(|l| println!("{l}"));
+            ExitCode::from(code)
+        }
+        Err(e) => {
+            say(&e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// The host's commands, or None for one `main.rs` parses itself.
 pub fn main(args: &[String]) -> Option<ExitCode> {
     let (command, rest) = args.split_first()?;
@@ -634,6 +668,11 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         // Foreman's name before the rename, for one release.
         "chat" => return foreman(rest),
         "concierge" => return concierge(rest),
+        "version" if rest.is_empty() => {
+            println!("{}", release::tag());
+            Some(ExitCode::SUCCESS)
+        }
+        "fleet" => return Some(fleet_command(rest)),
         _ => return None,
     };
     // A command of the host's with arguments it does not take.
