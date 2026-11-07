@@ -86,7 +86,7 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
     vec![stop, pipe]
 }
 
-/// `create` decides this unit from `[foreman]`, with the key it holds.
+/// `create` decides this unit from `[workshop]`, with the key it holds.
 const MCP_UNIT: &str = "tehas-mcp.service";
 
 /// The units `systemctl --user list-unit-files --plain --no-legend` names.
@@ -359,7 +359,7 @@ pub fn adopt<R: Runner>(
     let (mcp, units): (Vec<String>, Vec<String>) = units.into_iter().partition(|u| u == MCP_UNIT);
     if !mcp.is_empty() {
         say(&format!(
-            "the source had {MCP_UNIT} enabled; here [foreman] and [concierge] decide it, with their keys"
+            "the source had {MCP_UNIT} enabled; here [workshop] and [concierge] decide it, with their keys"
         ));
     }
     run_steps(runner, &after_steps(m, ids, tree, &units), say)

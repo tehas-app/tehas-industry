@@ -17,7 +17,7 @@ use rusqlite::{
 use crate::usage::{self, Answer, Group, Spending, Stored, Tally};
 
 /// The most one call reads. The first read of a large file, or a rebuild,
-/// could outlast foreman's 20 seconds, and a read killed before it saved
+/// could outlast the workshop's 20 seconds, and a read killed before it saved
 /// anything would start again for ever. Each call commits this much and says
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
@@ -182,7 +182,7 @@ const ADD: &str = "
       timed = MIN(timed + excluded.timed, 9223372036854775807),
       rate_sum = MIN(rate_sum + excluded.rate_sum, 9223372036854775807)";
 
-/// Longer than a call takes to read `MAX_READ_BYTES`, shorter than foreman's
+/// Longer than a call takes to read `MAX_READ_BYTES`, shorter than the workshop's
 /// 20 seconds. A call that waits this long fails and the next one tries.
 const BUSY: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(10);
@@ -811,7 +811,7 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
 /// hold: the records of a mesh name every caller that used the gateway, so a
 /// verb that printed them all would tell the caller about factories they did
 /// not ask about. What a request cannot answer is a request refused: a name
-/// that is not a factory of `[foreman]` never reaches here (`gate::parse`).
+/// that is not a factory of `[workshop]` never reaches here (`gate::parse`).
 pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<Answer, String> {
     let dir = records
         .parent()

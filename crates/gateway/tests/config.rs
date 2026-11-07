@@ -210,7 +210,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             catalog: None,
         }),
         millwright: None,
-        foreman: None,
+        workshop: None,
         notes: Vec::new(),
         concierge: None,
         wizard: None,
@@ -328,7 +328,7 @@ fn chat_alone_is_a_gateway_caller() {
     // [millwright] still needs that key to be a caller, on the chat's pool.
     let dir = scratch();
     let mut s = industry(&dir);
-    s.foreman = Some(settings::Foreman {
+    s.workshop = Some(settings::Workshop {
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: vec!["acme-web".into()],
         pass_minutes: 15,

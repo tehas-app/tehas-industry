@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::{Host, Script};
 use industry::host::answers::{Answers, save};
 use industry::host::check;
-use industry::host::cli::{elevate, elevate_concierge, elevate_foreman, is_root};
+use industry::host::cli::{elevate, elevate_concierge, elevate_workshop, is_root};
 use industry::host::init::{Outcome, Stop, run, units_only};
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
@@ -514,9 +514,9 @@ fn elevate_loads_the_factory_layer() {
 }
 
 #[test]
-fn elevate_foreman_loads_millwrights_layer_when_there() {
+fn elevate_workshop_loads_millwrights_layer_when_there() {
     let l = Layout::system();
-    let line = elevate_foreman(&l, &l.settings(), true).join(" ");
+    let line = elevate_workshop(&l, &l.settings(), true).join(" ");
     assert!(
         line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
         "the gate's sudoers rule and key are root's: {line}"
@@ -525,11 +525,11 @@ fn elevate_foreman_loads_millwrights_layer_when_there() {
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
     assert!(
         line.ends_with(
-            "-- /usr/local/bin/industry foreman create --repo /var/lib/industry/settings"
+            "-- /usr/local/bin/industry workshop create --repo /var/lib/industry/settings"
         ),
         "{line}"
     );
-    let without = elevate_foreman(&l, &l.settings(), false).join(" ");
+    let without = elevate_workshop(&l, &l.settings(), false).join(" ");
     assert!(
         !without.contains("millwright.env"),
         "a layer that is not there would stop the unit: {without}"

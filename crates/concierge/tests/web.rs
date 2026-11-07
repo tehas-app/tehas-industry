@@ -1694,7 +1694,7 @@ async fn page_look_comes_from_the_chat() {
     let s = site().await;
     let theme = s.get("/assets/theme.css", None).await.body;
     let chat = std::fs::read_to_string(format!(
-        "{}/../foreman/assets/theme.css",
+        "{}/../workshop/assets/theme.css",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();

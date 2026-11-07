@@ -313,27 +313,46 @@ fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The shared layer with foreman's App key under its new name: one kept
-/// under the old name only is moved, and one under both names is left to a
-/// person when the two differ, since either could be the real one.
-fn renamed_app_key(text: &str, say: &mut impl FnMut(&str)) -> Result<String, String> {
-    let (new, old) = (settings::FOREMAN_APP_KEY, settings::OLD_APP_KEY);
-    match (envfile::value_of(text, new), envfile::value_of(text, old)) {
-        (_, None) => Ok(text.to_owned()),
-        (Some(n), Some(o)) if n != o => Err(format!(
-            "{new} and {old} are both set and differ; {old} is its old name: \
-             sudo industry secrets set {new} with the right one, then run init again"
-        )),
-        (n, Some(o)) => {
-            let text = if n.is_none() {
-                creds::set_value(text, new, &o)?
-            } else {
-                text.to_owned()
-            };
-            say(&format!("{old} is now {new}: moved"));
-            creds::without(&text, old)
+/// The shared layer with the workshop's App key, client id and client
+/// secret under their new names: one kept under the old name only is moved,
+/// and one under both names is left to a person when the two differ, since
+/// either could be the real one. A secret under a chat-era name is refused:
+/// this release does not know those names.
+fn renamed_secrets(text: &str, say: &mut impl FnMut(&str)) -> Result<String, String> {
+    let chat_era: Vec<String> = envfile::parse(text)
+        .keys()
+        .filter_map(|name| settings::chat_era_secret(name))
+        .collect();
+    if !chat_era.is_empty() {
+        return Err(chat_era.join("\n"));
+    }
+    let mut text = text.to_owned();
+    for (new, old) in [
+        (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY),
+        (settings::WORKSHOP_CLIENT_ID, settings::OLD_CLIENT_ID),
+        (
+            settings::WORKSHOP_CLIENT_SECRET,
+            settings::OLD_CLIENT_SECRET,
+        ),
+    ] {
+        match (envfile::value_of(&text, new), envfile::value_of(&text, old)) {
+            (_, None) => {}
+            (Some(n), Some(o)) if n != o => {
+                return Err(format!(
+                    "{new} and {old} are both set and differ; {old} is its old name: \
+                     sudo industry secrets set {new} with the right one, then run init again"
+                ));
+            }
+            (n, Some(o)) => {
+                if n.is_none() {
+                    text = creds::set_value(&text, new, &o)?;
+                }
+                say(&format!("{old} is now {new}: moved"));
+                text = creds::without(&text, old)?;
+            }
         }
     }
+    Ok(text)
 }
 
 /// The secrets the settings name: asked when a person can give them,
@@ -370,15 +389,15 @@ fn secrets<R: Runner, P: Prompt>(
     if s.millwright.is_some() {
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
     }
-    // Foreman's App key is the base64 of its .pem file, as industry's own
+    // The workshop's App key is the base64 of its .pem file, as industry's own
     // app key is kept. Each factory's MCP key is industry's: factory create
-    // gives it to the factory's server, and foreman reads with it.
-    if let Some(foreman) = &s.foreman {
-        text = renamed_app_key(&text, say)?;
-        asked.push(settings::FOREMAN_APP_KEY.to_owned());
-        asked.push(settings::FOREMAN_CLIENT_ID.to_owned());
-        asked.push(settings::FOREMAN_CLIENT_SECRET.to_owned());
-        generated.extend(foreman.factories.iter().map(|f| settings::mcp_key_env(f)));
+    // gives it to the factory's server, and the workshop reads with it.
+    if let Some(workshop) = &s.workshop {
+        text = renamed_secrets(&text, say)?;
+        asked.push(settings::WORKSHOP_APP_KEY.to_owned());
+        asked.push(settings::WORKSHOP_CLIENT_ID.to_owned());
+        asked.push(settings::WORKSHOP_CLIENT_SECRET.to_owned());
+        generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each
     // factory its dashboard key. Filing is optional, and with it a person
@@ -395,8 +414,8 @@ fn secrets<R: Runner, P: Prompt>(
             asked.push(settings::CONCIERGE_APP_KEY.to_owned());
         }
     }
-    // Foreman calls the gateway with millwright's key.
-    if s.millwright.is_some() || s.foreman.is_some() {
+    // The workshop calls the gateway with millwright's key.
+    if s.millwright.is_some() || s.workshop.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
     }
     let mut missing = Vec::new();

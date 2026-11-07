@@ -88,10 +88,10 @@ A factory's settings come from two places. Run every script with
      The chat sets it from the factory's `TEHAS_MILLWRIGHT_LOGIN`. Unset,
      every touch counts, the millwright's too.
    - `MW_PASS_MINUTES`, `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`,
-     optional: how often `industry-foreman` asks for the pass, the improve
+     optional: how often `industry-workshop` asks for the pass, the improve
      review and triage (10 minutes, 3 and 24 hours when unset). The
      scripts do not read them; `industry settings check` and
-     `industry-foreman` refuse one that is not a whole number in range.
+     `industry-workshop` refuse one that is not a whole number in range.
    - `MW_PASS_MAX_AGE`, optional: the seconds after which the industry
      loop reports this factory's millwright stopped, with no pass finished
      (three pass intervals when unset, from one interval to 86400). The
@@ -159,12 +159,12 @@ around it.
 | `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, its checks (`checks=ok`, `failing`, `pending`, `none` or `unreadable`: a read GitHub refused is never a pass), when it stopped and for how long (see "Stuck pull requests"); nothing on exit 0 means none is stuck, while exit 2 means GitHub was not read: report the factory as "could not read", never as clean |
 | `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
 | `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
-| `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the foreman shows as a row with a button per option |
+| `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the workshop shows as a row with a button per option |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/mw-mem hold list [all]` / `hold free <issue>` / `hold add <scope> <who> <lifts-when> <text>` / `hold lift <id> <who>` | The holds on the line, one record the industry's sessions share (see "Holds on the line"); `free` exits 0 when no live hold covers the issue, 2 when one does, any other exit when the record was not read |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests"); exits 2 when GitHub was not read and 3 when the factory's features were not read: report "could not read", not "nothing to write" |
 | `scripts/factory eras` | Outcomes per agent version (`millwright-improve`) |
-| `scripts/queue` / `queue '<move json>'` | Grant mode: the queue's order through `industry-foreman`, which keeps `tehas:next` on what it picks. Bare, it reads: one line of JSON whose `next` is what the queue picks next, in order; `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With one argument, a move as JSON such as `{"kind":"loose","issue":9,"at":0}`, it changes the order and reads it again; `scripts/queue --help` lists every move. Any other argument (`queue next`, `queue priority`) exits 64 with that usage |
+| `scripts/queue` / `queue '<move json>'` | Grant mode: the queue's order through `industry-workshop`, which keeps `tehas:next` on what it picks. Bare, it reads: one line of JSON whose `next` is what the queue picks next, in order; `generatedAt` is when GitHub was last read for it and `age` its seconds, so an old reading is not taken for a fresh one. With one argument, a move as JSON such as `{"kind":"loose","issue":9,"at":0}`, it changes the order and reads it again; `scripts/queue --help` lists every move. Any other argument (`queue next`, `queue priority`) exits 64 with that usage |
 | `scripts/approvals` | The pass's approval digest (see "One approval digest a pass"): the first 5 issues that wait for a person's approval, in the order the queue would start them, as `approve #<n> <url> <title>`, or `changed #<n> ...` for one listed before whose body was edited since; then `waiting <n> shown <k>`. An issue closed or already carrying `tehas:ready` or `tehas:refine` is left out. Exit 2 when GitHub was not read and 3 when the queue was not: send no digest that pass, and say why |
 | `scripts/reserved list` / `reserved is <issue>` / `reserved add <issue>...` / `reserved drop <issue>` / `reserved why <issue>` | The reserved issues; `is` exits 0 when the issue is reserved or a person holds it on GitHub (see "Holds"), 1 when neither, 2 when the hold was not read; `add` reserves more in the local settings, as when another session says it builds an issue by hand, and `drop` takes one back off them (never a person's hold); `why` says where a reservation comes from: the local list, the shared one, or a hold |
 | `scripts/release show <tracker>` | A release's parts and their states, merged changes no part covers, and whether it can be tagged (`millwright-release`) |
@@ -683,7 +683,7 @@ Queue only what the grant allows, and only what `mw-mem hold free <issue>`
 frees ("Holds on the line"): a retry of an issue a person approved,
 its body unchanged since, fewer times than the factory's
 `TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
-`scripts/queue`: `industry-foreman` puts `tehas:next` on what it picks and
+`scripts/queue`: `industry-workshop` puts `tehas:next` on what it picks and
 takes it off every other issue, so never set or remove `tehas:next` by
 hand. A state `scripts/queue` prints (`Running`, `Reserved`,
 `NeedsApproval`) is the queue's own reading, not evidence of who holds a

@@ -12,16 +12,16 @@
 #   waiting <n> shown <k>        how many wait in all, how many listed
 # Exit: industry-millwright's: 0 read, 2 GitHub not read, 3 the queue not
 # read, 78 the record does not read; 64 any argument; 78 settings missing or
-# industry-foreman or industry-millwright not on PATH.
+# industry-workshop or industry-millwright not on PATH.
 set -uo pipefail
 [ $# -eq 0 ] || { sed -n '8,15p' "$0" >&2; exit 64; }
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-for p in industry-foreman industry-millwright; do
+for p in industry-workshop industry-millwright; do
   command -v "$p" >/dev/null || { echo "millwright: approvals needs $p on PATH" >&2; exit 78; }
 done
 db=${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
 record="$(dirname "$db")/approvals/$MW_INDUSTRY/$MW_FACTORY"
-industry-foreman queue "$MW_FACTORY" |
+industry-workshop queue "$MW_FACTORY" |
   industry-millwright approvals --repo "$MW_REPO" --record "$record"
