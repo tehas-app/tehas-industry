@@ -267,6 +267,143 @@ check("a_phone_switches_chat_and_logbook", async () => {
   assert(getComputedStyle(root.querySelector(".tk-logbook")).display !== "none", "the switch did not show the logbook");
 });
 
+// ---- in the ticket wizard's frame ----
+
+const WIZARD = "http://wizard.tehas";
+const FRAMED = BASE + "?frame=1";
+
+// The page as the wizard's frame holds it: the wizard's window that posts
+// its session, and a stream read with fetch.
+async function framed(v, routes, events) {
+  const stage = document.getElementById("stage");
+  stage.replaceChildren();
+  const root = document.createElement("main");
+  root.className = "tk";
+  root.dataset.factory = "acme-web";
+  root.dataset.issue = "398";
+  root.dataset.login = "";
+  root.dataset.frame = "1";
+  root.dataset.parent = WIZARD;
+  stage.append(root);
+  const server = fakeServer(Object.assign({ ["GET " + FRAMED]: [200, v] }, routes || {}));
+  const inits = [];
+  const fetch = (url, opts = {}) => {
+    inits.push({ url, opts });
+    if (url === BASE + "/events?frame=1") {
+      const text = (events || []).map((e) => "event: " + e[0] + "\ndata: " + JSON.stringify(e[1]) + "\n\n").join("");
+      // Later than the page's first read, as a change comes after it.
+      return new Promise((r) => setTimeout(() => r(new Response(text, { status: 200 })), 20));
+    }
+    return server.fetch(url, opts);
+  };
+  const sent = [];
+  const wizard = { postMessage: (data, origin) => sent.push({ data, origin }) };
+  let listener = null;
+  const t = Ticket.start({ root, fetch, EventSource: null, parent: wizard, listen: (fn) => (listener = fn) });
+  const post = async (data, origin, source) => {
+    listener({ data, origin: origin || WIZARD, source: source || wizard });
+    await settle();
+  };
+  await settle();
+  return { root, server, inits, sent, wizard, post, t };
+}
+
+function walkView(may) {
+  return view({ walk: { may_withdraw: may, may_change: may, body: "What it asks for." }, state: { says: "Not assigned", tone: "idle" } });
+}
+
+function buttonsNamed(root, text) {
+  return [...root.querySelectorAll("button")].filter((b) => b.textContent === text);
+}
+
+check("the_frame_takes_its_session_only_from_the_wizard", async () => {
+  const f = await framed(walkView(true));
+  assert(f.sent.length === 1 && f.sent[0].data.ready === true && f.sent[0].origin === WIZARD, JSON.stringify(f.sent));
+  assert(f.inits.length === 0, "it asked before it had a session");
+  await f.post({ session: "s1" }, "http://evil.example");
+  await f.post({ session: "s1" }, WIZARD, {});
+  await f.post({ session: "" });
+  assert(f.inits.length === 0, "it took a session from another window or origin");
+  await f.post({ session: "s1" });
+  const first = f.inits[0];
+  assert(first.url === FRAMED, first.url);
+  assert(first.opts.headers["X-Industry-Session"] === "s1", "no session header");
+  assert(first.opts.credentials === "omit", "it sends cookies");
+  assert(f.inits.some((i) => i.url === BASE + "/events?frame=1" && i.opts.headers["X-Industry-Session"] === "s1"), "no fetch stream with the header");
+  assert(!JSON.stringify(f.inits.map((i) => i.url)).includes("s1"), "the session went into a URL");
+});
+
+check("after_filing_the_chat_opens_with_what_was_filed", async () => {
+  const f = await framed(walkView(true));
+  await f.post({ session: "s1", filed: true });
+  const open = f.root.querySelector(".tk-opening");
+  assert(open, "no opening");
+  assert(open.querySelector("p").textContent === "Filed as #398. Nothing is being worked on yet.", open.textContent);
+  const names = [...open.querySelectorAll("button")].map((b) => b.textContent);
+  assert(JSON.stringify(names) === JSON.stringify(["Ask for a plan", "Change it", "Withdraw"]), names.join(", "));
+  assert(!f.root.querySelector(".tk-links"), "the frame has the top bar");
+  for (const a of f.root.querySelectorAll("a")) assert(a.target === "_blank", "a link opens in the frame: " + a.href);
+  const wide = document.documentElement.scrollWidth;
+  assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
+});
+
+check("withdraw_and_change_are_not_shown_unless_offered", async () => {
+  const f = await framed(walkView(false));
+  await f.post({ session: "s1", filed: true });
+  assert(buttonsNamed(f.root, "Withdraw").length === 0, "Withdraw is shown");
+  assert(buttonsNamed(f.root, "Change it").length === 0, "Change it is shown");
+  assert(buttonsNamed(f.root, "Ask for a plan").length === 1, "no Ask for a plan");
+  // Outside the frame the page never offers them.
+  const plain = await page(walkView(true));
+  assert(buttonsNamed(plain.root, "Withdraw").length === 0, "Withdraw outside the frame");
+});
+
+check("withdraw_asks_why_then_posts_once", async () => {
+  const f = await framed(walkView(true), { ["POST " + BASE + "/withdraw?frame=1"]: [200, walkView(false)] });
+  await f.post({ session: "s1", filed: true });
+  buttonsNamed(f.root.querySelector(".tk-opening"), "Withdraw")[0].click();
+  await settle();
+  assert(f.server.posts(BASE + "/withdraw?frame=1").length === 0, "withdrawn without a reason");
+  f.root.querySelector(".tk-walk input").value = "Done another way";
+  f.root.querySelector(".tk-walk").requestSubmit();
+  await settle();
+  const posts = f.server.posts(BASE + "/withdraw?frame=1");
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ reason: "Done another way" }), JSON.stringify(posts));
+  assert(!f.root.querySelector(".tk-walk"), "the form stays");
+});
+
+check("change_it_shows_the_text_and_saves_it", async () => {
+  const f = await framed(walkView(true), { ["POST " + BASE + "/change?frame=1"]: [200, walkView(true)] });
+  await f.post({ session: "s1" });
+  f.root.querySelector('.tk-quick button[data-kind="change"]').click();
+  await settle();
+  const form = f.root.querySelector(".tk-change");
+  assert(form.querySelector("input").value === walkView(true).title, "the title is not shown");
+  assert(form.querySelector("textarea").value === "What it asks for.", "the text is not shown");
+  form.querySelector("textarea").value = "Better text";
+  form.requestSubmit();
+  await settle();
+  const posts = f.server.posts(BASE + "/change?frame=1");
+  assert(posts.length === 1 && JSON.parse(posts[0].body).body === "Better text", JSON.stringify(posts));
+});
+
+check("a_signed_out_frame_tells_the_wizard", async () => {
+  const f = await framed(walkView(true), { ["GET " + FRAMED]: [401, { error: "sign in first" }] });
+  await f.post({ session: "s1" });
+  assert(f.sent.some((m) => m.data.signed_out === true && m.origin === WIZARD), JSON.stringify(f.sent));
+  const g = await framed(walkView(true), {}, [["signed_out", { error: "sign in first" }]]);
+  await g.post({ session: "s1" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert(g.sent.some((m) => m.data.signed_out === true), "the stream's sign-out is not passed on");
+});
+
+check("the_fetch_stream_redraws_the_frame", async () => {
+  const f = await framed(walkView(true), {}, [["ticket", view({ walk: { may_withdraw: false, may_change: false, body: "" }, state: { says: "Being planned", tone: "run" } })]]);
+  await f.post({ session: "s1" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert(f.root.querySelector(".tk-state").textContent === "Being planned", "the stream did not redraw");
+});
+
 (async () => {
   const report = document.getElementById("report");
   let failed = 0;

@@ -10,14 +10,9 @@
 <link rel="stylesheet" href="/ticket.css">
 </head>
 <body>
-<header class="topbar">
-  <a class="mark" href="/"><img src="/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
-  <nav class="links tk-links">{{who}}<form class="signout" method="post" action="/auth/signout"><button type="submit">Sign out</button></form></nav>
-</header>
-<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{login}}">
+{{top}}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{login}}"{{frame}}>
   <noscript><p class="noscript">The ticket page needs JavaScript.</p></noscript>
 </main>
-<footer class="foot slim">{{foot}}</footer>
-<script src="/ticket.js"></script>
+{{bottom}}<script src="/ticket.js"></script>
 </body>
 </html>

@@ -420,19 +420,42 @@ async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
         let Some(n) = n.parse::<u64>().ok().filter(|n| *n > 0) else {
             return fail(400, "the number is not an issue's number");
         };
-        let (w, c) = if s.can_read {
-            match seen(env, person, repo, n).await {
-                Ok(t) => (t.may_withdraw(person, &s), t.may_change(person, &s)),
-                Err(r) => return r,
-            }
-        } else {
-            (false, false)
+        let (w, c) = match may_walk_back(env, person, repo, &s, n).await {
+            Ok(x) => x,
+            Err(r) => return r,
         };
         out["number"] = json!(n);
         out["may_withdraw"] = json!(w);
         out["may_change"] = json!(c);
     }
     ok(out)
+}
+
+/// Whether the person may withdraw issue `n` of `factory`, and change it:
+/// what `who` says of a number, for the ticket page in the wizard's frame.
+pub async fn may(
+    env: &Env<'_>,
+    person: &Person,
+    factory: &str,
+    n: u64,
+) -> Result<(bool, bool), Reply> {
+    let repo = repo_of(env, factory)?;
+    let s = standing(env, person, factory, repo).await?;
+    may_walk_back(env, person, repo, &s, n).await
+}
+
+async fn may_walk_back(
+    env: &Env<'_>,
+    person: &Person,
+    repo: &str,
+    s: &Standing,
+    n: u64,
+) -> Result<(bool, bool), Reply> {
+    if !s.can_read {
+        return Ok((false, false));
+    }
+    let t = seen(env, person, repo, n).await?;
+    Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
 async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {

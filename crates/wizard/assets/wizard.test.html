@@ -13,10 +13,12 @@
       --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
 
   ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
-  chip-press, close, review, filed, cannot, busy, behind. ?theme= is light or dark. The page drives the
+  chip-press, close, review, filed, handoff, cannot, busy, behind. ?theme= is light or dark. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
+  "handoff" frames a ticket page of this page's own origin, so serve the
+  folder over http for it (python3 -m http.server).
 -->
 </head>
 <body>
@@ -95,7 +97,7 @@ window.fetch = function (url, init) {
   if (!session) return json(401, { error: "Sign in to carry on. Your drafts are kept.", sign_in: true });
   const can_file = state !== "cannot";
   if (path === "drafts" && method === "GET") {
-    const list = ["drafts", "discard-all", "review", "filed", "busy", "behind"].includes(state) ? lists.three : [];
+    const list = ["drafts", "discard-all", "review", "filed", "handoff", "busy", "behind"].includes(state) ? lists.three : [];
     const out = { login: "ann", can_file, audience: "This will be public on GitHub.", drafts: list };
     if (!can_file) out.notice = "You can't open issues on acme/app, so a ticket can't be filed from here.";
     return json(200, out);
@@ -274,6 +276,33 @@ const drive = {
     await until("the filed ticket", () => shows("Filed as #470. Nothing is being worked on yet."));
     check(calls.filter((c) => /\/file$/.test(c.path)).length === 1, "it did not file once");
   },
+  // After filing, the dock holds the ticket's page in the frame form and
+  // posts it the session when that frame asks, on its origin alone.
+  async handoff() {
+    await this.review();
+    await press("File it on GitHub");
+    await until("the ticket's frame", () => document.querySelector("#log iframe"));
+    const frame = document.querySelector("#log iframe");
+    check(frame.getAttribute("src") === location.origin + "/acme/ticket/470?frame=1", "the frame is at " + frame.getAttribute("src"));
+    check(!frame.getAttribute("src").includes("frame-session-1"), "the session is in the frame's address");
+    check(document.getElementById("box").hidden, "the wizard's box shows over the ticket's own");
+    await new Promise((ok) => (frame.contentDocument && frame.contentDocument.readyState === "complete" ? ok() : frame.addEventListener("load", ok, { once: true })));
+    const got = [];
+    frame.contentWindow.postMessage = (data, origin) => got.push({ data, origin });
+    const ask = (origin, source) => window.dispatchEvent(new MessageEvent("message", { data: { ready: true }, origin, source }));
+    ask("http://evil.test", frame.contentWindow);
+    ask(location.origin, window);
+    await tick(50);
+    check(got.length === 0, "the session went to another origin or window");
+    ask(location.origin, frame.contentWindow);
+    await tick(50);
+    check(got.length === 1 && got[0].origin === location.origin, "the session was not posted to the frame's origin: " + JSON.stringify(got));
+    check(got.length === 1 && got[0].data.session === "frame-session-1" && got[0].data.filed === true, "the frame was not told the session and that it was filed");
+    // The frame's sign-out brings back the wizard's sign-in.
+    window.dispatchEvent(new MessageEvent("message", { data: { signed_out: true }, origin: location.origin, source: frame.contentWindow }));
+    await until("the sign-in button", () => buttonNamed("Sign in"));
+    check(!document.querySelector("#log iframe"), "the ticket's frame stays after a sign-out");
+  },
   async cannot() {
     await signIn();
     await until("the notice", () => shows("You can't open issues on acme/app"));
@@ -316,6 +345,7 @@ async function run() {
   const main = document.importNode(parsed.getElementById("wizard"), true);
   main.dataset.factory = "acme";
   main.dataset.landing = LANDING;
+  main.dataset.tickets = state === "handoff" ? location.origin : "";
   document.body.prepend(main);
   const script = document.createElement("script");
   script.src = "wizard.js";

@@ -51,11 +51,36 @@ pub fn chat(login: Option<&str>) -> String {
 /// and the logbook from the page's JSON; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     TICKET_HTML
+        .replace("{{top}}", TICKET_TOP)
+        .replace(
+            "{{bottom}}",
+            "<footer class=\"foot slim\">{{foot}}</footer>\n",
+        )
+        .replace("{{frame}}", "")
         .replace("{{factory}}", &escape(factory))
         .replace("{{issue}}", &issue.to_string())
         .replace("{{login}}", &escape(login.unwrap_or("")))
         .replace("{{who}}", &who(login))
         .replace("{{foot}}", &foot())
+}
+
+/// The ticket page's top bar, with Sign out.
+const TICKET_TOP: &str = "<header class=\"topbar\">\n  <a class=\"mark\" href=\"/\"><img src=\"/favicon.svg\" alt=\"\" width=\"26\" height=\"26\"> tehas industry <small>{{factory}}</small></a>\n  <nav class=\"links tk-links\">{{who}}<form class=\"signout\" method=\"post\" action=\"/auth/signout\"><button type=\"submit\">Sign out</button></form></nav>\n</header>\n";
+
+/// The ticket page as the wizard's frame shows it, in the dock: no top bar
+/// and no foot, since the dock has its own, and no login, since the frame
+/// is signed in by the session the wizard's page at `parent` posts to it.
+pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
+    TICKET_HTML
+        .replace("{{top}}", "")
+        .replace("{{bottom}}", "")
+        .replace(
+            "{{frame}}",
+            &format!(" data-frame=\"1\" data-parent=\"{}\"", escape(parent)),
+        )
+        .replace("{{factory}}", &escape(factory))
+        .replace("{{issue}}", &issue.to_string())
+        .replace("{{login}}", "")
 }
 
 /// Who is signed in, for the top bar, before the Sign out button.
