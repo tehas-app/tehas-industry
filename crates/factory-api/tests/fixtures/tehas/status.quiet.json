@@ -16,5 +16,18 @@
   "planning": [],
   "demand": null,
   "hold": null,
-  "room": null
+  "held": [],
+  "room": null,
+  "versions": {
+    "platform": {
+      "release": null,
+      "latest": null,
+      "behind": null
+    },
+    "rukas": {
+      "version": null,
+      "latest": null,
+      "behind": null
+    }
+  }
 }
