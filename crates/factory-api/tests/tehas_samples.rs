@@ -73,6 +73,14 @@ fn a_busy_factory() {
         (Some(0), Some(1), Some(2), Some(1))
     );
     assert_eq!(room.least(), Some(0));
+
+    let v = s.versions.unwrap();
+    assert_eq!(v.platform.release.as_deref(), Some("v0.11.0"));
+    assert_eq!(v.platform.latest.as_deref(), Some("v0.11.0"));
+    assert_eq!(v.platform.behind, Some(false));
+    assert_eq!(v.rukas.version.as_deref(), Some("v0.14.53"));
+    assert_eq!(v.rukas.latest.as_deref(), Some("v0.14.54"));
+    assert_eq!(v.rukas.behind, Some(true));
 }
 
 /// An idle factory: what can be left out is left out, what can be null is.
@@ -95,6 +103,8 @@ fn a_quiet_factory() {
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);
     assert_eq!(s.room, None);
+    // tehas says it does not know: every value stays unknown.
+    assert_eq!(s.versions, Some(factory_api::Versions::default()));
 }
 
 #[test]

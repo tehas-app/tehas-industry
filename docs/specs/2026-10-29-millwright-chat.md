@@ -417,6 +417,27 @@ GitHub is reached directly with the millwright App's token: `gh` with
 log (rule 5). `industry-chat` mints the installation token from the App's
 key and renews it before it expires.
 
+**A finished cycle: the factory opens the pull request.** A cycle can
+finish its change and stop on a failure outside it. An SSH session takes
+such a cycle over with `factory takeover`, which reads the kept workspace;
+the chat has no SSH and does not develop. Owner's decision, 2026-10-30:
+the factory opens the pull request, and the App's permissions stay as they
+are. From tehas v0.25.1, a factory whose `tehas api --json` lists the
+feature `finish` takes an ask on the issue: a comment whose first line is
+`<!-- tehas:millwright issue=<n> action=finish -->`, the reason after it,
+then the label `tehas:finish` from the same login within ten minutes. The
+poll runs `tehas-cycle finish`, which pushes the kept workspace's commits
+to a new branch and opens a draft pull request whose body carries the
+reason, then answers on the issue with the draft's link or why not (tehas
+`host/docs/api.md`, "The finish ask"). The millwright may ask within the
+grant's rules, the same as for a retry. The chat asks only on a factory
+whose features it read through the gate's `factory api` and that lists
+`finish`, and only when the failure is outside the change by the skill's
+rule; what it cannot check without running the tests itself goes to the
+administrator instead. The label is made by `tehas labels` on the factory's
+repository, which the owner runs. The skill's tehas adapter, "Asking the
+factory to finish", has the steps.
+
 A change between factories (a factory's `priority` in `factory.toml`) stays
 a pull request to the settings repository. Millwright may open it; a person
 merges it (rule 6).
@@ -465,7 +486,8 @@ Three layers, so no single one has to hold:
    Contents write on a factory's repository, so it cannot push code even if
    the prompt fails *(builder's call: bringing a pull request up to date is
    the factory refresh's work, and the skill never pushes to a run's
-   branch)*. The MCP keys read only. The gate allows only `status --json`,
+   branch)*. A finished cycle's pull request does not change that: the
+   factory pushes it, on the chat's ask ("Reaching a factory"). The MCP keys read only. The gate allows only `status --json`,
    `usage --json`, `live --json`, drain, undrain, a read of the factory's hold note, API and disk and a run of its
    own cleaner. The container has no factory's credentials and no
    deploy key that can write. pi holds no gateway key ("Models"), and its
