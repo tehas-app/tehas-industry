@@ -2,7 +2,10 @@
 # Runs one adapter verb against the configured factory.
 #
 # Usage: MW_FACTORY=<name> factory <verb> [args]
-#   status               the factory's state, in its own words
+#   status               the factory's state, in its own words, in short
+#                        lines
+#   status --json        the same as the factory's whole object, for a
+#                        field the lines leave out
 #   status --sweep       the same in words every adapter shares, for
 #                        scripts/industry, one fact a line:
 #                          health <pass|warn|fail|stale> [why]
@@ -120,7 +123,7 @@ set -uo pipefail
 mw_load || exit
 case "${1:-}" in
   status | decisions | history | park-evidence | follow | eras | chain | overlap | takeover | stuck | titles | stale | merges | disk | clean) ;;
-  *) sed -n '2,116p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,119p' "$0" >&2; exit 64 ;;
 esac
 # The chat reads the factory's events itself, and a watch started in the
 # background outlives the agent at every shift change.

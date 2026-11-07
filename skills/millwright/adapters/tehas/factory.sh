@@ -116,7 +116,11 @@ if [ "$reach" = mcp ]; then
         printf '%s\n' "${line:-disk unknown}"
         exit 0
       fi
-      exec industry-mcp status
+      case "${2:-}" in
+        '') exec industry-mcp status ;;
+        --json) exec industry-mcp status --json ;;
+        *) echo "millwright: status: unknown argument: $2" >&2; exit 64 ;;
+      esac
       ;;
     history)
       if [ -n "${2:-}" ]; then
@@ -195,7 +199,12 @@ fi
 
 case "$1" in
   status)
+    if [ "${2:-}" = --json ]; then
+      on_host 'tehas/bin/tehas status --json'
+      exit
+    fi
     if [ "${2:-}" != --sweep ]; then
+      [ -z "${2:-}" ] || { echo "millwright: status: unknown argument: $2" >&2; exit 64; }
       on_host 'tehas/bin/tehas status' || exit 1
       exit 0
     fi

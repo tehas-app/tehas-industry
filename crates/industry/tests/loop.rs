@@ -2149,9 +2149,9 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
 /// the loop and `industry status` use for it.
 #[test]
 fn the_millwright_skill_says_what_to_do_with_a_stuck_report() {
-    let skill = include_str!("../../../skills/millwright/SKILL.md");
+    let skill = include_str!("../../../skills/millwright/references/stuck-factory.md");
     for want in [
-        "### A factory reported stuck",
+        "## A factory reported stuck",
         "`<factory>: stuck: ...`",
         "no longer stuck",
         "(stuck <n> s: nothing started)",
