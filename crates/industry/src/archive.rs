@@ -21,7 +21,7 @@
 //! The export and `mktemp` are asked quietly, because what matters is their
 //! answer and not their progress; the copy and the cleanup are said.
 
-use std::fs::{OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -568,4 +568,67 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
         return Err(format!("{}: not a directory", dir.display()));
     }
     Ok(())
+}
+
+/// Take the lock one run of `project` holds, making its history directory
+/// first: on a factory never archived the directory is not there yet, and
+/// the lock is the first thing a run writes.
+pub fn lock(dir: &Path, project: &str) -> Result<File, crate::Locked> {
+    let history = history_dir(dir, project);
+    std::fs::create_dir_all(&history)
+        .map_err(|e| crate::Locked::Failed(format!("{}: {e}", history.display())))?;
+    set_mode(&history, HISTORY_DIR_MODE).map_err(crate::Locked::Failed)?;
+    crate::lock_as(&history, LOCK)
+}
+
+/// What a run of the archive job needs besides the machine: `[archive]
+/// dir`, checked, and the warehouse's URL and key when `[warehouse]` is set.
+/// `factory archive` and `factory upgrade` both make it before they touch a
+/// machine. Not `Debug`: it holds the key.
+pub struct Job {
+    pub dir: PathBuf,
+    warehouse: Option<(String, String)>,
+}
+
+/// Why a [`Job`] could not be made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unready {
+    /// A setting or secret industry cannot use: the commands exit 78.
+    Settings(String),
+    /// The archive directory is not one industry can write into.
+    Failed(String),
+}
+
+impl Job {
+    /// The job of these settings, or None without `[archive]`. A directory
+    /// that is not there fails before the key is read, as the command did.
+    pub fn new(
+        settings: &settings::Settings,
+        secrets: Option<&Path>,
+    ) -> Result<Option<Job>, Unready> {
+        let Some(archive) = settings.archive.as_ref() else {
+            return Ok(None);
+        };
+        check_dir(&archive.dir).map_err(Unready::Failed)?;
+        // The key before the machine: a warehouse with no key is a missing
+        // setting (AGENTS.md rule 2).
+        let warehouse = match settings.warehouse.as_ref() {
+            None => None,
+            Some(w) => Some((
+                w.url.clone(),
+                analytics::key(secrets).map_err(Unready::Settings)?,
+            )),
+        };
+        Ok(Some(Job {
+            dir: archive.dir.clone(),
+            warehouse,
+        }))
+    }
+
+    /// The warehouse's post, None without `[warehouse]`.
+    pub fn post(&self) -> Option<analytics::Post<'_>> {
+        self.warehouse
+            .as_ref()
+            .map(|(url, key)| analytics::Post { url, key })
+    }
 }
