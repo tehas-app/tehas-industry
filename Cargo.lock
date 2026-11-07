@@ -652,6 +652,7 @@ dependencies = [
  "control",
  "decision",
  "factory-api",
+ "fleet",
  "futures-util",
  "gateway",
  "github-app",
