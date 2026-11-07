@@ -14,6 +14,12 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// This program's release tag, as `industry version` prints it: how a
+/// laptop asks a host which release it runs.
+pub fn tag() -> String {
+    format!("v{}", version())
+}
+
 /// `uname -m` as a release's architecture.
 pub fn arch(uname_m: &str) -> Result<&'static str, String> {
     match uname_m.trim() {

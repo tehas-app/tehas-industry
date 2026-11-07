@@ -31,7 +31,7 @@ pub struct Approval {
 }
 
 /// Where the laptop reaches the host, the way `ssh` takes it.
-fn checked(target: &str) -> Result<&str, String> {
+pub(crate) fn checked(target: &str) -> Result<&str, String> {
     if target.is_empty() || target.starts_with('-') || target.contains(char::is_whitespace) {
         return Err(format!("{target:?} is not a host to ssh to"));
     }
@@ -42,6 +42,14 @@ fn on_host(target: &str, args: &[&str]) -> Vec<String> {
     let mut a = vec![target.to_owned(), "sudo".to_owned(), "-u".to_owned()];
     a.push(USER.to_owned());
     a.extend(args.iter().map(|x| (*x).to_owned()));
+    a
+}
+
+/// A command run as root on the host: `systemd-run` starts a system unit
+/// only for root.
+pub(crate) fn on_root(target: &str, args: &[String]) -> Vec<String> {
+    let mut a = vec![target.to_owned(), "sudo".to_owned()];
+    a.extend_from_slice(args);
     a
 }
 
