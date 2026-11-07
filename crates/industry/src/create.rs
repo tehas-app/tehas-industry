@@ -1214,7 +1214,7 @@ pub struct InstancePush<'a> {
     /// from. Not pushed as a directory.
     pub dir: &'a Path,
     /// The names tehas reads in its instance directory: `instance.env`,
-    /// `models.json`, `settings.json`, and nothing else. `settings` gates
+    /// `models.json`, `settings.json`, `sandbox.Dockerfile`, and nothing else. `settings` gates
     /// the names a factory's directory may hold when the command reads it;
     /// this is the last gate before they reach a command line.
     pub files: &'a [String],
@@ -1226,7 +1226,12 @@ pub struct InstancePush<'a> {
 }
 
 /// The file of a factory's directory tehas reads in its instance, by name.
-const INSTANCE_NAMES: [&str; 3] = ["instance.env", settings::MODELS, "settings.json"];
+const INSTANCE_NAMES: [&str; 4] = [
+    "instance.env",
+    settings::MODELS,
+    "settings.json",
+    "sandbox.Dockerfile",
+];
 
 /// The pushes of the instance files tehas reads: the files the image is
 /// built on. `install` pushes them inside its own steps; an upgrade from a
