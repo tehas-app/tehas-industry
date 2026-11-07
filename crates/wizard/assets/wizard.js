@@ -1,10 +1,10 @@
 // The ticket wizard's page: a chat with buttons in a frame on one factory's
 // dashboard. It holds the frame's session in memory only and sends it as a
 // header. Nothing here writes to GitHub: the one call that files is made by
-// the page's file button, in its own bar, and the service and foreman do the rest.
+// the page's file button, in its own bar, and the service and the workshop do the rest.
 //
-// After filing, the page holds the ticket's page on foreman's chat site in a
-// frame of its own, and posts it the session when that frame asks, to its
+// After filing, the page holds the ticket's page on the workshop's chat site
+// in a frame of its own, and posts it the session when that frame asks, to its
 // exact origin. The session is never in an address, so the person does not
 // sign in twice and nothing outside the two pages sees it.
 "use strict";
@@ -13,7 +13,7 @@
   const root = document.getElementById("wizard");
   const factory = root.dataset.factory || "";
   const landing = root.dataset.landing || "";
-  // foreman's chat site, whose ticket pages this page frames after filing.
+  // the workshop's chat site, whose ticket pages this page frames after filing.
   const tickets = root.dataset.tickets || "";
   const api = "/api/" + encodeURIComponent(factory) + "/";
 
@@ -30,7 +30,7 @@
   const box = document.getElementById("text");
 
   const GENERIC = "Something went wrong. Your draft is kept.";
-  // The line foreman puts first in every body it files.
+  // The line the workshop puts first in every body it files.
   const SHAPED = "Shaped with the ticket wizard.";
   const CANNOT_FILE = "You can't open issues on this project, so a ticket can't be filed from here.";
   const NOT_THIS = "No, something new";
@@ -269,7 +269,7 @@
     return /^https?:\/\/[^\/?#@\s]+$/.test(landing);
   }
 
-  // Fail closed: without foreman's chat site there is no ticket page to show.
+  // Fail closed: without the workshop's chat site there is no ticket page to show.
   function ticketsOk() {
     return /^https?:\/\/[^\/?#@\s]+$/.test(tickets);
   }
@@ -669,7 +669,7 @@
   }
 
   // The dock moves to the new ticket's page, whose chat carries on from
-  // here. Without foreman's chat site to frame, it says where the ticket is.
+  // here. Without the workshop's chat site to frame, it says where the ticket is.
   function renderFiled() {
     const f = S.filed;
     header(f.title || "New ticket", null);

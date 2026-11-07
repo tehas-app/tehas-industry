@@ -14,11 +14,11 @@ use concierge::model::Gateway;
 use wizard::app::App as GithubApp;
 use wizard::checkout::Checkout;
 use wizard::config::{self, Config};
-use wizard::foreman::Foreman;
 use wizard::issues::Issues;
 use wizard::store::Store;
 use wizard::tools::Tools;
 use wizard::web::App;
+use wizard::workshop::Workshop;
 use wizard::{Secret, Token};
 
 const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --secrets DIR
@@ -26,9 +26,9 @@ const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --se
           --config   its config.json
           --state    where it keeps its drafts and each factory's checkout
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: millwright's gateway key, and foreman's
-                     INDUSTRY_FOREMAN_APP_KEY when the config names an app
-  The key foreman takes from the wizard is INDUSTRY_WIZARD_KEY in the
+                     variable: millwright's gateway key, and the workshop's
+                     INDUSTRY_WORKSHOP_APP_KEY when the config names an app
+  The key the workshop takes from the wizard is INDUSTRY_WIZARD_KEY in the
   environment.
 exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or wrong";
 
@@ -79,7 +79,7 @@ fn parse(args: &[String]) -> Result<Serve, String> {
 struct Ready {
     config: Config,
     gateway_key: String,
-    foreman_key: String,
+    workshop_key: String,
     app: Option<GithubApp>,
 }
 
@@ -89,8 +89,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let gateway_key = config::secret(&s.secrets.join(settings::gateway_key_env(config::CALLER)))
         .map_err(|e| problems.push(e))
         .unwrap_or_default();
-    // In the environment, as foreman reads its own: never on a command line.
-    let foreman_key = std::env::var(settings::WIZARD_KEY)
+    // In the environment, as the workshop reads its own: never on a command line.
+    let workshop_key = std::env::var(settings::WIZARD_KEY)
         .ok()
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
@@ -116,7 +116,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     Ok(Ready {
         config,
         gateway_key,
-        foreman_key,
+        workshop_key,
         app,
     })
 }
@@ -180,10 +180,10 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let foreman = match Foreman::new(
-        &r.config.foreman.url,
-        &r.config.foreman.landing,
-        Secret::new(r.foreman_key),
+    let workshop = match Workshop::new(
+        &r.config.workshop.url,
+        &r.config.workshop.landing,
+        Secret::new(r.workshop_key),
     ) {
         Ok(f) => f,
         Err(e) => {
@@ -193,7 +193,7 @@ async fn serve(s: Serve) -> ExitCode {
     };
     let model = Gateway::new(&r.config.gateway_url, &w.pool, r.gateway_key, &w.model);
     let token = Arc::new(Token::default());
-    let mut app = App::new(model, store, foreman, w.limits);
+    let mut app = App::new(model, store, workshop, w.limits);
     for (name, f) in &r.config.factories {
         let checkout = Checkout::at(&checkouts.join(name), &f.repo);
         let tools = Tools::new(

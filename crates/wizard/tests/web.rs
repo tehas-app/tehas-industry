@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use wizard::Secret;
 use wizard::decide::Kind;
-use wizard::foreman::Foreman;
 use wizard::web::{self, App};
+use wizard::workshop::Workshop;
 
 const NOW: i64 = 1_800_000_000;
 const DAY: i64 = 86_400;
@@ -23,7 +23,7 @@ const SESSION: &str = "frame-session-1";
 struct World {
     app: Arc<App<Shared>>,
     model: Arc<Script>,
-    foreman: fake::Fake,
+    workshop: fake::Fake,
     github: fake::Fake,
     clock: Arc<AtomicI64>,
     _dir: common::Tmp,
@@ -44,15 +44,15 @@ fn world_gated(
 ) -> World {
     let dir = common::tmp("web");
     let github = fake::start();
-    let foreman = fake::start();
-    foreman.set("/wizard/who", 200, &who("ann", true, true, "public"));
+    let workshop = fake::start();
+    workshop.set("/wizard/who", 200, &who("ann", true, true, "public"));
     let (tools, _) = common::tools(&dir, &github.url);
     let tools = tools.with_limits(limits);
     let model = Arc::new(Script::new(answers));
     let clock = Arc::new(AtomicI64::new(NOW));
     let at = Arc::clone(&clock);
-    let f = Foreman::new(
-        &foreman.url,
+    let f = Workshop::new(
+        &workshop.url,
         "http://industry.example.org",
         Secret::new("wizard-key"),
     )
@@ -68,7 +68,7 @@ fn world_gated(
     World {
         app: Arc::new(app),
         model,
-        foreman,
+        workshop,
         github,
         clock,
         _dir: dir,
@@ -182,7 +182,7 @@ async fn a_whole_talk_closed_before_filing_makes_no_github_write() {
     assert_eq!(s, 200);
     assert!(w.github.asked("/search/issues") > 0);
     assert!(w.github_writes().is_empty(), "{:?}", w.github_writes());
-    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
     let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(list["drafts"][0]["id"], id);
     assert_eq!(list["drafts"][0]["kept"], true);
@@ -191,7 +191,7 @@ async fn a_whole_talk_closed_before_filing_makes_no_github_write() {
 async fn filed_world() -> (World, i64, u64) {
     let w = world(talk());
     w.github.set("/search/issues", 200, &json!({"items": []}));
-    w.foreman.set(
+    w.workshop.set(
         "/wizard/file",
         200,
         &json!({"number": 12, "url": "https://github.com/acme/app/issues/12"}),
@@ -213,9 +213,9 @@ async fn file_twice_files_once() {
     let (s, second) = w.ask("POST", &path, Some(json!({"version": v}))).await;
     assert_eq!(s, 200, "{second}");
     assert_eq!(second, first);
-    assert_eq!(w.foreman.asked("/wizard/file"), 1);
+    assert_eq!(w.workshop.asked("/wizard/file"), 1);
     let sent = w
-        .foreman
+        .workshop
         .seen()
         .into_iter()
         .find(|s| s.path == "/wizard/file")
@@ -250,9 +250,9 @@ async fn file_twice_files_once() {
 }
 
 #[tokio::test]
-async fn a_409_from_foreman_passes_through_and_the_draft_stays_unfiled() {
+async fn a_409_from_workshop_passes_through_and_the_draft_stays_unfiled() {
     let (w, id, v) = filed_world().await;
-    w.foreman.set(
+    w.workshop.set(
         "/wizard/file",
         409,
         &json!({"error": "Wait a few minutes, then press File again."}),
@@ -345,7 +345,7 @@ async fn discard_all_with_a_wrong_count_is_refused() {
 async fn a_person_who_cannot_read_gets_no_tool() {
     let w = world(talk());
     let (id, v) = w.start("feature").await;
-    w.foreman
+    w.workshop
         .set("/wizard/who", 200, &who("ann", false, false, "private"));
     for (method, path, body) in [
         ("GET", "/api/acme/drafts".to_owned(), None),
@@ -373,7 +373,7 @@ async fn a_person_who_cannot_read_gets_no_tool() {
 #[tokio::test]
 async fn a_person_who_cannot_file_is_told_before_starting() {
     let w = world(Vec::new());
-    w.foreman
+    w.workshop
         .set("/wizard/who", 200, &who("ann", true, false, "public"));
     let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(list["can_file"], false);
@@ -394,7 +394,7 @@ async fn a_signed_out_session_keeps_the_draft() {
     let w = world(vec![says("What went wrong?")]);
     let (id, v) = w.start("bug").await;
     w.say(id, v, "the panel is empty").await;
-    w.foreman
+    w.workshop
         .set("/wizard/who", 401, &json!({"error": "sign in first"}));
     let (s, a) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(s, 401);
@@ -402,7 +402,7 @@ async fn a_signed_out_session_keeps_the_draft() {
     let (s, _) = w.show(id).await;
     assert_eq!(s, 401);
     // Signed in again, the draft is there as it was.
-    w.foreman
+    w.workshop
         .set("/wizard/who", 200, &who("ann", true, true, "public"));
     let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(list["drafts"][0]["id"], id);
@@ -414,7 +414,7 @@ async fn a_signed_out_session_keeps_the_draft() {
 async fn another_persons_draft_is_404() {
     let w = world(Vec::new());
     let (id, v) = w.start("bug").await;
-    w.foreman
+    w.workshop
         .set("/wizard/who", 200, &who("bob", true, true, "public"));
     let base = format!("/api/acme/drafts/{id}");
     for (method, path, body) in [
@@ -440,7 +440,7 @@ async fn another_persons_draft_is_404() {
     assert_eq!(list["drafts"], json!([]));
     // Ann's draft is still there for her.
     assert!(w.app.store().owned(id, "acme", "ann").unwrap().is_some());
-    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
 #[tokio::test]
@@ -509,7 +509,7 @@ async fn change_before_the_card_leaves_nothing_to_file() {
         )
         .await;
     assert_eq!((s, a["error"].as_str()), (409, Some(web::NOTHING_TO_FILE)));
-    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
 #[tokio::test]
@@ -595,9 +595,9 @@ async fn a_limit_hit_keeps_the_draft_and_says_which() {
 async fn pages_send_frame_ancestors_of_their_dashboard_only() {
     let dir = common::tmp("web-pages");
     let github = fake::start();
-    let foreman = fake::start();
-    let f = Foreman::new(
-        &foreman.url,
+    let workshop = fake::start();
+    let f = Workshop::new(
+        &workshop.url,
         "http://industry.example.org",
         Secret::new("k"),
     )
@@ -644,15 +644,15 @@ async fn pages_send_frame_ancestors_of_their_dashboard_only() {
         .unwrap()
         .to_owned();
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-    // Without a session nothing is asked of foreman.
+    // Without a session nothing is asked of workshop.
     assert_eq!(res.status(), 401);
-    assert!(foreman.seen().is_empty());
+    assert!(workshop.seen().is_empty());
 }
 
 #[tokio::test]
-async fn session_takes_the_code_through_foreman() {
+async fn session_takes_the_code_through_workshop() {
     let w = world(Vec::new());
-    w.foreman
+    w.workshop
         .set("/wizard/take", 200, &json!({"session": "new-session"}));
     let req = Request::post("/api/acme/session")
         .header("content-type", "application/json")
@@ -665,7 +665,7 @@ async fn session_takes_the_code_through_foreman() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["session"], "new-session");
-    let sent = w.foreman.seen();
+    let sent = w.workshop.seen();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].path, "/wizard/take");
     assert_eq!(sent[0].headers["x-industry-wizard"], "wizard-key");
@@ -701,7 +701,7 @@ async fn file_while_a_turn_runs_is_busy() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let w = world_gated(WizardLimits::default(), talk(), Some(Arc::clone(&gate)));
     w.github.set("/search/issues", 200, &json!({"items": []}));
-    w.foreman
+    w.workshop
         .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
     let (id, v) = w.start("feature").await;
     gate.add_permits(2);
@@ -719,7 +719,7 @@ async fn file_while_a_turn_runs_is_busy() {
         .await;
     assert_eq!(s, 409, "{a}");
     assert_eq!(a["error"], web::BUSY_FILE);
-    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
     gate.add_permits(2);
     w.app.settled().await;
 }
@@ -728,7 +728,7 @@ async fn file_while_a_turn_runs_is_busy() {
 async fn a_press_from_before_propose_ticket_is_stale() {
     let w = world(talk());
     w.github.set("/search/issues", 200, &json!({"items": []}));
-    w.foreman
+    w.workshop
         .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
     let (id, v) = w.start("feature").await;
     let v = w.say(id, v, "I want tokens per day").await;
@@ -740,7 +740,7 @@ async fn a_press_from_before_propose_ticket_is_stale() {
     let (s, a) = w.ask("POST", &path, Some(json!({"version": before}))).await;
     assert_eq!(s, 409, "{a}");
     assert_eq!(a["stale"], true);
-    assert_eq!(w.foreman.asked("/wizard/file"), 0);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
     let now = w.show(id).await.1["draft"]["version"].as_u64().unwrap();
     assert!(now > before);
     let (s, _) = w.ask("POST", &path, Some(json!({"version": now}))).await;
@@ -796,9 +796,9 @@ async fn the_stream_ends_when_the_draft_is_gone() {
     assert!(body.frame().await.is_none());
 }
 
-/// foreman that takes its time to file: `who` answers at once, `file` after
+/// workshop that takes its time to file: `who` answers at once, `file` after
 /// half a second.
-fn slow_foreman(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
+fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
     use hyper::service::service_fn;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -833,16 +833,16 @@ fn slow_foreman(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
     url
 }
 
-/// A world whose foreman takes half a second to file, and how many it filed.
+/// A world whose workshop takes half a second to file, and how many it filed.
 fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
     let dir = common::tmp(name);
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let url = slow_foreman(Arc::clone(&files));
+    let url = slow_workshop(Arc::clone(&files));
     let (tools, _) = common::tools(&dir, &github.url);
     let model = Arc::new(Script::new(talk()));
-    let f = Foreman::new(&url, "http://industry.example.org", Secret::new("k")).unwrap();
+    let f = Workshop::new(&url, "http://industry.example.org", Secret::new("k")).unwrap();
     let mut app = App::new(
         Shared(Arc::clone(&model), None),
         common::store(&dir),
@@ -854,7 +854,7 @@ fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
     let w = World {
         app: Arc::new(app),
         model,
-        foreman: fake::start(),
+        workshop: fake::start(),
         github,
         clock: Arc::new(AtomicI64::new(NOW)),
         _dir: dir,
@@ -874,7 +874,7 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
         .unwrap();
     let press = tokio::spawn(Arc::clone(&w.app).handle(req));
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    // The page goes away while foreman files.
+    // The page goes away while workshop files.
     press.abort();
     let mut filed = None;
     for _ in 0..100 {

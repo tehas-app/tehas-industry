@@ -439,7 +439,7 @@ fn by_issue_adds_up_the_last_eight_days_of_one_factory_by_issue() {
     let a = usage::answer(now(), no_live(), 0, &stored, 0, None, FACTORY);
     // The wire shape of the key, spelled here rather than derived from the
     // type: the answer is keyed by the one factory the request named, and the
-    // rows under it are what `foreman`'s `read_tokens` reads.
+    // rows under it are what `workshop`'s `read_tokens` reads.
     assert_eq!(
         serde_json::to_value(&a.by_issue).unwrap(),
         json!({"acme-web": {"101": {"input": 1203, "output": 304},

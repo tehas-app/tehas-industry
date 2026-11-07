@@ -31,7 +31,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
-       industry foreman create --repo DIR --secrets DIR [--skills DIR]
+       industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry concierge create --repo DIR --secrets DIR
        industry concierge status
 
@@ -125,11 +125,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
-  millwright-gate the forced command of foreman's SSH key: runs
+  millwright-gate the forced command of workshop's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   usage --json <project>, or factory drain, undrain, hold, api,
                   disk [--full], clean [--dry-run] or history <project> for a factory of
-                  [foreman], with
+                  [workshop], with
                   --state for status, and for usage unless [gateway] records
                   is set: the gateway's state directory is beside it.
                   A drain through the gate keeps a hold note by the chat, and
@@ -145,27 +145,29 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   its lines cursor), it exits 78 before the panel sees an
                   answer, as a host fault is not a factory with no work.
                   One read per project: a second one exits 75.
-                  Anything else exits 77, and settings without [foreman] exit 78,
+                  Anything else exits 77, and settings without [workshop] exit 78,
                   as does usage --json <project> when it cannot read the totals
-  foreman create  make foreman's container, foreman, or bring it up to
-                  date: the container, pi and pi-rukas at the pinned
+  workshop create  make the workshop's container, `workshop`, or bring it
+                  up to date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
-                  /usr/local/share/industry/skills), industry-foreman,
+                  /usr/local/share/industry/skills), industry-workshop,
                   industry-mcp and industry-millwright from
                   /usr/local/bin, all as the release installs them, the
                   secrets as files of mode 600,
                   a clone of the settings, the gate's key as the
                   industry-gate user's one key with the gate forced, and
                   a sudoers rule that lets that user run the gate as
-                  industry. Settings without [foreman], a secret it needs
+                  industry. Settings without [workshop], a secret it needs
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  With [foreman] url, ends by setting each factory's Tokens
+                  With [workshop] url, ends by setting each factory's Tokens
                   panel; a panel that fails is said and changes no exit.
-                  A container made under the old name, millwright, is
-                  renamed foreman first. chat create is its old name and
-                  does the same, for one release
+                  A container made under the old name, foreman, is
+                  renamed workshop first. foreman create is its old name
+                  and does the same, for one release. A host still under
+                  the chat era's names (the millwright container, chat
+                  create) is refused: upgrade to v0.13.1 first
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its
@@ -253,7 +255,7 @@ enum Args {
         repo: PathBuf,
         state: Option<PathBuf>,
     },
-    Foreman {
+    Workshop {
         repo: PathBuf,
         secrets: PathBuf,
         skills: PathBuf,
@@ -331,8 +333,9 @@ fn args() -> Option<Args> {
             }
             return Some(Args::Gate { repo: repo?, state });
         }
-        // `chat` is foreman's name before the rename, for one release.
-        "foreman" | "chat" if it.next().as_deref() == Some("create") => {
+        // `foreman` is the workshop's name before the rename, for one
+        // release. `chat`, the name before that, is refused in host::cli.
+        "workshop" | "foreman" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -342,7 +345,7 @@ fn args() -> Option<Args> {
                     _ => return None,
                 }
             }
-            return Some(Args::Foreman {
+            return Some(Args::Workshop {
                 repo: repo?,
                 secrets: credentials(secrets)?,
                 skills: skills.unwrap_or_else(|| industry::host::layout::Layout::system().skills()),
@@ -561,11 +564,11 @@ async fn main() -> ExitCode {
             secrets,
         } => millwright(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
-        Args::Foreman {
+        Args::Workshop {
             repo,
             secrets,
             skills,
-        } => foreman_create(&repo, &secrets, &skills),
+        } => workshop_create(&repo, &secrets, &skills),
         Args::ConciergeCreate { repo, secrets } => concierge_create(&repo, &secrets),
         Args::ConciergeStatus => concierge_status(),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
@@ -912,8 +915,8 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `foreman create`: 78 for a setting or secret, before anything is touched.
-fn foreman_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
+/// `workshop create`: 78 for a setting or secret, before anything is touched.
+fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -928,17 +931,17 @@ fn foreman_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     };
     let l = industry::host::layout::Layout::system();
     let runner = industry::create::System;
-    let mut say = |line: &str| log(&format!("foreman: {line}"));
-    match industry::foreman::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
+    let mut say = |line: &str| log(&format!("workshop: {line}"));
+    match industry::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
         Ok(()) => {
-            say("foreman's container is up to date");
+            say("workshop's container is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::foreman::Stop::Settings(e)) => {
+        Err(industry::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::foreman::Stop::Failed(e)) => {
+        Err(industry::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -959,11 +962,11 @@ fn concierge_create(repo: &Path, secrets: &Path) -> ExitCode {
             say("the concierge's container is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::foreman::Stop::Settings(e)) => {
+        Err(industry::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::foreman::Stop::Failed(e)) => {
+        Err(industry::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -977,19 +980,19 @@ fn concierge_status() -> ExitCode {
             println!("{text}");
             ExitCode::SUCCESS
         }
-        Err(industry::foreman::Stop::Settings(e) | industry::foreman::Stop::Failed(e)) => {
+        Err(industry::workshop::Stop::Settings(e) | industry::workshop::Stop::Failed(e)) => {
             log(&format!("concierge: stopped: {e}"));
             ExitCode::from(1)
         }
     }
 }
 
-/// Foreman's request, run when the gate allows it. Each request leaves one
+/// The workshop's request, run when the gate allows it. Each request leaves one
 /// line on stderr and the same line in the host's journal (`journalctl -t
 /// industry-millwright-gate`): the request and its outcome, never the
 /// environment. A drain, an undrain and live leave a `started` line first,
 /// since they wait. What a drain says while it waits, a read of the disk and
-/// what the cleaner removed go to stdout, for foreman to read.
+/// what the cleaner removed go to stdout, for the workshop to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
@@ -1006,16 +1009,16 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return ExitCode::from(78);
         }
     };
-    let Some(foreman) = &s.foreman else {
+    let Some(workshop) = &s.workshop else {
         record(&format!(
-            "stopped: no [foreman] in {}/industry.toml",
+            "stopped: no [workshop] in {}/industry.toml",
             repo.display()
         ));
         return ExitCode::from(78);
     };
     // A missing variable is a request for nothing, refused like any other.
     let command = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
-    let request = match parse(&command, foreman) {
+    let request = match parse(&command, workshop) {
         Ok(r) => r,
         Err(e) => {
             record(&e);
@@ -1147,7 +1150,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
 
 /// The gate's `factory history <p>`: one factory's finished cycles, read into
 /// the archive and printed as `{"api":1,"lines":[...]}`. The line is all
-/// foreman reads; what went wrong is the one line on stderr, and a history
+/// the workshop reads; what went wrong is the one line on stderr, and a history
 /// that cannot be read prints `lines: null` and exits 1 rather than an empty
 /// list, which the panel would read as a factory that did nothing.
 async fn gate_history<B: industry::backend::Backend>(
@@ -1216,7 +1219,7 @@ async fn gate_history<B: industry::backend::Backend>(
     }
 }
 
-/// What a command on the machine printed, for foreman, and its exit status,
+/// What a command on the machine printed, for the workshop, and its exit status,
 /// which the cleaner's 3 (another run holds its lock) makes worth keeping.
 fn pass_through(
     out: std::io::Result<industry::backend::Output>,
@@ -1270,7 +1273,7 @@ fn live_path(gateway: Option<&settings::Gateway>, state: Option<&Path>) -> Resul
 
 /// A line of `live --json` a second, read from `live`, until the reader goes
 /// or `run_for` has passed; then why it ended. Each line is flushed, so
-/// foreman sees it as it comes.
+/// the workshop sees it as it comes.
 async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     use std::io::Write;
     let until = tokio::time::Instant::now() + run_for;
@@ -1371,7 +1374,7 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
 }
 
 /// `industry status --line`: the line's record of each factory of
-/// `[foreman]`, as the loop last read them, in one Markdown table.
+/// `[workshop]`, as the loop last read them, in one Markdown table.
 fn status_line(state: &Path) -> ExitCode {
     let snapshot = match industry::load_status(state) {
         Ok(s) => s,
@@ -1381,7 +1384,7 @@ fn status_line(state: &Path) -> ExitCode {
         }
     };
     if snapshot.lines.is_empty() {
-        log("the status holds no line records: the loop reads them only with [foreman]");
+        log("the status holds no line records: the loop reads them only with [workshop]");
         return ExitCode::from(1);
     }
     let columns = industry::line::columns(&snapshot.lines);

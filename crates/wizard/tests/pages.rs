@@ -14,8 +14,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
-use wizard::foreman::Foreman;
 use wizard::web::App;
+use wizard::workshop::Workshop;
 
 const LANDING: &str = "http://industry.example.org";
 
@@ -33,7 +33,7 @@ struct Site {
 fn site() -> Site {
     let dir = common::tmp("pages");
     let github = fake::start();
-    let f = Foreman::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
+    let f = Workshop::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
     let mut app = App::new(
         Shared::default(),
         common::store(&dir),
@@ -230,7 +230,7 @@ async fn the_review_shows_what_is_filed() {
         "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
     ));
     assert!(review.contains("el(\"p\", \"muted\", SHAPED)"));
-    // The words foreman's `wizard_api::SHAPED` starts every body with.
+    // The words workshop's `wizard_api::SHAPED` starts every body with.
     assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
 }
 
@@ -319,7 +319,7 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
     let dir = common::tmp("pages-escape");
     let github = fake::start();
     let odd = "http://a.example.org:8\"x<y>";
-    let f = Foreman::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();
+    let f = Workshop::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();
     assert_eq!(f.landing(), odd);
     let mut app = App::new(
         Shared::default(),
@@ -337,16 +337,16 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
     assert!(html.contains("data-landing=\"http://a.example.org:8&quot;x&lt;y&gt;\""));
 }
 
-/// foreman's ticket page script, which the wizard's frame holds after filing.
-const TICKET_JS: &str = include_str!("../../foreman/assets/ticket.js");
-/// foreman's chat site beside `LANDING`, where the ticket pages are.
+/// the workshop's ticket page script, which the wizard's frame holds after filing.
+const TICKET_JS: &str = include_str!("../../workshop/assets/ticket.js");
+/// the workshop's chat site beside `LANDING`, where the ticket pages are.
 const TICKETS: &str = "http://chat.example.org";
 
 #[tokio::test]
 async fn after_filing_the_frame_shows_the_ticket() {
     let s = site();
     let page = s.get("/f/acme").await;
-    // The page may frame foreman's ticket pages, and nothing else, and is
+    // The page may frame the workshop's ticket pages, and nothing else, and is
     // still framed by its dashboard alone.
     let csp = page.headers["content-security-policy"].to_str().unwrap();
     assert!(csp.contains(&format!("frame-src {TICKETS};")), "{csp}");
