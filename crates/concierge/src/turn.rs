@@ -13,7 +13,7 @@ use crate::limits::{self, REPLY_CHARS, Refusal, TOOL_ROUNDS, TOOLS_PER_ROUND, TU
 use crate::model::{Answer, Call, Model};
 use crate::reach::Facts;
 use crate::store::{self, Kind, Store};
-use crate::tools::{self, PROPOSE, Scope};
+use crate::tools::{self, OFFER, Scope};
 
 const SYSTEM: &str = include_str!("system.md");
 
@@ -28,36 +28,11 @@ const WRITTEN_CALL: [&str; 7] = [
     "<|tool",
     "[TOOL_CALLS]",
 ];
-/// The reply to a draft made with no call left for the model to speak.
-pub const ON_THE_CARD: &str = "The draft is on the card. Tell me if anything should change.";
-/// The reply to a last draft the service would not take.
-pub const NOT_SHOWN: &str = "I could not show that draft. Please ask me again, more briefly.";
-
-/// Phrases that say a card is there, in the words this model has used.
-const CLAIMS: [&str; 20] = [
-    "draft shown",
-    "draft ready",
-    "draft is ready",
-    "draft is shown",
-    "draft is up",
-    "draft is on",
-    "draft is above",
-    "draft is below",
-    "here is the draft",
-    "here is a draft",
-    "here's the draft",
-    "here's a draft",
-    "new draft",
-    "on the card",
-    "on a card",
-    "the card shows",
-    "have drafted",
-    "i drafted",
-    "kortilla",
-    "luonnos on valmis",
-];
-/// The note after a reply that says a card exists when none was made.
-pub const NO_CARD: &str = "No draft was made in that reply.";
+/// The reply to a card shown with no call left for the model to speak.
+pub const ON_THE_CARD: &str =
+    "The ticket wizard is on the card. Open it to shape your request and file it.";
+/// The reply to a last card the service could not show.
+pub const NOT_SHOWN: &str = "I could not show the ticket wizard just now. Please ask me again.";
 
 /// The system prompt of `project`. It holds no secret, so a model that shows
 /// it gives nothing away.
@@ -71,24 +46,22 @@ pub fn prompt(project: &str, repo: &str) -> String {
 enum Trouble {
     Cut,
     WroteCall,
-    Claimed,
 }
 
 /// Facts of this turn, at the end of the system prompt: a visitor cannot write
 /// there, and no role but the first takes a system message on every model.
-/// `chat` is the cards of the chat before this turn, and `cards` this turn's.
-fn state(last: bool, chat: usize, cards: usize, trouble: Option<Trouble>) -> String {
-    let shown = if cards > 0 {
-        "A card was shown in this turn."
+/// `wizard` is whether the factory has a ticket wizard, `cards` this turn's.
+fn state(last: bool, wizard: bool, cards: usize, trouble: Option<Trouble>) -> String {
+    let mut facts = vec![if !wizard {
+        "This project has no ticket wizard. You cannot shape or file a request here: say \
+         that people on the project decide what is built, and that you can say where an \
+         issue stands."
+    } else if cards > 0 {
+        "The ticket wizard's card was shown in this turn."
     } else {
-        "No card has been shown in this turn."
-    };
-    let shown = format!(
-        "{shown} Cards in this chat so far: {}. A card exists only when propose_issue says it \
-         was shown. Saying so shows nothing.",
-        chat + cards,
-    );
-    let mut facts = vec![shown.as_str()];
+        "No card has been shown in this turn. A card exists only when offer_wizard says it \
+         was shown. Saying so shows nothing."
+    }];
     match trouble {
         None => {}
         Some(Trouble::Cut) => facts.push(
@@ -99,21 +72,17 @@ fn state(last: bool, chat: usize, cards: usize, trouble: Option<Trouble>) -> Str
             "Your last answer wrote a tool call as text, which does nothing, and it was thrown \
              away. Make a real call, or answer in words.",
         ),
-        Some(Trouble::Claimed) => facts.push(
-            "Your last answer said a draft was there, but no card was shown, and that answer \
-             was thrown away. If the visitor wants a draft or a change, call propose_issue now. \
-             If not, answer without saying one is there.",
-        ),
     }
-    if last && cards > 0 {
+    if last && (cards > 0 || !wizard) {
         facts.push(
-            "This is your last answer in this turn. Answer in words from what you have. The \
-             card stands, and a change to it waits for the visitor's next message.",
+            "This is your last answer in this turn, and you can read nothing more. Answer in \
+             words from what you have.",
         );
     } else if last {
         facts.push(
             "This is your last answer in this turn, and you can read nothing more. Answer in \
-             words from what you have. If the visitor asked for a draft, call propose_issue now.",
+             words from what you have. If the visitor wants to ask for something, call \
+             offer_wizard now.",
         );
     }
     format!("\n\n## This turn\n\n{}", facts.join("\n\n"))
@@ -128,16 +97,6 @@ fn spoken(text: &str) -> (&str, Option<&str>) {
         Some(at) => (text[..at].trim(), Some(&text[at..])),
         None => (text.trim(), None),
     }
-}
-
-/// Whether `text` says a card is there. The cost of a word missed is the note
-/// not shown, and the model has been told the truth anyway. It reads a few
-/// phrases of a few languages, as a reply may be in any. A phrase of a reply
-/// that is no claim costs one more call and a note that is true.
-pub fn claims_card(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let plain = words.join(" ").to_lowercase().replace('\u{2019}', "'");
-    CLAIMS.iter().any(|claim| plain.contains(claim))
 }
 
 /// `reply` as it is stored. Past the limit it is cut, and shows as cut.
@@ -158,21 +117,18 @@ pub enum Outcome {
 
 fn opening(store: &Store, scope: &Scope<'_>, prompt: &str) -> Result<Vec<Value>, String> {
     let lines = store.lines(scope.conversation, 0, u32::MAX)?;
-    let latest = lines.iter().rev().find_map(|l| l.draft.as_ref());
-    let latest = latest.map(|d| d.id);
     let mut messages = vec![json!({"role": "system", "content": prompt})];
     for line in &lines {
-        match (line.kind, &line.draft) {
-            (Kind::Visitor, _) => {
+        match line.kind {
+            Kind::Visitor => {
                 messages.push(json!({"role": "user", "content": line.text}));
             }
-            (Kind::Concierge, _) => {
+            Kind::Concierge => {
                 messages.push(json!({"role": "assistant", "content": line.text}));
             }
-            (Kind::Draft, Some(draft)) => {
-                messages.extend(tools::card(draft, Some(draft.id) == latest));
-            }
-            (Kind::Note | Kind::Draft, _) => {}
+            Kind::Wizard => messages.extend(tools::offered(line.seq)),
+            // A draft is from before the wizard took filing over.
+            Kind::Note | Kind::Draft => {}
         }
     }
     Ok(messages)
@@ -244,14 +200,13 @@ pub async fn run<M: Model, F: Facts>(
     let Ok(mut messages) = opening(store, scope, prompt) else {
         return rest(store, scope);
     };
-    let schemas = tools::schemas();
-    let last_schemas = tools::last_schemas();
+    let wizard = scope.wizard.is_some();
+    let schemas = tools::schemas(wizard);
+    let last_schemas = tools::last_schemas(wizard);
     let mut round = 0;
     let mut trouble = None;
     let mut results = 0;
-    let chat = messages.iter().filter(|m| m["role"] == "tool").count();
     let mut cards = 0;
-    let mut claimed = false;
     loop {
         // The address is not read here, so it does not matter which is given.
         let Ok(count) = store.count(scope.factory, Some(scope.conversation), "", scope.now) else {
@@ -261,11 +216,9 @@ pub async fn run<M: Model, F: Facts>(
             return stop(store, scope, why);
         }
         let last = round >= TOOL_ROUNDS;
-        messages[0]["content"] = json!(format!("{prompt}{}", state(last, chat, cards, trouble)));
+        messages[0]["content"] = json!(format!("{prompt}{}", state(last, wizard, cards, trouble)));
         trouble = None;
-        // A draft on the last call is for a turn with no card. A second would
-        // spend one of the chat's drafts, and if refused would be reported as
-        // the turn's outcome while a good card stands.
+        // A card on the last call is for a turn with none: one is enough.
         let offered: &[Value] = match (last, cards) {
             (false, _) => &schemas,
             (true, 0) => &last_schemas,
@@ -294,18 +247,22 @@ pub async fn run<M: Model, F: Facts>(
         if !last && !answer.calls.is_empty() {
             messages.push(asked(&answer));
             for (i, call) in answer.calls.iter().enumerate() {
+                // The total is for reads. A card's result is a few words.
+                if call.name == OFFER && i < TOOLS_PER_ROUND {
+                    let value = if cards > 0 {
+                        tools::shown_once()
+                    } else {
+                        tools::run(facts, store, scope, call).await
+                    };
+                    cards += usize::from(cards == 0 && tools::shown(&value));
+                    messages.push(result(call, &value));
+                    continue;
+                }
                 let value = if i < TOOLS_PER_ROUND {
                     tools::run(facts, store, scope, call).await
                 } else {
                     tools::past_the_round()
                 };
-                // The total is for reads. A draft's result is a few words, and
-                // a model told it was not kept would make the card again.
-                if call.name == PROPOSE {
-                    cards += usize::from(tools::shown(&value));
-                    messages.push(result(call, &value));
-                    continue;
-                }
                 let room = TURN_RESULT_BYTES.saturating_sub(results);
                 let value = match tools::fit(&value, room) {
                     Some(kept) => {
@@ -323,10 +280,10 @@ pub async fn run<M: Model, F: Facts>(
         // The last call has no answer after it, so the service speaks if the
         // model did not. Any other call in that answer is the model's mistake
         // and is not run, whatever it wrote.
-        let last_draft = answer.calls.iter().find(|c| c.name == PROPOSE);
+        let last_card = answer.calls.iter().find(|c| c.name == OFFER);
         if last
             && cards == 0
-            && let Some(call) = last_draft
+            && let Some(call) = last_card
         {
             if !tools::shown(&tools::run(facts, store, scope, call).await) {
                 return reply(store, scope, NOT_SHOWN);
@@ -345,24 +302,6 @@ pub async fn run<M: Model, F: Facts>(
         if words.is_empty() {
             return nothing_to_say(store, scope, cards);
         }
-        // What the reply says can be false, so it never stands for a card. A
-        // card is a line of the store, which only the tool writes.
-        // With a card in the chat, "the draft is on the card" can be true, so
-        // only the count at the end of the prompt speaks to that.
-        let false_claim = chat + cards == 0 && claims_card(words);
-        // A draft written out made no card, so words before it that speak of
-        // one are false in any phrase, and with a card in the chat as well.
-        let wrote_a_draft = cards == 0 && written.is_some_and(|w| w.contains(PROPOSE));
-        if false_claim && !last && !claimed {
-            claimed = true;
-            trouble = Some(Trouble::Claimed);
-            round += 1;
-            continue;
-        }
-        let outcome = reply(store, scope, words);
-        if (false_claim || wrote_a_draft) && outcome == Outcome::Replied {
-            let _ = store.append(scope.conversation, Kind::Note, NO_CARD, scope.now);
-        }
-        return outcome;
+        return reply(store, scope, words);
     }
 }

@@ -1225,30 +1225,26 @@ async fn store_full_refuses_new_conversations_only() {
     assert_eq!(s.say(Some("kept"), "hi").await.status, 202);
 }
 
-// --- drafts ------------------------------------------------------------------
+// --- drafts and the wizard's card ----------------------------------------------
 
-fn propose(title: &str, body: &str) -> Result<Answer, Failure> {
-    Ok(calling(
-        "propose_issue",
-        json!({"title": title, "body": body}),
-    ))
-}
-
+/// A draft from before the wizard took filing over, as the store keeps it.
 async fn card(app: bool, body: &str) -> Value {
     let s = Build {
         config: config(app),
-        model: Fake::saying(vec![propose("A title", body)]),
         ..Build::default()
     }
     .start()
     .await;
     let secret = s.open().await;
+    let id = s.conversation(&secret);
+    let body = concierge::draft::neutral(body, "acme/web");
+    s.store.add_draft(id, "A title", &body, NOW).unwrap();
     let lines = s.lines(&secret).await;
     lines.into_iter().find(|l| l["kind"] == "draft").unwrap()
 }
 
 #[tokio::test]
-async fn a_draft_line_is_a_card() {
+async fn an_old_draft_line_is_still_a_card() {
     let line = card(false, "A body.\n@alice").await;
     assert_eq!(line["id"], 1);
     assert_eq!(line["title"], "A title");
@@ -1275,17 +1271,82 @@ async fn file_follows_the_app_and_the_chat() {
 
     let s = Build {
         config: config(true),
-        model: Fake::saying(vec![propose("A title", "A body.")]),
         ..Build::default()
     }
     .start()
     .await;
     let secret = s.open().await;
     let id = s.conversation(&secret);
+    s.store.add_draft(id, "A title", "A body.", NOW).unwrap();
     s.store.mark_filed(id, 1, "https://example.org/1").unwrap();
     let lines = s.lines(&secret).await;
     let line = lines.iter().find(|l| l["kind"] == "draft").unwrap();
     assert_eq!(line["file"], false);
+}
+
+const WIZARD_LINK: &str = "http://wizard.example.org/f/acme-web";
+
+fn with_wizard() -> Config {
+    let mut c = config(false);
+    c.wizard.insert(F.to_owned(), WIZARD_LINK.to_owned());
+    c
+}
+
+#[tokio::test]
+async fn the_wizard_card_links_the_factory_s_wizard() {
+    let s = Build {
+        config: with_wizard(),
+        model: Fake::saying(vec![Ok(calling("offer_wizard", json!({"url": "x"})))]),
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let secret = s.open().await;
+    let lines = s.lines(&secret).await;
+    let line = lines.iter().find(|l| l["kind"] == "wizard").unwrap();
+    assert_eq!(line["text"], "Open the ticket wizard");
+    assert_eq!(line["link"], WIZARD_LINK);
+}
+
+#[tokio::test]
+async fn no_wizard_no_card() {
+    let s = Build {
+        config: config(false),
+        model: Fake::saying(vec![Ok(calling("offer_wizard", json!({})))]),
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let secret = s.open().await;
+    let lines = s.lines(&secret).await;
+    assert!(lines.iter().all(|l| l["kind"] != "wizard"), "{lines:?}");
+}
+
+#[test]
+fn a_wizard_link_must_be_the_factory_s() {
+    let dir = std::env::temp_dir().join(format!("concierge-web-wizard-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    for (factory, link, ok) in [
+        (F, WIZARD_LINK, true),
+        (F, "http://wizard.example.org/f/acme-site", false),
+        (F, "javascript:alert(1)//f/acme-web", false),
+        (
+            "acme-nowhere",
+            "http://wizard.example.org/f/acme-nowhere",
+            false,
+        ),
+    ] {
+        let mut c = config(false);
+        c.wizard.insert(factory.to_owned(), link.to_owned());
+        std::fs::write(&path, serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(
+            concierge::config::load(&path).is_ok(),
+            ok,
+            "{factory} {link}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
