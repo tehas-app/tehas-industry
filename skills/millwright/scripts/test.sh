@@ -1032,12 +1032,15 @@ check "and industry-mcp was not run" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 : >"$MCP_LOG"
 check "mcp reach: status goes through industry-mcp" "mcp status" "$(mf status 2>&1)"
+check "mcp reach: status --json asks for the whole object" "mcp status --json" "$(mf status --json 2>&1)"
+mf status --full >/dev/null 2>&1
+check "mcp reach: status with another argument exits 64" 64 $?
 check "mcp reach: the sweep goes through industry-mcp" "mcp status-sweep" "$(mf status --sweep 2>&1)"
 check "mcp reach: history of an issue" "mcp history --issue 12" "$(mf history 12 2>&1)"
 check "mcp reach: history" "mcp history" "$(mf history 2>&1)"
 mf history x >/dev/null 2>&1
 check "mcp reach: a bad issue exits 64" 64 $?
-check "and only industry-mcp was run" "status|status-sweep|history --issue 12|history" \
+check "and only industry-mcp was run" "status|status --json|status-sweep|history --issue 12|history" \
   "$(tr '\n' '|' <"$MCP_LOG" | sed 's/|$//')"
 # The chat exports its own factory's MCP pair, and a session loads the others
 # with it still set. Each read goes to the loaded factory's URL with that

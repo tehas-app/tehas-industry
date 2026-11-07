@@ -67,6 +67,161 @@ pub fn sweep(
     Ok(lines)
 }
 
+/// The longest line `status_lines` prints, in characters.
+pub const STATUS_LINE_MAX: usize = 200;
+/// The most lines `status_lines` prints of one list (the health text, the
+/// cycles, the planning sessions).
+pub const STATUS_ITEMS_MAX: usize = 10;
+
+/// `factory status` over MCP: a `factory_status` answer as short lines, so a
+/// pass that reads it does not take the whole object into its context
+/// (#302). `industry-mcp status --json` still prints the object whole.
+///
+/// ```text
+/// health <state> [stale]
+/// output <a line of the health text>      at most STATUS_ITEMS_MAX
+/// paused yes|no
+/// limit <key>=<value> ...
+/// queue <key>=<value> ...                 a list counts as its length
+/// cycle <issue> <status> <step> [since <time>]
+/// planning <issue> [turn <n>]
+/// demand <key>=<value> ...
+/// platform <key>=<value> ...
+/// repo <repo>
+/// generated <time>
+/// more <key> ...                          keys left to status --json
+/// ```
+///
+/// A list longer than STATUS_ITEMS_MAX ends with `<word> ... <k> more`. An
+/// answer with no status is an error, as in `sweep`.
+pub fn status_lines(status: &Value) -> Result<Vec<String>, String> {
+    let health = status["status"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("factory_status: the answer has no status")?;
+    let mut lines = vec![if status["stale"].as_bool() == Some(true) {
+        format!("health {} stale", one_line(health))
+    } else {
+        format!("health {}", one_line(health))
+    }];
+    let output: Vec<&str> = status["output"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    push_list(&mut lines, "output", output.iter().map(|l| one_line(l)));
+    match &status["paused"] {
+        Value::Bool(p) => lines.push(format!("paused {}", if *p { "yes" } else { "no" })),
+        Value::Null => {}
+        other => lines.push(format!("paused {}", one_line(&other.to_string()))),
+    }
+    for key in ["limit", "queue"] {
+        if let Some(p) = pairs(&status[key]) {
+            lines.push(format!("{key} {p}"));
+        }
+    }
+    let cycles = status["cycles"].as_array().into_iter().flatten().map(|c| {
+        let word = |k: &str| c[k].as_str().map_or("-".to_owned(), one_line);
+        let issue = c["issue"]
+            .as_u64()
+            .map_or("-".to_owned(), |n| n.to_string());
+        let mut line = format!("{issue} {} {}", word("status"), word("step"));
+        if let Some(at) = c["startedAt"].as_str() {
+            line.push_str(&format!(" since {}", one_line(at)));
+        }
+        line
+    });
+    push_list(&mut lines, "cycle", cycles);
+    let planning = status["planning"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let issue = p["issue"]
+                .as_u64()
+                .or_else(|| p["number"].as_u64())
+                .or_else(|| p.as_u64())
+                .map_or("-".to_owned(), |n| n.to_string());
+            match p["turn"].as_u64() {
+                Some(t) => format!("{issue} turn {t}"),
+                None => issue,
+            }
+        });
+    push_list(&mut lines, "planning", planning);
+    for key in ["demand", "platform"] {
+        if let Some(p) = pairs(&status[key]) {
+            lines.push(format!("{key} {p}"));
+        }
+    }
+    if let Some(r) = status["repo"].as_str() {
+        lines.push(format!("repo {}", one_line(r)));
+    }
+    if let Some(t) = status["generatedAt"].as_str() {
+        lines.push(format!("generated {}", one_line(t)));
+    }
+    const SHOWN: [&str; 12] = [
+        "api", "status", "stale", "output", "paused", "limit", "queue", "cycles", "planning",
+        "demand", "platform", "repo",
+    ];
+    let more: Vec<&str> = status
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| !SHOWN.contains(k) && *k != "generatedAt" && *k != "time")
+        .collect();
+    if !more.is_empty() {
+        lines.push(one_line(&format!(
+            "more {} (status --json)",
+            more.join(" ")
+        )));
+    }
+    Ok(lines)
+}
+
+/// `items` as lines that begin with `word`, at most STATUS_ITEMS_MAX of
+/// them, then one line that says how many were left out.
+fn push_list(lines: &mut Vec<String>, word: &str, items: impl Iterator<Item = String>) {
+    let items: Vec<String> = items.collect();
+    for item in items.iter().take(STATUS_ITEMS_MAX) {
+        lines.push(one_line(&format!("{word} {item}")));
+    }
+    if items.len() > STATUS_ITEMS_MAX {
+        lines.push(format!(
+            "{word} ... {} more (status --json)",
+            items.len() - STATUS_ITEMS_MAX
+        ));
+    }
+}
+
+/// An object's values that fit on a line, as `key=value`: a list as its
+/// length, a nested object left out. `None` for no object or nothing to say.
+fn pairs(v: &Value) -> Option<String> {
+    let words: Vec<String> = v
+        .as_object()?
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Value::Null | Value::Object(_) => None,
+            Value::Array(a) => Some(format!("{k}={}", a.len())),
+            Value::String(s) => Some(format!("{k}={s}")),
+            other => Some(format!("{k}={other}")),
+        })
+        .collect();
+    (!words.is_empty()).then(|| one_line(&words.join(" ")))
+}
+
+/// `text` on one line of at most STATUS_LINE_MAX characters: each run of
+/// white space one space, and a cut marked with `...`.
+fn one_line(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(STATUS_LINE_MAX) {
+        Some((at, _)) => format!("{}...", &flat[..at]),
+        None => flat,
+    }
+}
+
 /// How old the health file may be and still be believed, as `tehas status`
 /// believes it: ten minutes.
 pub const HEALTH_STALE_SECONDS: i64 = 600;

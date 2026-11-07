@@ -501,6 +501,33 @@ fn a_tool_head_is_the_first_line_or_the_path_cut_to_the_cap() {
 }
 
 #[test]
+fn a_tool_call_head_leaves_out_a_leading_cd() {
+    use workshop::rpc::tool_call;
+    let head = |command: &str| {
+        let raw = serde_json::json!({
+            "type": "tool_execution_start", "toolCallId": "a", "toolName": "bash",
+            "args": {"command": command},
+        })
+        .to_string();
+        tool_call(&raw).unwrap().1
+    };
+    assert_eq!(
+        head("cd /home/m/.pi/agent/skills/millwright && MW_FACTORY=tehas scripts/factory status"),
+        "MW_FACTORY=tehas scripts/factory status"
+    );
+    assert_eq!(
+        head("cd /a; cd b && scripts/industry status"),
+        "scripts/industry status"
+    );
+    assert_eq!(head("cd /a ; gh pr list"), "gh pr list");
+    // A cd with nothing after it, or a word that only starts with cd, stays.
+    assert_eq!(head("cd /a"), "cd /a");
+    assert_eq!(head("cd /a &&"), "cd /a &&");
+    assert_eq!(head("cdx /a && ls"), "cdx /a && ls");
+    assert_eq!(head("cd /a || ls"), "cd /a || ls");
+}
+
+#[test]
 fn a_tool_result_counts_the_text_of_every_part() {
     use workshop::rpc::tool_result;
     let end = r#"{"type":"tool_execution_end","toolCallId":"a","toolName":"read","result":{"content":[{"type":"text","text":"abc"},{"type":"image","data":"zzzz"},{"type":"text","text":"ä"}]}}"#;
