@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::{Host, Script};
 use industry::host::answers::{Answers, save};
 use industry::host::check;
-use industry::host::cli::{elevate, elevate_concierge, elevate_workshop, is_root};
+use industry::host::cli::{elevate, elevate_concierge, elevate_wizard, elevate_workshop, is_root};
 use industry::host::init::{Outcome, Stop, run, units_only};
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
@@ -534,6 +534,29 @@ fn elevate_workshop_loads_millwrights_layer_when_there() {
     assert!(
         !without.contains("millwright.env"),
         "a layer that is not there would stop the unit: {without}"
+    );
+}
+
+#[test]
+fn elevate_wizard_runs_as_root_with_millwrights_layer_when_there() {
+    let l = Layout::system();
+    let line = elevate_wizard(&l, &l.settings(), true).join(" ");
+    assert!(
+        line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
+        "Caddy's names are root's: {line}"
+    );
+    assert!(line.contains("-p LoadCredentialEncrypted=industry.env"));
+    assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
+    assert!(
+        line.ends_with(
+            "-- /usr/local/bin/industry wizard create --repo /var/lib/industry/settings"
+        ),
+        "{line}"
+    );
+    assert!(
+        !elevate_wizard(&l, &l.settings(), false)
+            .join(" ")
+            .contains("millwright.env")
     );
 }
 

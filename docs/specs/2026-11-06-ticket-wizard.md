@@ -133,7 +133,13 @@ browser)*:
   out. tehas keeps a closed dock's frame alive until the dashboard unloads,
   so closing the dock does not end it.
 - The wizard's pages send `frame-ancestors` naming the factory's dashboard
-  origin exactly, so no other page can frame them.
+  origin exactly, so no other page can frame them. The ticket page the dock
+  moves to after filing (`?frame=1`, plan part 7, pull request #642) is shown
+  in a frame nested inside the wizard's page, and a browser checks every
+  ancestor. So that page sends `frame-ancestors` naming exactly two origins:
+  the factory's dashboard origin and the wizard's origin. The dashboard's
+  origin is the one the workshop uses, `settings::dashboard_origin` of `[workshop]
+  url`, which `wizard create` writes into the wizard's config.
 
 If the builder finds this cannot be made safe over HTTP, the fallback is that
 "New ticket" opens the wizard in a new tab on the same name, with the factory
@@ -150,8 +156,8 @@ the owner rather than choosing it alone.
   session, and foreman writes them to GitHub with the person's token, as it
   does for every other press.
 - **The concierge's core** (`crates/concierge`): the tool loop, where the
-  model has no shell and no write, the draft card (`propose_issue`) and the
-  store. It was written for
+  model has no shell and no write, the draft card (once the concierge's
+  `propose_issue`, now the wizard's own) and the store. It was written for
   anonymous visitors, so its tools are narrower than the wizard needs. The
   wizard keeps its rule that what the model can do is limited by the tools it
   is given, not by its prompt.
@@ -259,10 +265,23 @@ label names, as the ticket page does.
 
 ## Private repositories
 
-- The wizard reads a private repository's code, docs and issues as the
-  factory's App, which can already read it *(my call)*. The checkout is
-  cloned with the App's installation token, held in Secrets and never on a
-  command line or in a log (AGENTS.md rule 5).
+- The wizard reads a private repository's code, docs and issues with a
+  token of the workshop's App, which can already read it *(my call)*. The wizard
+  never holds the App's key (owner, 2026-11-07). The workshop mints the token on
+  the wizard's call (`POST /wizard/token {"factory"}`, behind the wizard's key
+  and the same door as its other routes). The token is for that factory's
+  one repository, taken from the workshop's own settings, and may only read:
+  `contents`, `issues` and `metadata`, nothing else. It lasts as long as
+  GitHub gives it, an hour.
+- The wizard keeps the token in memory only, reuses it until 5 minutes
+  before it expires, then asks again. The checkout's git runs with its
+  credential helpers turned off (`credential.helper` empty) and gets the
+  token only from a `GIT_ASKPASS` script that reads a file of mode 600 made
+  for that one run. It is never on a command line, in a URL, in the
+  repository's configuration or in a log (AGENTS.md rule 5). If the workshop refuses or cannot be reached, the
+  wizard has no token: it reads as a stranger, which fails on a private
+  repository with the message it shows for a read that fails. Nothing
+  widens.
 - What the model reads goes only to the person in the wizard, who is signed
   in. The wizard checks that the person can read the repository on GitHub
   before it opens for them, so it shows nobody what GitHub would not
@@ -309,6 +328,33 @@ The hand-off needs the ticket page (#398), which is not built yet. So the
 wizard comes after the ticket page in the ticket state epic, and the plan
 adds to the ticket page what the dock needs: being shown in the dock with
 the header session, Withdraw and "Change it" *(my call)*.
+
+## How it was built (part 8, 2026-11-07)
+
+- **The host.** `industry wizard create` makes the Incus container `wizard`,
+  as `concierge create` makes the concierge's: one CPU, 1 GiB, port isolated,
+  no nesting, no setuid file left, at a fixed address on the bridge (the one
+  below the concierge's), filtered there. It holds git for the checkouts,
+  `industry-wizard`, its config, its secrets and its unit. Caddy gives it the
+  name `wizard.<suffix>`; no project may take the name `wizard`.
+- **Its way to the workshop.** The wizard calls the workshop's `/wizard/*` routes through
+  Caddy, as the landing site. The workshop's site refuses the bridge (spec
+  `2026-11-01-chat-messages.md`, "The door"), with one exception: the
+  wizard's fixed address, on `/wizard/*` only. Every other site answers that
+  address with 403, as it does the concierge's.
+- **The panel.** On every run, as each factory's user, `tehas panel set
+  ticket --label "New ticket" --url <[wizard] url>/f/<factory>` where the
+  wizard is on, and `tehas panel clear ticket` where it is off. A factory
+  whose tehas has no `panels` is named and skipped.
+- **Memory.** The owner chose to start with no `vipune` in the wizard's
+  container (the handover's option A). The wizard's memory search is empty,
+  and it matches ideas with the code, the docs and the issues. A read-only
+  snapshot of the team's store comes later, as its own pull request.
+- **Keys.** `INDUSTRY_WIZARD_KEY` is generated by `init` into industry's
+  Secrets. `workshop create` gives it to the workshop, `wizard create` to the
+  wizard's unit, in a file only root reads, for its environment. The App's
+  key stays in the workshop's container: the wizard holds only the short-lived
+  read tokens the workshop mints for it (see "Private repositories").
 
 ## Left to the builder
 

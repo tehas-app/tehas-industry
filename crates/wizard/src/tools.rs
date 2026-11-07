@@ -111,11 +111,11 @@ impl Tools {
         self
     }
 
-    /// The App's token for every read once one is minted, public
-    /// repositories included: GitHub gives a stranger far fewer reads an
-    /// hour. Before the first, a public repository is read as a stranger.
-    fn token(&self) -> Option<Arc<Secret>> {
-        self.token.get()
+    /// The read token the workshop mints for this factory, for every read,
+    /// public repositories included: GitHub gives a stranger far fewer reads
+    /// an hour. Without one, a repository is read as a stranger.
+    pub async fn token(&self) -> Option<Arc<Secret>> {
+        self.token.get().await
     }
 }
 
@@ -395,7 +395,7 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
         }
         "search_issues" => match args["words"].as_str().and_then(clean_words) {
             Some(words) => {
-                let token = tools.token();
+                let token = tools.token().await;
                 read(
                     tools
                         .issues
@@ -410,7 +410,7 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
             .filter(|n| (1..=ISSUE_MAX).contains(n))
         {
             Some(n) => {
-                let token = tools.token();
+                let token = tools.token().await;
                 read(tools.issues.get(&tools.repo, n, token.as_deref()).await)
             }
             None => error(BAD_NUMBER),

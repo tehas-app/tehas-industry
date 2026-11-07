@@ -97,6 +97,23 @@ function draftCard(line, repo) {
   return n;
 }
 
+// The wizard's own pages for one factory, as concierge create writes them.
+const WIZARD = /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?\/f\/[a-z0-9-]+$/;
+
+// The card that opens the ticket wizard. Its link is the service's, from
+// the config, and a link of any other shape is not made.
+function wizardCard(line) {
+  const n = make("article", "card");
+  n.append(make("p", "title", "Shape your request in the ticket wizard. It asks you to sign in with GitHub."));
+  const link = String(line.link || "");
+  if (WIZARD.test(link)) {
+    const actions = make("div", "actions");
+    actions.append(outward(make("a", "act main", String(line.text)), link));
+    n.append(actions);
+  }
+  return n;
+}
+
 // One line as DOM nodes. It reads nothing but its arguments.
 function view(line, repo) {
   switch (line.kind) {
@@ -106,6 +123,8 @@ function view(line, repo) {
       return bubble("msg bot", line, repo);
     case "draft":
       return draftCard(line, repo);
+    case "wizard":
+      return wizardCard(line);
     default:
       return make("p", "note", String(line.text));
   }

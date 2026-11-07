@@ -353,6 +353,48 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn init_generates_the_wizard_s_key() {
+    let (root, l) = host();
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nwizard = true\n\
+         \n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let factory = dir.join("factories/acme-web");
+    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    let env = factory.join("instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    std::fs::write(&env, text).unwrap();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !needs.secrets.iter().any(|s| s == "INDUSTRY_WIZARD_KEY"),
+        "generated, not asked: {:?}",
+        needs.secrets
+    );
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY")
+        .unwrap_or_else(|| panic!("no wizard key in {written}"));
+    assert!(key.len() >= industry::wizard::KEY_MIN, "{key}");
+    assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// `[concierge]` for acme-web, which is in factories/, and acme-site, which
 /// is not.
 fn with_concierge(l: &Layout, app: &str) {
