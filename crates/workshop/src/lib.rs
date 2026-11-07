@@ -4,6 +4,7 @@
 
 pub mod achievements;
 pub mod activity;
+pub mod alerts;
 pub mod ask;
 pub mod assistant;
 pub mod auth;
