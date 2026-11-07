@@ -507,6 +507,14 @@ impl Auth {
         Some(f.person.clone())
     }
 
+    /// Whether a frame session is live, without starting its clock again:
+    /// an open stream is not a request.
+    pub fn frame_alive(&self, id: &str, now: i64) -> bool {
+        lock(&self.frames)
+            .get(id)
+            .is_some_and(|f| now - f.last <= IDLE)
+    }
+
     /// GitHub, for the calls made as a signed-in person.
     pub fn gh(&self) -> &Gh {
         &self.gh

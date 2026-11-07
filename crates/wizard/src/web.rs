@@ -155,16 +155,27 @@ fn escaped(s: &str) -> String {
 
 /// A factory's page: its script and styles from here alone, and framed
 /// only by its own dashboard. Without one, by nothing. The page is told
-/// the landing site's origin, the one its sign-in code may come from.
+/// the landing site's origin, the one its sign-in code may come from, and
+/// the workshop's chat site beside it, whose ticket pages it frames after
+/// filing, and nothing else.
 fn page(factory: &str, dashboard: Option<&str>, landing: &str) -> Response<Out> {
     let ancestors = dashboard.unwrap_or("'none'");
+    let tickets = settings::dashboard_origin(landing, settings::CHAT_NAME)
+        .filter(|t| settings::is_origin(t))
+        .unwrap_or_default();
+    let frames = if tickets.is_empty() {
+        String::new()
+    } else {
+        format!("frame-src {tickets}; ")
+    };
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
+         connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
     let html = PAGE
         .replace("{{factory}}", &escaped(factory))
-        .replace("{{landing}}", &escaped(landing));
+        .replace("{{landing}}", &escaped(landing))
+        .replace("{{tickets}}", &escaped(&tickets));
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
     match HeaderValue::from_str(&csp) {
         Ok(v) => {

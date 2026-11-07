@@ -2,12 +2,19 @@
 // dashboard. It holds the frame's session in memory only and sends it as a
 // header. Nothing here writes to GitHub: the one call that files is made by
 // the page's file button, in its own bar, and the service and the workshop do the rest.
+//
+// After filing, the page holds the ticket's page on the workshop's chat site
+// in a frame of its own, and posts it the session when that frame asks, to its
+// exact origin. The session is never in an address, so the person does not
+// sign in twice and nothing outside the two pages sees it.
 "use strict";
 
 (function () {
   const root = document.getElementById("wizard");
   const factory = root.dataset.factory || "";
   const landing = root.dataset.landing || "";
+  // the workshop's chat site, whose ticket pages this page frames after filing.
+  const tickets = root.dataset.tickets || "";
   const api = "/api/" + encodeURIComponent(factory) + "/";
 
   const log = document.getElementById("log");
@@ -57,6 +64,9 @@
     sending: false,
     filing: false,
     filed: null,
+    // The ticket's page in its frame, once filed: the frame, and whether it
+    // was filed just now, so its chat opens with what was filed.
+    ticket: null,
     loads: 0,
   };
   const signin = { verifier: null, popup: null };
@@ -107,10 +117,15 @@
     said.hidden = !text;
   }
 
+  // Every view draws its header first: the chat's box comes back, and a
+  // ticket's frame from before goes.
   function header(title, pillText) {
     titleEl.textContent = title;
     pill.textContent = pillText || "";
     pill.hidden = !pillText;
+    form.hidden = false;
+    log.classList.remove("framed");
+    S.ticket = null;
   }
 
   // The chat's shortcut buttons. Pressing one is the same as typing it.
@@ -254,6 +269,11 @@
     return /^https?:\/\/[^\/?#@\s]+$/.test(landing);
   }
 
+  // Fail closed: without the workshop's chat site there is no ticket page to show.
+  function ticketsOk() {
+    return /^https?:\/\/[^\/?#@\s]+$/.test(tickets);
+  }
+
   function showSignIn(text) {
     S.view = "signin";
     stopStream();
@@ -312,6 +332,7 @@
   // The code is taken only from the landing site, and only from the pop-up
   // this page opened. It is traded with this page's own verifier, once.
   async function onMessage(event) {
+    if (onTicket(event)) return;
     if (event.origin !== landing) return;
     if (!signin.popup || event.source !== signin.popup) return;
     const data = event.data;
@@ -328,6 +349,22 @@
       return;
     }
     failed(r);
+  }
+
+  // The ticket's page asks for the session when it is ready, and says when
+  // it ended. Only that frame is answered, on its exact origin. Gives
+  // whether the message was the frame's.
+  function onTicket(event) {
+    if (!S.ticket || !ticketsOk()) return false;
+    if (event.origin !== tickets || event.source !== S.ticket.frame.contentWindow) return false;
+    const data = event.data;
+    if (!data || typeof data !== "object") return true;
+    if (data.signed_out === true) {
+      signedOut();
+    } else if (data.ready === true && S.session) {
+      S.ticket.frame.contentWindow.postMessage({ session: S.session, filed: S.ticket.fresh }, tickets);
+    }
+    return true;
   }
 
   // ---- the start: drafts, or feature or bug ----
@@ -493,7 +530,7 @@
     const lastLine = talk[talk.length - 1];
     S.waiting = !!r.body.busy && !!lastLine && lastLine.who === "person";
     if (S.draft.filed_number) {
-      S.filed = { number: S.draft.filed_number, url: S.draft.filed_url, title: S.draft.title };
+      S.filed = { number: S.draft.filed_number, url: S.draft.filed_url, title: S.draft.title, fresh: false };
       S.view = "filed";
     }
     return "ok";
@@ -631,12 +668,15 @@
     updateFile();
   }
 
+  // The dock moves to the new ticket's page, whose chat carries on from
+  // here. Without the workshop's chat site to frame, it says where the ticket is.
   function renderFiled() {
     const f = S.filed;
-    header(f.title || "New ticket", "Filed · not started");
+    header(f.title || "New ticket", null);
     filebar.hidden = true;
     box.placeholder = PLACEHOLDER.start;
     log.replaceChildren();
+    if (showTicket(f)) return;
     log.append(bot(`Filed as #${f.number}. Nothing is being worked on yet.`));
     const end = row();
     if (f.url && /^https:\/\//.test(f.url)) {
@@ -648,6 +688,23 @@
     }
     end.append(button("Start a new ticket", "p", openList));
     log.append(end);
+  }
+
+  // Holds ticket `f`'s page in the frame form. Its address names the
+  // factory and the number, never the session: that goes by message once
+  // the page asks (`onTicket`). Gives whether it is shown.
+  function showTicket(f) {
+    if (!ticketsOk()) return false;
+    const frame = el("iframe", "ticket-frame");
+    frame.title = `#${f.number}`;
+    frame.referrerPolicy = "no-referrer";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
+    frame.src = tickets + "/" + encodeURIComponent(factory) + "/ticket/" + f.number + "?frame=1";
+    S.ticket = { frame, fresh: !!f.fresh };
+    form.hidden = true;
+    log.classList.add("framed");
+    log.append(frame);
+    return true;
   }
 
   // Sends what was typed. It only ever says it: no answer typed here files
@@ -707,7 +764,7 @@
     S.filing = false;
     updateFile();
     if (r.status === 200 && r.body.number) {
-      S.filed = { number: r.body.number, url: r.body.url, title: S.draft.title };
+      S.filed = { number: r.body.number, url: r.body.url, title: S.draft.title, fresh: true };
       stopStream();
       S.view = "filed";
       render();
