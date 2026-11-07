@@ -80,8 +80,8 @@ fn problems(c: &Config) -> Vec<String> {
             &problem("not a factory of [concierge]"),
         );
         check(
-            settings::is_server_url(link) && link.ends_with(&format!("/f/{name}")),
-            &problem("not an http(s) URL that ends in /f/<factory>"),
+            wizard_link_ok(link, name),
+            &problem("not http(s)://<host>/f/<factory>"),
         );
     }
     out
@@ -127,6 +127,34 @@ fn factory_problems(
             &problem("mcp_url is not an http(s) URL without a user or a query"),
         );
     }
+}
+
+/// Whether `link` is `http(s)://<host>[:<port>]/f/<factory>` and nothing
+/// more: the shape the page draws a link for (`WIZARD` in `concierge.js`).
+pub fn wizard_link_ok(link: &str, factory: &str) -> bool {
+    let Some(rest) = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let Some((authority, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let (host, port) = authority
+        .split_once(':')
+        .map_or((authority, None), |(h, p)| (h, Some(p)));
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    let factory_ok = !factory.is_empty()
+        && factory
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    host_ok && port_ok && factory_ok && path == format!("f/{factory}")
 }
 
 /// The host of an origin, without its scheme and port.

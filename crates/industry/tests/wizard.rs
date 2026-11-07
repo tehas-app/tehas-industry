@@ -297,6 +297,33 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     .map(|()| said)
 }
 
+/// The unit is on at boot and running.
+fn running(f: &Fake) {
+    f.answer(
+        &["systemctl is-enabled --quiet industry-wizard.service"],
+        0,
+        "",
+    );
+    f.answer(
+        &["systemctl is-active --quiet industry-wizard.service"],
+        0,
+        "",
+    );
+}
+
+/// The digest a first run on a fresh host records.
+fn applied_digest(w: &World) -> String {
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, w).unwrap_or_else(|e| panic!("{e:?}"));
+    let inputs = f.inputs.borrow();
+    inputs
+        .iter()
+        .find(|(l, _)| l.contains("industry-wizard.applied"))
+        .map(|(_, t)| t.trim().to_owned())
+        .unwrap()
+}
+
 const SET: &str = "tehas panel set ticket --label New ticket --url http://wizard.tehas/f/";
 
 // --- The panel ---------------------------------------------------------------
@@ -345,6 +372,7 @@ fn with_the_wizard_off_everywhere_every_panel_is_cleared_and_its_container_turne
     fresh(&f);
     // The container is there from an earlier run.
     f.answer(&["incus info wizard"], 0, "");
+    f.answer(&["incus exec wizard -- true"], 0, "");
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     for factory in ["acme-web", "acme-api"] {
         let lines = f.panel_lines(factory);
@@ -585,6 +613,7 @@ fn a_second_run_writes_nothing_again_and_sets_the_panels_again() {
     let again = Fake::default();
     fresh(&again);
     again.answer(&["incus info wizard"], 0, "");
+    running(&again);
     again.answer(
         &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
         0,
@@ -597,4 +626,169 @@ fn a_second_run_writes_nothing_again_and_sets_the_panels_again() {
     );
     assert!(again.input_of(CONFIG).is_none());
     assert_eq!(again.panel_lines("acme-web").len(), 1);
+}
+
+#[test]
+fn off_then_on_again_starts_the_wizard_again() {
+    let w = world();
+    let digest = applied_digest(&w);
+
+    // Off everywhere, with the container running.
+    w.industry_toml("wizard = true\n", "wizard = false\n");
+    let off = Fake::default();
+    fresh(&off);
+    off.answer(&["incus exec wizard -- true"], 0, "");
+    run(&off, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = off.ran();
+    let forgot = ran
+        .iter()
+        .position(|l| l == "incus exec wizard -- rm -f /var/lib/industry-wizard.applied")
+        .unwrap_or_else(|| panic!("{ran:#?}"));
+    let disabled = ran
+        .iter()
+        .position(|l| l.contains("systemctl disable --now industry-wizard.service"))
+        .unwrap();
+    assert!(forgot < disabled, "{ran:#?}");
+
+    // On again. Were the digest still there, it would match: the unit is
+    // still disabled, so the apply runs and starts it.
+    w.industry_toml("wizard = false\n", "wizard = true\n");
+    let on = Fake::default();
+    fresh(&on);
+    on.answer(&["incus info wizard"], 0, "");
+    on.answer(
+        &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
+        0,
+        &digest,
+    );
+    on.answer(
+        &["systemctl is-enabled --quiet industry-wizard.service"],
+        1,
+        "",
+    );
+    run(&on, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = on.ran();
+    assert!(
+        ran.iter()
+            .any(|l| l.contains("systemctl enable industry-wizard.service")),
+        "{ran:#?}"
+    );
+    assert!(
+        ran.iter()
+            .any(|l| l.contains("systemctl restart industry-wizard.service")),
+        "{ran:#?}"
+    );
+}
+
+#[test]
+fn a_matching_digest_with_the_unit_stopped_applies_again() {
+    let w = world();
+    let digest = applied_digest(&w);
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(&["incus info wizard"], 0, "");
+    f.answer(
+        &["incus exec wizard -- cat /var/lib/industry-wizard.applied"],
+        0,
+        &digest,
+    );
+    f.answer(
+        &["systemctl is-enabled --quiet industry-wizard.service"],
+        0,
+        "",
+    );
+    f.answer(
+        &["systemctl is-active --quiet industry-wizard.service"],
+        3,
+        "",
+    );
+    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        !said.iter().any(|l| l.contains("already applied")),
+        "{said:#?}"
+    );
+    assert!(
+        f.ran()
+            .iter()
+            .any(|l| l.contains("systemctl restart industry-wizard.service"))
+    );
+}
+
+#[test]
+fn off_with_the_container_stopped_still_clears_every_panel() {
+    let w = world();
+    w.industry_toml("wizard = true\n", "wizard = false\n");
+    let f = Fake::default();
+    fresh(&f);
+    // There, but stopped: incus exec fails.
+    f.answer(&["incus info wizard"], 0, "");
+    f.answer(&["incus exec wizard -- true"], 1, "");
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    for factory in ["acme-web", "acme-api"] {
+        let lines = f.panel_lines(factory);
+        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
+    }
+    assert!(!f.ran().iter().any(|l| l.contains("systemctl disable")));
+}
+
+#[test]
+fn off_clears_every_panel_even_when_the_unit_will_not_turn_off() {
+    let w = world();
+    w.industry_toml("wizard = true\n", "wizard = false\n");
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(&["incus exec wizard -- true"], 0, "");
+    f.fails.borrow_mut().push("systemctl disable".to_owned());
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("turn the wizard off"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    for factory in ["acme-web", "acme-api"] {
+        let lines = f.panel_lines(factory);
+        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
+    }
+}
+
+fn with_names(w: &World, suffix: &str) {
+    industry::host::answers::save(
+        &w.l,
+        &industry::host::answers::Answers {
+            settings_url: "git@github.com:acme/settings.git".to_owned(),
+            settings_dir: None,
+            names: Some(suffix.to_owned()),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn on_a_host_with_names_foreman_and_the_wizard_must_be_on_them() {
+    // The world's urls are industry.tehas and wizard.tehas.
+    let w = world();
+    with_names(&w, "lan");
+    let e = refused_before_any_machine(&w);
+    assert!(
+        e.contains("[foreman] url \"http://industry.tehas\" is not on industry.lan"),
+        "{e}"
+    );
+    assert!(
+        e.contains("wizard url \"http://wizard.tehas\" is not on wizard.lan"),
+        "{e}"
+    );
+
+    let s = w.settings();
+    assert!(wizard::names_problems(&s, "tehas").is_empty());
+    assert_eq!(wizard::names_problems(&s, "example.org").len(), 2);
+}
+
+#[test]
+fn on_a_host_whose_names_match_create_goes_on() {
+    let w = world();
+    with_names(&w, "tehas");
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(caddy.contains("http://wizard.tehas {"), "{caddy}");
+    assert!(caddy.contains("path_regexp ^/wizard/"), "{caddy}");
 }

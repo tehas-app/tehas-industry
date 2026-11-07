@@ -1331,6 +1331,11 @@ fn a_wizard_link_must_be_the_factory_s() {
         (F, WIZARD_LINK, true),
         (F, "http://wizard.example.org/f/acme-site", false),
         (F, "javascript:alert(1)//f/acme-web", false),
+        (F, "http://wizard.example.org/prefix/f/acme-web", false),
+        (F, "http://Wizard.example.org/f/acme-web", false),
+        (F, "http://wizard.example.org/f/acme-web?x=1", false),
+        (F, "http://user@wizard.example.org/f/acme-web", false),
+        (F, "https://wizard.example.org:8492/f/acme-web", true),
         (
             "acme-nowhere",
             "http://wizard.example.org/f/acme-nowhere",

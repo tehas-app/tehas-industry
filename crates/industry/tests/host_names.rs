@@ -631,7 +631,7 @@ fn the_wizard_has_its_name() {
 fn door() -> String {
     format!(
         "    @denied {{\n        remote_ip {}/{PREFIX}\n        not remote_ip {}\n        \
-         not {{\n            remote_ip 192.0.2.253\n            path /wizard/*\n        }}\n    }}\n    \
+         not {{\n            remote_ip 192.0.2.253\n            path_regexp ^/wizard/\n        }}\n    }}\n    \
          respond @denied \"{REFUSED}\" 403\n",
         bridge_net(),
         bridge()
@@ -658,7 +658,9 @@ fn another_bridge_address_is_still_refused_on_wizard_paths() {
     let exception = &exception[..exception.find('}').unwrap()];
     assert_eq!(exception.matches("remote_ip").count(), 1, "{exception}");
     assert!(exception.contains("remote_ip 192.0.2.253\n"), "{exception}");
-    assert!(!exception.contains('/') || exception.contains("path /wizard/*"));
+    assert!(exception.contains("path_regexp ^/wizard/\n"), "{exception}");
+    // Case-sensitive: Caddy's plain `path` matcher is not.
+    assert!(!exception.contains("path /"), "{exception}");
     assert!(!exception.contains("192.0.2.0"), "{exception}");
     assert!(s.contains(&format!("remote_ip {}/{PREFIX}\n", bridge_net())));
 }

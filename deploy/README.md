@@ -71,8 +71,8 @@ dnsmasq.
 
 With `[wizard]` the door has one exception. The wizard's container, at its
 fixed address on the bridge (the one below the concierge's, pinned and
-filtered by `industry wizard create`), may reach `/wizard/*` on this site and
-nothing else. foreman answers those routes only with the wizard's key. Every
+filtered by `industry wizard create`), may reach paths that start with
+`/wizard/`, matched with case, on this site and nothing else. foreman answers those routes only with the wizard's key. Every
 other site, the chat, the landing page's other paths, the dashboards, the
 previews, each factory's `/mcp`, the concierge's and the gateway's, answers
 the wizard's address with 403. The check:
@@ -933,6 +933,10 @@ sudo industry foreman create
 sudo industry wizard create
 ```
 
+On a host with names, `[foreman] url` must be on `industry.<suffix>` and
+`[wizard] url` on `wizard.<suffix>`, the names Caddy gives them: `wizard
+create` refuses anything else before it touches a machine.
+
 `init` generates `INDUSTRY_WIZARD_KEY`, and writes the wizard's name,
 `wizard.<suffix>`, and its door into foreman (see "The door"). `foreman
 create` gives foreman the key. `wizard create`, run as root with millwright's
@@ -955,8 +959,10 @@ Then, on every run and as each factory's user, `tehas panel set ticket
 and `tehas panel clear ticket` where it is off. A factory whose tehas has no
 `panels` is named and skipped. One that cannot be asked, or whose panel tehas
 refuses, is named, and the run exits 1 once the others are done. With the
-wizard off for every factory, every panel is cleared and the container is
-turned off. A factory made again or adopted has lost its panel: `wizard
+wizard off for every factory, every panel is cleared first. Then a running
+container's unit is turned off and its record of what was applied is
+removed, so turning the wizard on again starts it. A container that is
+stopped or gone is left as it is. A factory made again or adopted has lost its panel: `wizard
 create` sets it again.
 
 The wizard reads no `vipune` store yet: none is installed in its container,
