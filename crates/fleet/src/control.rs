@@ -63,7 +63,7 @@ fn remote(r: &dyn Runner, industry: &str, args: &[&str]) -> Result<Answer, Strin
 }
 
 /// `industry-fleet unlock [--force] <industry>`: void the ticket on the
-/// host and, with `force`, clear a lock a run that died left. Never a kill.
+/// host and, with `force`, clear a lock a run that died left. No step is cut short.
 pub fn unlock_on_host(r: &dyn Runner, industry: &str, force: bool) -> Result<Answer, String> {
     if force {
         remote(r, industry, &["unlock", "--force", industry])
