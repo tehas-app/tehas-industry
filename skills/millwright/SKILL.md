@@ -310,7 +310,12 @@ change while waiting on an answer they did not need.
      "Feed the line" decides.
 
      This path is for SSH reach, the owner's session. Over MCP
-     `factory takeover` exits 69, and in the chat the path is tehas#1131.
+     `factory takeover` exits 69. In the chat, ask the factory to open the
+     pull request itself, only on a factory whose API lists the feature for
+     it: the adapter's marked comment with the reason, by the same rule for
+     outside, then its label (tehas: "Asking the factory to finish"). A
+     check the chat cannot make, such as running the tests itself, is not
+     met: hand the issue to the owner with its link instead.
      From a checkout of `MW_REPO`, run `factory takeover <issue>`, with
      `--ci-red-on <runner>` when CI is red on a runner (it reads no CI
      itself). It leaves the work on a new branch in a new worktree, runs
