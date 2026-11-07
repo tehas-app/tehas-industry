@@ -54,8 +54,10 @@ url = "http://192.0.2.1:8480"
 # The host disk guard (industry disk guard, its timer every minute): the
 # lines it reads the disk that holds the Incus storage pool against. Each step
 # fires above its percent in use or under its free bytes, whichever comes
-# first, and stays on until the disk is at or under its undo line. It only
-# reads and reports for now. Optional: without the section these are used.
+# first, and stays on until the disk is at or under its undo line. The prune
+# step prunes each factory's build cache; while the hold step is on, the loop
+# gives every factory a limit of 0. Nothing is paused yet. Optional: without
+# the section these are used.
 # [disk]
 # pool = "default"
 # prune_above = 75

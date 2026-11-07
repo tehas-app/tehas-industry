@@ -80,6 +80,7 @@ fn snapshot(age: i64) -> Snapshot {
         alerts: Vec::new(),
         features: Vec::new(),
         lines: Vec::new(),
+        disk: None,
     }
 }
 

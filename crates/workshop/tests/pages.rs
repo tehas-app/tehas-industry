@@ -1456,3 +1456,122 @@ fn a_factory_not_stuck_shows_nothing_stuck() {
     assert!(!html.contains("stuck"), "{html}");
     assert!(html.contains("held 600 s"), "{html}");
 }
+
+/// The landing page with `disk` as the loop wrote it under the status.
+fn landing_with_disk(disk: serde_json::Value) -> String {
+    let mut s = status();
+    s["disk"] = disk;
+    pages::landing(
+        Some(&s),
+        &known(),
+        &[FACTORY.to_owned()],
+        &pages::Landing {
+            login: None,
+            now: 1793280030,
+            domain: None,
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    )
+}
+
+/// A hold as `industry status --json` writes it: every field, null where
+/// the loop did not know it.
+fn hold(holding: bool) -> serde_json::Value {
+    serde_json::json!({
+        "host": "tehas",
+        "holding": holding,
+        "why": "the pool's disk is 86% in use with 14.0 GiB free, over the hold line",
+        "at": 1793280000,
+        "stale": false,
+        "fs": {"source": "/srv/pool", "mount": "/mnt/pool", "total": 107374182400u64, "free": 15032385536u64},
+    })
+}
+
+#[test]
+fn the_page_says_whether_a_disk_hold_is_in_force() {
+    let html = landing_with_disk(hold(true));
+    assert!(html.contains("id=\"disk\""), "{html}");
+    assert!(
+        html.contains("Hold in force: every factory has a limit of 0"),
+        "{html}"
+    );
+    assert!(html.contains("Running cycles go on"), "{html}");
+    assert!(html.contains("<b>tehas</b>"), "{html}");
+    assert!(html.contains("14.0 GiB free of 100.0 GiB"), "{html}");
+    // Before the pools, whose allowances it explains.
+    assert!(html.find("id=\"disk\"") < html.find("id=\"pool-"), "{html}");
+
+    let html = landing_with_disk(hold(false));
+    assert!(html.contains("No hold"), "{html}");
+    assert!(!html.contains("Hold in force"), "{html}");
+}
+
+/// A block that lacks a field, or has one of the wrong kind, is refused: the
+/// page never defaults `holding`, `fs` or `host` to say all is well.
+#[test]
+fn the_page_refuses_a_partial_disk_hold() {
+    for key in ["holding", "why", "host", "stale", "fs"] {
+        let mut d = hold(true);
+        d.as_object_mut().unwrap().remove(key);
+        let html = landing_with_disk(d);
+        assert!(html.contains("is incomplete"), "{key}: {html}");
+        assert!(!html.contains("No hold"), "{key}: {html}");
+        assert!(!html.contains("Hold in force"), "{key}: {html}");
+    }
+    for key in ["mount", "free", "total"] {
+        let mut d = hold(false);
+        d["fs"].as_object_mut().unwrap().remove(key);
+        let html = landing_with_disk(d);
+        assert!(html.contains("is incomplete"), "fs.{key}: {html}");
+        assert!(!html.contains("No hold"), "fs.{key}: {html}");
+    }
+    let mut d = hold(false);
+    d["holding"] = serde_json::json!("no");
+    assert!(landing_with_disk(d).contains("is incomplete"));
+}
+
+/// Null is a field the loop did not know, not a field missing: a disk the
+/// guard could not read, and a host whose name was not read, are said.
+#[test]
+fn the_page_says_what_the_loop_did_not_know() {
+    let mut d = hold(true);
+    d["fs"] = serde_json::Value::Null;
+    d["host"] = serde_json::Value::Null;
+    d["stale"] = serde_json::json!(true);
+    let html = landing_with_disk(d);
+    assert!(html.contains("Hold in force"), "{html}");
+    assert!(html.contains("a host whose name was not read"), "{html}");
+    assert!(html.contains("The guard's finding is stale"), "{html}");
+    assert!(!html.contains("free of"), "{html}");
+}
+
+/// The host's name, the mount and the reason are text from the host, and go
+/// through `escape` wherever they are shown.
+#[test]
+fn the_disk_panel_escapes_the_host() {
+    let mut d = hold(true);
+    d["host"] = serde_json::json!("<img src=x onerror=alert(1)>");
+    d["fs"]["mount"] = serde_json::json!("/mnt/<b>pool");
+    d["why"] = serde_json::json!("full & <i>held</i>");
+    let html = landing_with_disk(d);
+    assert!(!html.contains("<img src=x"), "{html}");
+    assert!(
+        html.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{html}"
+    );
+    assert!(html.contains("/mnt/&lt;b&gt;pool"), "{html}");
+    assert!(
+        html.contains("full &amp; &lt;i&gt;held&lt;/i&gt;"),
+        "{html}"
+    );
+}
+
+/// A status from a loop older than the hold says nothing of the disk, and
+/// the page shows no panel rather than a guess.
+#[test]
+fn no_disk_in_the_status_is_no_panel() {
+    let html = landing_with_disk(serde_json::Value::Null);
+    assert!(!html.contains("id=\"disk\""), "{html}");
+}

@@ -42,6 +42,7 @@ pub fn observe(
             running: known_running,
             report: None,
             budget_spent,
+            disk_held: false,
         };
     };
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
@@ -69,6 +70,7 @@ pub fn observe(
         running,
         report,
         budget_spent,
+        disk_held: false,
     }
 }
 
@@ -110,5 +112,6 @@ pub fn reason(why: Why) -> &'static str {
         Why::Priority => "industry: held for a higher-priority project",
         Why::PoolFull => "industry: the pool is full",
         Why::BudgetSpent => "industry: token budget spent",
+        Why::DiskHeld => "industry: the host's disk is over its hold line",
     }
 }

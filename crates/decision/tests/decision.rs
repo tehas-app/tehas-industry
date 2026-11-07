@@ -29,6 +29,7 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
             ..Report::default()
         }),
         budget_spent: false,
+        disk_held: false,
     }
 }
 
@@ -46,6 +47,7 @@ fn down(name: &str, priority: Priority, running: u32) -> Factory {
         running,
         report: None,
         budget_spent: false,
+        disk_held: false,
     }
 }
 
@@ -333,6 +335,7 @@ fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
             running: 0,
             report: None,
             budget_spent: false,
+            disk_held: false,
         },
         up("other", Normal, 0, 5),
     ];
@@ -500,6 +503,7 @@ fn the_clock_stops_while_down() {
         running: 0,
         report: None,
         budget_spent: false,
+        disk_held: false,
     };
     assert_eq!(stopped_by(down, false), 30 + HOUR);
 }
@@ -722,4 +726,78 @@ fn a_state_saved_before_the_stuck_clock_still_loads() {
     let state: State = serde_json::from_str(old).unwrap();
     assert_eq!(state.factories["a"].held, 60);
     assert_eq!(state.factories["a"].stuck_for, 0);
+}
+
+/// `f` under the disk guard's hold.
+fn disk_held(mut f: Factory) -> Factory {
+    f.disk_held = true;
+    f
+}
+
+#[test]
+fn a_disk_hold_gives_every_factory_a_limit_of_0() {
+    // A limit of 0 starts nothing new and stops nothing: tehas counts a
+    // limit only against starts, so the two cycles of "busy" run on.
+    let fs = [
+        disk_held(up("busy", High, 2, 5)),
+        disk_held(up("idle", Low, 0, 0)),
+        disk_held(at_budget(up("spent", Normal, 1, 3))),
+        disk_held(with(up("crisis", Low, 0, 1), |r| r.all_hands = true)),
+    ];
+    let d = decide(&pool(8), &fs, &State::default(), T0);
+    for name in ["busy", "idle", "spent", "crisis"] {
+        let a = get(&d, name);
+        assert_eq!(a.why, Why::DiskHeld, "{name}");
+        assert_eq!((a.cycles, a.plan, a.slots), (0, false, 0), "{name}");
+    }
+}
+
+#[test]
+fn a_down_factory_under_a_disk_hold_says_it_did_not_answer() {
+    let d = decide(
+        &pool(4),
+        &[disk_held(down("gone", Normal, 1))],
+        &State::default(),
+        T0,
+    );
+    assert_eq!(get(&d, "gone").why, Why::Down);
+}
+
+#[test]
+fn a_disk_hold_runs_neither_the_held_nor_the_stuck_clock() {
+    // Held for the disk is not held for priority, and not stuck: nothing a
+    // factory or another factory does keeps it waiting.
+    let room = |f: Factory| with(f, |r| r.room = Some(2));
+    let fs = [
+        disk_held(room(up("a", High, 0, 3))),
+        disk_held(room(up("b", Low, 0, 3))),
+    ];
+    let mut state = State::default();
+    let mut d = decide(&pool(1), &fs, &state, T0);
+    for turn in 1..=100 {
+        state = d.state.clone();
+        d = decide(&pool(1), &fs, &state, T0 + turn * 30);
+    }
+    for name in ["a", "b"] {
+        let s = &d.state.factories[name];
+        assert_eq!((s.held, s.stuck_for), (0, 0), "{name}");
+        assert!(!s.clock && !s.stuck_clock, "{name}");
+    }
+    assert!(d.stuck.is_empty());
+}
+
+#[test]
+fn the_same_factories_get_room_again_once_the_hold_lifts() {
+    let held = [
+        disk_held(up("a", High, 1, 3)),
+        disk_held(up("b", Low, 0, 3)),
+    ];
+    let d = decide(&pool(4), &held, &State::default(), T0);
+    assert_eq!(get(&d, "a").cycles, 0);
+    let free = [up("a", High, 1, 3), up("b", Low, 0, 3)];
+    let d = decide(&pool(4), &free, &d.state, T0 + 30);
+    assert_eq!(get(&d, "a").why, Why::Given);
+    assert_eq!(get(&d, "a").cycles, 4);
+    assert!(get(&d, "a").plan);
+    assert_eq!(get(&d, "b").why, Why::Priority);
 }

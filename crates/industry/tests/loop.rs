@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
+use industry::disk;
 use industry::tick::{API_EVERY, Memory, Saved, tick};
 use serde_json::{Value, json};
 use settings::Settings;
@@ -1559,6 +1560,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         alerts: Vec::new(),
         features: Vec::new(),
         lines: Vec::new(),
+        disk: None,
     };
     let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");
@@ -2156,4 +2158,188 @@ fn the_millwright_skill_says_what_to_do_with_a_stuck_report() {
     ] {
         assert!(skill.contains(want), "{want:?} not in the skill");
     }
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// A disk guard's finding at `at` of a 100 GiB pool at `percent` in use,
+/// whose hold step is `hold`, written where the guard's unit writes it:
+/// `disk/disk.json` beside the loop's state.
+fn guard_wrote(d: &std::path::Path, at: i64, percent: u64, hold: disk::State) {
+    let total = 100 * GIB;
+    let f = disk::Finding {
+        at,
+        pool: "default".to_owned(),
+        fs: Some(disk::Fs {
+            source: "/srv/pool".to_owned(),
+            mount: "/mnt/pool".to_owned(),
+            total,
+            free: total * (100 - percent) / 100,
+        }),
+        steps: disk::Steps {
+            prune: hold,
+            hold,
+            pause: disk::State::Off,
+        },
+        factories: Vec::new(),
+        writer: None,
+        unread: Vec::new(),
+        actions: Vec::new(),
+        acted: None,
+        lines: Vec::new(),
+    };
+    std::fs::create_dir_all(d.join("disk")).unwrap();
+    disk::save(&d.join("disk"), &f).unwrap();
+}
+
+fn limits(calls: &[String]) -> Vec<&String> {
+    calls.iter().filter(|c| c.contains("limit set")).collect()
+}
+
+/// The disk guard's hold reaches every factory as a limit of 0, and only as
+/// that: a factory with a cycle running is sent the same limit and nothing
+/// else, so its cycle runs on. Once the guard reads the disk back under the
+/// line, the next turn gives the room again with no person in between.
+#[tokio::test]
+async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
+    let d = dir();
+    let state = d.join("loop");
+    std::fs::create_dir_all(&state).unwrap();
+    let fake = Fake::default()
+        .with("acme-web", machine())
+        .with("acme-docs", machine());
+    fake.set("acme-web", |m| {
+        m.status =
+            status(|v| v["running"] = json!([{"issue": 7, "since": "2026-11-07T10:00:00Z"}]));
+    });
+    let s = settings(
+        4,
+        &[
+            ("acme-web", Priority::High),
+            ("acme-docs", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+
+    guard_wrote(&d, T - 30, 86, disk::State::On);
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l.starts_with(
+            "disk: hold on, every factory gets a limit of 0: the pool's disk is 86% in use"
+        )),
+        "{log:?}"
+    );
+    let calls = fake.take();
+    let want = "limit set --cycles 0 --plan off --for 90 --reason industry: the host's disk is over its hold line";
+    assert_eq!(
+        limits(&calls),
+        [&format!("acme-docs: {want}"), &format!("acme-web: {want}")],
+        "{calls:?}"
+    );
+    // Asking and limiting is all the loop does: nothing stops the cycle.
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.contains(": api ") || c.contains(": status ") || c.contains(": limit ")),
+        "{calls:?}"
+    );
+    assert!(m.disk.as_ref().is_some_and(|h| h.holding));
+    let snap = industry::status::snapshot(&s, &m, T);
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains("disk: held, every factory gets a limit of 0"),
+        "{text}"
+    );
+
+    // Still over the undo line: the guard keeps the hold, and so does the
+    // loop, saying nothing new.
+    guard_wrote(&d, T, 82, disk::State::On);
+    let log = tick(&fake, &s, Some(&state), &mut m, T + 30).await;
+    assert!(!log.iter().any(|l| l.starts_with("disk:")), "{log:?}");
+
+    // The guard read the disk under the line and lifted its step.
+    guard_wrote(&d, T + 30, 79, disk::State::Off);
+    let log = tick(&fake, &s, Some(&state), &mut m, T + 60).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "disk: hold lifted: the pool's disk is under the hold line"),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "acme-web: 2 cycles, plan on, given"),
+        "{log:?}"
+    );
+    assert!(
+        limits(&fake.take())
+            .iter()
+            .any(|c| c.starts_with("acme-web: limit set --cycles 2 --plan on")),
+    );
+}
+
+/// A finding that does not read, and a disk the guard could not read, hold:
+/// neither is room. A stale finding keeps what it said, and says it is stale.
+#[tokio::test]
+async fn a_finding_that_does_not_read_or_an_unread_disk_holds() {
+    let d = dir();
+    let state = d.join("loop");
+    std::fs::create_dir_all(d.join("disk")).unwrap();
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let held = |log: &[String]| {
+        log.iter()
+            .any(|l| l == "acme-web: 0 cycles, plan off, held by the disk guard")
+    };
+
+    std::fs::write(d.join("disk/disk.json"), "{").unwrap();
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("the disk guard's finding does not read")),
+        "{log:?}"
+    );
+
+    guard_wrote(&d, T - 30, 50, disk::State::Unknown);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+
+    guard_wrote(&d, T - 3600, 90, disk::State::On);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    let hold = m.disk.unwrap();
+    assert!(hold.stale && hold.why.contains("3600 s ago"), "{hold:?}");
+}
+
+/// No finding at all, as before the guard's first turn, holds nothing.
+#[tokio::test]
+async fn no_finding_holds_nothing() {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "acme-web: 1 cycles, plan on, given"),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.starts_with("disk:")), "{log:?}");
+    let snap = serde_json::to_value(industry::status::snapshot(&s, &m, T)).unwrap();
+    let hold = m.disk.unwrap();
+    assert!(!hold.holding && hold.at.is_none(), "{hold:?}");
+    // Every field is written, null where it is not known: the workshop
+    // refuses a block that lacks one.
+    let mut keys: Vec<&String> = snap["disk"].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["at", "fs", "holding", "host", "stale", "why"],
+        "{snap}"
+    );
+    assert!(snap["disk"]["fs"].is_null() && snap["disk"]["host"].is_null());
 }
