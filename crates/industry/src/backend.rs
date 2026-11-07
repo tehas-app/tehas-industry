@@ -102,6 +102,14 @@ impl Incus {
         out
     }
 
+    /// The arguments after `incus` for `cmd` as the factory's user, in its
+    /// home. No shell: each argument reaches the command as it is.
+    pub fn command_args(&self, factory: &str, cmd: &[&str]) -> Vec<String> {
+        let mut out = self.as_user(factory);
+        out.extend(cmd.iter().map(|a| (*a).to_owned()));
+        out
+    }
+
     /// The arguments after `incus` for the read of the factory's disk. The
     /// probe is a fixed text; nothing the workshop wrote reaches the shell.
     pub fn disk_args(&self, factory: &str, full: bool) -> Vec<String> {

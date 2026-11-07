@@ -4904,3 +4904,119 @@ fn the_examples_commented_fleet_loads() {
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(fleet.industries["acme"].tag.as_deref(), Some("v0.10.2"));
 }
+
+// --- The disk guard -----------------------------------------------------------
+
+/// Without `[disk]`, every step reads its default: a fire line, an undo line
+/// five points below it, and a free-bytes floor beside the percentage.
+#[test]
+fn every_disk_line_has_its_default() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let disk = repo.load().unwrap().disk;
+    let gib = 1024 * 1024 * 1024;
+    assert_eq!(disk.pool, "default");
+    let lines = [
+        (disk.prune, 75, 70, 32 * gib),
+        (disk.hold, 85, 80, 16 * gib),
+        (disk.pause, 92, 87, 8 * gib),
+    ];
+    for (line, above, undo, free) in lines {
+        assert_eq!(
+            line,
+            settings::DiskLine {
+                above,
+                undo,
+                free_bytes: free
+            }
+        );
+        assert_eq!(line.above - line.undo, 5, "{line:?}");
+    }
+    assert_eq!(disk, settings::Disk::default());
+}
+
+/// Each key moves its own line and leaves the rest at the default.
+#[test]
+fn a_disk_line_is_moved_alone() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}\n[disk]\npool = \"big\"\nhold_above = 88\nhold_undo = 84\nhold_free_bytes = 20000000000\n"
+        ),
+    );
+    let disk = repo.load().unwrap().disk;
+    assert_eq!(disk.pool, "big");
+    assert_eq!(
+        disk.hold,
+        settings::DiskLine {
+            above: 88,
+            undo: 84,
+            free_bytes: 20_000_000_000
+        }
+    );
+    assert_eq!(disk.prune, settings::Disk::default().prune);
+    assert_eq!(disk.pause, settings::Disk::default().pause);
+}
+
+/// An undo line at or above its fire line is refused, naming the step.
+#[test]
+fn an_undo_line_at_or_above_its_fire_line_is_refused() {
+    for (step, undo) in [("prune", 75), ("hold", 90), ("pause", 92)] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}\n[disk]\n{step}_undo = {undo}\n"),
+        );
+        refused(
+            &repo,
+            &format!("disk {step}_undo {undo} is not below {step}_above"),
+        );
+    }
+}
+
+/// The steps escalate: the lines rise and the floors fall, a percent is
+/// 1 to 99, a floor is not 0, and the pool is a name.
+#[test]
+fn disk_lines_out_of_order_are_refused() {
+    let cases = [
+        (
+            "prune_above = 86",
+            "disk prune_above 86 is not below hold_above 85",
+        ),
+        (
+            "pause_above = 85\npause_undo = 80",
+            "disk hold_above 85 is not below pause_above 85",
+        ),
+        (
+            "hold_above = 100",
+            "disk hold_above 100 is not a percent between 1 and 99",
+        ),
+        (
+            "pause_free_bytes = 17179869184",
+            "disk hold_free_bytes 17179869184 is not above pause_free_bytes 17179869184",
+        ),
+        ("pause_free_bytes = 0", "disk pause_free_bytes is 0"),
+        (
+            "pool = \"a b\"",
+            "disk pool \"a b\" is not a storage pool name",
+        ),
+    ];
+    for (key, says) in cases {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\n{key}\n"));
+        refused(&repo, says);
+    }
+}
+
+/// A key `[disk]` does not have is refused.
+#[test]
+fn disk_refuses_an_unknown_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\nkeep = 2\n"));
+    refused(&repo, "unknown field `keep`");
+}
