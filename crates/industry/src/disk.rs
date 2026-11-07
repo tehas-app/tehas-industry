@@ -1,8 +1,10 @@
 //! `industry disk guard --once`: read the host's disk, say what each line
-//! calls for, and take the first step when it is on (issue #449, parts 1 and
-//! 2). The first step is the two safe actions, [`act`]: prune each factory's
-//! build cache and keep its two newest sandbox images. The hold and the pause
-//! are not taken here, and no limit is set.
+//! calls for, and take the first step when it is on (issue #449, parts 1 to
+//! 3). The first step is the two safe actions, [`act`]: prune each factory's
+//! build cache and keep its two newest sandbox images. The second, the hold,
+//! is the finding's `hold` step, which the loop reads each turn through
+//! [`hold`]: while it is on, or unknown, every factory gets a limit of 0. The
+//! guard itself sets no limit, and the pause is not taken.
 //!
 //! One turn reads:
 //!
@@ -519,6 +521,13 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             line.undo
         ));
     }
+    if finding.steps.hold != State::Off {
+        out.push(
+            "the loop gives every factory a limit of 0 while the hold is on or unknown; \
+             running cycles go on"
+                .to_owned(),
+        );
+    }
     if let Some(fs) = &finding.fs {
         let unknown: Vec<&str> = finding
             .factories
@@ -985,6 +994,99 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     finding.actions = actions;
     finding.lines = lines(&s.disk, finding);
     finding.actions.iter().all(Action::ok)
+}
+
+/// The disk guard's state directory beside the loop's `--state`: the units
+/// give each its own directory under one state directory, `loop` and `disk`.
+pub fn dir_beside(loop_state: &Path) -> Option<std::path::PathBuf> {
+    loop_state
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("disk"))
+}
+
+/// Whether the disk guard holds every factory, as the loop read it this
+/// turn, and why. It goes to `status.json`, where `industry status` and the
+/// workshop show it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    /// Every factory gets a limit of 0. Running cycles go on.
+    pub holding: bool,
+    /// Why, in one line.
+    pub why: String,
+    /// When the finding read was made, or None when there was none to read.
+    pub at: Option<i64>,
+    /// The finding is older than [`STALE_AFTER`]: the guard may have stopped,
+    /// so what it says is the disk as it last was, not as it is.
+    pub stale: bool,
+    /// The pool's file system as the finding read it, or None when it could
+    /// not be read or there was no finding.
+    pub fs: Option<Fs>,
+}
+
+/// What the loop does with the last finding at `now`. Pure.
+///
+/// The hold step on, or unknown, holds: a disk that could not be read is not
+/// room. A finding that does not read holds too. A stale finding keeps what
+/// it said, and says it is stale: a hold the guard set stays until the guard
+/// reads the disk under its undo line, which is when it lifts on its own, and
+/// a guard that stopped while the disk had room does not make room into a
+/// hold. No finding at all, as on a host whose guard has not run, holds
+/// nothing.
+pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
+    let f = match last {
+        Err(e) => {
+            return Hold {
+                holding: true,
+                why: format!(
+                    "the disk guard's finding does not read ({e}), so no new cycle starts"
+                ),
+                at: None,
+                stale: false,
+                fs: None,
+            };
+        }
+        Ok(None) => {
+            return Hold {
+                holding: false,
+                why: "the disk guard has written no finding yet".to_owned(),
+                at: None,
+                stale: false,
+                fs: None,
+            };
+        }
+        Ok(Some(f)) => f,
+    };
+    let stale = !f.fresh(now);
+    let (holding, mut why) = match (f.steps.hold, &f.fs) {
+        (State::On, Some(fs)) => (
+            true,
+            format!(
+                "the pool's disk is {}% in use with {} free, over the hold line",
+                fs.percent(),
+                human(fs.free)
+            ),
+        ),
+        (State::On, None) => (true, "the disk guard holds".to_owned()),
+        (State::Unknown, _) => (
+            true,
+            "the disk guard could not read the pool's disk, so no new cycle starts".to_owned(),
+        ),
+        (State::Off, _) => (false, "the pool's disk is under the hold line".to_owned()),
+    };
+    if stale {
+        why = format!(
+            "{why}, as the disk guard last read it {} s ago: it may have stopped",
+            now.saturating_sub(f.at)
+        );
+    }
+    Hold {
+        holding,
+        why,
+        at: Some(f.at),
+        stale,
+        fs: f.fs.clone(),
+    }
 }
 
 /// The last finding, or None when there is none.

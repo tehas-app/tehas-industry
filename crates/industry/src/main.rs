@@ -160,8 +160,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   most once an hour, prune each factory's build cache and
                   keep its two newest sandbox images, as its user, each
                   action bounded at 1500 s inside its machine; a factory
-                  whose prune failed keeps its images. No hold, no pause,
-                  no work directory removed. --once is the only mode.
+                  whose prune failed keeps its images. The hold is the
+                  finding's hold step: while it is on or unknown the loop
+                  gives every factory a limit of 0, and running cycles go
+                  on. No pause, no limit set here, no work directory
+                  removed. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
                   anything that could not be read, or an action that
                   failed, is said and exits 1; an unread step is unknown,
@@ -1661,6 +1664,12 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         snapshot.liveness = industry::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         snapshot.lines = industry::line::gather(&backend, &current).await;
+        if let Some(d) = &mut snapshot.disk {
+            d.host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty());
+        }
         if let Err(e) = industry::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }
