@@ -1370,6 +1370,7 @@ fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Optio
 fn workshop_secrets(
     tokens: &str,
     chat: &settings::Workshop,
+    wizard: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<(String, String)>, Stop> {
     let mut problems: Vec<String> = settings::envfile::parse(tokens)
@@ -1425,6 +1426,19 @@ fn workshop_secrets(
             None => problems.push(missing(&name)),
             Some(k) if !word(&k) => problems.push(format!("{name}: not one word")),
             Some(k) => out.push((name, k)),
+        }
+    }
+    // With [wizard], the workshop takes the wizard's calls with this key, and
+    // refuses to start without it; `wizard create` gives the wizard the same.
+    if wizard {
+        let name = settings::WIZARD_KEY;
+        match value_of(tokens, name) {
+            None => problems.push(missing(name)),
+            Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
+                "{name}: the wizard's key is at least {} characters with no spaces",
+                crate::wizard::KEY_MIN
+            )),
+            Some(k) => out.push((name.to_owned(), k)),
         }
     }
     // A sender's key goes to the workshop alone, which refuses to start without
@@ -1648,7 +1662,7 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, chat, say)?;
+    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), say)?;
     gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
         Stop::Failed(format!(
@@ -1840,7 +1854,7 @@ pub fn create<R: Runner>(
 /// They change only after a rename, and Caddy restarts only when they do.
 /// Only on a host init set up with names: elsewhere there is no Caddy of
 /// industry's to change.
-fn names_again<R: Runner>(
+pub(crate) fn names_again<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,

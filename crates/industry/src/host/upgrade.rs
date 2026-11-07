@@ -18,12 +18,14 @@ use crate::create::{Runner, Step, run_steps};
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
 /// The programs a host from an earlier release may not have: the workshop's,
-/// and the skills beside them come from the same release, and the concierge's.
-const ADDED_PROGRAMS: [&str; 4] = [
+/// and the skills beside them come from the same release, the concierge's
+/// and the wizard's.
+const ADDED_PROGRAMS: [&str; 5] = [
     crate::workshop::PROGRAMS[0],
     crate::workshop::PROGRAMS[1],
     crate::workshop::PROGRAMS[2],
     crate::concierge::PROGRAM,
+    crate::wizard::PROGRAM,
 ];
 
 /// The workshop's program under its name before the rename, which a release

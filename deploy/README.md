@@ -69,6 +69,27 @@ curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
 The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
 
+With `[wizard]` the door has one exception. The wizard's container, at its
+fixed address on the bridge (the one below the concierge's, pinned and
+filtered by `industry wizard create`), may reach paths that start with
+`/wizard/`, matched with case, on this site and nothing else. The workshop
+answers those routes only with the wizard's key, and refuses with 400 any
+path that holds a `.` or `..` segment or an encoded `/`, `.` or `%`.
+`chat.<suffix>` and `industry.<suffix>` are one Caddy site with one door, so
+the exception holds on both names; the workshop serves the wizard's routes
+on the landing site's name only. Every other site, the landing page's other
+paths, the dashboards, the previews, each factory's `/mcp`, the concierge's
+and the gateway's, answers the wizard's address with 403. The check:
+
+```sh
+# from the wizard's container (install curl in it first if its image has none):
+# expect anything but 403, then 403
+incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
+incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/
+# from a cycle's container or a factory: expect 403
+incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
+```
+
 ## Units
 
 System units, run as `industry` with the `incus-admin` group. Their sources
@@ -101,7 +122,7 @@ decided on its last turn.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-concierge`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
@@ -997,3 +1018,80 @@ as local work. It counts against no budget, the factory's or the pool's. With
 `INDUSTRY_GATEWAY_KEY_DEV_*` key belongs to no one in the settings, and when
 the host has no `names`, so the gateway has no name on the tailnet. Removing a
 person from the settings and restarting the gateway ends their key.
+
+## The ticket wizard
+
+With `[wizard]` and `[workshop] wizard = true` (or a factory's own
+`[workshop] wizard` in its `factory.toml`), each factory's dashboard gets a
+"New ticket" panel that opens the ticket wizard (spec
+`docs/specs/2026-11-06-ticket-wizard.md`). It needs `[workshop]` with `url`,
+the landing site the wizard signs people in through.
+
+```
+sudo industry init          # generates INDUSTRY_WIZARD_KEY into industry.env
+sudo industry workshop create
+sudo industry wizard create
+```
+
+On a host with names, `[workshop] url` must be on `industry.<suffix>` and
+`[wizard] url` on `wizard.<suffix>`, the names Caddy gives them: `wizard
+create` refuses anything else before it touches a machine.
+
+`init` generates `INDUSTRY_WIZARD_KEY`, and writes the wizard's name,
+`wizard.<suffix>`, and its door into the workshop (see "The door").
+`workshop create` gives the workshop the key. `wizard create`, run as root
+with millwright's layer, makes the container `wizard`:
+
+- one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
+  its fixed address on the bridge, pinned and filtered;
+- git and its trusted roots, for the read-only checkouts of each factory's
+  repository, under `/var/lib/industry-wizard`;
+- `industry-wizard` from `/usr/local/bin`, its `config.json` and its one
+  secret file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640
+  under `/etc/industry-wizard`, read through its group;
+- `INDUSTRY_WIZARD_KEY` in `/etc/industry-wizard/key.env`, which only root
+  reads, for the unit's environment;
+- `industry-wizard.service`, under the same sandbox as the concierge's, which
+  `wizard create` checks on the running process.
+
+The workshop reads which factories the wizard is on for when it starts.
+`wizard create` asks the running workshop (`GET /wizard/serves`, with the
+wizard's key) and sets a factory's panel only where it is served. It does not
+restart the workshop, as a restart signs everyone out. A factory turned on
+since the workshop started is named ("the workshop does not serve the wizard
+for <factory> yet"), keeps no panel, and the run exits 1. Then restart the
+workshop, when a sign-out suits people:
+
+```
+sudo incus exec workshop -- systemctl restart industry-workshop.service
+sudo industry wizard create
+```
+
+Then, on every run and as each factory's user, `tehas panel set ticket
+--label "New ticket" --url <[wizard] url>/f/<factory>` where the wizard is on,
+and `tehas panel clear ticket` where it is off. A factory whose tehas has no
+`panels` is named and skipped. A run whose wizard does not come up (the
+restart, its answer or its sandbox fails) clears every ticket panel before it
+stops, so none points at a stopped wizard. A factory that cannot be asked,
+or whose panel tehas refuses, is named, and the run exits 1 once the others
+are done. With the
+wizard off for every factory, every panel is cleared first. Then a running
+container's unit is turned off and its record of what was applied is
+removed, so turning the wizard on again starts it. A container that is
+stopped or gone is left as it is. A factory made again or adopted has lost
+its panel: `wizard create` sets it again.
+
+The wizard never holds the App's key. It reads repositories with
+short-lived tokens that the workshop mints for it, one factory's repository
+each, read only (`contents`, `issues`, `metadata`), kept in memory and asked
+again 5 minutes before they expire. A key an earlier release put in the wizard's
+container is removed on the next `wizard create`.
+
+The wizard reads no `vipune` store yet: none is installed in its container,
+and its memory search is empty by design. It matches ideas with the code, the
+docs and the issues. A read-only snapshot of the team's store comes later, as
+its own pull request.
+
+With `[concierge]`, the concierge's "Open the ticket wizard" card links to the
+wizard of the same factory, for each factory the wizard is on for. Run
+`concierge create` after turning the wizard on or off, so its links follow.

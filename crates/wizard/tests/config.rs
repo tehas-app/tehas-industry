@@ -19,7 +19,6 @@ fn good() -> Value {
         },
         "gateway_url": "http://127.0.0.1:8480",
         "workshop": {"url": "http://127.0.0.1:8490", "landing": "http://industry.example.org"},
-        "app": {"id": 1, "installation": 2},
         "factories": {
             "acme": {"repo": "acme/app", "project": "acme", "dashboard": "http://acme.example.org"},
             "beta": {"repo": "acme/beta", "project": "beta", "dashboard": null}
@@ -49,5 +48,13 @@ fn a_bad_config_is_refused_with_each_problem() {
     // A field this file does not know is refused, not ignored.
     let mut v = good();
     v["factories"]["acme"]["token"] = json!("x");
+    assert!(serde_json::from_value::<Config>(v).is_err());
+}
+
+#[test]
+fn the_wizard_takes_no_app() {
+    // The workshop mints the read tokens; a config that names an App is refused.
+    let mut v = good();
+    v["app"] = json!({"id": 1, "installation": 2});
     assert!(serde_json::from_value::<Config>(v).is_err());
 }

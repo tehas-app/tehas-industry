@@ -20,7 +20,7 @@ set -eu
 REPO=tehas-app/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
-PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-concierge"
+PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-concierge industry-wizard"
 # Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
 

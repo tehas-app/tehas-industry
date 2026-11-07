@@ -1,6 +1,7 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
 //! and the units inside the workshop's container, from `deploy/workshop/`, and the
-//! concierge's, from `deploy/concierge/`.
+//! concierge's, from `deploy/concierge/`, and the wizard's, from
+//! `deploy/wizard/`.
 
 use std::path::Path;
 
@@ -141,6 +142,32 @@ pub fn concierge_units() -> Vec<(String, String)> {
             .replace("@SECRETS@", crate::concierge::SECRETS)
     };
     CONCIERGE
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}
+
+const WIZARD: [(&str, &str); 2] = [
+    (
+        "industry-wizard.service",
+        include_str!("../../../../deploy/wizard/industry-wizard.service"),
+    ),
+    (
+        "industry-wizard.service.d/zzzz-sandbox.conf",
+        include_str!("../../../../deploy/wizard/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside the wizard's container, from `deploy/wizard/`, as
+/// (file name under `/etc/systemd/system`, contents).
+pub fn wizard_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", crate::wizard::STATE)
+            .replace("@CONFIG@", crate::wizard::CONFIG)
+            .replace("@SECRETS@", crate::wizard::SECRETS)
+            .replace("@KEY_FILE@", crate::wizard::KEY_FILE)
+    };
+    WIZARD
         .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()

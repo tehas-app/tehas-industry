@@ -216,17 +216,33 @@ async fn choices_beside_the_last_words_are_kept() {
 }
 
 #[tokio::test]
-async fn a_public_repos_issues_are_read_with_the_apps_token_once_there_is_one() {
+async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let dir = common::tmp("turn-public-token");
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
-    let (tools, _) = common::tools(&dir, &github.url);
+    let workshop = fake::start();
+    workshop.set("/wizard/token", 502, &json!({"error": "no token"}));
+    let (mut tools, _) = common::tools(&dir, &github.url);
+    let reach = wizard::workshop::Workshop::new(
+        &workshop.url,
+        "http://industry.example.org",
+        wizard::Secret::new("wizard-key"),
+    )
+    .unwrap();
+    tools.token = std::sync::Arc::new(wizard::Token::from_workshop(
+        std::sync::Arc::new(reach),
+        "acme",
+    ));
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     let search = call("search_issues", json!({"words": "token panel"}));
-    // None minted yet: read as a stranger.
+    // The workshop gives none: read as a stranger, which nothing widens.
     wizard::tools::run(&tools, &store, draft, &search, NOW).await;
-    tools.token.set(wizard::Secret::new("app-token"));
+    workshop.set(
+        "/wizard/token",
+        200,
+        &json!({"token": "read-token", "expires": 4_070_908_800_u64}),
+    );
     wizard::tools::run(&tools, &store, draft, &search, NOW).await;
     let seen: Vec<_> = github
         .seen()
@@ -235,7 +251,10 @@ async fn a_public_repos_issues_are_read_with_the_apps_token_once_there_is_one() 
         .collect();
     assert_eq!(seen.len(), 2);
     assert!(!seen[0].headers.contains_key("authorization"));
-    assert_eq!(seen[1].headers["authorization"], "Bearer app-token");
+    assert_eq!(seen[1].headers["authorization"], "Bearer read-token");
+    for s in github.seen() {
+        assert!(!s.path.contains("read-token") && !s.query.contains("read-token"));
+    }
 }
 
 #[tokio::test]
