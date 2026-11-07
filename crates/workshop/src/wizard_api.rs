@@ -1,10 +1,10 @@
-//! What the ticket wizard's service asks workshop to do on a person's behalf
+//! What the ticket wizard's service asks the workshop to do on a person's behalf
 //! (spec `2026-11-06-ticket-wizard.md`, "Walking back", "Nothing reaches
 //! GitHub before the press" and "Private repositories"): who they are to a
 //! repository, file an issue, withdraw it, change it.
 //!
 //! Every call to GitHub is made with the person's own token, so GitHub shows
-//! the work as theirs. workshop keeps no ticket state yet, so the state is
+//! the work as theirs. The workshop keeps no ticket state yet, so the state is
 //! read from the issue's labels, its comments and its timeline each time it
 //! matters. No token is put in a URL, a log line or a reply.
 
@@ -67,7 +67,7 @@ struct Standing {
     triage: bool,
 }
 
-/// What workshop keeps between requests.
+/// What the workshop keeps between requests.
 #[derive(Default)]
 pub struct Kept {
     who: Mutex<HashMap<(String, String), (i64, Standing)>>,
@@ -538,7 +538,7 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     if let Err(e) = env.store.set_filed(factory, login, draft, &first) {
         return fail(
             500,
-            &format!("issue #{number} was filed but workshop could not record it: {e}"),
+            &format!("issue #{number} was filed but the workshop could not record it: {e}"),
         );
     }
     ok(first)
@@ -726,7 +726,7 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Err(e) => return fail(502, &e),
     }
     // No comment: on a ticket that waits on a planning question a comment
-    // reads as the answer. The change is noted in workshop's store.
+    // reads as the answer. The change is noted in the workshop's store.
     match env
         .store
         .note_change(text(v, "factory").unwrap_or(""), n, &person.login, env.now)
@@ -734,7 +734,7 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Ok(()) => ok(json!({ "number": n, "changed": true })),
         Err(e) => fail(
             500,
-            &format!("the change is saved, but workshop could not note it: {e}"),
+            &format!("the change is saved, but the workshop could not note it: {e}"),
         ),
     }
 }

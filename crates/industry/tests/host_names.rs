@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
-use industry::workshop::CONTAINER;
 use industry::host::layout::Layout;
-use industry::host::names::{ConciergeNames, WorkshopNames, REFUSED, Sites, apply, caddyfile};
+use industry::host::names::{ConciergeNames, REFUSED, Sites, WorkshopNames, apply, caddyfile};
 use industry::host::settings_phase::{PREFIX, concierge_address};
+use industry::workshop::CONTAINER;
 
 fn root() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);

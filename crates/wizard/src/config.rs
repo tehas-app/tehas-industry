@@ -13,10 +13,10 @@ use settings::Wizard;
 use crate::workshop::authority;
 
 /// The variable in the secrets that holds the App's private key, as the
-/// `.pem` file. The App is workshop's (the millwright's), so the key is
-/// workshop's too. Its tokens are asked read-only, see [`crate::app::READ_ONLY`].
+/// `.pem` file. The App is the workshop's (the millwright's), so the key is
+/// the workshop's too. Its tokens are asked read-only, see [`crate::app::READ_ONLY`].
 pub const APP_KEY: &str = settings::WORKSHOP_APP_KEY;
-/// The gateway caller whose key the wizard uses: millwright's, as workshop
+/// The gateway caller whose key the wizard uses: millwright's, as the workshop
 /// does, so the wizard's pool must be millwright's.
 pub const CALLER: &str = settings::MILLWRIGHT;
 
@@ -26,7 +26,7 @@ pub struct Config {
     pub wizard: Wizard,
     pub gateway_url: String,
     pub workshop: WorkshopReach,
-    /// Workshop's App, `[workshop] app_id` and `installation`, which the
+    /// The workshop's App, `[workshop] app_id` and `installation`, which the
     /// wizard reads repositories as. None: every repository is read as a
     /// stranger reads it.
     pub app: Option<AppId>,
@@ -36,9 +36,9 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkshopReach {
-    /// Where workshop listens, on this machine.
+    /// Where the workshop listens, on this machine.
     pub url: String,
-    /// The landing site's origin, `[workshop] url`: workshop serves the
+    /// The landing site's origin, `[workshop] url`: the workshop serves the
     /// wizard's routes only to its host.
     pub landing: String,
 }

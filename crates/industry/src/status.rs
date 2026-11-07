@@ -25,12 +25,12 @@ pub struct Snapshot {
     /// The turn's clock.
     pub at: Seconds,
     pub pools: Vec<Pool>,
-    /// Workshop's parts as the liveness check found them this turn; empty
+    /// The workshop's parts as the liveness check found them this turn; empty
     /// without `[workshop]`. Default, so a snapshot written before this
     /// existed still reads.
     #[serde(default)]
     pub liveness: Vec<liveness::Part>,
-    /// The check's latest changes, oldest first, which workshop puts in the
+    /// The check's latest changes, oldest first, which the workshop puts in the
     /// chat.
     #[serde(default)]
     pub alerts: Vec<liveness::Alert>,

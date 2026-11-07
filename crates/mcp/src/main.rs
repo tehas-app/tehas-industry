@@ -12,7 +12,7 @@
 //! settings name the client for `call` and the factory verbs, and nothing
 //! else.
 //!
-//! `chat-send` asks no factory either: it posts to the chat (workshop) as a
+//! `chat-send` asks no factory either: it posts to the chat (the workshop) as a
 //! sender, with the address from `MW_CHAT_URL` and the sender's key from the
 //! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
 

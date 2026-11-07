@@ -1222,11 +1222,11 @@ MCP_EVENTS_RC=0 mf follow >/dev/null 2>&1
 check "mcp reach: an empty MW_FOLLOW_EVERY exits 78" 78 $?
 check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
-printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-workshop"
+printf '#!/usr/bin/env bash\necho "workshop $*"\n' >"$tmp/bin/industry-workshop"
 chmod +x "$tmp/bin/industry-workshop"
-check "queue hands a move to industry-workshop, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
+check "queue hands a move to industry-workshop, with the factory" 'workshop queue m1 {"kind":"loose","issue":12,"at":1}' \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
-check "queue with no move is the read, with the factory alone" "chat queue m1" \
+check "queue with no move is the read, with the factory alone" "workshop queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
 printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
 cat >"$tmp/bin/industry-millwright" <<'SH'
@@ -1243,6 +1243,14 @@ rm "$tmp/bin/industry-millwright"
 PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
 check "approvals without industry-millwright exits 78" 78 $?
 rm "$tmp/bin/industry-workshop" "$tmp/bin/industry-mcp"
+# The old name is not looked for: workshop create pushes the skills and
+# industry-workshop together (docs/plans/2026-11-07-workshop-rename.md).
+printf '#!/usr/bin/env bash\necho "foreman $*"\n' >"$tmp/bin/industry-foreman"
+chmod +x "$tmp/bin/industry-foreman"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" >"$tmp/queue.out" 2>/dev/null
+check "queue with only industry-foreman on PATH exits 78" 78 $?
+check "and industry-foreman was not run" "" "$(cat "$tmp/queue.out")"
+rm "$tmp/bin/industry-foreman"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
 check "mcp reach without industry-mcp exits 78" 78 $?

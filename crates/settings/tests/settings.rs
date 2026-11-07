@@ -1925,17 +1925,68 @@ fn workshop_loads_with_no_notes() {
 }
 
 #[test]
-fn chat_is_read_as_workshop_with_a_note() {
+fn foreman_is_read_as_workshop_with_a_note() {
     let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[chat]\n");
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
     let s = repo.load().unwrap();
     assert_eq!(s.workshop, workshop_repo().load().unwrap().workshop);
     assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
     assert!(
-        s.notes[0].contains("[chat] is now [workshop]"),
+        s.notes[0].contains("[foreman] is now [workshop]")
+            && s.notes[0].contains("docs/plans/2026-11-07-workshop-rename.md"),
         "{:?}",
         s.notes
     );
+}
+
+#[test]
+fn foreman_senders_are_read_as_workshop_senders() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
+    );
+    let senders = repo.load().unwrap().workshop.unwrap().senders;
+    assert!(senders.contains_key("work-session"), "{senders:?}");
+}
+
+#[test]
+fn a_malformed_foreman_is_refused_as_workshop_is() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    rewrite_industry(&repo, "pass_minutes = 10\n", "pass_minutes = 0\n");
+    refused(&repo, "workshop pass_minutes 0 is not 1 to");
+}
+
+#[test]
+fn chat_is_refused_with_the_way_on() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[chat]\n");
+    refused(
+        &repo,
+        "[chat] is [workshop]'s chat-era name and is no longer read",
+    );
+    refused(
+        &repo,
+        "upgrade to v0.13.1 first and finish its foreman migration",
+    );
+    refused(&repo, "\"From the chat to foreman\"");
+}
+
+#[test]
+fn chat_is_refused_whatever_it_holds() {
+    for table in [
+        "\n[chat]\n",
+        "\n[chat]\nlisten = 7\n",
+        "\n[chat]\nnot_a_key = 1\n",
+    ] {
+        let repo = workshop_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write("industry.toml", &format!("{text}{table}"));
+        refused(&repo, "upgrade to v0.13.1 first");
+    }
 }
 
 #[test]
@@ -1997,14 +2048,35 @@ fn a_malformed_sender_is_refused() {
 }
 
 #[test]
-fn chat_and_workshop_together_are_refused() {
+fn foreman_and_workshop_together_are_refused() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}{}", WORKSHOP.replace("[workshop]", "[foreman]")),
+    );
+    refused(&repo, "both [workshop] and [foreman]");
+}
+
+#[test]
+fn foreman_and_workshop_together_are_refused_whatever_foreman_holds() {
+    for table in ["\n[foreman]\n", "\n[foreman]\nnot_a_key = 1\n"] {
+        let repo = workshop_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write("industry.toml", &format!("{text}{table}"));
+        refused(&repo, "both [workshop] and [foreman]");
+    }
+}
+
+#[test]
+fn chat_beside_workshop_is_refused_as_chat() {
     let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
         &format!("{text}{}", WORKSHOP.replace("[workshop]", "[chat]")),
     );
-    refused(&repo, "both [workshop] and [chat]");
+    refused(&repo, "upgrade to v0.13.1 first");
 }
 
 #[test]
@@ -2504,6 +2576,25 @@ fn workshop_refuses_a_factory_named_millwright() {
 }
 
 #[test]
+fn workshop_refuses_a_factory_named_after_its_container() {
+    for name in ["workshop", "foreman"] {
+        let repo = workshop_repo();
+        repo.factory(name);
+        refused(
+            &repo,
+            &format!("factories/{name}: {name} is the workshop's container"),
+        );
+    }
+}
+
+#[test]
+fn a_factory_may_be_named_foreman_without_the_workshop() {
+    let repo = Repo::new();
+    repo.factory("foreman");
+    repo.load().unwrap();
+}
+
+#[test]
 fn millwright_and_workshop_refuse_a_factory_named_millwright_once() {
     let repo = millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
@@ -2551,7 +2642,121 @@ fn mcp_key_env_forms_name() {
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
     assert_eq!(settings::WORKSHOP_APP_KEY, "INDUSTRY_WORKSHOP_APP_KEY");
-    assert_eq!(settings::OLD_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
+    assert_eq!(settings::OLD_APP_KEY, "INDUSTRY_FOREMAN_APP_KEY");
+    assert_eq!(settings::OLD_CLIENT_ID, "INDUSTRY_FOREMAN_CLIENT_ID");
+    assert_eq!(
+        settings::OLD_CLIENT_SECRET,
+        "INDUSTRY_FOREMAN_CLIENT_SECRET"
+    );
+}
+
+#[test]
+fn each_workshop_secret_has_its_foreman_name() {
+    for (new, old) in [
+        (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY),
+        (settings::WORKSHOP_CLIENT_ID, settings::OLD_CLIENT_ID),
+        (
+            settings::WORKSHOP_CLIENT_SECRET,
+            settings::OLD_CLIENT_SECRET,
+        ),
+        ("INDUSTRY_WORKSHOP_GATE_KEY", "INDUSTRY_FOREMAN_GATE_KEY"),
+        ("INDUSTRY_WORKSHOP_LISTEN", "INDUSTRY_FOREMAN_LISTEN"),
+    ] {
+        assert_eq!(settings::old_secret_name(new).as_deref(), Some(old));
+    }
+    assert_eq!(
+        settings::old_secret_name(&settings::sender_key_env("work-session")),
+        Some(settings::old_sender_key_env("work-session"))
+    );
+    assert_eq!(
+        settings::old_sender_key_env("work-session"),
+        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION"
+    );
+}
+
+#[test]
+fn only_workshop_secrets_have_an_old_name() {
+    for name in [
+        "INDUSTRY_WORKSHOP_",
+        "INDUSTRY_MILLWRIGHT_TOKEN",
+        "INDUSTRY_CHAT_APP_KEY",
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "WORKSHOP_APP_KEY",
+    ] {
+        assert_eq!(settings::old_secret_name(name), None, "{name}");
+    }
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.to_owned())
+}
+
+#[test]
+fn a_workshop_secret_under_its_new_name_is_read_with_no_note() {
+    assert_eq!(
+        settings::renamed_secret(settings::WORKSHOP_APP_KEY, some("k"), None),
+        Ok(settings::Renamed {
+            value: some("k"),
+            note: None
+        })
+    );
+}
+
+#[test]
+fn a_workshop_secret_under_its_old_name_is_read_with_a_note() {
+    let r = settings::renamed_secret("INDUSTRY_WORKSHOP_GATE_KEY", None, some("k")).unwrap();
+    assert_eq!(r.value, some("k"));
+    let note = r.note.unwrap();
+    assert!(
+        note.contains("INDUSTRY_FOREMAN_GATE_KEY is INDUSTRY_WORKSHOP_GATE_KEY's old name")
+            && note.contains("docs/plans/2026-11-07-workshop-rename.md"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_workshop_secret_under_both_names_alike_is_read_with_a_note() {
+    let r = settings::renamed_secret(settings::WORKSHOP_CLIENT_ID, some("k"), some("k")).unwrap();
+    assert_eq!(r.value, some("k"));
+    assert!(r.note.unwrap().contains("take it out"));
+}
+
+#[test]
+fn a_workshop_secret_under_both_names_differing_is_refused() {
+    let e = settings::renamed_secret(
+        &settings::sender_key_env("work-session"),
+        some("secret-a"),
+        some("secret-b"),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION and INDUSTRY_FOREMAN_SENDER_WORK_SESSION are both set and differ"),
+        "{e}"
+    );
+    assert!(!e.contains("secret-"), "names only, never values: {e}");
+}
+
+#[test]
+fn a_workshop_secret_under_neither_name_is_none() {
+    assert_eq!(
+        settings::renamed_secret(settings::WORKSHOP_APP_KEY, None, None),
+        Ok(settings::Renamed {
+            value: None,
+            note: None
+        })
+    );
+}
+
+#[test]
+fn a_chat_era_secret_is_refused_with_the_way_on() {
+    let e = settings::chat_era_secret("INDUSTRY_CHAT_APP_KEY").unwrap();
+    assert!(
+        e.contains("INDUSTRY_CHAT_APP_KEY is a chat-era name")
+            && e.contains("upgrade to v0.13.1 first and finish its foreman migration"),
+        "{e}"
+    );
+    assert_eq!(settings::chat_era_secret("INDUSTRY_FOREMAN_APP_KEY"), None);
+    assert_eq!(settings::chat_era_secret(settings::WORKSHOP_APP_KEY), None);
 }
 
 #[test]
@@ -3936,6 +4141,42 @@ fn a_factory_overrides_industry() {
     let s = repo.load().unwrap();
     assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
     assert_eq!(s.tickets("acme-api"), settings::Tickets::Managed);
+}
+
+#[test]
+fn a_factory_foreman_table_is_read_as_workshop_with_a_note() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\nwizard = true\n"),
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
+    assert!(s.wizard("acme-web"));
+    assert!(
+        s.notes.iter().any(|n| n.contains(
+            "factories/acme-web/factory.toml: [foreman] is now [workshop]; rename it (docs/plans/2026-11-07-workshop-rename.md)"
+        )),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
+fn a_factory_with_foreman_and_workshop_tables_is_refused() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[workshop]\ntickets = \"managed\"\n[foreman]\ntickets = \"managed\"\n"
+        ),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/factory.toml: both [workshop] and [foreman]",
+    );
 }
 
 #[test]

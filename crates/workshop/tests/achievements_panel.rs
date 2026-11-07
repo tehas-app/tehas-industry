@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::{Value, json};
 use workshop::achievements::{
     self, Card, Cards, Closed, GROUP_MAX, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Panel, Tokens,
 };
-use serde_json::{Value, json};
 
 const WEB: &str = "acme-web";
 const API: &str = "acme-api";

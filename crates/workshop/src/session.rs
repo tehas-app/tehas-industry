@@ -501,7 +501,9 @@ impl Keeper {
 
     fn spawn_with(&mut self, summary: Option<String>, restarted: bool) -> Input {
         if let Err(e) = self.spawn() {
-            self.record(&serde_json::json!({ "industry-workshop": "pi did not start", "error": e }));
+            self.record(
+                &serde_json::json!({ "industry-workshop": "pi did not start", "error": e }),
+            );
             return Input::Down(now());
         }
         if restarted {
@@ -741,7 +743,10 @@ impl Keeper {
             writeln!(f, "{}", self.spec.scrub.clean(&record))
         });
         if let Err(e) = written {
-            eprintln!("industry-workshop: {}: shift record: {e}", self.spec.factory);
+            eprintln!(
+                "industry-workshop: {}: shift record: {e}",
+                self.spec.factory
+            );
         }
     }
 

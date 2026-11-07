@@ -14,8 +14,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
-use wizard::workshop::Workshop;
 use wizard::web::App;
+use wizard::workshop::Workshop;
 
 const LANDING: &str = "http://industry.example.org";
 

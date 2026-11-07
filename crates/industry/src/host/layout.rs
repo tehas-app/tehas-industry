@@ -8,7 +8,7 @@ pub const USER: &str = "industry";
 /// Its login shell. It is in incus-admin, which is root on the host, so it
 /// has none.
 pub const SHELL: &str = "/usr/sbin/nologin";
-/// The account workshop's gate key logs in as. sshd runs a forced command
+/// The account the workshop's gate key logs in as. sshd runs a forced command
 /// through the user's login shell, so this one has a shell, and nothing
 /// else: no password, no group but its own, a home that is root's, one key
 /// whose forced command is the gate, which sudo lets it run as `USER`.
@@ -44,7 +44,7 @@ impl Layout {
         self.at("usr/local/bin")
     }
 
-    /// The millwright skills workshop's container gets, one directory each.
+    /// The millwright skills the workshop's container gets, one directory each.
     pub fn skills(&self) -> PathBuf {
         self.at("usr/local/share/industry/skills")
     }
@@ -84,7 +84,7 @@ impl Layout {
         self.at("etc/systemd/system")
     }
 
-    /// The host's SSH key, which workshop's container pins for the gate.
+    /// The host's SSH key, which the workshop's container pins for the gate.
     pub fn host_key(&self) -> PathBuf {
         self.at("etc/ssh/ssh_host_ed25519_key.pub")
     }

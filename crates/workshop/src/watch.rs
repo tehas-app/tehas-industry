@@ -52,10 +52,10 @@ pub struct Watched {
     pub markers: BTreeSet<String>,
     /// How its tickets are kept: by labels alone, or managed in the store.
     pub tickets: settings::Tickets,
-    /// Workshop's App login, `<slug>[bot]`: a label it set is the queue's.
+    /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
-    /// Where this factory sits in workshop's list, and how many are read: the
+    /// Where this factory sits in the workshop's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
     /// these, so none of them asks its gate at the instant its neighbour does.
     pub index: usize,
@@ -328,12 +328,12 @@ const HISTORY_NO_LINES: i32 = 1;
 const HISTORY_BUSY: i32 = 75;
 /// What the page keeps of a history read the gate refused because another
 /// read of the same project holds its lock. The only verb that answers 75,
-/// and the only read of workshop's that holds a lock.
+/// and the only read of the workshop's that holds a lock.
 const HISTORY_BUSY_WHY: &str = "another history read of this factory is running";
 
 /// One factory's history, as the gate's `factory history <p>` prints it, read
 /// by [`achievements::gate_history`] - which is what says what an answer must
-/// be, and the only reader of the gate's body. An answer workshop does not
+/// be, and the only reader of the gate's body. An answer the workshop does not
 /// speak, and any other exit, is a failed read; the reason names the read and
 /// never what the gate printed.
 pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Lines, String> {
@@ -345,7 +345,7 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
     )
     .await?;
     achievements::gate_history(&answer)
-        .ok_or_else(|| "the gate's factory history is not an answer workshop reads".to_owned())
+        .ok_or_else(|| "the gate's factory history is not an answer the workshop reads".to_owned())
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
@@ -470,7 +470,7 @@ pub async fn keep_achievements(
 ) {
     let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The factories workshop reads are spread over the interval by where each
+    // The factories the workshop reads are spread over the interval by where each
     // sits in its list, so N factories do not ask their gate and GitHub at the
     // same instant on boot and every pass after it.
     let of = u32::try_from(f.of).unwrap_or(1).max(1);

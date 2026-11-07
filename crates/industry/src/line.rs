@@ -1,4 +1,4 @@
-//! The line's record of each factory of `[workshop]` (`queue::line`): workshop
+//! The line's record of each factory of `[workshop]` (`queue::line`): the workshop
 //! writes one each millwright pass, and the loop reads the latest into the
 //! status snapshot each turn, so `industry status` and the landing page show
 //! it. `industry status --line` prints them as one table.
@@ -7,8 +7,8 @@ use queue::line::{Column, Record};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
-use crate::workshop::STATE;
 use crate::liveness::Probe;
+use crate::workshop::STATE;
 
 /// One factory's latest record as the loop read it, or why it has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,12 +18,12 @@ pub struct Line {
     pub problem: Option<String>,
 }
 
-/// Where workshop keeps the latest record of `factory`, in its container.
+/// Where the workshop keeps the latest record of `factory`, in its container.
 pub fn record_path(factory: &str) -> String {
     format!("{STATE}/line/{factory}.json")
 }
 
-/// The record in `text`, as workshop wrote it for `factory`. One that names
+/// The record in `text`, as the workshop wrote it for `factory`. One that names
 /// another factory is refused: it would show one line under another's name.
 pub fn read(factory: &str, text: &str) -> Result<Record, String> {
     let r: Record =

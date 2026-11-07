@@ -702,7 +702,7 @@ impl App {
                 Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
                 None => error(
                     StatusCode::UNAUTHORIZED,
-                    "the code is not one workshop gave for this verifier, or it took too long",
+                    "the code is not one the workshop gave for this verifier, or it took too long",
                 ),
             };
         }

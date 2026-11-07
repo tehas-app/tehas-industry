@@ -1,10 +1,10 @@
 //! What workshop shows of the loop's liveness check: the landing page's panel
 //! and each change in the chat, once.
 
-use workshop::liveness::{due, noted_path, panel, read_mark, write_mark};
-use workshop::session::Beat;
 use serde_json::{Value, json};
 use testing::TestDir;
+use workshop::liveness::{due, noted_path, panel, read_mark, write_mark};
+use workshop::session::Beat;
 
 const T: i64 = 1_763_000_000;
 

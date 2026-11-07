@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use workshop::activity::{self, Act, Kept, LATEST};
 use rusqlite::{Connection, params};
+use workshop::activity::{self, Act, Kept, LATEST};
 
 struct Dir(PathBuf);
 

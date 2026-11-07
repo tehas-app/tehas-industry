@@ -1,4 +1,4 @@
-//! A sender's client of the chat (workshop): post a message to one factory's
+//! A sender's client of the chat (the workshop): post a message to one factory's
 //! session and read the answer to it (spec `docs/specs/2026-11-01-chat-messages.md`,
 //! "The route" and "The answer"). The key is the sender's own, sent as a
 //! bearer header and never printed.
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Bounded, TIMEOUT, connect_of, http_client, system_lookup};
 
-/// The longest text the chat takes from a sender (workshop's `MESSAGE_MAX`).
+/// The longest text the chat takes from a sender (the workshop's `MESSAGE_MAX`).
 pub const TEXT_MAX: usize = 8 << 10;
 /// An answer is a reply of one turn; far past this it is not one.
 const ANSWER_MAX: usize = 1 << 20;

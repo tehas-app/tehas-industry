@@ -1,11 +1,11 @@
 //! The liveness check (spec `docs/specs/2026-11-06-liveness.md`): each turn
-//! the loop asks whether workshop's service and relay are active, whether each
+//! the loop asks whether the workshop's service and relay are active, whether each
 //! factory's millwright finished a pass recently, and whether a message to
 //! its chat has waited too long for an answer. It runs in the loop, so it
-//! keeps running when workshop is down.
+//! keeps running when the workshop is down.
 //!
 //! A part goes failing once and comes back once: the loop logs each change,
-//! and keeps the last of them for workshop to show in the chat. Reading is
+//! and keeps the last of them for the workshop to show in the chat. Reading is
 //! [`gather`]; deciding, [`verdicts`] and [`step`], is pure.
 
 use std::collections::BTreeMap;
@@ -29,16 +29,16 @@ pub const LIVENESS: &str = "liveness.json";
 /// working chat answers well within it.
 pub const ANSWER_MAX: Seconds = 30 * 60;
 
-/// How many of the latest changes the snapshot carries for workshop.
+/// How many of the latest changes the snapshot carries for the workshop.
 pub const ALERTS_KEPT: usize = 50;
 
-/// The units in workshop's container, by the part they are shown as.
+/// The units in the workshop's container, by the part they are shown as.
 pub const SERVICES: [(&str, &str); 2] = [
     ("workshop", "industry-workshop.service"),
     ("relay", "industry-workshop-relay.service"),
 ];
 
-/// What workshop's session of one factory writes in
+/// What the workshop's session of one factory writes in
 /// `<workshop state>/liveness/<factory>.json`. Each time is in seconds since
 /// the epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ pub struct Beat {
     pub waiting: Option<Seconds>,
 }
 
-/// Where workshop's session of `factory` keeps its [`Beat`], in its container.
+/// Where the workshop's session of `factory` keeps its [`Beat`], in its container.
 pub fn beat_path(factory: &str) -> String {
     format!("{STATE}/liveness/{factory}.json")
 }
@@ -274,7 +274,7 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
         .collect()
 }
 
-/// A command in workshop's container, as root.
+/// A command in the workshop's container, as root.
 pub trait Probe {
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
 }

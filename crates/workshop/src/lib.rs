@@ -1,6 +1,6 @@
 //! industry-workshop: one millwright per factory, shown as a chat beside the
 //! factory's queue, and the landing page. The name is
-//! `docs/plans/2026-11-03-foreman-rename.md`.
+//! `docs/plans/2026-11-07-workshop-rename.md`.
 
 pub mod achievements;
 pub mod activity;

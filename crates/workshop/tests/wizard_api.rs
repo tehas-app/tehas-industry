@@ -10,12 +10,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
-use workshop::pacer::Input;
-use workshop::pages::Known;
-use workshop::store::Store;
-use workshop::web::{App, Sink};
-use workshop::wizard_api::{SHAPED, may_close, reason_of};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -24,6 +18,12 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+use workshop::pacer::Input;
+use workshop::pages::Known;
+use workshop::store::Store;
+use workshop::web::{App, Sink};
+use workshop::wizard_api::{SHAPED, may_close, reason_of};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";

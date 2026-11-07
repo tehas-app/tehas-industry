@@ -32,7 +32,7 @@
 //!                        # longer is reported stuck
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
-//!                        # industry's models, workshop, millwright and the
+//!                        # industry's models, the workshop, millwright and the
 //!                        # concierge each need at least one
 //!
 //! [pool.main.budget]     # optional: none by default. What the pool may
@@ -75,7 +75,7 @@
 //! client_id = "Ov23liExample"    # the GitHub OAuth app's id; its secret is not here
 //! ```
 //!
-//! Workshop's part is optional too: a millwright session per factory named
+//! The workshop's part is optional too: a millwright session per factory named
 //! there, read by `industry-workshop`, which also serves the chat and the
 //! landing page. Each factory it names needs
 //! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
@@ -98,7 +98,7 @@
 //! shift_context_tokens = 56000   # optional, this is the default; 16000 up,
 //!                                # below the model's contextWindow less 16384;
 //!                                # that window must be at least 49491
-//! app_id = 123456                # workshop's GitHub App; its key is a secret
+//! app_id = 123456                # the workshop's GitHub App; its key is a secret
 //! installation = 7890123
 //! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
@@ -119,16 +119,23 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
+//! `[foreman]`, the name of `[workshop]` before the rename, is read for one
+//! release with a note, in industry.toml and in a factory's `factory.toml`;
+//! beside `[workshop]` it is refused. `[chat]`, the name before that, is
+//! refused (`docs/plans/2026-11-07-workshop-rename.md`). Each
+//! `INDUSTRY_WORKSHOP_*` secret falls back to its `INDUSTRY_FOREMAN_*` name
+//! the same way ([`renamed_secret`]).
+//!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets` and
 //! `wizard` only, to set them for that factory (specs
 //! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`), and
 //! `[release]`, the files that carry its version and the line in each that
-//! holds it (see [`Release`]). Without `[release]` workshop shows no release
+//! holds it (see [`Release`]). Without `[release]` the workshop shows no release
 //! buttons.
 //!
 //! The ticket wizard's part is optional, and needed once the wizard is on for
 //! any factory. It needs `[workshop]`, which holds the sign-ins it uses, and
-//! workshop then needs `INDUSTRY_WIZARD_KEY` in industry's secrets.
+//! the workshop then needs `INDUSTRY_WIZARD_KEY` in industry's secrets.
 //!
 //! ```toml
 //! [wizard]
@@ -155,7 +162,7 @@
 //! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
 //! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP` is
 //! refused there too. `login`
-//! must be none of a managed factory's own accounts, and neither workshop's
+//! must be none of a managed factory's own accounts, and neither the workshop's
 //! nor millwright's: a label from those starts work, and this login files
 //! what strangers wrote.
 //!
@@ -331,7 +338,7 @@ pub struct Settings {
     pub gateway: Option<Gateway>,
     /// Millwright, when industry runs it.
     pub millwright: Option<Millwright>,
-    /// Workshop, when industry runs it.
+    /// The workshop, when industry runs it.
     pub workshop: Option<Workshop>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
@@ -495,7 +502,7 @@ pub struct App {
 }
 
 /// Headers that belong to one connection, not to the message. The gateway,
-/// the front and workshop's relay each drop them rather than pass them on.
+/// the front and the workshop's relay each drop them rather than pass them on.
 pub const HOP: [&str; 9] = [
     "connection",
     "keep-alive",
@@ -512,8 +519,8 @@ pub const HOP: [&str; 9] = [
 /// the tailnet reach it. No project or person may take it.
 pub const GATEWAY_NAME: &str = "gateway";
 
-/// Workshop's settings (spec `2026-10-29-millwright-chat.md`, "Settings";
-/// the name is `docs/plans/2026-11-03-foreman-rename.md`): `[workshop]` in
+/// The workshop's settings (spec `2026-10-29-millwright-chat.md`, "Settings";
+/// the name is `docs/plans/2026-11-07-workshop-rename.md`): `[workshop]` in
 /// industry.toml. Each factory named was checked for what a
 /// session needs of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,13 +557,22 @@ pub struct Sender {
     pub factories: Vec<String>,
 }
 
-/// The variable in workshop's secrets that holds a sender's key.
+/// The variable in the workshop's secrets that holds a sender's key.
 pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 
 /// The variable that holds the key of the sender `name`. A sender's name
 /// has no `_`, so two names never share a variable.
 pub fn sender_key_env(name: &str) -> String {
     format!("{SENDER_KEY_PREFIX}{}", env_suffix(name))
+}
+
+/// [`SENDER_KEY_PREFIX`] before the rename.
+pub const OLD_SENDER_KEY_PREFIX: &str = "INDUSTRY_FOREMAN_SENDER_";
+
+/// The variable that held the key of the sender `name` before the rename,
+/// read for one release (see [`renamed_secret`]).
+pub fn old_sender_key_env(name: &str) -> String {
+    format!("{OLD_SENDER_KEY_PREFIX}{}", env_suffix(name))
 }
 
 /// A sender's name: lowercase letters, digits and single `-` inside, at
@@ -603,16 +619,16 @@ pub const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
 /// pi's default `reserveTokens`. pi compacts once the context comes this close
 /// to the window, so a shift must end before that.
 pub const PI_RESERVE_TOKENS: u64 = 16384;
-/// The least `contextWindow` of workshop's model. A compaction leaves pi's
+/// The least `contextWindow` of the workshop's model. A compaction leaves pi's
 /// `keepRecentTokens`, 20000, and a summary of up to 0.8 of `reserveTokens`,
 /// 13107. Below this that does not fit under pi's threshold, so compaction
 /// frees nothing, pi sends `max_tokens` of 1, and no reply comes and no note
 /// says why.
 pub const PI_COMPACT_WINDOW_MIN: u64 = 20000 + 13107 + PI_RESERVE_TOKENS;
-/// The longest interval of a slower job in workshop, in hours.
+/// The longest interval of a slower job in the workshop, in hours.
 pub const HOURS_MAX: u32 = 168;
 
-/// How often workshop asks a factory's millwright for each job. The pass
+/// How often the workshop asks a factory's millwright for each job. The pass
 /// counts from its last start; the slower jobs fall on the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Schedule {
@@ -636,7 +652,7 @@ impl Default for Schedule {
 /// `Schedule` defaults. Unset or empty takes the fallback; anything else
 /// must be a whole number in range, or it is refused. Both `industry
 /// settings check` and `industry-workshop` read it here, so a typo fails the
-/// check before it can stop workshop.
+/// check before it can stop the workshop.
 pub fn schedule(
     name: &str,
     millwright_env: &str,
@@ -706,15 +722,101 @@ pub fn pass_max_age(name: &str, millwright_env: &str, schedule: &Schedule) -> Re
         })
 }
 
-/// The variable in industry's secrets that holds workshop's App private key.
+/// The variable in industry's secrets that holds the workshop's App private key.
 pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
-/// The variables in industry's secrets that hold workshop's App's client id
+/// The variables in industry's secrets that hold the workshop's App's client id
 /// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
 pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
 pub const WORKSHOP_CLIENT_SECRET: &str = "INDUSTRY_WORKSHOP_CLIENT_SECRET";
 /// [`WORKSHOP_APP_KEY`]'s name before the rename, read for one release when
-/// the new one is not set.
-pub const OLD_APP_KEY: &str = "INDUSTRY_CHAT_APP_KEY";
+/// the new one is not set (docs/plans/2026-11-07-workshop-rename.md).
+pub const OLD_APP_KEY: &str = "INDUSTRY_FOREMAN_APP_KEY";
+/// [`WORKSHOP_CLIENT_ID`]'s and [`WORKSHOP_CLIENT_SECRET`]'s names before
+/// the rename, read for one release as [`OLD_APP_KEY`] is.
+pub const OLD_CLIENT_ID: &str = "INDUSTRY_FOREMAN_CLIENT_ID";
+pub const OLD_CLIENT_SECRET: &str = "INDUSTRY_FOREMAN_CLIENT_SECRET";
+
+/// What every workshop secret's name starts with.
+pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
+/// What the same secrets' names started with before the rename.
+pub const OLD_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
+/// What the workshop's secrets' names started with in the chat era, before the
+/// foreman rename. No release reads them any more.
+pub const CHAT_ERA_SECRET_PREFIX: &str = "INDUSTRY_CHAT_";
+/// The names of the workshop's Incus container, now and before the rename,
+/// which no factory may take: a factory's machine is a container of its name.
+pub const WORKSHOP_CONTAINERS: [&str; 2] = ["workshop", "foreman"];
+/// What a host still under the chat-era names is told.
+pub const CHAT_ERA_UPGRADE: &str = "upgrade to v0.13.1 first and finish its foreman migration \
+     (deploy/README.md, \"From the chat to foreman\")";
+
+/// The name a workshop secret had before the rename, for any
+/// `INDUSTRY_WORKSHOP_*`: the app key, the client id and secret, the gate's
+/// key, the listen address and each sender's key. None for any other name.
+pub fn old_secret_name(name: &str) -> Option<String> {
+    name.strip_prefix(WORKSHOP_SECRET_PREFIX)
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| format!("{OLD_SECRET_PREFIX}{rest}"))
+}
+
+/// The problem with a secret under a chat-era name, None for any other.
+/// A host that still holds one has not finished the foreman migration, and
+/// this release no longer knows those names.
+pub fn chat_era_secret(name: &str) -> Option<String> {
+    name.starts_with(CHAT_ERA_SECRET_PREFIX)
+        .then(|| format!("{name} is a chat-era name; {CHAT_ERA_UPGRADE}"))
+}
+
+/// A workshop secret read under its new name or its old one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    /// The value, from whichever name holds it.
+    pub value: Option<String>,
+    /// What to say when the old name still holds it.
+    pub note: Option<String>,
+}
+
+/// The value of the workshop secret `name`, given what its new name and its
+/// old one ([`old_secret_name`]) hold. The old name is read for one release
+/// with a note. Both set and different is refused: either could be the real
+/// one, so a person decides.
+pub fn renamed_secret(
+    name: &str,
+    new: Option<String>,
+    old: Option<String>,
+) -> Result<Renamed, String> {
+    let Some(old_name) = old_secret_name(name) else {
+        return Ok(Renamed {
+            value: new,
+            note: None,
+        });
+    };
+    match (new, old) {
+        (Some(n), Some(o)) if n != o => Err(format!(
+            "{name} and {old_name} are both set and differ; {old_name} is its old name \
+             (docs/plans/2026-11-07-workshop-rename.md): keep the right one under {name} \
+             and take {old_name} out"
+        )),
+        (Some(n), Some(_)) => Ok(Renamed {
+            value: Some(n),
+            note: Some(format!(
+                "{old_name} is {name}'s old name and holds the same; take it out \
+                 (docs/plans/2026-11-07-workshop-rename.md)"
+            )),
+        }),
+        (None, Some(o)) => Ok(Renamed {
+            value: Some(o),
+            note: Some(format!(
+                "{old_name} is {name}'s old name; rename it \
+                 (docs/plans/2026-11-07-workshop-rename.md)"
+            )),
+        }),
+        (n, None) => Ok(Renamed {
+            value: n,
+            note: None,
+        }),
+    }
+}
 
 /// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
 /// `[concierge]` in industry.toml. `concierge create` writes this struct as
@@ -821,7 +923,7 @@ impl Default for WizardLimits {
 }
 
 /// The variable in industry's secrets that holds the key the wizard sends
-/// workshop with each request.
+/// the workshop with each request.
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 
 /// The concierge's name as the gateway's caller and under the domain. No
@@ -1267,8 +1369,9 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    /// `[workshop]`'s name before the rename, read for one release.
-    chat: Option<WorkshopFile>,
+    /// `[workshop]`'s name before the rename, read for one release. Both
+    /// present, or `[chat]` at all, is refused before this is read.
+    foreman: Option<WorkshopFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
     mcp: Option<McpFile>,
@@ -1488,6 +1591,8 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     workshop: Option<FactoryWorkshopFile>,
+    /// `[workshop]`'s name before the rename, read for one release.
+    foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
 }
 
@@ -2356,16 +2461,45 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
+/// The plan of the rename from foreman to the workshop, named by each note and
+/// refusal about the old names.
+const RENAME_PLAN: &str = "docs/plans/2026-11-07-workshop-rename.md";
+
+/// The refusal of industry.toml's old names for `[workshop]`, None when
+/// there is none. `[chat]` is two renames back and no longer read; `[foreman]`
+/// beside `[workshop]` leaves a person to say which is real.
+fn old_workshop_tables(table: &toml::Table) -> Option<String> {
+    if table.contains_key("chat") {
+        Some(format!(
+            "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
+        ))
+    } else if table.contains_key("foreman") && table.contains_key("workshop") {
+        Some(format!(
+            "industry.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop] ({RENAME_PLAN})"
+        ))
+    } else {
+        None
+    }
+}
+
 /// Read the settings under `root`, the repository's top.
 pub fn load(root: &Path) -> Result<Settings, Problems> {
     let mut problems = Vec::new();
 
     let industry = root.join("industry.toml");
-    let file: IndustryFile = match std::fs::read_to_string(&industry) {
-        Ok(text) => match toml::from_str(&text) {
-            Ok(f) => f,
-            Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
-        },
+    let text = match std::fs::read_to_string(&industry) {
+        Ok(text) => text,
+        Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
+    };
+    // Checked on the bare table, so that what the old tables hold cannot
+    // hide the refusal behind a parse error.
+    if let Ok(table) = text.parse::<toml::Table>()
+        && let Some(why) = old_workshop_tables(&table)
+    {
+        return Err(Problems(vec![why]));
+    }
+    let file: IndustryFile = match toml::from_str(&text) {
+        Ok(f) => f,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
 
@@ -2498,22 +2632,14 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     };
 
     let mut notes = Vec::new();
-    let workshop_file = match (file.workshop, file.chat) {
-        (Some(_), Some(_)) => {
-            problems.push(
-                "industry.toml: both [workshop] and [chat]; [chat] is [workshop]'s old name, keep only [workshop]"
-                    .to_owned(),
-            );
-            None
-        }
+    let workshop_file = match (file.workshop, file.foreman) {
         (None, Some(c)) => {
-            notes.push(
-                "industry.toml: [chat] is now [workshop]; rename it (docs/plans/2026-11-03-foreman-rename.md)"
-                    .to_owned(),
-            );
+            notes.push(format!(
+                "industry.toml: [foreman] is now [workshop]; rename it ({RENAME_PLAN})"
+            ));
             Some(c)
         }
-        (f, None) => f,
+        (w, _) => w,
     };
 
     let mut factories = BTreeMap::new();
@@ -2553,7 +2679,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        // Millwright and workshop both call the gateway with
+        // Millwright and the workshop both call the gateway with
         // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
         // the key and look like the same caller.
         if name == MILLWRIGHT && (file.millwright.is_some() || workshop_file.is_some()) {
@@ -2562,7 +2688,16 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        match factory(&name, &at, &path, &pools, &file.size) {
+        // A factory's machine is the Incus container of its name, so a
+        // factory under one of these would be taken for the workshop's.
+        if workshop_file.is_some() && WORKSHOP_CONTAINERS.contains(&name.as_str()) {
+            problems.push(format!(
+                "{at}: {name} is the workshop's container, or its name before the rename; \
+                 pick another project name"
+            ));
+            continue;
+        }
+        match factory(&name, &at, &path, &pools, &file.size, &mut notes) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
                     problems.push(format!(
@@ -2615,7 +2750,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             None
         }
     };
-    // The wizard uses millwright's gateway key, as workshop does.
+    // The wizard uses millwright's gateway key, as the workshop does.
     if let (Some(w), Some(m)) = (&wizard, &millwright)
         && w.pool != m.pool
     {
@@ -2838,6 +2973,7 @@ fn factory(
     path: &Path,
     pools: &BTreeMap<String, Pool>,
     sizes: &BTreeMap<String, Size>,
+    notes: &mut Vec<String>,
 ) -> Result<Factory, Vec<String>> {
     let mut problems = Vec::new();
     let mut present = Vec::new();
@@ -2989,9 +3125,24 @@ fn factory(
     }
     let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
     problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
+    let own = match (file.workshop, file.foreman) {
+        (Some(_), Some(_)) => {
+            problems.push(format!(
+                "{at}/factory.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop] ({RENAME_PLAN})"
+            ));
+            None
+        }
+        (None, Some(f)) => {
+            notes.push(format!(
+                "{at}/factory.toml: [foreman] is now [workshop]; rename it ({RENAME_PLAN})"
+            ));
+            Some(f)
+        }
+        (w, None) => w,
+    };
     let tickets = tickets_of(
         &format!("{at}/factory.toml"),
-        file.workshop.as_ref().and_then(|f| f.tickets.as_deref()),
+        own.as_ref().and_then(|f| f.tickets.as_deref()),
         &mut problems,
     );
     let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
@@ -3008,7 +3159,7 @@ fn factory(
         machine: file.machine,
         budget,
         tickets,
-        wizard: file.workshop.as_ref().and_then(|f| f.wizard),
+        wizard: own.as_ref().and_then(|f| f.wizard),
         release,
     })
 }
@@ -3477,7 +3628,7 @@ fn workshop(
         let at = format!("factories/{name}");
         match std::fs::read_to_string(f.dir.join("millwright.env")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => problems.push(format!(
-                "{at}/millwright.env: missing; workshop's session reads the factory's settings from it"
+                "{at}/millwright.env: missing; the workshop's session reads the factory's settings from it"
             )),
             Err(e) => problems.push(format!("{at}/millwright.env: {e}")),
             Ok(text) => match schedule(name, &text, pass_minutes) {
@@ -3495,7 +3646,7 @@ fn workshop(
                 for name in MCP_SETTINGS {
                     if assignments(&text).iter().any(|(n, _)| n == name) {
                         problems.push(format!(
-                            "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for workshop, take it out"
+                            "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the workshop, take it out"
                         ));
                     }
                 }
@@ -3990,7 +4141,7 @@ fn wizard(
     let start = problems.len();
     if !workshop {
         problems.push(
-            "industry.toml: [wizard] needs a [workshop]: workshop holds the sign-ins it uses"
+            "industry.toml: [wizard] needs a [workshop]: the workshop holds the sign-ins it uses"
                 .to_owned(),
         );
     }
@@ -4378,7 +4529,7 @@ fn concierge(
 pub const LOGIN_NAME: &str = "login";
 /// The chat's name, `chat.<domain>`. No project may take it.
 pub const CHAT_NAME: &str = "chat";
-/// Workshop's name in what the settings say of its login.
+/// The workshop's name in what the settings say of its login.
 pub const WORKSHOP: &str = "workshop";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";

@@ -13,7 +13,7 @@
 //! page that asked. The one number a tool takes is a ticket to read, and a
 //! proposal is always about the ticket the chat is about.
 //!
-//! The model is reached through the relay, as pi reaches it, so workshop holds
+//! The model is reached through the relay, as pi reaches it, so the workshop holds
 //! no gateway key. What the model writes is data: it is shown as text, or
 //! read for a tool's name in a `match`.
 

@@ -10,7 +10,7 @@
 #
 # The tarball is checked against its sha256 file and against industry's
 # release key, written below, with a trusted comment that must name this
-# release's file. Then the programs go to /usr/local/bin and workshop's
+# release's file. Then the programs go to /usr/local/bin and the workshop's
 # skills to /usr/local/share/industry/skills, replacing what was there.
 # Next: sudo industry init.
 #

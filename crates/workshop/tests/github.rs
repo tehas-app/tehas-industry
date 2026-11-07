@@ -5,12 +5,12 @@ use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use workshop::achievements;
-use workshop::github::{self, Gh};
-use workshop::line::Kind;
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
+use workshop::achievements;
+use workshop::github::{self, Gh};
+use workshop::line::Kind;
 
 mod fake_github;
 #[path = "../../mcp/tests/fake/mod.rs"]

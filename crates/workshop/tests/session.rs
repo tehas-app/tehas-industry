@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use testing::write_exe;
+use tokio::sync::{broadcast, mpsc};
 use workshop::line::{Kind, Line};
 use workshop::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use workshop::scrub::{REMOVED, Scrub};
 use workshop::session::{Passed, Reach, Session, Spec, pi_args, pi_env};
 use workshop::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use workshop::store::Store;
-use testing::write_exe;
-use tokio::sync::{broadcast, mpsc};
 
 const FACTORY: &str = "acme-web";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -1968,7 +1968,8 @@ async fn a_pass_is_told_the_feed_from_the_settings() {
     )
     .unwrap();
     assert!(
-        transcript.contains(r#""industry-workshop":"pass""#) && transcript.contains(r#""feed":"1""#),
+        transcript.contains(r#""industry-workshop":"pass""#)
+            && transcript.contains(r#""feed":"1""#),
         "{transcript}"
     );
 }

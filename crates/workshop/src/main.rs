@@ -14,6 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use tokio::sync::{broadcast, mpsc};
 use workshop::auth;
 use workshop::config::{self, FactoryConfig};
 use workshop::github::Gh;
@@ -26,11 +31,6 @@ use workshop::shift::{self, Shift};
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
 use workshop::web::{self, App, Sink};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{Method, Request};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
-use tokio::sync::{broadcast, mpsc};
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -40,7 +40,7 @@ const USAGE: &str =
   serve   run a millwright per factory of [workshop], and the web server
           of the chat and the landing page
           --repo     the settings repository
-          --state    where workshop keeps the chat's lines, transcripts and gh's token
+          --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_WORKSHOP_APP_KEY, each factory's MCP
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
@@ -231,7 +231,7 @@ async fn main() -> ExitCode {
 
 // --- relay -------------------------------------------------------------------
 
-/// Whether `url` names the relay as workshop reaches it: plain http to a
+/// Whether `url` names the relay as the workshop reaches it: plain http to a
 /// loopback address and port, with nothing after. The relay listens on
 /// loopback only, so anything else is not it.
 fn relay_url(url: &str) -> bool {
@@ -400,7 +400,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     };
     let pem = secret(settings::WORKSHOP_APP_KEY, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
-    // so workshop does not start without one.
+    // so the workshop does not start without one.
     let client_id = secret(settings::WORKSHOP_CLIENT_ID, &mut problems);
     let client_secret = secret(settings::WORKSHOP_CLIENT_SECRET, &mut problems);
     if workshop.url.is_none() {
@@ -414,7 +414,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     {
         problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
     }
-    // Under workshop's user pi could read it. Only the relay holds this key.
+    // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
     if std::fs::symlink_metadata(s.secrets.join(&gateway_key)).is_ok() {
         problems.push(format!(
@@ -443,7 +443,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
     };
     // The wizard's routes take only its key, so without one they stay shut
-    // and workshop does not start.
+    // and the workshop does not start.
     let wizard = settings.wizard.as_ref().and_then(|w| {
         secret(settings::WIZARD_KEY, &mut problems).map(|key| {
             auth::WizardAccess::new(w.url.clone(), key).with_factories(

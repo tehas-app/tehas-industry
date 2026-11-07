@@ -657,7 +657,7 @@ pub struct IssueTokens {
     pub output: u64,
 }
 
-/// What `usage --json` prints. Workshop is built from this shape on its own:
+/// What `usage --json` prints. The workshop is built from this shape on its own:
 /// see `docs/specs/2026-11-01-token-dashboard.md`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Answer {

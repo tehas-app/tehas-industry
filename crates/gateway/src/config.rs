@@ -162,7 +162,7 @@ impl Config {
     /// The gateway industry's settings describe: `[gateway]`, each pool's
     /// model servers, and as callers the factories that use industry's
     /// models, each with its key in `INDUSTRY_GATEWAY_KEY_<PROJECT>`, and
-    /// millwright when industry runs it or workshop, with
+    /// millwright when industry runs it or the workshop, with
     /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, and the concierge when industry
     /// runs it, with `INDUSTRY_GATEWAY_KEY_CONCIERGE`.
     ///
@@ -210,7 +210,7 @@ impl Config {
                     key_env: settings::gateway_key_env(&f.name),
                     may_wait: false,
                 })
-                // Workshop shares millwright's key, and settings refuse a
+                // The workshop shares millwright's key, and settings refuse a
                 // chat pool unlike millwright's, so either names the pool.
                 .chain(
                     settings

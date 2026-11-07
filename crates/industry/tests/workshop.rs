@@ -12,15 +12,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::workshop::{self, Stop};
 use industry::host::layout::Layout;
+use industry::workshop::{self, Stop};
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
 const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
 const APP_TOKEN: &str = "ghs_minted_for_the_clone";
 const GATE_PUBLIC: &str =
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-chat-gate";
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-workshop-gate";
 /// pi-rukas's extension/package.json at the pinned release, as far as the
 /// engines go.
 const RUKAS_PACKAGE: &str =
@@ -266,7 +266,10 @@ fn all_secrets() -> Vec<(&'static str, String)> {
         ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_MCP_KEY_ACME_WEB", MCP_KEY.to_owned()),
         ("INDUSTRY_WORKSHOP_CLIENT_ID", "Iv1.client".to_owned()),
-        ("INDUSTRY_WORKSHOP_CLIENT_SECRET", "client-secret".to_owned()),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "client-secret".to_owned(),
+        ),
     ]
 }
 
@@ -294,9 +297,10 @@ fn fresh(f: &Fake) {
 }
 
 /// What the host and the container answer on every run. No container has
-/// the old name unless a test says so.
+/// an old name unless a test says so.
 fn host_answers(f: &Fake) {
     f.answer("incus info millwright", 1, "");
+    f.answer("incus info foreman", 1, "");
     f.answer(
         "getent passwd industry-gate",
         0,
@@ -624,7 +628,9 @@ fn a_changed_secret_is_applied_again() {
     fresh(&first);
     fix_repo_answers(&first, &w);
     run(&first, &w).unwrap();
-    let applied = first.input_of("/var/lib/industry-workshop/applied").unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop/applied")
+        .unwrap();
 
     let mut s = all_secrets();
     s[2].1 = "mcpkey-acme-web-rotated-0123456789".to_owned();
@@ -810,7 +816,7 @@ fn an_old_gate_line_leaves_industrys_keys() {
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
     std::fs::write(
         &keys,
-        "ssh-ed25519 AAAAOther someone\nrestrict,command=\"x\" ssh-ed25519 AAAAOld industry-chat-gate\n",
+        "ssh-ed25519 AAAAOther someone\nrestrict,command=\"x\" ssh-ed25519 AAAAOld industry-foreman-gate\n",
     )
     .unwrap();
     let f = Fake::default();
@@ -821,7 +827,7 @@ fn an_old_gate_line_leaves_industrys_keys() {
     let sed = &ran[position(
         &ran,
         &format!(
-            "sed -i -e / industry-workshop-gate[[:space:]]*$/d -e / industry-chat-gate[[:space:]]*$/d {}",
+            "sed -i -e / industry-workshop-gate[[:space:]]*$/d -e / industry-foreman-gate[[:space:]]*$/d {}",
             keys.display()
         ),
     )];
@@ -863,7 +869,7 @@ fn sudo_lets_the_gate_user_run_the_gate_as_industry_and_nothing_else() {
         .input_of(&w.root.join(&new[1..]).display().to_string())
         .unwrap();
     let want = format!(
-        "# Written by industry workshop create: workshop's gate key logs in as\n\
+        "# Written by industry workshop create: the workshop's gate key logs in as\n\
          # industry-gate, which may run the gate as industry and nothing else.\n\
          Defaults:industry-gate env_keep = \"SSH_ORIGINAL_COMMAND\"\n\
          industry-gate ALL = (industry) NOPASSWD: {} millwright-gate --repo {} --state {}\n",
@@ -1571,47 +1577,60 @@ fn put_writes_its_standard_input() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// --- The rename (docs/plans/2026-11-03-foreman-rename.md) -------------------
+// --- The rename (docs/plans/2026-11-07-workshop-rename.md) -------------------
 
 /// A host where the container still has its old name, and runs: the
 /// container and everything in it is there, under the names before.
-fn renamed_from_millwright(f: &Fake) {
+fn renamed_from_foreman(f: &Fake) {
     host_answers(f);
-    f.answer("incus info millwright", 0, "Status: RUNNING\n");
+    f.answer("incus info foreman", 0, "Status: RUNNING\n");
     f.answer("incus info workshop", 1, "");
-    f.answer("sh -c incus info millwright", 1, "");
+    f.answer("sh -c incus info foreman", 1, "");
+    f.answer(
+        "sh -c incus info foreman | grep -qx 'Status: RUNNING'",
+        0,
+        "",
+    );
     // Inside, the old names are there until moved.
     f.answer("incus exec workshop -- sh -c ! ", 1, "");
+    // Nothing of the chat era is.
+    f.answer(CHAT_ERA_CHECK, 0, "");
     // The new names are not, so they are made after the moves.
     f.answer("incus exec workshop -- test -d", 1, "");
     f.answer("incus exec workshop -- id -u", 1, "");
 }
 
+/// How the run asks whether the chat era left anything in the container.
+const CHAT_ERA_CHECK: &str = "incus exec workshop -- sh -c ! test -e /var/lib/industry-chat ";
+
 #[test]
 fn a_container_under_the_old_name_is_renamed_before_anything_else() {
     let w = full_world();
     let f = Fake::default();
-    renamed_from_millwright(&f);
+    renamed_from_foreman(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let ran = f.ran();
     let disable = position(
         &ran,
-        "incus exec millwright -- systemctl disable --now industry-chat.service",
+        "incus exec foreman -- systemctl disable --now industry-foreman.service",
     );
-    let stop = position(&ran, "incus stop millwright");
-    let rename = position(&ran, "incus rename millwright workshop");
+    let stop = position(&ran, "incus stop foreman");
+    let rename = position(&ran, "incus rename foreman workshop");
     assert!(disable < stop && stop < rename, "{ran:#?}");
-    let units = position(&ran, "rm -f /etc/systemd/system/industry-chat.service");
-    let state = position(&ran, "mv /var/lib/industry-chat /var/lib/industry-workshop");
+    let units = position(&ran, "rm -f /etc/systemd/system/industry-foreman.service");
+    let state = position(
+        &ran,
+        "mv /var/lib/industry-foreman /var/lib/industry-workshop",
+    );
     let relay = position(
         &ran,
-        "mv /var/lib/industry-chat-relay /var/lib/industry-workshop-relay",
+        "mv /var/lib/industry-foreman-relay /var/lib/industry-workshop-relay",
     );
-    let user = position(&ran, "usermod -l workshop-relay chat-relay");
+    let user = position(&ran, "usermod -l workshop-relay foreman-relay");
     let key = position(
         &ran,
-        "mv /var/lib/industry-workshop/secrets/INDUSTRY_CHAT_GATE_KEY /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY",
+        "mv /var/lib/industry-workshop/secrets/INDUSTRY_FOREMAN_GATE_KEY /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY",
     );
     assert!(
         rename < units && units < state,
@@ -1625,10 +1644,18 @@ fn a_container_under_the_old_name_is_renamed_before_anything_else() {
     );
     assert!(relay < position(&ran, "useradd --system"), "{ran:#?}");
     assert!(user < position(&ran, "useradd --system"), "{ran:#?}");
-    position(&ran, "rm -f -- /usr/local/bin/industry-chat");
-    position(
+    position(&ran, "rm -f -- /usr/local/bin/industry-foreman");
+    // The secrets under their old names go once the gate's key has moved.
+    let old = position(
         &ran,
-        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_CHAT_APP_KEY",
+        "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_FOREMAN_*",
+    );
+    assert!(key < old, "{ran:#?}");
+    // Nothing of the chat era is touched: this release does not know it.
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("industry-chat") || l.contains("chat-relay")),
+        "{ran:#?}"
     );
 }
 
@@ -1636,7 +1663,7 @@ fn a_container_under_the_old_name_is_renamed_before_anything_else() {
 fn a_new_state_beside_the_old_one_stops_the_move() {
     let script = industry::workshop::moved_steps()
         .into_iter()
-        .find(|s| s.what == "move /var/lib/industry-chat to /var/lib/industry-workshop")
+        .find(|s| s.what == "move /var/lib/industry-foreman to /var/lib/industry-workshop")
         .unwrap()
         .args
         .join(" ");
@@ -1647,27 +1674,209 @@ fn a_new_state_beside_the_old_one_stops_the_move() {
 }
 
 #[test]
-fn both_containers_stop_before_any_step() {
+fn what_the_chat_era_left_in_the_container_stops_before_any_move() {
+    let w = full_world();
+    let f = Fake::default();
+    renamed_from_foreman(&f);
+    f.answer(CHAT_ERA_CHECK, 1, "");
+    // The step that stops the run fails as `false` does.
+    f.fails
+        .borrow_mut()
+        .push("incus exec workshop -- false".to_owned());
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the chat era's names in the container must stop the run");
+    };
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
+    assert!(e.contains("From the chat to foreman"), "{e}");
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("mv /var/lib/industry-foreman")),
+        "{ran:#?}"
+    );
+    // The check covers each of the chat era's names.
+    let check = f
+        .asked
+        .borrow()
+        .iter()
+        .find(|l| l.starts_with(CHAT_ERA_CHECK))
+        .cloned()
+        .unwrap();
+    for name in [
+        "/var/lib/industry-chat-relay",
+        "/usr/local/bin/industry-chat",
+        "id -u chat-relay",
+    ] {
+        assert!(check.contains(name), "{name}: {check}");
+    }
+}
+
+#[test]
+fn what_the_chat_era_left_in_the_old_container_stops_before_the_rename() {
+    let w = full_world();
+    let f = Fake::default();
+    renamed_from_foreman(&f);
+    f.answer(
+        "incus exec foreman -- sh -c ! test -e /var/lib/industry-chat ",
+        1,
+        "",
+    );
+    f.fails
+        .borrow_mut()
+        .push("incus exec foreman -- false".to_owned());
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the chat era's names in the foreman container must stop the run");
+    };
+    assert!(e.contains("in the foreman container"), "{e}");
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
+    let ran = f.ran();
+    for line in [
+        "incus exec foreman -- systemctl disable",
+        "incus stop foreman",
+        "incus rename foreman",
+    ] {
+        assert!(!ran.iter().any(|l| l.contains(line)), "{line}: {ran:#?}");
+    }
+}
+
+#[test]
+fn a_stopped_old_container_is_started_to_be_checked() {
+    let w = full_world();
+    let f = Fake::default();
+    renamed_from_foreman(&f);
+    f.answer(
+        "sh -c incus info foreman | grep -qx 'Status: RUNNING'",
+        1,
+        "",
+    );
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let start = position(&ran, "incus start foreman");
+    let checked =
+        f.asked.borrow().iter().any(|l| {
+            l.starts_with("incus exec foreman -- sh -c ! test -e /var/lib/industry-chat ")
+        });
+    assert!(checked, "{:#?}", f.asked.borrow());
+    assert!(start < position(&ran, "incus stop foreman"), "{ran:#?}");
+}
+
+#[test]
+fn caddy_is_given_the_new_name_on_a_run_after_the_rename() {
+    // A run that renamed, then stopped, leaves Caddy on the old name; the
+    // next run finds no rename to do.
+    let w = full_world();
+    industry::host::answers::save(
+        &w.l,
+        &industry::host::answers::Answers {
+            settings_url: "git@github.com:example-org/industry-settings.git".into(),
+            settings_dir: None,
+            names: Some("tail1234".into()),
+        },
+    )
+    .unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("incus info workshop", 0, "");
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    assert!(!f.ran().iter().any(|l| l.contains("incus rename")));
+    let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
+    assert!(caddy.contains("workshop.incus"), "{caddy}");
+    assert!(!caddy.contains("foreman.incus"), "{caddy}");
+}
+
+#[test]
+fn no_factory_can_take_the_workshops_container_names() {
+    for name in [workshop::CONTAINER, workshop::OLD_CONTAINER] {
+        assert!(settings::WORKSHOP_CONTAINERS.contains(&name), "{name}");
+    }
+}
+
+#[test]
+fn a_container_under_the_chat_era_name_alone_stops_before_any_step() {
     let w = full_world();
     let f = Fake::default();
     host_answers(&f);
     fix_repo_answers(&f, &w);
     f.answer("incus info millwright", 0, "");
-    f.answer("incus info workshop", 0, "");
+    f.answer("incus info workshop", 1, "");
     let Err(Stop::Failed(e)) = run(&f, &w) else {
-        panic!("both containers must stop the run");
+        panic!("the chat era's container must stop the run");
     };
-    assert!(
-        e.contains("both the millwright and the workshop containers"),
-        "{e}"
-    );
+    assert!(e.contains("the millwright container"), "{e}");
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
+    assert!(e.contains("From the chat to foreman"), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
+fn two_containers_stop_before_any_step() {
+    for (there, says) in [
+        (
+            &["foreman", "workshop"][..],
+            "the foreman and the workshop containers are both here",
+        ),
+        (
+            &["millwright", "workshop"],
+            "the millwright and the workshop containers are both here",
+        ),
+        (
+            &["millwright", "foreman"],
+            "the millwright and the foreman containers are both here",
+        ),
+        (
+            &["millwright", "foreman", "workshop"],
+            "the millwright, the foreman and the workshop containers are all here",
+        ),
+    ] {
+        let w = full_world();
+        let f = Fake::default();
+        host_answers(&f);
+        fix_repo_answers(&f, &w);
+        for c in ["millwright", "foreman", "workshop"] {
+            f.answer(
+                &format!("incus info {c}"),
+                i32::from(!there.contains(&c)),
+                "",
+            );
+        }
+        let Err(Stop::Failed(e)) = run(&f, &w) else {
+            panic!("{there:?} must stop the run");
+        };
+        assert!(e.contains(says), "{there:?}: {e}");
+        assert!(e.contains("a person decides which"), "{there:?}: {e}");
+        assert!(f.ran().is_empty(), "{there:?}: {:#?}", f.ran());
+    }
+}
+
+#[test]
+fn the_chat_eras_gate_line_in_industrys_keys_stops_before_any_step() {
+    let w = full_world();
+    let keys = w.l.home().join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    std::fs::write(
+        &keys,
+        "restrict,command=\"x\" ssh-ed25519 AAAAOld industry-chat-gate\n",
+    )
+    .unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the chat era's gate line must stop the run");
+    };
+    assert!(e.contains("industry-chat-gate"), "{e}");
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
 }
 
 #[test]
 fn the_app_key_under_its_old_name_is_read() {
     let mut s = all_secrets();
-    s[0].0 = "INDUSTRY_CHAT_APP_KEY";
+    s[0].0 = "INDUSTRY_FOREMAN_APP_KEY";
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     let f = Fake::default();
@@ -1676,7 +1885,7 @@ fn the_app_key_under_its_old_name_is_read() {
     let said = run(&f, &w).unwrap();
     assert!(
         said.iter()
-            .any(|l| l.contains("INDUSTRY_CHAT_APP_KEY is INDUSTRY_WORKSHOP_APP_KEY's old name")),
+            .any(|l| l.contains("INDUSTRY_FOREMAN_APP_KEY is INDUSTRY_WORKSHOP_APP_KEY's old name")),
         "{said:#?}"
     );
     let pem = f
@@ -1688,7 +1897,10 @@ fn the_app_key_under_its_old_name_is_read() {
 #[test]
 fn the_app_key_under_both_names_differing_is_78() {
     let mut s = all_secrets();
-    s.push(("INDUSTRY_CHAT_APP_KEY", "c29tZXRoaW5nIGVsc2U=".to_owned()));
+    s.push((
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "c29tZXRoaW5nIGVsc2U=".to_owned(),
+    ));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     let f = Fake::default();
@@ -1699,4 +1911,141 @@ fn the_app_key_under_both_names_differing_is_78() {
     };
     assert!(e.contains("both set and differ"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
+fn the_sign_in_secrets_under_their_old_names_are_read() {
+    let s: Vec<(&str, String)> = all_secrets()
+        .into_iter()
+        .map(|(k, v)| match k {
+            "INDUSTRY_WORKSHOP_CLIENT_ID" => ("INDUSTRY_FOREMAN_CLIENT_ID", v),
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET" => ("INDUSTRY_FOREMAN_CLIENT_SECRET", v),
+            _ => (k, v),
+        })
+        .collect();
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let said = run(&f, &w).unwrap();
+    for (old, new) in [
+        ("INDUSTRY_FOREMAN_CLIENT_ID", "INDUSTRY_WORKSHOP_CLIENT_ID"),
+        (
+            "INDUSTRY_FOREMAN_CLIENT_SECRET",
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        ),
+    ] {
+        assert!(
+            said.iter()
+                .any(|l| l.contains(&format!("{old} is {new}'s old name"))),
+            "{said:#?}"
+        );
+        assert!(
+            f.input_of(&format!("/var/lib/industry-workshop/secrets/{new}"))
+                .is_some(),
+            "{new} goes in under its new name"
+        );
+    }
+}
+
+#[test]
+fn a_senders_key_under_its_old_name_is_read() {
+    let key = "sender-key-0123456789abcdef";
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_FOREMAN_SENDER_WORK_SESSION", key.to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_sender(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let said = run(&f, &w).unwrap();
+    assert!(
+        said.iter().any(|l| l.contains(
+            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION is INDUSTRY_WORKSHOP_SENDER_WORK_SESSION's old name"
+        )),
+        "{said:#?}"
+    );
+    let file = "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_SENDER_WORK_SESSION";
+    assert_eq!(f.input_of(file).unwrap().trim(), key);
+}
+
+#[test]
+fn a_senders_key_under_both_names_differing_is_78() {
+    let mut s = all_secrets();
+    s.push((
+        "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
+        "sender-key-new-0123456789".to_owned(),
+    ));
+    s.push((
+        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
+        "sender-key-old-0123456789".to_owned(),
+    ));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_sender(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Settings(e)) = run(&f, &w) else {
+        panic!("two keys must stop the run");
+    };
+    assert!(e.contains("both set and differ"), "{e}");
+    assert!(!e.contains("is not in industry's secrets"), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
+fn a_secret_under_a_chat_era_name_is_78() {
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_CHAT_APP_KEY", app_key_b64()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Settings(e)) = run(&f, &w) else {
+        panic!("a chat-era secret must stop the run");
+    };
+    assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
+fn foreman_create_runs_workshop_create_and_says_so() {
+    let w = world(false, &[]);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["foreman", "create", "--repo"])
+        .arg(&w.repo)
+        .arg("--secrets")
+        .arg(&w.secrets)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("foreman create is workshop create's old name; running workshop create"),
+        "{err}"
+    );
+    // workshop create's own refusal: these settings have no [workshop].
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(err.contains("no [workshop]"), "{err}");
+}
+
+#[test]
+fn chat_create_is_refused_with_the_way_on() {
+    let w = world(true, &[]);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["chat", "create", "--repo"])
+        .arg(&w.repo)
+        .arg("--secrets")
+        .arg(&w.secrets)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(err.contains("chat create is the chat era's name"), "{err}");
+    assert!(err.contains("upgrade to v0.13.1 first"), "{err}");
+    assert!(err.contains("From the chat to foreman"), "{err}");
 }

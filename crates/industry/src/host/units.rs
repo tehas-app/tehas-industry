@@ -1,5 +1,5 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
-//! and the units inside workshop's container, from `deploy/workshop/`, and the
+//! and the units inside the workshop's container, from `deploy/workshop/`, and the
 //! concierge's, from `deploy/concierge/`.
 
 use std::path::Path;
@@ -73,7 +73,7 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
         .collect()
 }
 
-const CHAT: [(&str, &str); 4] = [
+const WORKSHOP: [(&str, &str); 4] = [
     (
         "industry-workshop.service",
         include_str!("../../../../deploy/workshop/industry-workshop.service"),
@@ -92,7 +92,7 @@ const CHAT: [(&str, &str); 4] = [
     ),
 ];
 
-/// The units inside workshop's container, from `deploy/workshop/`, as (file
+/// The units inside the workshop's container, from `deploy/workshop/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
 /// the gateway's URL, which the relay forwards to.
@@ -106,7 +106,8 @@ pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
             .replace("@RELAY_KEY@", crate::workshop::RELAY_KEY)
             .replace("@GATEWAY@", gateway)
     };
-    CHAT.iter()
+    WORKSHOP
+        .iter()
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }

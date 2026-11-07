@@ -42,11 +42,11 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run init there, asking here
   doctor          the preflight and the check, and each factory's
                   machine against its size, changing nothing
-  upgrade         move this host's programs and workshop's skills to a
+  upgrade         move this host's programs and the workshop's skills to a
                   release: checked, kept as .prev, and put back when the
-                  check fails. Then, when workshop's container is there,
+                  check fails. Then, when the workshop's container is there,
                   workshop create gives it the new ones and restarts
-                  workshop. Factories and the concierge's container are
+                  the workshop. Factories and the concierge's container are
                   not touched: concierge create after it gives the
                   concierge the new ones
   secrets         set one secret, or list the names of a layer
@@ -122,7 +122,7 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
 }
 
 /// `systemd-run`'s arguments for `workshop create` as root, with the shared
-/// layer and, when the host has one, millwright's: workshop shares
+/// layer and, when the host has one, millwright's: the workshop shares
 /// millwright's gateway key. Root, not industry: it writes the gate's
 /// sudoers rule and the gate user's key, which only root may change.
 /// industry is in incus-admin, root on the host, so this gives nothing
@@ -665,8 +665,24 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        // Workshop's name before the rename, for one release.
-        "chat" => return workshop(rest),
+        // The workshop's name before the rename, for one release. A host's
+        // upgrade from foreman runs it, so it must do the same.
+        "foreman" => {
+            if rest.first().map(String::as_str) == Some("create") {
+                say("foreman create is workshop create's old name; running workshop create");
+            }
+            return workshop(rest);
+        }
+        // The chat era's name. A host's upgrade from it runs this, and is
+        // told the way on.
+        "chat" => {
+            say(&format!(
+                "chat create is the chat era's name for workshop create, which this release \
+                 no longer knows; {}",
+                settings::CHAT_ERA_UPGRADE
+            ));
+            return Some(ExitCode::from(78));
+        }
         "concierge" => return concierge(rest),
         "version" if rest.is_empty() => {
             println!("{}", release::tag());

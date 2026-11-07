@@ -9,17 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
-use workshop::achievements;
-use workshop::pacer::Input;
-use workshop::pages::{self, Known};
-use workshop::store::Store;
-use workshop::web::{App, Sink};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::achievements;
+use workshop::pacer::Input;
+use workshop::pages::{self, Known};
+use workshop::store::Store;
+use workshop::web::{App, Sink};
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";

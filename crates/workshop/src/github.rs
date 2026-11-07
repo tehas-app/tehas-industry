@@ -1771,7 +1771,7 @@ pub struct Rules<'a> {
     pub reserved: &'a BTreeSet<u64>,
     /// The accounts whose blocked marker tehas counts.
     pub markers: &'a BTreeSet<String>,
-    /// Workshop's App login when the factory's tickets are managed, none when
+    /// The workshop's App login when the factory's tickets are managed, none when
     /// they are kept by labels alone. Under managed tickets a `tehas:next` a
     /// person set is a pin to the top, and the queue leaves it alone.
     pub managed: Option<&'a str>,

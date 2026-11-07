@@ -1,5 +1,5 @@
 //! `industry workshop create` (spec `2026-10-29-millwright-chat.md`, "The
-//! container"): the Incus system container `millwright`, beside the
+//! container"): the Incus system container `workshop`, beside the
 //! factories, that runs `industry-workshop`.
 //!
 //! Like `factory create` it works the steps out first and runs them in
@@ -12,21 +12,21 @@
 //!    pi-rukas's install and the gate's key pair, made in the container so
 //!    the private key never leaves it.
 //! 2. [`clone_steps`], only while the container has no clone of the
-//!    settings: gh's files with a token of workshop's App, and the clone.
+//!    settings: gh's files with a token of the workshop's App, and the clone.
 //!    The pull timer keeps it fresh after that with the token serve renews.
 //! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, programs,
 //!    skills and units. Those are written as one: when the container says it
-//!    has applied exactly them (a digest), they are left alone and workshop
+//!    has applied exactly them (a digest), they are left alone and the workshop
 //!    is not restarted.
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
 //! checked before the first step (rule 2).
 //!
-//! The gateway key goes to the relay's user, not workshop's: pi runs as
-//! workshop's user, so anything that user can read, pi's tools can print.
+//! The gateway key goes to the relay's user, not the workshop's: pi runs as
+//! the workshop's user, so anything that user can read, pi's tools can print.
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -40,12 +40,12 @@ use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
 use crate::host::units::workshop_units;
 
-/// The container, and the user that runs workshop in it. The user keeps
+/// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
 pub const CONTAINER: &str = "workshop";
 pub const USER: &str = "millwright";
 pub const HOME: &str = "/home/millwright";
-/// Workshop's state: transcripts, shift records, its database, gh's files and
+/// The workshop's state: transcripts, shift records, its database, gh's files and
 /// the clone.
 pub const STATE: &str = "/var/lib/industry-workshop";
 /// The read-only clone of the settings repository.
@@ -60,32 +60,47 @@ const APPLIED: &str = "/var/lib/industry-workshop/applied";
 pub const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 /// The user of the relay, which alone holds the gateway key.
 pub const RELAY_USER: &str = "workshop-relay";
-/// The relay's own directory, which workshop's user cannot enter.
+/// The relay's own directory, which the workshop's user cannot enter.
 pub const RELAY_HOME: &str = "/var/lib/industry-workshop-relay";
 /// The gateway key, as the relay reads it.
 pub const RELAY_KEY: &str = "/var/lib/industry-workshop-relay/gateway-key";
 
-/// The names before the rename (`docs/plans/2026-11-03-foreman-rename.md`),
+/// The names before the rename (`docs/plans/2026-11-07-workshop-rename.md`),
 /// which [`rename_steps`] and [`moved_steps`] move to the ones above. Kept
 /// for one release.
-pub const OLD_CONTAINER: &str = "millwright";
-const OLD_STATE: &str = "/var/lib/industry-chat";
-const OLD_RELAY_HOME: &str = "/var/lib/industry-chat-relay";
-const OLD_RELAY_USER: &str = "chat-relay";
-const OLD_GATE_KEY: &str = "INDUSTRY_CHAT_GATE_KEY";
-const OLD_PROGRAM: &str = "/usr/local/bin/industry-chat";
+pub const OLD_CONTAINER: &str = "foreman";
+const OLD_STATE: &str = "/var/lib/industry-foreman";
+const OLD_RELAY_HOME: &str = "/var/lib/industry-foreman-relay";
+const OLD_RELAY_USER: &str = "foreman-relay";
+const OLD_GATE_KEY: &str = "INDUSTRY_FOREMAN_GATE_KEY";
+const OLD_PROGRAM: &str = "/usr/local/bin/industry-foreman";
 const OLD_UNITS: [&str; 4] = [
-    "industry-chat.service",
-    "industry-chat-relay.service",
-    "industry-chat-pull.service",
-    "industry-chat-pull.timer",
+    "industry-foreman.service",
+    "industry-foreman-relay.service",
+    "industry-foreman-pull.service",
+    "industry-foreman-pull.timer",
 ];
+/// The container's name in the chat era, before the foreman rename. This
+/// release does not move a host from it: v0.13.1 does
+/// ([`settings::CHAT_ERA_UPGRADE`]).
+pub const CHAT_ERA_CONTAINER: &str = "millwright";
+/// What the chat era left in the container, which v0.13.1's foreman
+/// migration moves. One still there means that migration stopped halfway.
+const CHAT_ERA_PATHS: [&str; 3] = [
+    "/var/lib/industry-chat",
+    "/var/lib/industry-chat-relay",
+    "/usr/local/bin/industry-chat",
+];
+const CHAT_ERA_RELAY_USER: &str = "chat-relay";
+/// The gate's comment in the chat era. A line with it in industry's keys is
+/// one v0.13.1 takes out.
+const CHAT_ERA_GATE_COMMENT: &str = "industry-chat-gate";
 /// Where the relay listens in the container.
 pub const RELAY_LISTEN: &str = "127.0.0.1:47810";
 /// The comment that marks the gate's line in `authorized_keys`.
 const GATE_COMMENT: &str = "industry-workshop-gate";
 /// [`GATE_COMMENT`] before the rename, still read as the gate's line.
-const OLD_GATE_COMMENT: &str = "industry-chat-gate";
+const OLD_GATE_COMMENT: &str = "industry-foreman-gate";
 
 /// pi, as npm names it, at the version industry pins.
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
@@ -190,7 +205,7 @@ fn version(s: &str) -> Option<Vec<u64>> {
     parts.filter(|p| p.len() == 3)
 }
 
-/// What workshop and the skills run besides node: git and gh, jq and
+/// What the workshop and the skills run besides node: git and gh, jq and
 /// sqlite3 for the skill's scripts, ssh for the gate, curl and unzip for
 /// node and bun.
 const PACKAGES: [&str; 8] = [
@@ -206,7 +221,7 @@ const PACKAGES: [&str; 8] = [
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
                      && command -v ssh && command -v curl && command -v unzip";
 
-/// With port isolation workshop reaches the host and the outside, never a
+/// With port isolation the workshop reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
 /// name on the host.
 const ISOLATION: &str = "security.port_isolation=true";
@@ -260,7 +275,7 @@ pub struct WorkshopMachine<'a> {
     pub sudoers: PathBuf,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
-    /// `[workshop] url`, which is in none of those files: workshop reads it from
+    /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
 }
@@ -292,7 +307,7 @@ pub(crate) fn exec_in(container: &str, args: &[&str]) -> Vec<String> {
     out
 }
 
-/// `incus exec` in the chat's container, as root.
+/// `incus exec` in the workshop's container, as root.
 fn exec(args: &[&str]) -> Vec<String> {
     exec_in(CONTAINER, args)
 }
@@ -390,19 +405,54 @@ pub(crate) fn put_in(container: &str, p: &Put) -> Step {
     .input(p.text.clone())
 }
 
-/// The container under its old name, `millwright`, renamed `workshop`: its
-/// units stopped and kept from starting at boot, then the container
-/// stopped, since Incus renames only a stopped one. Run only when the old
-/// container is there and the new one is not; [`moved_steps`] does the rest
-/// inside it once it runs again. The sessions stop mid-pass, as on any
-/// restart, and pick up from GitHub.
+/// The shell test that passes when nothing of the chat era is in a
+/// container.
+fn chat_era_gone() -> String {
+    CHAT_ERA_PATHS
+        .iter()
+        .map(|p| format!("! test -e {p}"))
+        .chain([format!("! id -u {CHAT_ERA_RELAY_USER} >/dev/null 2>&1")])
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
+/// The container under its old name, `foreman`, renamed `workshop`: first
+/// checked for anything of the chat era, started for that when it is
+/// stopped, then its units stopped and kept from starting at boot, then the
+/// container stopped, since Incus renames only a stopped one. Run only when
+/// the old container is there and the new one is not; [`moved_steps`] does
+/// the rest inside it once it runs again. The sessions stop mid-pass, as on
+/// any restart, and pick up from GitHub.
 pub fn rename_steps() -> Vec<Step> {
     let old_units = OLD_UNITS.join(" ");
     vec![
+        // A stopped container takes no exec, and the check has to come
+        // before anything that a rename makes hard to undo.
+        incus(
+            &format!("start the {OLD_CONTAINER} container, to check it"),
+            strings(&["start", OLD_CONTAINER]),
+        )
+        .unless_cmd(
+            "sh",
+            &[
+                "-c",
+                &format!("incus info {OLD_CONTAINER} | grep -qx 'Status: RUNNING'"),
+            ],
+        ),
+        unless(
+            incus(
+                &format!(
+                    "the chat era's names are still in the {OLD_CONTAINER} container; {}",
+                    settings::CHAT_ERA_UPGRADE
+                ),
+                exec_in(OLD_CONTAINER, &["false"]),
+            ),
+            exec_in(OLD_CONTAINER, &["sh", "-c", &chat_era_gone()]),
+        ),
         // A stopped container takes no exec; [`moved_steps`] stops the units
         // first thing once it runs again.
         Step::new(
-            "stop the chat in the container under its old name",
+            "stop foreman's units in the container under its old name",
             "sh",
             strings(&[
                 "-c",
@@ -433,10 +483,11 @@ pub fn rename_steps() -> Vec<Step> {
 /// Inside the container, what had the old names: the old units stopped and
 /// removed first, so nothing runs from what moves, then the state and the relay's
 /// directory moved, the relay's user renamed, the gate's key under its new
-/// name and the old App key file gone. Each is
+/// name and the secrets under their old names gone. Each is
 /// skipped once done, so a container renamed by hand, or a run that stopped
 /// halfway, is finished here. A new directory already beside an old one
-/// stops the run: which one is real is a person's to say.
+/// stops the run: which one is real is a person's to say. So does anything
+/// of the chat era, before any move: this release does not know it.
 pub fn moved_steps() -> Vec<Step> {
     let mv = |old: &str, new: &str| {
         format!(
@@ -446,12 +497,22 @@ pub fn moved_steps() -> Vec<Step> {
     };
     let gone = |path: &str| exec(&["sh", "-c", &format!("! test -e {path}")]);
     let old_key = format!("{SECRETS}/{OLD_GATE_KEY}");
-    let old_app_key = format!("{SECRETS}/{}", settings::OLD_APP_KEY);
+    let old_secrets = format!("{SECRETS}/{}*", settings::OLD_SECRET_PREFIX);
     let old_units: Vec<String> = OLD_UNITS
         .iter()
         .map(|u| format!("/etc/systemd/system/{u}"))
         .collect();
     vec![
+        unless(
+            incus(
+                &format!(
+                    "the chat era's names are still in the container; {}",
+                    settings::CHAT_ERA_UPGRADE
+                ),
+                exec(&["false"]),
+            ),
+            exec(&["sh", "-c", &chat_era_gone()]),
+        ),
         unless(
             incus(
                 "take out the units under their old names",
@@ -523,17 +584,21 @@ pub fn moved_steps() -> Vec<Step> {
         ),
         unless(
             incus(
-                "take out industry-chat, workshop's program under its old name",
+                "take out industry-foreman, the workshop's program under its old name",
                 exec(&["rm", "-f", "--", OLD_PROGRAM]),
             ),
             gone(OLD_PROGRAM),
         ),
         unless(
             incus(
-                "take the App key's old name out of the secrets",
-                exec(&["rm", "-f", "--", &old_app_key]),
+                "take the secrets under their old names out",
+                exec(&["sh", "-c", &format!("rm -f -- {old_secrets}")]),
             ),
-            gone(&old_app_key),
+            exec(&[
+                "sh",
+                "-c",
+                &format!("! ls -d -- {old_secrets} >/dev/null 2>&1"),
+            ]),
         ),
     ]
 }
@@ -686,7 +751,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
     steps.extend([
         unless(
             incus(
-                "make workshop's user",
+                "make the workshop's user",
                 exec(&["useradd", "--create-home", "--shell", "/bin/bash", USER]),
             ),
             exec(&["id", "-u", USER]),
@@ -851,7 +916,7 @@ pub fn rukas_steps() -> Vec<Step> {
     ]
 }
 
-/// gh's files with `token`, a token of workshop's App, and the clone of the
+/// gh's files with `token`, a token of the workshop's App, and the clone of the
 /// settings. git asks gh for the token, so it is in no URL and no config.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
     let gh_env = format!("GH_CONFIG_DIR={GH}");
@@ -868,7 +933,7 @@ pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
             mode: "0600",
             text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
         }),
-        // A push URL that is no repository: workshop only reads the clone.
+        // A push URL that is no repository: the workshop only reads the clone.
         unless(
             incus(
                 "clone the settings",
@@ -903,11 +968,98 @@ pub fn gate_keys(command: &str, public: &str) -> String {
 /// and keeps no variable but the request.
 pub fn sudoers(command: &str) -> String {
     format!(
-        "# Written by industry workshop create: workshop's gate key logs in as\n\
+        "# Written by industry workshop create: the workshop's gate key logs in as\n\
          # {GATE_USER}, which may run the gate as {HOST_USER} and nothing else.\n\
          Defaults:{GATE_USER} env_keep = \"SSH_ORIGINAL_COMMAND\"\n\
          {GATE_USER} ALL = ({HOST_USER}) NOPASSWD: {command}\n"
     )
+}
+
+fn is_chat_era_gate_line(l: &str) -> bool {
+    l.trim_end().ends_with(&format!(" {CHAT_ERA_GATE_COMMENT}"))
+}
+
+/// Which name the workshop's container is here under: [`CONTAINER`],
+/// [`OLD_CONTAINER`], or none when there is none yet. A container under
+/// the chat era's name alone is a host this release does not move, and two
+/// or more of the three names are refused: a person decides which is real.
+pub fn container_here<R: Runner>(r: &R) -> Result<Option<&'static str>, String> {
+    let there: Vec<&'static str> = [CHAT_ERA_CONTAINER, OLD_CONTAINER, CONTAINER]
+        .into_iter()
+        .filter(|name| {
+            r.ask("incus", &strings(&["info", name]))
+                .is_ok_and(|o| o.ok())
+        })
+        .collect();
+    match there.as_slice() {
+        [] => Ok(None),
+        [CHAT_ERA_CONTAINER] => Err(format!(
+            "the {CHAT_ERA_CONTAINER} container is the workshop's container under its \
+             chat-era name; {}",
+            settings::CHAT_ERA_UPGRADE
+        )),
+        [one] => Ok(Some(one)),
+        [.., last] => Err(format!(
+            "the {} and the {last} containers are {} here; {CHAT_ERA_CONTAINER} and \
+             {OLD_CONTAINER} are {CONTAINER}'s old names, and a person decides which \
+             one is real and deletes the others",
+            there[..there.len() - 1].join(", the "),
+            if there.len() == 2 { "both" } else { "all" }
+        )),
+    }
+}
+
+/// What the chat era left that an upgrade can see before it changes
+/// anything: a secret under a chat-era name in `secrets`, the chat era's gate
+/// line in industry's keys, and, when `container` runs, the chat era's paths
+/// or relay user in it. A stopped container is checked by `workshop create`,
+/// which starts it for that before any rename.
+pub fn chat_era_left<R: Runner>(
+    r: &R,
+    l: &Layout,
+    secrets: &str,
+    container: Option<&str>,
+) -> Result<(), String> {
+    let mut problems: Vec<String> = settings::envfile::parse(secrets)
+        .keys()
+        .filter_map(|name| settings::chat_era_secret(name))
+        .collect();
+    let keys = l.home().join(".ssh/authorized_keys");
+    let industry_keys = match std::fs::read_to_string(&keys) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", keys.display())),
+    };
+    if industry_keys.lines().any(is_chat_era_gate_line) {
+        problems.push(format!(
+            "{} holds the chat era's gate key ({CHAT_ERA_GATE_COMMENT}); {}",
+            keys.display(),
+            settings::CHAT_ERA_UPGRADE
+        ));
+    }
+    if let Some(c) = container {
+        let running = r.ask("incus", &strings(&["info", c])).is_ok_and(|o| {
+            o.ok()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l == "Status: RUNNING")
+        });
+        let gone = || {
+            r.ask("incus", &exec_in(c, &["sh", "-c", &chat_era_gone()]))
+                .is_ok_and(|o| o.ok())
+        };
+        if running && !gone() {
+            problems.push(format!(
+                "the chat era's names are still in the {c} container; {}",
+                settings::CHAT_ERA_UPGRADE
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 fn is_gate_line(l: &str) -> bool {
@@ -1078,9 +1230,9 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
                 "industry-workshop-pull.timer",
             ]),
         ),
-        // Workshop reads the settings from the clone when it starts, and the
+        // The workshop reads the settings from the clone when it starts, and the
         // timer can be five minutes behind what this run read. A pull that
-        // fails is left to the timer: it is no reason to keep workshop down.
+        // fails is left to the timer: it is no reason to keep the workshop down.
         incus(
             "bring the settings clone up to date",
             exec(&[
@@ -1098,13 +1250,13 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             exec(&["systemctl", "restart", "industry-workshop-relay.service"]),
         ),
         incus(
-            "start workshop at boot",
+            "start the workshop at boot",
             exec(&["systemctl", "enable", "industry-workshop.service"]),
         ),
         // Restarted, not only started: a new program or secret is read
         // when serve starts. The sessions resume from the state.
         incus(
-            "start workshop with what was written",
+            "start the workshop with what was written",
             exec(&["systemctl", "restart", "industry-workshop.service"]),
         ),
         put(&Put {
@@ -1201,6 +1353,18 @@ pub(crate) fn word(v: &str) -> bool {
     !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The secret `name` in `tokens`, or under its name before the rename, which
+/// is said ([`settings::renamed_secret`]). Both set and different is an
+/// error: either could be the real one.
+fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Option<String>, String> {
+    let old = settings::old_secret_name(name).and_then(|o| value_of(tokens, &o));
+    let r = settings::renamed_secret(name, value_of(tokens, name), old)?;
+    if let Some(note) = &r.note {
+        say(note);
+    }
+    Ok(r.value)
+}
+
 /// The secrets the container gets, as (variable, file contents), checked.
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
@@ -1208,30 +1372,16 @@ fn workshop_secrets(
     chat: &settings::Workshop,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<(String, String)>, Stop> {
-    let mut problems = Vec::new();
+    let mut problems: Vec<String> = settings::envfile::parse(tokens)
+        .keys()
+        .filter_map(|name| settings::chat_era_secret(name))
+        .collect();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    let (new, old) = (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY);
-    // The old name is read for one release; init moves it to the new one.
-    let app_key = match (value_of(tokens, new), value_of(tokens, old)) {
-        (Some(n), Some(o)) if n != o => {
-            problems.push(format!(
-                "{new} and {old} are both set and differ; {old} is its old name, take it out"
-            ));
-            None
-        }
-        (None, Some(o)) => {
-            say(&format!(
-                "{old} is {new}'s old name; sudo industry init moves it"
-            ));
-            Some(o)
-        }
-        (n, _) => n,
-    };
-    match app_key {
-        None if problems.is_empty() => problems.push(missing(settings::WORKSHOP_APP_KEY)),
-        None => {}
-        Some(b64) => match github_app::pem_of_base64(&b64)
+    match renamed(tokens, settings::WORKSHOP_APP_KEY, say) {
+        Err(e) => problems.push(e),
+        Ok(None) => problems.push(missing(settings::WORKSHOP_APP_KEY)),
+        Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
             .and_then(|pem| github_app::jwt(chat.app_id, &pem, github_app::now()).map(|_| pem))
         {
             Ok(pem) => out.push((settings::WORKSHOP_APP_KEY.to_owned(), pem)),
@@ -1250,13 +1400,17 @@ fn workshop_secrets(
         )),
         Some(k) => out.push((gateway, k)),
     }
-    // Nothing of workshop is served without a GitHub sign-in, which needs
+    // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
-    for name in [settings::WORKSHOP_CLIENT_ID, settings::WORKSHOP_CLIENT_SECRET] {
-        match value_of(tokens, name) {
-            None => problems.push(missing(name)),
-            Some(v) if !word(&v) => problems.push(format!("{name}: not one word")),
-            Some(v) => out.push((name.to_owned(), v)),
+    for name in [
+        settings::WORKSHOP_CLIENT_ID,
+        settings::WORKSHOP_CLIENT_SECRET,
+    ] {
+        match renamed(tokens, name, say) {
+            Err(e) => problems.push(e),
+            Ok(None) => problems.push(missing(name)),
+            Ok(Some(v)) if !word(&v) => problems.push(format!("{name}: not one word")),
+            Ok(Some(v)) => out.push((name.to_owned(), v)),
         }
     }
     if chat.url.is_none() {
@@ -1273,14 +1427,15 @@ fn workshop_secrets(
             Some(k) => out.push((name, k)),
         }
     }
-    // A sender's key goes to workshop alone, which refuses to start without
+    // A sender's key goes to the workshop alone, which refuses to start without
     // it (spec 2026-11-01-chat-messages.md, "Senders").
     for sender in chat.senders.keys() {
         let name = settings::sender_key_env(sender);
-        match value_of(tokens, &name) {
-            None => problems.push(missing(&name)),
-            Some(k) if !word(&k) => problems.push(format!("{name}: not one word")),
-            Some(k) => out.push((name, k)),
+        match renamed(tokens, &name, say) {
+            Err(e) => problems.push(e),
+            Ok(None) => problems.push(missing(&name)),
+            Ok(Some(k)) if !word(&k) => problems.push(format!("{name}: not one word")),
+            Ok(Some(k)) => out.push((name, k)),
         }
     }
     if problems.is_empty() {
@@ -1470,7 +1625,7 @@ fn read_or_empty(p: &Path) -> Result<String, Stop> {
     }
 }
 
-/// Make workshop's container or bring it up to date. `repo` is the
+/// Make the workshop's container or bring it up to date. `repo` is the
 /// settings directory, `secrets` industry's secrets (the shared layer with
 /// millwright's over it), `skills` the skills to install.
 pub fn create<R: Runner>(
@@ -1497,7 +1652,7 @@ pub fn create<R: Runner>(
     gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
         Stop::Failed(format!(
-            "no node is pinned for {}; workshop's container needs one",
+            "no node is pinned for {}; the workshop's container needs one",
             std::env::consts::ARCH
         ))
     })?;
@@ -1519,7 +1674,7 @@ pub fn create<R: Runner>(
     for p in PROGRAMS {
         if !bin.join(p).is_file() {
             return Err(Stop::Failed(format!(
-                "{}: missing; workshop's container runs it. {SHIPPED}",
+                "{}: missing; the workshop's container runs it. {SHIPPED}",
                 bin.join(p).display()
             )));
         }
@@ -1527,7 +1682,7 @@ pub fn create<R: Runner>(
     for k in skill_names() {
         if !skills.join(k).join("SKILL.md").is_file() {
             return Err(Stop::Failed(format!(
-                "{}: no SKILL.md; workshop's container installs that skill. {SHIPPED}",
+                "{}: no SKILL.md; the workshop's container installs that skill. {SHIPPED}",
                 skills.join(k).display()
             )));
         }
@@ -1561,7 +1716,7 @@ pub fn create<R: Runner>(
     .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
     let settings_url = github_https(&remote).ok_or_else(|| {
         Stop::Settings(format!(
-            "{repo_s}: origin {remote:?} is not a GitHub repository, which workshop's App can read"
+            "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
         ))
     })?;
     let prefix = asked(
@@ -1593,6 +1748,13 @@ pub fn create<R: Runner>(
     let sudoers_at = l.sudoers_gate();
     let gate_keys_now = read_or_empty(&gate_keys_at)?;
     let industry_keys_now = read_or_empty(&industry_keys_at)?;
+    if industry_keys_now.lines().any(is_chat_era_gate_line) {
+        return Err(Stop::Failed(format!(
+            "{} holds the chat era's gate key ({CHAT_ERA_GATE_COMMENT}); {}",
+            industry_keys_at.display(),
+            settings::CHAT_ERA_UPGRADE
+        )));
+    }
     let sudoers_now = read_or_empty(&sudoers_at)?;
     let gate_command = gate_command(&bin.join("industry"), repo, &l.state("loop"))?;
     let c = WorkshopMachine {
@@ -1619,28 +1781,14 @@ pub fn create<R: Runner>(
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 
-    let is = |name: &str| {
-        r.ask("incus", &strings(&["info", name]))
-            .is_ok_and(|o| o.ok())
-    };
-    let renamed = match (is(OLD_CONTAINER), is(CONTAINER)) {
-        (true, true) => {
-            return Err(Stop::Failed(format!(
-                "both the {OLD_CONTAINER} and the {CONTAINER} containers are here; \
-                 {OLD_CONTAINER} is {CONTAINER}'s old name, and a person decides which \
-                 one is real and deletes the other"
-            )));
-        }
-        (true, false) => {
-            run_steps(r, &rename_steps(), say).map_err(Stop::Failed)?;
-            true
-        }
-        _ => false,
-    };
-    run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
-    if renamed {
-        names_again(r, l, s, say)?;
+    if container_here(r).map_err(Stop::Failed)? == Some(OLD_CONTAINER) {
+        run_steps(r, &rename_steps(), say).map_err(Stop::Failed)?;
     }
+    // On every run, not only the one that renamed: a run that stopped after
+    // the rename leaves Caddy on the old name, and a re-run finds no rename
+    // to do.
+    names_again(r, l, s, say)?;
+    run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
     let package = asked(
         r,
         "incus",
@@ -1688,9 +1836,10 @@ pub fn create<R: Runner>(
     Ok(())
 }
 
-/// Caddy's names written again once the container has its new name, which
-/// they reach it by. Only on a host init set up with names: elsewhere there
-/// is no Caddy of industry's to change.
+/// Caddy's names written again, so they reach the container by its new name.
+/// They change only after a rename, and Caddy restarts only when they do.
+/// Only on a host init set up with names: elsewhere there is no Caddy of
+/// industry's to change.
 fn names_again<R: Runner>(
     r: &R,
     l: &Layout,

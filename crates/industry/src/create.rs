@@ -48,7 +48,7 @@ pub struct Step {
     /// The program `unless` runs: incus, unless a step says otherwise.
     pub check: &'static str,
     /// Given on its standard input, and never shown: a secret on its way
-    /// into a credential or a file of workshop's container travels here.
+    /// into a credential or a file of the workshop's container travels here.
     pub stdin: Option<String>,
     /// The container whose boot this step waits for: the step asks for its
     /// state, again and again, until [`boot_state`] says it has booted.
