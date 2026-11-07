@@ -5,7 +5,8 @@
 //! The clock comes in, and what to keep comes back in `Memory`: the caller
 //! saves it and sleeps. The gateway's records file is the only thing read
 //! here besides the factories themselves, and it is read outside the
-//! decision, which stays pure.
+//! decision, which stays pure. The alerts are decided here too, as pure as
+//! the decision (`alerts::observe`); writing them is the caller's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -17,6 +18,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
+use crate::alerts;
 use crate::backend::{Backend, Output};
 use crate::usage;
 
@@ -89,6 +91,11 @@ pub struct Memory {
     /// Whether the disk guard holds every factory, as this turn read its
     /// finding. None when the loop has no `--state` to find it beside.
     pub disk: Option<crate::disk::Hold>,
+    /// The factories whose status answered this turn: they are written
+    /// their alerts (`alerts::write_all`).
+    pub answered: BTreeSet<String>,
+    /// The last problem writing each factory's alerts, said once.
+    pub unwritten: BTreeMap<String, String>,
 }
 
 /// What survives a restart of the loop.
@@ -109,6 +116,10 @@ pub struct Saved {
     /// When each factory was last asked, whether it answered or not.
     #[serde(default)]
     pub asked: BTreeMap<String, Seconds>,
+    /// What each factory's alerts are decided from, and the alerts that
+    /// hold (tehas-industry#470).
+    #[serde(default)]
+    pub alerts: BTreeMap<String, alerts::Watch>,
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
@@ -279,6 +290,28 @@ pub async fn tick<B: Backend + Sync>(
         }
     }
 
+    // The alerts, from what each factory said this turn. A status that did
+    // not read or is stale says nothing new: the alerts that held, hold.
+    memory.answered = statuses.keys().map(|n| (*n).to_owned()).collect();
+    for (name, s) in &statuses {
+        let Some(f) = settings.factories.get(*name) else {
+            continue;
+        };
+        if s.stale {
+            continue;
+        }
+        let links = alerts::Links {
+            repo: &f.repo,
+            domain: f.domain.as_deref(),
+        };
+        let prev = memory.saved.alerts.remove(*name).unwrap_or_default();
+        let next = alerts::observe(&prev, s, name, &f.alerts, &links, now);
+        for change in alerts::changes(&prev.alerts, &next.alerts) {
+            log.push(change.line(name));
+        }
+        memory.saved.alerts.insert((*name).to_owned(), next);
+    }
+
     // What each factory has spent of its budget, and what its pool has.
     // Read outside the decision, which stays pure (AGENTS.md rule 4): the
     // totals come from the gateway's records file: `[gateway] records`, or
@@ -367,6 +400,8 @@ pub async fn tick<B: Backend + Sync>(
         .retain(|p, _| settings.pools.contains_key(p));
     memory.saved.installed.retain(|n, _| known(n));
     memory.saved.asked.retain(|n, _| known(n));
+    memory.saved.alerts.retain(|n, _| known(n));
+    memory.unwritten.retain(|n, _| known(n));
     memory.managed.retain(|n, _| known(n));
     memory.sent.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));

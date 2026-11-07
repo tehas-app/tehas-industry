@@ -1629,6 +1629,9 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }
+        for line in industry::alerts::write_all(&backend, &mut memory, t).await {
+            log(&line);
+        }
         if let Err(e) = industry::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }

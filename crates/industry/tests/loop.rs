@@ -168,6 +168,9 @@ fn settings_with(
                     tickets: None,
                     wizard: None,
                     release: None,
+                    alerts: settings::Alerts::default(),
+                    repo: "acme/web".to_owned(),
+                    domain: None,
                 },
             )
         })
@@ -2342,4 +2345,68 @@ async fn no_finding_holds_nothing() {
         "{snap}"
     );
     assert!(snap["disk"]["fs"].is_null() && snap["disk"]["host"].is_null());
+}
+
+/// The loop decides the alerts from the statuses it reads (tehas-industry#470):
+/// a drained factory is `paused` once it has been drained for `pause_after`,
+/// said once in the journal and kept in the snapshot, and its end is said when
+/// it is undrained. A factory whose status did not read is not written.
+#[tokio::test]
+async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
+    let drained = status(|v| {
+        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+        v["hold"] = json!({"why": "limit", "text": "drained"});
+    });
+    let fake = Fake::default()
+        .with(
+            "a",
+            Machine {
+                status: drained.clone(),
+                ..machine()
+            },
+        )
+        .with(
+            "b",
+            Machine {
+                status: failed(2, "no such factory"),
+                ..machine()
+            },
+        );
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let alert = |log: &[String]| {
+        log.iter()
+            .filter(|l| l.contains("alert"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(alert(&tick(&fake, &s, None, &mut m, T).await).is_empty());
+    assert_eq!(m.answered, ["a".to_owned()].into(), "b did not answer");
+    assert!(alert(&tick(&fake, &s, None, &mut m, T + 3600).await).is_empty());
+    let log = tick(&fake, &s, None, &mut m, T + 7200).await;
+    assert_eq!(
+        alert(&log),
+        ["a: alert paused: Takes no new work: drained. To end it: industry factory undrain a."]
+    );
+    assert!(
+        alert(&tick(&fake, &s, None, &mut m, T + 7230).await).is_empty(),
+        "said once"
+    );
+    let snap = industry::status::snapshot(&s, &m, T + 7230);
+    let a = &snap.pools[0].factories[0];
+    assert_eq!(a.alerts.len(), 1);
+    assert_eq!(a.alerts[0].since, T);
+    assert!(snap.pools[0].factories[1].alerts.is_empty());
+    let text = industry::status::render(&snap, T + 7230, None);
+    assert!(text.contains("alert paused since"), "{text}");
+
+    fake.set("a", |m| m.status = status(|_| {}));
+    let log = tick(&fake, &s, None, &mut m, T + 7260).await;
+    assert_eq!(alert(&log).len(), 1);
+    assert!(alert(&log)[0].starts_with("a: alert paused ended"));
+    assert!(
+        industry::status::snapshot(&s, &m, T + 7260).pools[0].factories[0]
+            .alerts
+            .is_empty()
+    );
 }

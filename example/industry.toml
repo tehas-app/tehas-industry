@@ -34,6 +34,14 @@ cpus = 4
 memory_gib = 16
 concurrency = 1
 
+# The alerts on the landing page, each factory's page and its chat
+# (tehas-industry#470). These are the defaults; a factory's own [alerts] in
+# its factory.toml wins, and "off" turns one off.
+#
+# [alerts]
+# pause_after = "2h"    # taking no new work this long: paused
+# freeze_after = "90m"  # work waiting and nothing moving this long: frozen
+
 # The model gateway on this machine, on the Incus bridge's address, which
 # every factory's machine reaches. A factory without a models.json of its
 # own gets industry's models.json, pointed here, with a key of its own.
