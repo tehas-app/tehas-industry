@@ -120,7 +120,7 @@ when the server refuses a request.
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
 | `overlap` | unchanged: `industry-millwright` reads only GitHub |
-| `takeover` | exits 69: the factory would open the pull request itself, tehas-app/tehas#1131 |
+| `takeover` | exits 69: in the chat, ask the factory to finish the cycle instead, as "Asking the factory to finish" says |
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
@@ -467,8 +467,9 @@ merge nor as a row for the owner.
 run" for a change that is done with its failure outside it. It needs SSH
 reach and `industry-millwright` on PATH, and runs from a checkout of
 `MW_REPO`, which it does not disturb. It marks a GAP: the API has no way to
-get this work out, so it reads the kept workspace. tehas-app/tehas#1131 has
-the factory finish such a cycle instead.
+get this work out, so it reads the kept workspace. Where the factory lists
+the feature `finish`, the ask in "Asking the factory to finish" has the
+factory open the pull request instead, with no SSH; that is the chat's path.
 
 This path is for a cycle with no pull request. When the issue already has an
 open one, including the draft `review-incomplete` leaves, it does not apply
@@ -546,6 +547,75 @@ Gotchas, each seen on 2026-10-29/30:
   fixed line range reads, and the merge passes and a test fails (#1085). A
   clean `git am` proves nothing: run the tests of the files both sides
   changed, not only the ones the failing lines name.
+
+## Asking the factory to finish
+
+The chat has no SSH and its App no Contents write on the factory's
+repository, so it cannot take a cycle over. From tehas v0.25.1 the factory
+opens the pull request itself: an ask on the issue has the poll run
+`tehas-cycle finish`, which pushes the kept workspace's commits to
+`finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish
+ask", and `host/docs/operating.md`, "Finishing a stopped cycle").
+
+Ask only when all of these hold:
+
+- The factory's `tehas api` lists the feature `finish`. Read it through
+  industry's gate, `ssh $MW_GATE factory api <project>`, as `titles` does.
+  Without `MW_GATE`, without an answer, or without the feature, do not ask:
+  a factory that lacks it leaves the comment and the label alone. Hand the
+  issue to the owner with its link.
+- The change is done and the failure is outside it, by the rule of
+  `SKILL.md`'s "Unstick a stopped run". Read it from `park-evidence` (the
+  cap, the cause, the failing check lines), the issue's declared paths and
+  CI on the default branch. The chat runs no tests and the branch is not
+  served, so a case that needs a local run or the branch's diffstat to
+  settle is not met: hand it to the owner. A failing test in the change's
+  own files is never outside.
+- The issue has no open pull request, the draft `review-incomplete` leaves
+  included, and no cycle of it is running (`status`).
+- Under `MW_GRANT=millwright`, the grant holds as it does for a retry: a
+  person approved a cycle of the issue, the body is the one they approved,
+  nobody outside `TEHAS_ALLOWED_LABELERS` changed the title or text since,
+  and the millwright started no more than `TEHAS_MILLWRIGHT_MAX_RETRIES`
+  cycles on it since. A fed cycle rests on no approval: hand it to the
+  owner. `reserved is <issue>` exiting 0 or 2 stops the ask too.
+
+The ask is a comment, then the label, from the same login:
+
+```
+<!-- tehas:millwright issue=<n> action=finish -->
+<why the failure is outside the change, one or two plain sentences>
+```
+
+The first line is the marker alone, with the issue's own number. The reason
+follows and goes into the draft's body as written, so name the cap, the
+failing lines and why they are not the change's; an empty reason is
+refused. Then, within ten minutes, `gh issue edit <n> --add-label
+tehas:finish`. Never edit the comment after: the poll reads only the
+asker's newest marked comment that nobody edited after the label.
+
+`tehas:finish` is made by `tehas labels` on the factory's repository, which
+is the owner's to run. When the label is missing, `gh` refuses: do not create
+it, tell the owner.
+
+The next poll takes the label off and answers with one comment of the bot's:
+
+- `<!-- tehas:finish issue=<n> result=opened -->` and the draft's URL. The
+  draft says its gate did not pass. Give the owner its link; from here
+  "Feed the line" and "Stuck pull requests" decide, as for any draft.
+- `<!-- tehas:finish issue=<n> result=refused -->` and one line of why: no
+  kept workspace or branch, no commit of its own, an open pull request, a
+  rebase that conflicts, a cycle running, no marked comment, or a rule of
+  the grant not met. Do not ask again until that has changed; a new ask is
+  a new comment and the label again. Hand the issue to the owner otherwise.
+- No answer and the label still on: the poll could not read the ask and
+  waits. Leave it; `decisions` shows `wait #<n>: tehas:finish waits: ...`.
+  An ask from an account the factory does not allow is ignored with the
+  label left on: take it off and hand the issue to the owner.
+
+`decisions` answers each ask taken as the decision `finish`. Record it with
+`mw-mem case add <n> <cap> "<cause>" "finish asked" "<the reply's URL or
+why>"`.
 
 ## Settings as loaded
 
