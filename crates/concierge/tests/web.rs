@@ -1292,6 +1292,48 @@ fn with_wizard() -> Config {
     c
 }
 
+/// The plan's named test for the card's link: two factories with links of
+/// their own, a chat on the second, and its card links the second's page.
+#[tokio::test]
+async fn offer_wizard_links_the_same_factory() {
+    let mut config = config(false);
+    config.wizard.insert(
+        F.to_owned(),
+        "http://wizard.example.org/f/acme-web".to_owned(),
+    );
+    config.wizard.insert(
+        OTHER.to_owned(),
+        "http://wizard.example.org/f/acme-site".to_owned(),
+    );
+    let s = Build {
+        config,
+        model: Fake::saying(vec![Ok(calling("offer_wizard", json!({})))]),
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let got = s
+        .say_at(OTHER, None, "203.0.113.9", "I want a night mode")
+        .await;
+    assert_eq!(got.status, 202, "{}", got.body);
+    let secret = got.json()["secret"].as_str().unwrap().to_owned();
+    let mut lines = Vec::new();
+    for _ in 0..200 {
+        let got = s
+            .get(&format!("/f/{OTHER}/lines?after=0"), Some(&secret))
+            .await;
+        assert_eq!(got.status, 200, "{}", got.body);
+        lines = got.json()["lines"].as_array().unwrap().clone();
+        if got.json()["thinking"] == json!(false) && lines.iter().any(|l| l["kind"] == "wizard") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let card = lines.iter().find(|l| l["kind"] == "wizard").unwrap();
+    assert_eq!(card["text"], "Open the ticket wizard");
+    assert_eq!(card["link"], "http://wizard.example.org/f/acme-site");
+}
+
 #[tokio::test]
 async fn the_wizard_card_links_the_factory_s_wizard() {
     let s = Build {

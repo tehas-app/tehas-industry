@@ -15,6 +15,7 @@ use industry::create::Runner;
 use industry::host::layout::Layout;
 use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
+use serde_json::json;
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
@@ -145,7 +146,8 @@ impl Runner for Fake {
         self.inputs
             .borrow_mut()
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        Ok(self.reply(&l, false))
+        // The one input that is a question: what the workshop serves.
+        Ok(self.reply(&l, l.contains("/wizard/serves")))
     }
 }
 
@@ -280,6 +282,12 @@ fn fresh(f: &Fake) {
         0,
         "running\n",
     );
+    f.answer(
+        &["incus config device get wizard eth0 security.ipv4_filtering"],
+        0,
+        "true\n",
+    );
+    serves(f, &["acme-api", "acme-web"]);
 }
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
@@ -295,6 +303,15 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         },
     )
     .map(|()| said)
+}
+
+/// What the running workshop serves the wizard for.
+fn serves(f: &Fake, factories: &[&str]) {
+    f.answer(
+        &["incus exec workshop --", "/wizard/serves"],
+        0,
+        &format!("{}\n200", json!({"factories": factories})),
+    );
 }
 
 /// The unit is on at boot and running.
@@ -476,8 +493,10 @@ fn a_bad_setting_stops_create_before_any_machine() {
     w.industry_toml("url = \"http://industry.tehas\"\n", "");
     assert!(refused_before_any_machine(&w).contains("[workshop] url"));
 
-    // A factory whose repository cannot be told.
+    // A factory whose repository cannot be told when create reads it: the
+    // settings were loaded while it was good, and the file changed since.
     let w = world();
+    let loaded = w.settings();
     let env = w.repo.join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(
@@ -485,10 +504,13 @@ fn a_bad_setting_stops_create_before_any_machine() {
         text.replace("TEHAS_REPO=example-org/acme-web", "TEHAS_REPO=nope"),
     )
     .unwrap();
-    // The settings refuse it first; if they did not, create would.
-    if settings::load(&w.repo).is_ok() {
-        assert!(refused_before_any_machine(&w).contains("TEHAS_REPO"));
+    let f = Fake::default();
+    fresh(&f);
+    match wizard::create(&f, &w.l, &loaded, &w.repo, &w.secrets, &mut |_| {}) {
+        Err(Stop::Settings(e)) => assert!(e.contains("TEHAS_REPO"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
     }
+    assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
 }
 
 #[test]
@@ -824,4 +846,123 @@ fn the_wizard_needs_no_app_key_in_industry_s_secrets() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+#[test]
+fn a_factory_turned_on_that_the_workshop_does_not_serve_gets_no_panel() {
+    let w = world();
+    let path = w.repo.join("factories/acme-api/factory.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("wizard = false", "wizard = true")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    // The workshop started before acme-api was turned on.
+    serves(&f, &["acme-web"]);
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(
+            e.contains(
+                "the workshop does not serve the wizard for acme-api yet: restart the \
+                 workshop, then run this again"
+            ),
+            "{e}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    let api = f.panel_lines("acme-api");
+    assert_eq!(api.len(), 1, "{api:?}");
+    assert!(api[0].ends_with("tehas panel clear ticket"), "{api:?}");
+    let web = f.panel_lines("acme-web");
+    assert!(web[0].ends_with(&format!("{SET}acme-web")), "{web:?}");
+    // The key went on curl's standard input, never its command line.
+    let ask = f.input_of("/wizard/serves").unwrap();
+    assert!(ask.contains(&format!("x-industry-wizard: {WIZARD_KEY}")));
+    assert!(ask.contains("Host: industry.tehas"));
+}
+
+#[test]
+fn when_the_workshop_cannot_be_asked_no_panel_is_set() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(&["incus exec workshop --", "/wizard/serves"], 7, "");
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("could not be asked"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    for factory in ["acme-web", "acme-api"] {
+        let lines = f.panel_lines(factory);
+        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
+    }
+}
+
+#[test]
+fn the_address_filter_is_checked_on_every_run() {
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let check = f
+        .asked
+        .borrow()
+        .iter()
+        .find(|l| l.starts_with("sh -c test") && l.contains("ipv4.address"))
+        .cloned()
+        .unwrap();
+    assert!(
+        check.contains("security.ipv4_filtering)\" = true"),
+        "{check}"
+    );
+
+    // Turned off by hand: refused, and no panel is set.
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(
+        &["incus config device get wizard eth0 security.ipv4_filtering"],
+        0,
+        "false\n",
+    );
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("security.ipv4_filtering"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        f.ran().iter().all(|l| !l.contains("tehas panel set")),
+        "{:#?}",
+        f.ran()
+    );
+}
+
+#[test]
+fn a_failed_apply_clears_every_ticket_panel() {
+    for failing in [
+        "systemctl restart industry-wizard.service",
+        "sh -c test \"$(curl",
+    ] {
+        let w = world();
+        let f = Fake::default();
+        fresh(&f);
+        f.fails.borrow_mut().push(failing.to_owned());
+        assert!(matches!(run(&f, &w), Err(Stop::Failed(_))), "{failing}");
+        for factory in ["acme-web", "acme-api"] {
+            let lines = f.panel_lines(factory);
+            assert_eq!(lines.len(), 1, "{failing}: {lines:?}");
+            assert!(
+                lines[0].ends_with("tehas panel clear ticket"),
+                "{failing}: {lines:?}"
+            );
+        }
+    }
+    // The sandbox that does not hold turns the unit off: the same.
+    let w = world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(
+        &["incus exec wizard -- sh -c cat /proc/"],
+        0,
+        "NoNewPrivs:\t0\n",
+    );
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    for factory in ["acme-web", "acme-api"] {
+        assert!(f.panel_lines(factory)[0].ends_with("tehas panel clear ticket"));
+    }
 }
