@@ -1233,7 +1233,8 @@ async fn the_assistant_has_no_tool_that_writes() {
         [
             assistant::READ_TICKET,
             assistant::RUN_PROGRESS,
-            assistant::PROPOSE
+            assistant::PROPOSE,
+            assistant::PROPOSE_CHANGE
         ]
     );
     let model = Script::new(vec![
@@ -1262,7 +1263,7 @@ async fn the_assistant_has_no_tool_that_writes() {
     assert!(s.store.presses(MANAGED, 398).unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 398, "teammate").unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 399, "janit").unwrap().is_empty());
-    // The model was offered the three tools until the last round, which is
+    // The model was offered the four tools until the last round, which is
     // its answer.
     let seen = model.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
@@ -1482,6 +1483,38 @@ fn a_proposal_takes_no_number_and_never_logs() {
     ] {
         assert!(assistant::proposal_of(&bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_proposed_change_is_a_whole_title_and_text_of_this_ticket() {
+    assert_eq!(
+        assistant::edit_of(&json!({"title": " Clearer title ", "body": "All of it"})),
+        Ok(assistant::Edit {
+            title: "Clearer title".into(),
+            body: "All of it".into()
+        })
+    );
+    for bad in [
+        json!({"title": "T"}),
+        json!({"body": "B"}),
+        json!({"title": "", "body": "B"}),
+        json!({"title": "two\nlines", "body": "B"}),
+        json!({"title": "x".repeat(257), "body": "B"}),
+        json!({"title": "T", "body": "x".repeat(60_001)}),
+        json!({"title": "T", "body": "B", "number": 399}),
+        json!("T"),
+    ] {
+        assert!(assistant::edit_of(&bad).is_err(), "{bad}");
+    }
+    // Kept in the chat, it reads as no press.
+    let kept = serde_json::to_string(&assistant::KeptEdit {
+        edit: assistant::Edit {
+            title: "T".into(),
+            body: "B".into(),
+        },
+    })
+    .unwrap();
+    assert!(serde_json::from_str::<queue::ticket::Action>(&kept).is_err());
 }
 
 #[test]

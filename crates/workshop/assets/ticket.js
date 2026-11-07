@@ -6,6 +6,12 @@
 //
 // Text from GitHub or a person is set with textContent only, so a title or a
 // comment that holds markup is shown as that text.
+//
+// In the ticket wizard's frame (`data-frame="1"`) the page holds no cookie
+// sign-in. The wizard's page that frames it posts it the frame's session,
+// from the one origin `data-parent` names; the page keeps it in memory,
+// sends it as a header, and follows the ticket with a `fetch` stream, since
+// EventSource sends no header.
 "use strict";
 
 const Ticket = (() => {
@@ -48,30 +54,52 @@ const Ticket = (() => {
     return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
   }
 
+  // The words the dock's chat opens with after filing, and its buttons.
+  const FILED = (n) => "Filed as #" + n + ". Nothing is being worked on yet.";
+  const ASK_PLAN = "Ask for a plan";
+  const CHANGE = "Change it";
+  const WITHDRAW = "Withdraw";
+  // What a refused call throws once the frame's session ended: the page
+  // says so already, and nothing draws over it.
+  const SIGNED_OUT = new Error("Signed out. Sign in again in the wizard.");
+
   function start(deps) {
     const root = deps.root;
     const factory = root.dataset.factory;
     const issue = root.dataset.issue;
     const base = "/api/" + encodeURIComponent(factory) + "/ticket/" + encodeURIComponent(issue);
-    const state = { view: null, show: "chat", holding: false, said: "", draft: "" };
+    const frame = root.dataset.frame === "1";
+    const parent = root.dataset.parent || "";
+    const q = frame ? "?frame=1" : "";
+    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null };
 
     async function call(path, body) {
-      const r = await deps.fetch(base + path, {
-        method: body === undefined ? "GET" : "POST",
-        headers: body === undefined ? {} : { "content-type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
+      const headers = body === undefined ? {} : { "content-type": "application/json" };
+      const init = { method: body === undefined ? "GET" : "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) };
+      if (frame) {
+        if (!state.session) throw SIGNED_OUT;
+        headers["X-Industry-Session"] = state.session;
+        init.credentials = "omit";
+        init.cache = "no-store";
+      }
+      const r = await deps.fetch(base + path + q, init);
       let v = null;
       try {
         v = await r.json();
       } catch (_) {
         v = null;
       }
+      if (frame && r.status === 401) {
+        signedOut();
+        throw SIGNED_OUT;
+      }
       if (!r.ok) throw new Error((v && v.error) || "The server answered " + r.status + ".");
       return v;
     }
 
     function take(v) {
+      // Once signed out in the frame, nothing more is drawn over that.
+      if (frame && !state.session) return;
       if (v && typeof v === "object" && v.issue !== undefined) {
         state.view = v;
         state.said = "";
@@ -85,9 +113,41 @@ const Ticket = (() => {
         state.holding = false;
         draw();
       } catch (e) {
+        if (e === SIGNED_OUT) return;
         state.said = e.message;
         draw();
       }
+    }
+
+    // Withdraw, or saving a change the assistant proposed: the server
+    // checks again, writes with the person's own token, and answers with the
+    // page as it is now.
+    async function walk(path, body) {
+      try {
+        take(await call(path, body));
+        state.walking = null;
+        state.changing = false;
+        draw();
+      } catch (e) {
+        if (e === SIGNED_OUT) return;
+        state.said = e.message;
+        draw();
+      }
+    }
+
+    function offered(v, what) {
+      return Boolean(v.walk && v.walk[what] === true);
+    }
+
+    // "Change it" asks in the chat: the person says what to change, and the
+    // assistant shows the whole new title and text to save.
+    function startChange() {
+      state.changing = true;
+      state.walking = null;
+      state.holding = false;
+      draw();
+      const box = root.querySelector(".tk-row textarea");
+      if (box) box.focus();
     }
 
     async function say(text) {
@@ -95,6 +155,7 @@ const Ticket = (() => {
         state.draft = "";
         take(await call("/say", { text }));
       } catch (e) {
+        if (e === SIGNED_OUT) return;
         state.draft = text;
         state.said = e.message;
         draw();
@@ -164,9 +225,53 @@ const Ticket = (() => {
       );
     }
 
+    // What the dock says first after the wizard filed the ticket: what it
+    // is now, and the next steps it offers.
+    function opening(v) {
+      const buttons = el("div", { class: "tk-choices" });
+      const plan = v.actions.find((a) => a.kind === "plan");
+      if (plan) {
+        buttons.append(el("button", { class: "tk-choice", type: "button", disabled: !plan.enabled, title: plan.why || null, text: ASK_PLAN, on: { click: () => press({ kind: "plan" }) } }));
+      }
+      if (offered(v, "may_change")) buttons.append(el("button", { class: "tk-choice", type: "button", text: CHANGE, on: { click: startChange } }));
+      if (offered(v, "may_withdraw")) buttons.append(el("button", { class: "tk-choice", type: "button", text: WITHDRAW, on: { click: () => { state.walking = "withdraw"; draw(); } } }));
+      return el("div", { class: "tk-msg them tk-opening" }, el("p", { text: FILED(v.issue) }), buttons.childElementCount ? buttons : null);
+    }
+
+    // A new title and text the assistant proposed, shown whole. Only the
+    // press on "Save to GitHub" saves it, and the server saves this row's
+    // text, never text the page sends.
+    function edited(row, v) {
+      const may = offered(v, "may_change");
+      const card = el(
+        "div",
+        { class: "tk-msg them tk-edit" },
+        el("div", { class: "tk-who", text: "Proposed change" }),
+        el("p", { class: "tk-edit-title" }, el("b", { text: row.title })),
+        el("p", { class: "tk-edit-body", text: row.body || "(no text)" }),
+      );
+      if (row.saved) {
+        card.append(el("div", { class: "tk-note", text: "Saved to GitHub." }));
+        return card;
+      }
+      card.append(
+        el("button", {
+          type: "button",
+          class: "tk-choice",
+          disabled: !may,
+          title: may ? null : "It cannot be changed now.",
+          text: "Save to GitHub",
+          on: { click: () => walk("/change", { row: row.id }) },
+        }),
+        el("div", { class: "tk-note", text: may ? "Pressing saves this title and text to #" + v.issue + " as you." : "It cannot be changed now." }),
+      );
+      return card;
+    }
+
     function thread(v) {
       const box = el("div", { class: "tk-thread", "aria-live": "polite" });
-      if (!v.chat.length && !v.question) {
+      if (state.filed) box.append(opening(v));
+      if (!v.chat.length && !v.question && !state.filed) {
         const ask = v.assistant && v.assistant.on ? " Ask the assistant anything about it." : "";
         box.append(el("p", { class: "tk-empty", text: "Only you see this chat." + ask + " Write a note, then press \"Add to logbook\" on it to post it to #" + v.issue + " as you." }));
       }
@@ -177,6 +282,8 @@ const Ticket = (() => {
           box.append(reply(row));
         } else if (row.kind === "propose") {
           box.append(proposed(row));
+        } else if (row.kind === "edit") {
+          box.append(edited(row, v));
         } else {
           box.append(bubble(row, v));
         }
@@ -196,10 +303,45 @@ const Ticket = (() => {
       return box;
     }
 
+    // Withdraw asks why first, and is shown only while the workshop offers it.
+    function walking(v) {
+      if (state.walking !== "withdraw" || !offered(v, "may_withdraw")) return null;
+      const reason = el("input", { type: "text", maxlength: 300, required: true, placeholder: "Why withdraw it?", "aria-label": "Why withdraw it?" });
+      return el(
+        "form",
+        {
+          class: "tk-reason tk-walk",
+          on: {
+            submit: (e) => {
+              e.preventDefault();
+              const why = reason.value.trim();
+              if (!why) {
+                state.said = "Say why you withdraw it.";
+                draw();
+                return;
+              }
+              walk("/withdraw", { reason: why });
+            },
+          },
+        },
+        el("p", { class: "tk-note", text: "This closes #" + v.issue + " as not planned, with your reason as a comment from you." }),
+        reason,
+        el("button", { type: "submit", text: WITHDRAW }),
+        el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.walking = null; draw(); } } }),
+      );
+    }
+
     function compose(v) {
       const box = el("div", { class: "tk-compose" });
-      if (v.actions.length) {
+      const walks = [];
+      if (offered(v, "may_change")) walks.push(["change", CHANGE]);
+      if (offered(v, "may_withdraw")) walks.push(["withdraw", WITHDRAW]);
+      if (v.actions.length || walks.length) {
         const quick = el("div", { class: "tk-quick", role: "toolbar", "aria-label": "Actions on #" + v.issue });
+        for (const [kind, text] of walks) {
+          const click = kind === "change" ? startChange : () => { state.walking = kind; state.holding = false; state.changing = false; draw(); };
+          quick.append(el("button", { type: "button", "data-kind": kind, text, on: { click } }));
+        }
         for (const a of v.actions) {
           quick.append(
             el("button", {
@@ -212,6 +354,7 @@ const Ticket = (() => {
                 click: () => {
                   if (a.kind === "hold") {
                     state.holding = true;
+                    state.walking = null;
                     draw();
                   } else press({ kind: a.kind });
                 },
@@ -220,6 +363,18 @@ const Ticket = (() => {
           );
         }
         box.append(quick);
+      }
+      const w = walking(v);
+      if (w) box.append(w);
+      if (state.changing && offered(v, "may_change")) {
+        box.append(
+          el(
+            "div",
+            { class: "tk-changing", role: "status" },
+            el("span", { text: "Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\"." }),
+            el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.changing = false; draw(); } } }),
+          ),
+        );
       }
       if (state.holding) {
         const reason = el("input", { type: "text", maxlength: 300, placeholder: "Why is it held?", "aria-label": "Why is it held?" });
@@ -240,7 +395,8 @@ const Ticket = (() => {
         );
         box.append(form);
       }
-      const text = el("textarea", { rows: 1, placeholder: "Message about #" + v.issue, "aria-label": "Message about #" + v.issue });
+      const asks = state.changing && offered(v, "may_change") ? "What should change in #" + v.issue + "?" : "Message about #" + v.issue;
+      const text = el("textarea", { rows: 1, placeholder: asks, "aria-label": asks });
       text.value = state.draft;
       text.addEventListener("input", () => {
         state.draft = text.value;
@@ -314,26 +470,134 @@ const Ticket = (() => {
       root.replaceChildren(head(v), switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
       const now = root.querySelector(".tk-thread");
       if (now && atEnd) now.scrollTop = now.scrollHeight;
+      // A link followed inside the frame would leave its session behind, and
+      // no other page lets itself be framed: each opens in a tab of its own.
+      if (frame) {
+        for (const a of root.querySelectorAll("a")) {
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+        }
+      }
       if (focused === "TEXTAREA") root.querySelector(".tk-row textarea").focus();
       if (state.holding) root.querySelector(".tk-reason input").focus();
+      else if (state.walking && root.querySelector(".tk-walk input")) root.querySelector(".tk-walk input").focus();
     }
 
     function fail(message) {
       root.replaceChildren(el("p", { class: "tk-error", role: "alert", text: message }));
     }
 
-    call("")
-      .then(take)
-      .catch((e) => fail(e.message));
-    const stream = new deps.EventSource(base + "/events");
-    stream.addEventListener("ticket", (e) => {
+    function begin() {
+      call("")
+        .then(take)
+        .catch((e) => {
+          if (e !== SIGNED_OUT) fail(e.message);
+        });
+    }
+
+    if (!frame) {
+      begin();
+      const stream = new deps.EventSource(base + "/events");
+      stream.addEventListener("ticket", (e) => {
+        try {
+          take(JSON.parse(e.data));
+        } catch (_) {
+          // A line that does not read changes nothing.
+        }
+      });
+      return { state, stream, press, say };
+    }
+
+    // ---- in the wizard's frame ----
+
+    // The session ended: the wizard's page shows its sign-in, and this page
+    // keeps nothing of it.
+    function signedOut() {
+      state.session = null;
+      if (state.stream) state.stream.abort();
+      state.stream = null;
+      deps.parent.postMessage({ signed_out: true }, parent);
+      fail(SIGNED_OUT.message);
+    }
+
+    // Reads the ticket's stream with the header, and opens it again when it
+    // ends. The server sends the page's JSON as `ticket` events.
+    async function follow() {
+      const ctl = new AbortController();
+      state.stream = ctl;
+      let pause = 1000;
+      while (state.stream === ctl && state.session) {
+        let r = null;
+        try {
+          r = await deps.fetch(base + "/events" + q, { headers: { "X-Industry-Session": state.session }, credentials: "omit", cache: "no-store", signal: ctl.signal });
+        } catch (_) {
+          r = null;
+        }
+        if (state.stream !== ctl) return;
+        if (r && r.status === 401) return signedOut();
+        if (r && r.ok && r.body) {
+          if ((await events(r.body, ctl)) === "stop") return;
+          pause = 1000;
+        } else pause = Math.min(pause * 2, 30000);
+        await new Promise((done) => setTimeout(done, pause));
+      }
+    }
+
+    async function events(body, ctl) {
+      const reader = body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
       try {
-        take(JSON.parse(e.data));
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done || state.stream !== ctl) return state.stream === ctl ? "ended" : "stop";
+          buf += dec.decode(value, { stream: true });
+          let end;
+          while ((end = buf.indexOf("\n\n")) >= 0) {
+            const lines = buf.slice(0, end).split("\n");
+            buf = buf.slice(end + 2);
+            const name = (lines.find((l) => l.startsWith("event: ")) || "").slice(7);
+            const data = lines.filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("");
+            if (name === "signed_out") {
+              reader.cancel().catch(() => {});
+              signedOut();
+              return "stop";
+            }
+            if (name !== "ticket") continue;
+            try {
+              take(JSON.parse(data));
+            } catch (_) {
+              // A line that does not read changes nothing.
+            }
+          }
+        }
       } catch (_) {
-        // A line that does not read changes nothing.
+        return ctl.signal.aborted ? "stop" : "ended";
+      }
+    }
+
+    // Fail closed: without the wizard's origin there is no one to take a
+    // session from.
+    if (!/^https?:\/\/[^\/?#@\s]+$/.test(parent) || !deps.parent) {
+      fail("This page opens only in the ticket wizard.");
+      return { state, press, say };
+    }
+    // The session is taken from the wizard's page that framed this one,
+    // and only from it.
+    deps.listen((event) => {
+      if (event.origin !== parent || event.source !== deps.parent) return;
+      const data = event.data;
+      if (!data || typeof data !== "object" || typeof data.session !== "string" || !data.session) return;
+      const first = !state.session;
+      state.session = data.session;
+      if (data.filed === true) state.filed = true;
+      if (first) {
+        begin();
+        follow();
       }
     });
-    return { state, stream, press, say };
+    deps.parent.postMessage({ ready: true }, parent);
+    return { state, press, say, walk };
   }
 
   return { start };
@@ -342,6 +606,12 @@ const Ticket = (() => {
 if (typeof document !== "undefined") {
   const root = document.getElementById("ticket");
   if (root && root.dataset.factory) {
-    Ticket.start({ root, fetch: window.fetch.bind(window), EventSource: window.EventSource });
+    Ticket.start({
+      root,
+      fetch: window.fetch.bind(window),
+      EventSource: window.EventSource,
+      parent: window.parent !== window ? window.parent : null,
+      listen: (fn) => window.addEventListener("message", fn),
+    });
   }
 }

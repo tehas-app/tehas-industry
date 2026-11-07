@@ -1890,3 +1890,803 @@ async fn a_sender_reads_only_its_own_messages() {
     assert_eq!(s.answer(Some(ELSEWHERE_KEY), &id).await.0, 403);
     assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
 }
+
+// --- The ticket page in the wizard's frame (spec 2026-11-06-ticket-wizard.md,
+// "The conversation", step 7, and "Walking back") ------------------------------
+
+const REPO: &str = "acme/acme-web";
+/// Where `FACTORY`'s dashboard is, as `init` puts it beside the landing site.
+const DASHBOARD: &str = "http://acme-web.example.org";
+const FRAME_TOKEN: &str = "gho_framed";
+/// A teammate who did not file the tickets and may not triage.
+const MATE_TOKEN: &str = "gho_mate";
+
+/// The labels of each issue, which both GitHub fakes below read.
+type Labels = Arc<Mutex<BTreeMap<u64, Vec<String>>>>;
+
+/// GitHub as the ticket page reads an issue.
+struct FramedIssues(Labels);
+
+fn graph_issue(n: u64, labels: &[String]) -> Value {
+    json!({
+        "__typename": "Issue",
+        "number": n,
+        "title": format!("Issue {n}"),
+        "state": "OPEN",
+        "url": format!("https://github.com/{REPO}/issues/{n}"),
+        "createdAt": "2026-11-04T08:40:00Z",
+        "body": format!("Shaped with the ticket wizard.\n\nWhat issue {n} asks for."),
+        "author": {"login": "janit"},
+        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        "comments": {"nodes": []},
+        "timelineItems": {"nodes": []},
+    })
+}
+
+impl workshop::ticket_chat::Issues for FramedIssues {
+    fn issue<'a>(
+        &'a self,
+        _repo: &'a str,
+        n: u64,
+    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
+        let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
+        Box::pin(async move { Ok(got) })
+    }
+
+    fn write<'a>(
+        &'a self,
+        _repo: &'a str,
+        _n: u64,
+        _step: &'a queue::ticket::Step,
+        _token: &'a str,
+    ) -> workshop::ticket_chat::Fut<'a, String> {
+        Box::pin(async move { Ok(format!("https://github.com/{REPO}/issues/1#c")) })
+    }
+}
+
+/// GitHub's REST API as the workshop asks it, with the person's token, what they
+/// may do: the repository, the issue and its timeline. Every call is kept,
+/// with its method, path and authorization.
+type Rest = Arc<Mutex<Vec<(String, String, String)>>>;
+
+async fn rest_github(labels: Labels) -> (String, Rest) {
+    let calls: Rest = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let kept = Arc::clone(&calls);
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+                    async move {
+                        let method = req.method().to_string();
+                        let path = req.uri().path().to_owned();
+                        let auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        kept.lock()
+                            .unwrap()
+                            .push((method.clone(), path.clone(), auth.clone()));
+                        let base = format!("/repos/{REPO}");
+                        let rest = path.strip_prefix(&base).unwrap_or("?");
+                        let n = rest
+                            .strip_prefix("/issues/")
+                            .and_then(|r| r.split('/').next())
+                            .and_then(|n| n.parse::<u64>().ok());
+                        let issue =
+                            n.and_then(|n| labels.lock().unwrap().get(&n).cloned().map(|l| (n, l)));
+                        let (status, v) = match (method.as_str(), rest, issue) {
+                            _ if auth != format!("Bearer {FRAME_TOKEN}")
+                                && auth != format!("Bearer {MATE_TOKEN}") =>
+                            {
+                                (401, json!({}))
+                            }
+                            ("GET", "", _) => (
+                                200,
+                                json!({"private": false, "has_issues": true, "archived": false,
+                                       "permissions": {"pull": true}}),
+                            ),
+                            ("GET", r, Some(_)) if r.ends_with("/timeline") => (200, json!([])),
+                            ("GET", _, Some((n, l))) => (
+                                200,
+                                json!({"number": n, "state": "open", "title": format!("Issue {n}"),
+                                       "body": "Shaped with the ticket wizard.\n\nOld text",
+                                       "user": {"login": "janit"},
+                                       "labels": l.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}),
+                            ),
+                            ("POST", r, Some(_)) if r.ends_with("/comments") => {
+                                (201, json!({"id": 1}))
+                            }
+                            ("PATCH", _, Some((n, _))) => (200, json!({"number": n})),
+                            _ => (404, json!({})),
+                        };
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(status)
+                                .body(Full::new(Bytes::from(v.to_string())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (url, calls)
+}
+
+/// The ticket page's assistant: asked anything, it proposes a new title and
+/// text, then says so.
+struct Proposer;
+
+impl workshop::assistant::Ask for Proposer {
+    fn ask<'a>(
+        &'a self,
+        messages: &'a [Value],
+        _tools: &'a [Value],
+    ) -> workshop::ticket_chat::Fut<'a, workshop::assistant::Answer> {
+        let answered = messages.last().is_some_and(|m| m["role"] == "tool");
+        Box::pin(async move {
+            Ok(workshop::assistant::Answer {
+                text: answered.then(|| "Here is the new title and text.".to_owned()),
+                calls: if answered {
+                    Vec::new()
+                } else {
+                    vec![workshop::assistant::Call {
+                        id: "c1".into(),
+                        name: workshop::assistant::PROPOSE_CHANGE.into(),
+                        args: json!({"title": "A better title", "body": "Better text"}),
+                    }]
+                },
+                tokens: 10,
+                cut: false,
+            })
+        })
+    }
+}
+
+struct NoRuns;
+
+impl workshop::assistant::Runs for NoRuns {
+    fn status(&self) -> workshop::ticket_chat::Fut<'_, Value> {
+        Box::pin(async { Ok(json!({})) })
+    }
+}
+
+struct Framed {
+    s: Server,
+    /// janit's landing cookie and frame session, both of the token
+    /// `FRAME_TOKEN`.
+    cookie: String,
+    session: String,
+    /// The teammate's landing cookie.
+    mate: String,
+    labels: Labels,
+    rest: Rest,
+}
+
+/// `server` with the ticket pages, the sign-in, and the wizard on for
+/// `FACTORY` when `wizard_on`. Issues #398 to #401 are open; #399 is being
+/// planned, #400 worked on and #401 refreshed.
+async fn framed(wizard_on: bool) -> Framed {
+    let s = server().await;
+    let labels: Labels = Arc::new(Mutex::new(BTreeMap::from([
+        (398, Vec::new()),
+        (
+            399,
+            vec!["tehas:ready".to_owned(), "tehas:planning".to_owned()],
+        ),
+        (
+            400,
+            vec!["tehas:ready".to_owned(), "tehas:running".to_owned()],
+        ),
+        (
+            401,
+            vec!["tehas:ready".to_owned(), "tehas:refreshing".to_owned()],
+        ),
+    ])));
+    let (url, rest) = rest_github(Arc::clone(&labels)).await;
+    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()).with_api(&url));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(Arc::clone(&auth));
+    let on: Vec<String> = if wizard_on {
+        vec![FACTORY.to_owned()]
+    } else {
+        Vec::new()
+    };
+    s.app
+        .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
+    s.app.set_known(workshop::pages::Known {
+        factories: [FACTORY.to_owned()].into(),
+        repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
+        endpoints: Vec::new(),
+    });
+    s.app.keep_tickets(
+        vec![workshop::ticket_chat::Setup {
+            factory: FACTORY.into(),
+            repo: REPO.into(),
+            tickets: settings::Tickets::Managed,
+            markers: ["janit".to_owned()].into(),
+        }],
+        Arc::new(FramedIssues(Arc::clone(&labels))),
+    );
+    s.app.keep_assistant(
+        Arc::new(Proposer),
+        [(
+            FACTORY.to_owned(),
+            Arc::new(NoRuns) as Arc<dyn workshop::assistant::Runs>,
+        )]
+        .into(),
+    );
+    let janit = || Person::new("janit".into(), FRAME_TOKEN.into());
+    let mate = auth
+        .session_for(
+            Person::new("teammate".into(), MATE_TOKEN.into()),
+            now_secs(),
+        )
+        .unwrap();
+    let id = auth.session_for(janit(), now_secs()).unwrap();
+    let code = auth
+        .frame_code(&janit(), &challenge(VERIFIER), now_secs())
+        .unwrap();
+    let session = auth.frame_take(&code, VERIFIER, now_secs()).unwrap();
+    Framed {
+        s,
+        cookie: format!("industry_session={id}"),
+        session,
+        mate: format!("industry_session={mate}"),
+        labels,
+        rest,
+    }
+}
+
+impl Framed {
+    /// A request to the chat site, as the page sends it from there.
+    async fn chat(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Response<Incoming> {
+        let stream = TcpStream::connect(self.s.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", CHAT)
+            .header("origin", format!("http://{CHAT}"));
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (u16, String) {
+        let resp = self.chat(method, path, headers, body).await;
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn header(&self) -> [(&str, &str); 1] {
+        [("x-industry-session", self.session.as_str())]
+    }
+
+    /// The framed view of `n`, with the frame's session.
+    async fn view(&self, n: u64) -> Value {
+        let (status, body) = self
+            .ask(
+                "GET",
+                &format!("/api/{FACTORY}/ticket/{n}?frame=1"),
+                &self.header(),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn writes(&self) -> Vec<(String, String, String)> {
+        self.rest
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, ..)| m != "GET")
+            .cloned()
+            .collect()
+    }
+}
+
+fn csp(resp: &Response<Incoming>) -> String {
+    resp.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn only_the_frame_form_of_the_ticket_page_is_framable() {
+    let f = framed(true).await;
+    let cookie = [("cookie", f.cookie.as_str())];
+    // The ticket page as people open it: never framed.
+    let plain = f
+        .chat("GET", &format!("/{FACTORY}/ticket/398"), &cookie, None)
+        .await;
+    assert_eq!(plain.status(), 200);
+    assert!(
+        csp(&plain).ends_with("frame-ancestors 'none'"),
+        "{}",
+        csp(&plain)
+    );
+    // The frame form: framed by the factory's dashboard, through the
+    // wizard's page, and by nothing else.
+    let resp = f
+        .chat("GET", &format!("/{FACTORY}/ticket/398?frame=1"), &[], None)
+        .await;
+    assert_eq!(resp.status(), 200);
+    let policy = csp(&resp);
+    assert!(
+        policy.ends_with(&format!("frame-ancestors {DASHBOARD} {WIZARD}")),
+        "{policy}"
+    );
+    assert!(!policy.contains('*'), "{policy}");
+    let page = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    // It is told the one origin its session may come from, and holds no
+    // sign-out form and no login: the frame signs in through the wizard.
+    assert!(
+        page.contains(&format!("data-parent=\"{WIZARD}\"")),
+        "{page}"
+    );
+    assert!(page.contains("data-frame=\"1\""), "{page}");
+    assert!(!page.contains("/auth/signout"), "{page}");
+    assert!(page.contains("data-login=\"\""), "{page}");
+    // Every other page keeps 'none'.
+    for (host, path) in [
+        (CHAT, "/".to_owned()),
+        (CHAT, format!("/{FACTORY}/ticket/398?frame=0")),
+    ] {
+        let stream = TcpStream::connect(f.s.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .uri(&path)
+            .header("host", host)
+            .header("cookie", &f.cookie)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        assert!(csp(&resp).ends_with("frame-ancestors 'none'"), "{path}");
+    }
+    let (status, headers, _) = raw(&f.s, "GET", "/", &[("cookie", &f.cookie)], None).await;
+    assert_eq!(status, 200);
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .ends_with("frame-ancestors 'none'")
+    );
+
+    // A factory the wizard is not on for has no frame form at all.
+    let off = framed(false).await;
+    let resp = off
+        .chat("GET", &format!("/{FACTORY}/ticket/398?frame=1"), &[], None)
+        .await;
+    assert_eq!(resp.status(), 404);
+    let (status, _) = off
+        .ask(
+            "GET",
+            &format!("/api/{FACTORY}/ticket/398?frame=1"),
+            &off.header(),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn the_framed_ticket_page_refuses_a_cookie_alone() {
+    let f = framed(true).await;
+    let cookie = [("cookie", f.cookie.as_str())];
+    let api = format!("/api/{FACTORY}/ticket/398");
+    // The cookie alone, or with a session that is not one, is no sign-in
+    // in the frame form.
+    for headers in [
+        vec![("cookie", f.cookie.as_str())],
+        vec![
+            ("cookie", f.cookie.as_str()),
+            ("x-industry-session", "nope"),
+        ],
+        vec![],
+    ] {
+        for (method, path, body) in [
+            ("GET", format!("{api}?frame=1"), None),
+            ("GET", format!("{api}/events?frame=1"), None),
+            (
+                "POST",
+                format!("{api}/say?frame=1"),
+                Some(json!({"text": "hi"})),
+            ),
+            (
+                "POST",
+                format!("{api}/act?frame=1"),
+                Some(json!({"kind": "plan"})),
+            ),
+            (
+                "POST",
+                format!("{api}/withdraw?frame=1"),
+                Some(json!({"reason": "no"})),
+            ),
+        ] {
+            let (status, got) = f.ask(method, &path, &headers, body).await;
+            assert_eq!(status, 401, "{method} {path} {headers:?}: {got}");
+            assert!(!got.contains("janit"), "{got}");
+        }
+    }
+    assert!(f.writes().is_empty());
+    // The frame's session in its header is.
+    let v = f.view(398).await;
+    assert_eq!(v["you"], "janit");
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("{api}/say?frame=1"),
+            &f.header(),
+            Some(json!({"text": "from the dock"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    // Its live updates are a stream the page reads with `fetch`, with the
+    // header, since EventSource sends none.
+    let resp = f
+        .chat("GET", &format!("{api}/events?frame=1"), &f.header(), None)
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut stream = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    // Outside the frame form the header is nothing and the cookie is all.
+    let (status, _) = f.ask("GET", &api, &f.header(), None).await;
+    assert_eq!(status, 401);
+    let (status, got) = f.ask("GET", &api, &cookie, None).await;
+    assert_eq!(status, 200, "{got}");
+    assert!(f.writes().is_empty());
+}
+
+#[tokio::test]
+async fn withdraw_is_not_offered_while_a_turn_runs() {
+    let f = framed(true).await;
+    // A new ticket that nothing works on: both are offered to who filed it.
+    let v = f.view(398).await;
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    assert_eq!(v["walk"]["may_change"], true, "{v}");
+    // A planning turn, a cycle, a refresh: neither, and a press is refused
+    // and writes nothing.
+    for n in [399, 400, 401] {
+        let v = f.view(n).await;
+        assert_eq!(v["walk"]["may_withdraw"], false, "#{n}: {v}");
+        assert_eq!(v["walk"]["may_change"], false, "#{n}: {v}");
+        let (status, got) = f
+            .ask(
+                "POST",
+                &format!("/api/{FACTORY}/ticket/{n}/withdraw?frame=1"),
+                &f.header(),
+                Some(json!({"reason": "not needed"})),
+            )
+            .await;
+        assert_eq!(status, 409, "#{n}: {got}");
+    }
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    // What GitHub says is read again for each view: a turn that starts after
+    // the page opened hides them too.
+    f.labels
+        .lock()
+        .unwrap()
+        .insert(398, vec!["tehas:ready".into(), "tehas:planning".into()]);
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
+            &f.header(),
+            Some(json!({"reason": "not needed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{got}");
+    assert!(f.writes().is_empty());
+}
+
+impl Framed {
+    /// The framed view of #398 once the assistant has proposed a change in
+    /// janit's chat, and the row of that change.
+    async fn proposed(&self) -> (Value, Value) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = self.view(398).await;
+            let edit = v["chat"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["kind"] == "edit")
+                .cloned();
+            if let Some(e) = edit
+                && v["assistant"]["thinking"] == false
+            {
+                return (v, e);
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no change proposed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn say_framed(&self, text: &str) {
+        let (status, got) = self
+            .ask(
+                "POST",
+                &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
+                &self.header(),
+                Some(json!({"text": text})),
+            )
+            .await;
+        assert_eq!(status, 200, "{got}");
+    }
+}
+
+#[tokio::test]
+async fn change_it_saves_only_the_proposed_text_and_only_on_the_press() {
+    let f = framed(true).await;
+    let change = format!("/api/{FACTORY}/ticket/398/change?frame=1");
+    // The person says what to change; the assistant proposes the whole new
+    // title and text, which the page shows as they are.
+    f.say_framed("Make the title clearer").await;
+    let (v, edit) = f.proposed().await;
+    assert_eq!(v["walk"]["may_change"], true, "{v}");
+    assert_eq!(edit["title"], "A better title");
+    assert_eq!(edit["body"], "Better text");
+    assert_eq!(edit["saved"], false);
+    // A typed yes saves nothing.
+    f.say_framed("yes").await;
+    let _ = f.proposed().await;
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    // Text the page sends is no change, nor is a row that is not one.
+    let (status, _) = f
+        .ask(
+            "POST",
+            &change,
+            &f.header(),
+            Some(json!({"title": "Mine", "body": "Mine"})),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let said = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "say")
+        .unwrap()["id"]
+        .clone();
+    let (status, _) = f
+        .ask("POST", &change, &f.header(), Some(json!({"row": said})))
+        .await;
+    assert_eq!(status, 404);
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    // The press on "Save to GitHub" saves the proposed text, as the person.
+    let (status, got) = f
+        .ask(
+            "POST",
+            &change,
+            &f.header(),
+            Some(json!({"row": edit["id"], "title": "Not this"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let v: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(v["issue"], 398, "the answer is the page's view: {v}");
+    let saved = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "edit")
+        .unwrap();
+    assert_eq!(saved["saved"], true, "{saved}");
+    let writes = f.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(
+        (writes[0].0.as_str(), writes[0].2.as_str()),
+        ("PATCH", format!("Bearer {FRAME_TOKEN}").as_str())
+    );
+    // Another person's change is not theirs to save.
+    let (status, _) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/change"),
+            &[("cookie", f.mate.as_str())],
+            Some(json!({"row": edit["id"]})),
+        )
+        .await;
+    assert_eq!(status, 404);
+    assert_eq!(f.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn the_plain_page_offers_withdraw_and_change_it_to_who_filed_it() {
+    let f = framed(true).await;
+    let api = format!("/api/{FACTORY}/ticket/398");
+    let cookie = [("cookie", f.cookie.as_str())];
+    let (status, got) = f.ask("GET", &api, &cookie, None).await;
+    assert_eq!(status, 200, "{got}");
+    let v: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    assert_eq!(v["walk"]["may_change"], true, "{v}");
+    // A teammate who did not file it and may not triage: neither is offered,
+    // and a press is refused before GitHub is written to.
+    let mate = [("cookie", f.mate.as_str())];
+    let (status, got) = f.ask("GET", &api, &mate, None).await;
+    assert_eq!(status, 200, "{got}");
+    let v: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(v["walk"]["may_withdraw"], false, "{v}");
+    assert_eq!(v["walk"]["may_change"], false, "{v}");
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("{api}/withdraw"),
+            &mate,
+            Some(json!({"reason": "not mine"})),
+        )
+        .await;
+    assert_eq!(status, 403, "{got}");
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    // Who filed it withdraws it from the plain page, as themself.
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("{api}/withdraw"),
+            &cookie,
+            Some(json!({"reason": "Done another way"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(f.writes().len(), 2, "{:?}", f.writes());
+    // Where the wizard is off, the page offers neither.
+    let off = framed(false).await;
+    let (_, got) = off
+        .ask("GET", &api, &[("cookie", off.cookie.as_str())], None)
+        .await;
+    let v: Value = serde_json::from_str(&got).unwrap();
+    assert!(v.get("walk").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn withdraw_from_the_frame_writes_as_the_person() {
+    let f = framed(true).await;
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
+            &f.header(),
+            Some(json!({"reason": "Done another way"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let writes = f.writes();
+    let paths: Vec<(&str, &str)> = writes
+        .iter()
+        .map(|(m, p, _)| (m.as_str(), p.as_str()))
+        .collect();
+    let issue = format!("/repos/{REPO}/issues/398");
+    let comments = format!("{issue}/comments");
+    assert_eq!(
+        paths,
+        [("POST", comments.as_str()), ("PATCH", issue.as_str())]
+    );
+    for (_, _, auth) in &writes {
+        assert_eq!(auth, &format!("Bearer {FRAME_TOKEN}"));
+    }
+    // From another site the press is refused before GitHub is asked.
+    let before = f.writes().len();
+    let stream = TcpStream::connect(f.s.addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"))
+        .header("host", CHAT)
+        .header("origin", WIZARD)
+        .header("x-industry-session", &f.session)
+        .body(Full::new(Bytes::from(json!({"reason": "x"}).to_string())))
+        .unwrap();
+    assert_eq!(tx.send_request(req).await.unwrap().status(), 403);
+    assert_eq!(f.writes().len(), before);
+}
+
+#[tokio::test]
+async fn a_landing_sign_out_ends_the_framed_stream() {
+    let f = framed(true).await;
+    let resp = f
+        .chat(
+            "GET",
+            &format!("/api/{FACTORY}/ticket/398/events?frame=1"),
+            &f.header(),
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut stream = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    let (status, _, _) = raw(
+        &f.s,
+        "POST",
+        "/auth/signout",
+        &[
+            ("cookie", &f.cookie),
+            ("origin", &format!("http://{LANDING}")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 303);
+    // The next change sends the page to sign in, and nothing of the ticket.
+    f.s.app
+        .synced(FACTORY, view(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    let (name, v) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), v),
+        ("signed_out", json!({"error": "sign in first"}))
+    );
+    let (status, _) = f
+        .ask(
+            "GET",
+            &format!("/api/{FACTORY}/ticket/398?frame=1"),
+            &f.header(),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+}
