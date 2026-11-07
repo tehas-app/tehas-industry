@@ -85,6 +85,29 @@ Plan only what needs a split or a design. A body that already has
 Deliverables with paths and Acceptance criteria is a cycle's issue as it is:
 the planner calls it a duplicate of itself. Label it `tehas:ready` instead.
 
+## Telling the two parked cases apart
+
+An issue can sit under `tehas:question` with no draft in two different ways, and
+they take opposite fixes. Read the session's comments before touching the body.
+
+A turn that **exited 2** drafted nothing: the body gave the planner nothing to
+ground. The usual cause is the section rule above, and the usual fix is to rename
+the heading, not to rewrite the prose. Then end the session and apply
+`tehas:plan` again. Twenty of these were open in tehas-industry at once on
+2026-11-05; three (#353, #308, #283) were only ever a heading rename from
+planning at all, and had sat that way since they were filed.
+
+A turn that **drafted and parked** (`Drafted plan: ... It has N open points`)
+already made the plan, and it is in that comment. Read it, write the answers to
+its open points into the body, and apply `tehas:plan` again. Rewriting the body
+from scratch here throws away the draft the turn produced, and the next turn
+rediscovers what you already knew.
+
+The planner never makes the drafted plan the issue's text, so the body stays the
+brief and holds the `Descriptor:` and the Prior context inventory. That message
+is not a failure, and editing the body does not become the plan: tick **File this
+plan** on the draft, or reply with what to change.
+
 ## The improvement loop's proposals
 
 `tehas:improvement` issues, filed by the bot from its reading of cycle logs.
