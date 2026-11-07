@@ -1,0 +1,819 @@
+//! `industry-workshop`: a millwright per factory, as a chat beside its queue,
+//! and the landing page.
+//!
+//! `serve` reads the settings and the secrets, refuses to start with any
+//! missing or malformed (78), then runs one pi per factory of `[workshop]`, the
+//! watch, the queue's sync and the web server. `queue` is how millwright's
+//! pi reads and moves a factory's queue: it asks the server on this machine.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use tokio::sync::{broadcast, mpsc};
+use workshop::auth;
+use workshop::config::{self, FactoryConfig};
+use workshop::github::Gh;
+use workshop::pages::Known;
+use workshop::record;
+use workshop::relay::{self, Relay};
+use workshop::scrub::Scrub;
+use workshop::session::{self, Passed, Reach, Session, Spec};
+use workshop::shift::{self, Shift};
+use workshop::store::Store;
+use workshop::watch::{self, Gate, Watched};
+use workshop::web::{self, App, Sink};
+
+const USAGE: &str =
+    "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
+                              [--relay URL] [--github-api URL] [--github-web URL]
+       industry-workshop queue <factory> [<move json>]
+       industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
+  serve   run a millwright per factory of [workshop], and the web server
+          of the chat and the landing page
+          --repo     the settings repository
+          --state    where the workshop keeps the chat's lines, transcripts and gh's token
+          --secrets  the secrets as files of mode 600, each named by its
+                     variable: INDUSTRY_WORKSHOP_APP_KEY, each factory's MCP
+                     key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
+                     INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_WORKSHOP_CLIENT_SECRET
+                     for the GitHub sign-in, each sender's
+                     INDUSTRY_WORKSHOP_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
+                     when [wizard] is set. The gateway key must not be
+                     here: pi could read it
+          --pi       pi's program (pi)
+          --gate     the SSH host of industry's gate (gate)
+          --relay    the relay's URL on this machine, for the assistant in
+                     the ticket chats; without it the chats answer nothing
+          --github-api  GitHub's API root (https://api.github.com), for a
+                     stand-in in tests
+          --github-web  GitHub's sign-in root (https://github.com), for a
+                     stand-in in tests
+  queue   with no move, read the factory's queue: one line of JSON with
+          order, view, next and paused, generatedAt, when GitHub was last
+          read for it, and age, its seconds now (both null before the first
+          read). With a move, make it, then print the same. The server is at
+          INDUSTRY_WORKSHOP_LISTEN, which serve gives pi
+  relay   pi's way to the model gateway, under a user pi cannot read
+          --listen    the loopback address and port to listen on
+          --gateway   the gateway's root URL
+          --key-file  the gateway key, a file of mode 600
+exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
+      missing or wrong";
+
+/// The shapes of a queue move, for a move that does not read as one.
+const MOVES: &str = r#"A move is one of
+  {"kind":"pin","pin":{"issue":9},"at":0}
+  {"kind":"pin","pin":{"epic":1},"at":0}
+  {"kind":"unpin","pin":{"issue":9}}
+  {"kind":"epic","epic":1,"at":0}
+  {"kind":"loose","issue":9,"at":0}
+"at" counts from 0; past the end is last. With no move, queue reads the queue"#;
+
+/// The secret file of the gate's SSH key.
+const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
+/// Where `queue` finds the server; serve puts it in pi's environment.
+const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
+const ANSWER_MAX: usize = 4 << 20;
+
+struct Serve {
+    repo: PathBuf,
+    state: PathBuf,
+    secrets: PathBuf,
+    pi: PathBuf,
+    gate: String,
+    relay: Option<String>,
+    github_api: Option<String>,
+    github_web: Option<String>,
+}
+
+struct RelayArgs {
+    listen: String,
+    gateway: String,
+    key_file: PathBuf,
+}
+
+enum Command {
+    Serve(Serve),
+    Relay(RelayArgs),
+    Queue {
+        factory: String,
+        m: Option<queue::Move>,
+    },
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    match args {
+        [verb, rest @ ..] if verb == "serve" => {
+            let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let name = match flag.as_str() {
+                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate" | "--relay"
+                    | "--github-api" | "--github-web") => f,
+                    _ => return Err(USAGE.into()),
+                };
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{name} needs a value"))?;
+                if flags.insert(name, value).is_some() {
+                    return Err(format!("{name} is given twice"));
+                }
+            }
+            let need = |n: &str| {
+                flags
+                    .get(n)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| format!("serve needs {n}"))
+            };
+            if let Some(api) = flags.get("--github-api")
+                && !(api.starts_with("https://") || api.starts_with("http://"))
+            {
+                return Err(format!("--github-api {api:?} is not an http or https URL"));
+            }
+            if let Some(relay) = flags.get("--relay")
+                && !relay_url(relay)
+            {
+                return Err(format!(
+                    "--relay {relay:?} is not an http URL of a loopback address and port"
+                ));
+            }
+            Ok(Command::Serve(Serve {
+                repo: need("--repo")?,
+                state: need("--state")?,
+                secrets: need("--secrets")?,
+                pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
+                gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
+                relay: flags.get("--relay").map(|r| (*r).to_owned()),
+                github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
+                github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
+            }))
+        }
+        [verb, rest @ ..] if verb == "relay" => {
+            let mut listen = None;
+            let mut gateway = None;
+            let mut key_file = None;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let slot = match flag.as_str() {
+                    "--listen" => &mut listen,
+                    "--gateway" => &mut gateway,
+                    "--key-file" => &mut key_file,
+                    _ => return Err(USAGE.into()),
+                };
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("{flag} is given twice"));
+                }
+            }
+            let (Some(listen), Some(gateway), Some(key_file)) = (listen, gateway, key_file) else {
+                return Err("relay needs --listen, --gateway and --key-file".into());
+            };
+            Ok(Command::Relay(RelayArgs {
+                listen,
+                gateway,
+                key_file: key_file.into(),
+            }))
+        }
+        [verb, factory, rest @ ..] if verb == "queue" && rest.len() <= 1 => {
+            if !settings::is_name(factory) {
+                return Err(format!("not a factory name: {factory:?}"));
+            }
+            let m = match rest.first() {
+                None => None,
+                Some(text) => Some(serde_json::from_str::<queue::Move>(text).map_err(|e| {
+                    let what = if e.is_data() {
+                        "the move is JSON but not a queue move"
+                    } else {
+                        "the move is not JSON"
+                    };
+                    format!("{what} ({e}). {MOVES}")
+                })?),
+            };
+            Ok(Command::Queue {
+                factory: factory.clone(),
+                m,
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match parse(&args) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("industry-workshop: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    match command {
+        Command::Queue { factory, m } => queue_command(&factory, m).await,
+        Command::Serve(s) => serve(s).await,
+        Command::Relay(r) => relay_command(r).await,
+    }
+}
+
+// --- relay -------------------------------------------------------------------
+
+/// Whether `url` names the relay as the workshop reaches it: plain http to a
+/// loopback address and port, with nothing after. The relay listens on
+/// loopback only, so anything else is not it.
+fn relay_url(url: &str) -> bool {
+    url.strip_prefix("http://")
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+        .is_some_and(|a| a.ip().is_loopback())
+}
+
+async fn relay_command(a: RelayArgs) -> ExitCode {
+    let checked = relay::listen_addr(&a.listen).and_then(|at| {
+        let key = relay::key(&a.key_file)?;
+        Ok((at, Relay::new(&a.gateway, &key)?))
+    });
+    let (at, relay) = match checked {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("industry-workshop: relay: {e}");
+            return ExitCode::from(78);
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(at).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-workshop: relay: listen {at}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    eprintln!("industry-workshop: relay listening on {at}");
+    relay.serve(listener).await;
+    ExitCode::SUCCESS
+}
+
+// --- queue -------------------------------------------------------------------
+
+async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
+    let addr = std::env::var(LISTEN_ENV)
+        .ok()
+        .and_then(|a| a.parse::<SocketAddr>().ok());
+    let Some(addr) = addr else {
+        eprintln!("industry-workshop: {LISTEN_ENV} is not an address and port");
+        return ExitCode::from(78);
+    };
+    let (method, body) = match &m {
+        None => (Method::GET, String::new()),
+        Some(m) => match serde_json::to_string(m) {
+            Ok(b) => (Method::POST, b),
+            Err(e) => {
+                eprintln!("industry-workshop: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let req = Request::builder()
+        .method(method)
+        .uri(format!("http://{addr}/api/{factory}/queue"))
+        // The server answers the chat by the Host's first label.
+        .header(hyper::header::HOST, "chat.localhost")
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)));
+    let req = match req {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("industry-workshop: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let client: Client<_, Full<Bytes>> =
+        Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let answer = async {
+        let resp = client
+            .request(req)
+            .await
+            .map_err(|e| format!("industry-workshop at {addr} could not be reached: {e}"))?;
+        let status = resp.status();
+        let body = Limited::new(resp.into_body(), ANSWER_MAX)
+            .collect()
+            .await
+            .map_err(|_| "the answer could not be read".to_owned())?
+            .to_bytes();
+        Ok::<_, String>((status, body))
+    };
+    let (status, body) = match tokio::time::timeout(QUEUE_TIMEOUT, answer).await {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => {
+            eprintln!("industry-workshop: {e}");
+            return ExitCode::from(1);
+        }
+        Err(_) => {
+            eprintln!("industry-workshop: industry-workshop at {addr} did not answer in time");
+            return ExitCode::from(1);
+        }
+    };
+    if status.is_success() {
+        println!("{}", String::from_utf8_lossy(&body));
+        return ExitCode::SUCCESS;
+    }
+    let why = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("the server answered {status}"));
+    eprintln!("industry-workshop: {why}");
+    ExitCode::from(1)
+}
+
+// --- serve -------------------------------------------------------------------
+
+/// One factory's entry in `Ready`, by name: the two `String`s of an earlier
+/// shape were an MCP key and a project name, and a pair transposed at a tuple
+/// compiles - the gate would be asked for a factory that is not one, or the
+/// secret's name handed to it as a project.
+struct ReadyFactory {
+    c: FactoryConfig,
+    spec: Spec,
+    schedule: settings::Schedule,
+    mcp_key: String,
+    /// The name the gate's `factory history <p>` is asked for, checked in
+    /// `ready` where it is read.
+    project: String,
+    tickets: settings::Tickets,
+}
+
+/// Everything serve needs, read and checked before anything starts.
+struct Ready {
+    workshop: settings::Workshop,
+    known: Known,
+    factories: Vec<ReadyFactory>,
+    shift: Shift,
+    gh: Gh,
+    gate: Gate,
+    scrub: Scrub,
+    oauth: auth::Oauth,
+    wizard: Option<auth::WizardAccess>,
+    /// The factories whose tickets industry manages, for their milestones.
+    milestones: Vec<workshop::milestones::Setup>,
+    /// The programs that may message the sessions, with their keys.
+    senders: Vec<web::Sender>,
+    /// What each factory's line record takes from the settings, and the
+    /// passes its session tells of.
+    lines: BTreeMap<String, record::Setup>,
+    passed: mpsc::UnboundedReceiver<Passed>,
+}
+
+fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
+    let settings = settings::load(&s.repo).map_err(|p| p.0)?;
+    for note in &settings.notes {
+        eprintln!("industry-workshop: {note}");
+    }
+    let Some(workshop) = settings.workshop.clone() else {
+        return Err(vec!["industry.toml: no [workshop]".to_owned()]);
+    };
+    if settings.gateway.is_none() {
+        return Err(vec![
+            "industry.toml: [workshop] needs a [gateway]".to_owned(),
+        ]);
+    }
+    let mut problems = Vec::new();
+    let scrub = Scrub::default();
+    let secret = |name: &str, problems: &mut Vec<String>| {
+        let value = config::secret(&s.secrets.join(name))
+            .map_err(|e| problems.push(e))
+            .ok();
+        if let Some(v) = &value {
+            scrub.add(v);
+        }
+        value
+    };
+    let pem = secret(settings::WORKSHOP_APP_KEY, &mut problems);
+    // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
+    // so the workshop does not start without one.
+    let client_id = secret(settings::WORKSHOP_CLIENT_ID, &mut problems);
+    let client_secret = secret(settings::WORKSHOP_CLIENT_SECRET, &mut problems);
+    if workshop.url.is_none() {
+        problems.push(
+            "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
+                .to_owned(),
+        );
+    }
+    if let Some(pem) = &pem
+        && let Err(e) = github_app::jwt(workshop.app_id, pem, github_app::now())
+    {
+        problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
+    }
+    // Under the workshop's user pi could read it. Only the relay holds this key.
+    let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
+    if std::fs::symlink_metadata(s.secrets.join(&gateway_key)).is_ok() {
+        problems.push(format!(
+            "{gateway_key}: must not be in {}, where pi can read it",
+            s.secrets.display()
+        ));
+    }
+    secret(GATE_KEY, &mut problems);
+    // A sender with no key stops the start. Scrubbed like every other
+    // secret.
+    let senders = match config::sender_keys(&s.secrets, workshop.senders.keys()) {
+        Ok(keys) => keys
+            .into_iter()
+            .map(|(name, key)| {
+                scrub.add(&key);
+                web::Sender {
+                    factories: workshop.senders[&name].factories.iter().cloned().collect(),
+                    name,
+                    key,
+                }
+            })
+            .collect(),
+        Err(p) => {
+            problems.extend(p);
+            Vec::new()
+        }
+    };
+    // The wizard's routes take only its key, so without one they stay shut
+    // and the workshop does not start.
+    let wizard = settings.wizard.as_ref().and_then(|w| {
+        secret(settings::WIZARD_KEY, &mut problems).map(|key| {
+            auth::WizardAccess::new(w.url.clone(), key).with_factories(
+                settings
+                    .factories
+                    .keys()
+                    .filter(|f| settings.wizard(f))
+                    .cloned(),
+            )
+        })
+    });
+    let listen = config::loopback(workshop.listen).to_string();
+
+    let mut known = Known {
+        factories: settings.factories.keys().cloned().collect(),
+        repos: BTreeMap::new(),
+        endpoints: settings::endpoints(&settings),
+    };
+    let mut factories = Vec::new();
+    let mut milestones = Vec::new();
+    let mut lines = BTreeMap::new();
+    let (passed_tx, passed) = mpsc::unbounded_channel();
+    for name in &workshop.factories {
+        let Some(f) = settings.factories.get(name) else {
+            problems.push(format!("factories/{name}: missing"));
+            continue;
+        };
+        // The gate names the factory by its directory under `factories/`,
+        // which is the key the settings read it under and so a name of
+        // `settings::is_name`: no space, no shell word. The gate matches the
+        // request whole and only for a factory of [workshop]; this is the name
+        // it must find there. Where the name comes from is stated once, on
+        // `Watched::project`.
+        let project = f.name.clone();
+        let read = |file: &str, problems: &mut Vec<String>| {
+            std::fs::read_to_string(f.dir.join(file))
+                .map_err(|e| problems.push(format!("factories/{name}/{file}: {e}")))
+                .unwrap_or_default()
+        };
+        let instance = read("instance.env", &mut problems);
+        let millwright = read("millwright.env", &mut problems);
+        let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
+        let schedule =
+            settings::schedule(name, &millwright, workshop.pass_minutes).unwrap_or_else(|p| {
+                problems.extend(p);
+                settings::Schedule::default()
+            });
+        let fresh_for = settings::pass_max_age(name, &millwright, &schedule).unwrap_or_else(|p| {
+            problems.push(p);
+            0
+        });
+        let c = match config::factory_config(name, &instance, &millwright, lanes, &workshop.login) {
+            Ok(c) => c,
+            Err(p) => {
+                problems.extend(p);
+                continue;
+            }
+        };
+        known.repos.insert(name.clone(), c.repo.clone());
+        if settings.tickets(name) == settings::Tickets::Managed {
+            milestones.push(workshop::milestones::Setup {
+                factory: name.clone(),
+                repo: c.repo.clone(),
+                release: f.release.clone(),
+            });
+        }
+        let mcp_key_name = settings::mcp_key_env(name);
+        let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
+            continue;
+        };
+        let reach = Reach {
+            mcp_url: c.mcp_url.clone(),
+            mcp_key_file: s.secrets.join(&mcp_key_name),
+            instance_env: f.dir.join("instance.env"),
+            gh_config_dir: s.state.join("gh"),
+        };
+        lines.insert(
+            name.clone(),
+            record::Setup {
+                fresh_for: i64::from(fresh_for),
+                lanes,
+                feed: workshop::feed::read(&reach.instance_env),
+            },
+        );
+        let mut env = session::pi_env(name, &reach);
+        env.push((LISTEN_ENV.to_owned(), listen.clone()));
+        env.push((
+            "MW_CHAT_DB".to_owned(),
+            s.state.join("chat.db").display().to_string(),
+        ));
+        let spec = Spec {
+            factory: name.clone(),
+            program: s.pi.clone(),
+            instance_env: Some(reach.instance_env.clone()),
+            args: session::pi_args(&s.state, &workshop.model),
+            env,
+            state: s.state.clone(),
+            skills: session::skills_dir(),
+            scrub: scrub.clone(),
+            passed: Some(passed_tx.clone()),
+        };
+        factories.push(ReadyFactory {
+            c,
+            spec,
+            schedule,
+            mcp_key,
+            project,
+            tickets: settings.tickets(name),
+        });
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let gate = Gate {
+        program: "ssh".into(),
+        args: vec![
+            "-i".into(),
+            s.secrets.join(GATE_KEY).display().to_string(),
+            "-o".into(),
+            "BatchMode=yes".into(),
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+            s.gate.clone(),
+        ],
+    };
+    let mut gh = Gh::new(
+        workshop.app_id,
+        workshop.installation,
+        pem.unwrap_or_default(),
+    );
+    if let Some(api) = &s.github_api {
+        gh = gh.with_api(api);
+    }
+    let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
+    let oauth = auth::Oauth {
+        client_id: client_id.unwrap_or_default(),
+        client_secret: client_secret.unwrap_or_default(),
+        web: s
+            .github_web
+            .clone()
+            .unwrap_or_else(|| "https://github.com".to_owned()),
+        origin: workshop.url.clone().unwrap_or_default(),
+    };
+    Ok(Ready {
+        senders,
+        milestones,
+        oauth,
+        wizard,
+        gh,
+        shift,
+        workshop,
+        known,
+        factories,
+        gate,
+        scrub,
+        lines,
+        passed,
+    })
+}
+
+async fn serve(s: Serve) -> ExitCode {
+    let r = match ready(&s) {
+        Ok(r) => r,
+        Err(problems) => {
+            for p in problems {
+                eprintln!("industry-workshop: {p}");
+            }
+            return ExitCode::from(78);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&s.state) {
+        eprintln!("industry-workshop: {}: {e}", s.state.display());
+        return ExitCode::from(1);
+    }
+    let store = match Store::open(&s.state.join("chat.db")) {
+        Ok(st) => Arc::new(st),
+        Err(e) => {
+            eprintln!("industry-workshop: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    // Bound before any pi starts: a chat no one can reach runs no session.
+    let listener = match tokio::net::TcpListener::bind(r.workshop.listen).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-workshop: listen {}: {e}", r.workshop.listen);
+            return ExitCode::from(1);
+        }
+    };
+    let gh = Arc::new(r.gh);
+    tokio::spawn(watch::keep_token(
+        Arc::clone(&gh),
+        s.state.join("gh"),
+        r.scrub.clone(),
+    ));
+    // The gate is asked for the status, the token use, the live stream and
+    // each factory's history: one handle, cloned for each loop that needs it.
+    let gate = r.gate.clone();
+
+    let (notify, _) = broadcast::channel(1024);
+    let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
+    let mut watched = Vec::new();
+    let mut sessions = Vec::new();
+    let of = r.factories.len();
+    for (index, ready) in r.factories.into_iter().enumerate() {
+        let ReadyFactory {
+            c,
+            spec,
+            schedule,
+            mcp_key,
+            project,
+            tickets,
+        } = ready;
+        let started = Arc::new(Session::start(
+            spec,
+            Arc::clone(&store),
+            schedule,
+            r.shift,
+            notify.clone(),
+        ));
+        sessions.push(Arc::clone(&started));
+        let session: Arc<dyn Sink> = started;
+        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {
+            Ok(m) => Arc::new(m),
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", c.name);
+                return ExitCode::from(78);
+            }
+        };
+        tabs.push((c.name.clone(), Arc::clone(&session)));
+        watched.push((
+            Arc::new(Watched {
+                name: c.name,
+                repo: c.repo,
+                project,
+                lanes: c.lanes,
+                reserved: c.reserved,
+                markers: c.markers,
+                tickets,
+                login: r.workshop.login.clone(),
+                mcp,
+                index,
+                of,
+            }),
+            session,
+        ));
+    }
+    let app = App::new(Arc::clone(&store), notify, tabs);
+    app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
+    app.senders_with(r.senders);
+    if let Some(w) = r.wizard {
+        app.wizard_with(w);
+    }
+    app.keep_tickets(
+        watched
+            .iter()
+            .map(|(w, _)| workshop::ticket_chat::Setup {
+                factory: w.name.clone(),
+                repo: w.repo.clone(),
+                tickets: w.tickets,
+                markers: w.markers.clone(),
+            })
+            .collect(),
+        Arc::clone(&gh) as Arc<dyn workshop::ticket_chat::Issues>,
+    );
+    if let Some(relay) = &s.relay {
+        let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
+        app.keep_assistant(
+            Arc::new(ask),
+            watched
+                .iter()
+                .map(|(w, _)| {
+                    let runs: Arc<dyn workshop::assistant::Runs> = Arc::clone(&w.mcp) as _;
+                    (w.name.clone(), runs)
+                })
+                .collect(),
+        );
+    }
+    app.set_known(r.known);
+    app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
+    for setup in r.milestones {
+        tokio::spawn(watch::keep_milestones(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&gh),
+            setup,
+        ));
+    }
+    for (w, session) in watched {
+        tokio::spawn(watch::watch(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&w),
+            session,
+        ));
+        tokio::spawn(watch::keep_queue(
+            Arc::clone(&app),
+            Arc::clone(&store),
+            Arc::clone(&gh),
+            Arc::clone(&w),
+        ));
+        tokio::spawn(watch::keep_achievements(
+            Arc::clone(&app),
+            Arc::clone(&gh),
+            gate.clone(),
+            w,
+            r.scrub.clone(),
+        ));
+    }
+    tokio::spawn(watch::keep_status(
+        Arc::clone(&app),
+        gate.clone(),
+        s.state.clone(),
+        r.workshop.factories.clone(),
+    ));
+    tokio::spawn(record::keep(
+        Arc::clone(&app),
+        s.state.clone(),
+        r.lines,
+        r.passed,
+    ));
+    tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
+    // The gate answers for one factory's settings, so the landing page's
+    // token use is read of the first of [workshop] factories: the verb names
+    // one, and an answer cannot hold another. `[workshop]` has a factory or
+    // `Loaded` refused the settings.
+    let usage_factory = r.workshop.factories.first().cloned().unwrap_or_default();
+    tokio::spawn(watch::keep_usage(Arc::clone(&app), gate, usage_factory));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    tokio::spawn(watch::keep_activity(
+        Arc::clone(&app),
+        workshop::activity::memory_path(&home),
+    ));
+    eprintln!("industry-workshop: listening on {}", r.workshop.listen);
+    tokio::select! {
+        () = app.serve(listener) => {}
+        why = stop_signal() => {
+            // systemd stops the service with SIGTERM. Each pi is stopped in
+            // order before the process ends: a pi whose reader is gone dies
+            // on a write into a closed pipe, mid-action.
+            eprintln!("industry-workshop: {why}: stopping each millwright");
+            let stopping: Vec<_> = sessions
+                .into_iter()
+                .map(|s| tokio::spawn(async move { s.shutdown().await }))
+                .collect();
+            for s in stopping {
+                let _ = s.await;
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The first of SIGTERM and SIGINT, by name. A signal that cannot be
+/// watched never comes.
+async fn stop_signal() -> &'static str {
+    use tokio::signal::unix::{SignalKind, signal};
+    let wait = |kind| async move {
+        match signal(kind) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: cannot watch for a signal: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        () = wait(SignalKind::terminate()) => "SIGTERM",
+        () = wait(SignalKind::interrupt()) => "SIGINT",
+    }
+}

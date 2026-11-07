@@ -175,9 +175,9 @@ The SSH way in (`MW_REACH` unset) stays for a person's own session, where the
 factory's user is the only account on hand. Its reads of the factory's files
 are marked GAP in `factory.sh`.
 
-The key: `industry foreman create` points each factory's `MW_MCP_KEY_FILE` at
+The key: `industry workshop create` points each factory's `MW_MCP_KEY_FILE` at
 industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
-makes for each factory in `[foreman]`, which `industry factory create` gives
+makes for each factory in `[workshop]`, which `industry factory create` gives
 the factory's server. A session of a person's own places
 `<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
 or one named for another factory stops the verb with 78 before any call.

@@ -1,4 +1,4 @@
-//! The line's record of each factory of `[foreman]` (`queue::line`): foreman
+//! The line's record of each factory of `[workshop]` (`queue::line`): the workshop
 //! writes one each millwright pass, and the loop reads the latest into the
 //! status snapshot each turn, so `industry status` and the landing page show
 //! it. `industry status --line` prints them as one table.
@@ -7,8 +7,8 @@ use queue::line::{Column, Record};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
-use crate::foreman::STATE;
 use crate::liveness::Probe;
+use crate::workshop::STATE;
 
 /// One factory's latest record as the loop read it, or why it has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,12 +18,12 @@ pub struct Line {
     pub problem: Option<String>,
 }
 
-/// Where foreman keeps the latest record of `factory`, in its container.
+/// Where the workshop keeps the latest record of `factory`, in its container.
 pub fn record_path(factory: &str) -> String {
     format!("{STATE}/line/{factory}.json")
 }
 
-/// The record in `text`, as foreman wrote it for `factory`. One that names
+/// The record in `text`, as the workshop wrote it for `factory`. One that names
 /// another factory is refused: it would show one line under another's name.
 pub fn read(factory: &str, text: &str) -> Result<Record, String> {
     let r: Record =
@@ -37,14 +37,14 @@ pub fn read(factory: &str, text: &str) -> Result<Record, String> {
     Ok(r)
 }
 
-/// Each factory of `[foreman]` with its latest record. Empty without
-/// `[foreman]`.
+/// Each factory of `[workshop]` with its latest record. Empty without
+/// `[workshop]`.
 pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Vec<Line> {
-    let Some(foreman) = settings.foreman.as_ref() else {
+    let Some(workshop) = settings.workshop.as_ref() else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for name in &foreman.factories {
+    for name in &workshop.factories {
         let cat = ["cat".to_owned(), record_path(name)];
         let read = match probe.exec(&cat).await {
             Ok(o) if o.ok() => read(name, &String::from_utf8_lossy(&o.stdout)),

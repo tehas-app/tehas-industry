@@ -1,0 +1,193 @@
+//! The model relay: it adds the gateway key, which only it holds, and
+//! passes everything else through as it comes.
+
+use std::os::unix::fs::PermissionsExt;
+
+use testing::TestDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use workshop::relay::{self, Relay};
+
+const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
+
+fn scratch() -> TestDir {
+    TestDir::new("relay-test")
+}
+
+/// Reads one request: its head, and a body of `content-length` bytes.
+async fn request(s: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let text = String::from_utf8_lossy(&got).to_string();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let want = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if body.len() >= want {
+                return text;
+            }
+        }
+        let n = s.read(&mut buf).await.unwrap();
+        if n == 0 {
+            return text;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// A relay in front of `gateway`, and where it listens.
+async fn relay_to(gateway: &str) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let r = Relay::new(gateway, KEY).unwrap();
+    tokio::spawn(r.serve(listener));
+    at
+}
+
+const ASK: &str = "POST /main/v1/chat/completions?stream=1 HTTP/1.1\r\n\
+    Host: 127.0.0.1\r\nAuthorization: Bearer relay\r\nContent-Type: application/json\r\n\
+    Content-Length: 7\r\nConnection: close\r\n\r\n{\"a\":1}";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_is_added_here_and_the_answer_streams() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let (more_tx, more) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        seen_tx.send(request(&mut s).await).unwrap();
+        s.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+              transfer-encoding: chunked\r\n\r\n6\r\nfirst\n\r\n",
+        )
+        .await
+        .unwrap();
+        more.await.unwrap();
+        s.write_all(b"7\r\nsecond\n\r\n0\r\n\r\n").await.unwrap();
+    });
+
+    let relay = relay_to(&format!("http://{at}")).await;
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(ASK.as_bytes()).await.unwrap();
+
+    let got = seen.recv().await.unwrap();
+    let head = got.to_lowercase();
+    assert!(
+        got.starts_with("POST /main/v1/chat/completions?stream=1 HTTP/1.1\r\n"),
+        "{got}"
+    );
+    assert!(got.contains(&format!("Bearer {KEY}")), "{got}");
+    assert_eq!(head.matches("authorization:").count(), 1, "{got}");
+    assert!(!got.contains("Bearer relay"), "{got}");
+    assert!(head.contains(&format!("host: {at}")), "{got}");
+    assert!(got.ends_with("{\"a\":1}"), "{got}");
+
+    // The first part arrives while the gateway still holds the rest.
+    let mut answer = String::new();
+    let mut buf = [0u8; 4096];
+    while !answer.contains("first") {
+        let n = pi.read(&mut buf).await.unwrap();
+        assert!(n > 0, "closed early: {answer}");
+        answer.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    more_tx.send(()).unwrap();
+    pi.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("second"), "{answer}");
+    assert!(!answer.contains(KEY), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hop_headers_on_the_answer_are_not_passed_on() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = gateway.accept().await.unwrap();
+        request(&mut s).await;
+        s.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\
+              proxy-connection: keep-alive\r\nkeep-alive: timeout=5\r\n\
+              x-kept: yes\r\ncontent-length: 2\r\n\r\nok",
+        )
+        .await
+        .unwrap();
+    });
+
+    let relay = relay_to(&format!("http://{at}")).await;
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(ASK.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    pi.read_to_string(&mut answer).await.unwrap();
+    let head = answer.to_lowercase();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(head.contains("x-kept: yes"), "{answer}");
+    assert!(!head.contains("proxy-connection"), "{answer}");
+    assert!(!head.contains("keep-alive"), "{answer}");
+    assert!(answer.ends_with("ok"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_cannot_be_reached_is_a_502_without_the_key() {
+    // Bound, then closed, so nothing answers there.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gone.local_addr().unwrap();
+    drop(gone);
+    let relay = relay_to(&format!("http://{at}")).await;
+    let mut pi = TcpStream::connect(relay).await.unwrap();
+    pi.write_all(ASK.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    pi.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(!answer.contains(KEY), "{answer}");
+}
+
+#[test]
+fn the_key_comes_from_a_private_file_and_a_bad_one_is_refused() {
+    let d = scratch();
+    let file = d.join("key");
+    assert!(relay::key(&file).is_err());
+    // Not `write_exe`: the relay reads this file, never exec's it, so there is
+    // no race here, and each mode below is the thing being asserted.
+    for bad in ["", "short", "has a space in it 0123456789abcdef0123"] {
+        std::fs::write(&file, bad).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let e = relay::key(&file).unwrap_err();
+        assert!(bad.is_empty() || !e.contains(bad), "the key is in: {e}");
+    }
+    std::fs::write(&file, format!("{KEY}\n")).unwrap();
+    assert_eq!(relay::key(&file).unwrap(), KEY);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(relay::key(&file).is_err(), "a file others can read");
+}
+
+#[test]
+fn the_relay_listens_on_this_machine_only() {
+    assert!(relay::listen_addr("127.0.0.1:4000").is_ok());
+    assert!(relay::listen_addr("[::1]:4000").is_ok());
+    for bad in ["0.0.0.0:4000", "192.0.2.1:4000", "[::]:4000", "nowhere"] {
+        assert!(relay::listen_addr(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_gateway_is_an_http_or_https_url_as_the_settings_take_it() {
+    assert!(Relay::new("http://gateway.example:8080", KEY).is_ok());
+    assert!(Relay::new("https://gateway.example/", KEY).is_ok());
+    assert!(Relay::new("https://gateway.example/base", KEY).is_ok());
+    for bad in [
+        "gateway.example",
+        "ftp://gateway.example",
+        "http://user:pw@gateway.example",
+        "http://gateway.example/?a=1",
+    ] {
+        assert!(Relay::new(bad, KEY).is_err(), "{bad}");
+    }
+}

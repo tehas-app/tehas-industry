@@ -184,7 +184,7 @@ fn settings_with(
         factories,
         gateway: None,
         millwright: None,
-        foreman: None,
+        workshop: None,
         notes: Vec::new(),
         concierge: None,
         wizard: None,

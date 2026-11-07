@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>chat.js tests</title>
+<!-- Open in a browser (headless Chrome is enough). Each check runs the page's
+     own script against a stand-in server; the title ends as PASS or FAIL and
+     the body lists every check. Not served by industry-workshop. -->
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="chat.css">
+<style>
+  #report { font: 13px/1.5 monospace; padding: 12px; white-space: pre-wrap; }
+  #stage { width: 1280px; }
+</style>
+</head>
+<body>
+<pre id="report"></pre>
+<div id="stage"></div>
+<script src="chat.js"></script>
+<script>
+"use strict";
+
+// A stand-in for the server: routes answer what a test set, and every
+// request is kept.
+function fakeServer(routes) {
+  const calls = [];
+  const fetch = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    const call = { method, url, headers: opts.headers || {}, body: opts.body };
+    calls.push(call);
+    const key = method + " " + url.split("?")[0];
+    const answer = routes[key];
+    if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    const [status, body] = typeof answer === "function" ? answer(call) : answer;
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
+}
+
+// A stand-in for EventSource: a test makes it send events.
+function fakeStreams() {
+  const all = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.on = {};
+      all.push(this);
+    }
+    addEventListener(name, fn) {
+      (this.on[name] = this.on[name] || []).push(fn);
+    }
+    close() {
+      this.closed = true;
+    }
+    send(name, data) {
+      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
+    }
+  }
+  return { EventSource: FakeEventSource, all, open: () => all.filter((s) => !s.closed) };
+}
+
+function memory() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
+
+function item(issue, title, state) {
+  return { issue, title, state };
+}
+
+function view() {
+  return {
+    epics: {
+      1: { epic: 1, title: "Maps", parts: [item(2, "Draw the map", "CanStart"), item(3, "Tiles", "NeedsApproval")] },
+    },
+    loose: { 9: item(9, "Fix the header", "CanStart"), 10: item(10, "Bump a client", { Waits: [9] }) },
+  };
+}
+
+function queue(order) {
+  return {
+    order: order || { priority: [], epics: [1], loose: [9, 10] },
+    view: view(),
+    next: [2],
+    paused: null,
+  };
+}
+
+const FACTORIES = [
+  { name: "acme-web", waiting: false, repo: "acme/acme-web" },
+  { name: "acme-api", waiting: true, repo: "acme/acme-api" },
+];
+
+// The page, started against the stand-ins. `confirm` answers the warning.
+async function page(opts = {}) {
+  const stage = document.getElementById("stage");
+  stage.replaceChildren();
+  const root = document.createElement("div");
+  stage.append(root);
+  const server = fakeServer(
+    Object.assign(
+      {
+        "GET /api/factories": [200, FACTORIES],
+        "POST /api/acme-web/queue": [200, queue({ priority: [{ issue: 10 }], epics: [1], loose: [9, 10] })],
+        "POST /api/acme-web/say": [200, { ok: true }],
+        "POST /api/acme-web/control": [200, { holder: "Viewer 2" }],
+      },
+      opts.routes || {},
+    ),
+  );
+  const streams = fakeStreams();
+  const asked = [];
+  const copied = [];
+  const hash = { fns: [] };
+  const location = { host: "chat.example.org", href: "https://chat.example.org/" + (opts.hash || ""), hash: opts.hash || "" };
+  const chat = Chat.start({
+    root,
+    fetch: server.fetch,
+    EventSource: streams.EventSource,
+    session: memory(),
+    local: memory(),
+    location,
+    confirm: (text) => {
+      asked.push(text);
+      return opts.confirm !== undefined ? opts.confirm : true;
+    },
+    every: () => {},
+    later: () => {},
+    clipboard: {
+      writeText: async (t) => {
+        if (opts.noClipboard) throw new Error("denied");
+        copied.push(t);
+      },
+    },
+    onHash: (fn) => hash.fns.push(fn),
+    frame: (fn) => requestAnimationFrame(fn),
+  });
+  await chat.ready;
+  await settle();
+  const stream = () => streams.open()[0];
+  // The address bar's hash changes, as a followed link changes it.
+  const go = (h) => {
+    location.hash = h;
+    location.href = "https://chat.example.org/" + h;
+    for (const fn of hash.fns) fn();
+  };
+  return { root, server, streams, stream, asked, chat, copied, go };
+}
+
+function at(p, holder, you) {
+  p.stream().send("presence", { here: 2, holder, you: you || "Viewer 2" });
+}
+
+function drag(source, target, clientY, clientX) {
+  const dt = new DataTransfer();
+  const r = target.getBoundingClientRect();
+  const y = clientY !== undefined ? clientY : r.bottom - 2;
+  const x = clientX !== undefined ? clientX : r.right - 2;
+  source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+  target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+  target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+  source.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+}
+
+function check(cond, what) {
+  if (!cond) throw new Error(what);
+}
+
+const tests = {
+  async titles_are_text_not_html() {
+    const p = await page();
+    const evil = "<img src=x onerror=alert(1)>";
+    const q = queue();
+    q.view.loose[9].title = evil;
+    q.view.epics[1].title = evil;
+    p.stream().send("queue", q);
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Look: " + evil + " and `" + evil + "`", links: [], at: 1 } });
+    p.stream().send("line", {
+      seq: 2,
+      line: { kind: "question", text: evil + "?", links: ["javascript:alert(1)", "https://github.com/acme/acme-web/issues/9"], at: 2 },
+    });
+    await settle();
+    check(p.root.querySelectorAll("img:not(.mark img)").length === 0, "an <img> was made from a title or a line");
+    const titles = [...p.root.querySelectorAll(".item .title-text")].map((t) => t.textContent);
+    check(titles.filter((t) => t === evil).length === 2, "the titles are not shown as text: " + JSON.stringify(titles));
+    check(p.root.querySelector(".stream").textContent.includes(evil), "the line is not shown as text");
+    const hrefs = [...p.root.querySelectorAll(".stream .body a, .stream .btns a")].map((a) => a.getAttribute("href"));
+    check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
+  },
+
+  async long_history_opens_on_its_tail() {
+    const p = await page();
+    const url = p.stream().url;
+    check(url.includes("tail=" + Chat.SHOWN_MAX), "the stream does not ask for a bounded tail: " + url);
+    check(!/[?&]after=/.test(url), "the stream asks for the whole history: " + url);
+    // A server that sends more than asked must still not grow the page.
+    const n = Chat.SHOWN_MAX + 500;
+    const t0 = performance.now();
+    for (let i = 1; i <= n; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+    }
+    const took = performance.now() - t0;
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const log = p.root.querySelector(".stream");
+    check(log.children.length <= Chat.SHOWN_MAX, "lines drawn: " + log.children.length);
+    check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
+    check(took < 2000, n + " lines took " + Math.round(took) + " ms");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
+  },
+
+  async the_mark_shows_the_logo() {
+    const p = await page();
+    const logo = p.root.querySelector(".mark img");
+    check(logo, "no logo in the mark");
+    check(logo.getAttribute("src") === "/favicon.svg", "the logo's address: " + logo.getAttribute("src"));
+    check(logo.getAttribute("alt") === "", "the logo is decoration");
+    check(logo.nextElementSibling.tagName === "SPAN", "the logo comes before the text");
+  },
+
+  async replies_are_markdown() {
+    const p = await page();
+    const text = [
+      "## Plan",
+      "Two things, **both** small, and *one* is `cargo test`:",
+      "",
+      "1. Merge [#9](https://github.com/acme/acme-web/pull/9)",
+      "2. Then:",
+      "   - read snake_case_names",
+      "   - see https://example.org/a.",
+      "",
+      "| issue | state |",
+      "|---|---|",
+      "| #9 | ~~open~~ |",
+      "",
+      "```",
+      "**not bold**",
+      "```",
+      "> [x](javascript:alert(1))",
+    ].join("\n");
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 } });
+    p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine**\nnext line\n\n<img src=x onerror=boom>\n\n- [x](javascript:alert(1))", links: [], at: 3 } });
+    await settle();
+    const [mw, ask, admin] = p.root.querySelectorAll(".stream .msg .body");
+    check(mw.querySelector("h3").textContent === "Plan", "no heading: " + mw.innerHTML);
+    check(mw.querySelector("p strong").textContent === "both" && mw.querySelector("p em").textContent === "one", "no emphasis: " + mw.innerHTML);
+    check(mw.querySelector("p code").textContent === "cargo test", "no code span");
+    const items = [...mw.querySelectorAll("ol > li")];
+    check(items.length === 2 && items[1].querySelectorAll("ul > li").length === 2, "the lists: " + mw.innerHTML);
+    check(items[1].querySelector("li").textContent === "read snake_case_names", "snake_case was emphasis: " + items[1].innerHTML);
+    const hrefs = [...mw.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    check(
+      JSON.stringify(hrefs) === JSON.stringify(["https://github.com/acme/acme-web/pull/9", "https://example.org/a"]),
+      "links: " + JSON.stringify(hrefs),
+    );
+    check(mw.querySelector("td del").textContent === "open", "no table: " + mw.innerHTML);
+    check(mw.querySelector("pre code").textContent === "**not bold**", "the code block was rendered");
+    check(mw.querySelector("blockquote").textContent === "[x](javascript:alert(1))", "the quote: " + mw.innerHTML);
+    check(ask.querySelector("strong").textContent === "#9", "a question is not Markdown");
+    check(admin.querySelector("strong").textContent === "mine", "a person's message is not Markdown");
+    check(admin.querySelector("p br"), "a line break was lost: " + admin.innerHTML);
+    check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
+  },
+
+  async a_senders_message_is_named_and_apart_from_the_administrators() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "mine", links: [], at: 1 } });
+    p.stream().send("line", { seq: 2, line: { kind: "sender", from: "work-session", text: "hold **#12**\n\n<img src=x onerror=boom>", links: [], at: 2 } });
+    await settle();
+    const node = p.root.querySelector(".stream .msg.sender");
+    check(node, "no sender line");
+    check(!node.classList.contains("me"), "a sender's line reads as the administrator's");
+    check(node.querySelector(".who").textContent.startsWith("work-session"), "no sender's name: " + node.textContent);
+    check(node.querySelector(".who").textContent.includes("not the administrator"), "not said apart: " + node.textContent);
+    check(node.querySelector(".body strong").textContent === "#12", "not Markdown");
+    check(!node.querySelector("img"), "a sender's HTML ran");
+    check(getComputedStyle(node).alignSelf === "flex-start", "on the administrator's side");
+    check(p.root.querySelectorAll(".stream .msg.me").length === 1, "the administrator's line is gone");
+  },
+
+  async a_short_log_sits_at_the_bottom() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "Hello.", links: [], at: 1 } });
+    await settle();
+    const log = p.root.querySelector(".stream").getBoundingClientRect();
+    const msg = p.root.querySelector(".stream .msg").getBoundingClientRect();
+    check(log.bottom - msg.bottom < 40, "the line is " + Math.round(log.bottom - msg.bottom) + " px above the box");
+  },
+
+  async three_priority_cards_sit_two_to_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { epic: 1 }, { issue: 10 }], epics: [], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const cards = [...prio.querySelectorAll(":scope > .item")];
+    check(cards.length === 3, "cards: " + cards.length);
+    const titles = cards.map((c) => c.querySelector(".title").textContent);
+    check(titles[0].includes("Fix the header") && titles[1].includes("Maps") && titles[2].includes("Bump a client"), "titles: " + JSON.stringify(titles));
+    const r = cards.map((c) => c.getBoundingClientRect());
+    check(r[0].top === r[1].top, "the first two are not one row: " + r[0].top + " and " + r[1].top);
+    check(r[2].top >= Math.max(r[0].bottom, r[1].bottom), "the third is not on a row of its own: " + r[2].top);
+    for (const [i, c] of r.entries()) check(c.width >= 240, "card " + i + " is " + Math.round(c.width) + " px wide");
+  },
+
+  async two_priority_cards_share_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "800px";
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[0].top === r[1].top, "two cards took two rows: " + r[0].top + " and " + r[1].top);
+  },
+
+  async a_narrow_priority_strip_is_one_card_a_row() {
+    const p = await page();
+    p.stream().send("queue", queue({ priority: [{ issue: 9 }, { issue: 10 }], epics: [1], loose: [] }));
+    await settle();
+    const prio = p.root.querySelector('[data-list="prio"]');
+    prio.style.width = "320px";
+    const inner = prio.clientWidth - 16;
+    const r = [...prio.querySelectorAll(":scope > .item")].map((c) => c.getBoundingClientRect());
+    check(r.length === 2, "cards: " + r.length);
+    check(r[1].top >= r[0].bottom, "two cards share a phone's row");
+    for (const [i, c] of r.entries()) check(Math.abs(c.width - inner) < 1, "card " + i + " is " + Math.round(c.width) + " of " + inner + " px");
+  },
+
+  async the_log_follows_until_the_reader_scrolls_up() {
+    const p = await page();
+    const log = p.root.querySelector(".stream");
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    let seq = 0;
+    const burst = (n) => {
+      for (let i = 0; i < n; i++) p.stream().send("line", { seq: ++seq, line: { kind: "millwright", text: "line " + seq, links: [], at: seq } });
+    };
+    // Lines that come between a move to the end and its scroll event.
+    for (let k = 0; k < 10; k++) {
+      burst(20);
+      await frame();
+      burst(20);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await frame();
+    await frame();
+    check(atEnd(), "the log stopped following on its own");
+    log.scrollTop = 0;
+    await frame();
+    await frame();
+    burst(5);
+    await frame();
+    await frame();
+    check(log.scrollTop < 40, "the log pulled a reader who scrolled up to the end");
+    log.scrollTop = log.scrollHeight;
+    await frame();
+    await frame();
+    burst(5);
+    await frame();
+    await frame();
+    check(atEnd(), "the log did not follow again at the end");
+  },
+
+  async working_line_is_past_not_current() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "working", text: "Reading #943", links: [], at: 1 } });
+    await settle();
+    const live = p.root.querySelector(".working");
+    check(!live || live.hidden, "a stored working line is shown as millwright working now");
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.length === 1 && notes[0] === "Millwright read #943", "notes: " + JSON.stringify(notes));
+    p.stream().send("line", { seq: 2, line: { kind: "working", text: "Working", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "millwright", text: "Done.", links: [], at: 2 } });
+    await settle();
+    const shown = [...p.root.querySelectorAll(".stream > *")].map((n) => n.textContent);
+    check(shown[1] === "Millwright worked" && shown[2].includes("Done."), "lines: " + JSON.stringify(shown));
+  },
+
+  async thinking_shows_until_millwright_answers() {
+    const p = await page();
+    const thinking = p.root.querySelector(".thinking");
+    check(thinking.hidden, "thinking before anything was said");
+    p.stream().send("line", { seq: 1, line: { kind: "admin", text: "what next?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking after a message");
+    // Events and a change of control are not an answer, nor is a restart:
+    // the message goes to the next pi.
+    p.stream().send("line", { seq: 2, line: { kind: "folded", text: "2 events, nothing to act on", links: [], at: 2 } });
+    p.stream().send("line", { seq: 3, line: { kind: "note", text: "Viewer 3 took control", links: [], at: 3 } });
+    p.stream().send("line", { seq: 4, line: { kind: "note", text: "Millwright stopped unexpectedly and was restarted.", links: [], at: 4 } });
+    await settle();
+    check(!thinking.hidden, "thinking ended without an answer");
+    p.stream().send("line", { seq: 5, line: { kind: "working", text: "Working", links: [], at: 5 } });
+    p.stream().send("line", { seq: 6, line: { kind: "millwright", text: "#9 next.", links: [], at: 5 } });
+    await settle();
+    check(thinking.hidden, "still thinking after the answer");
+    // A message millwright will not answer ends it too.
+    p.stream().send("line", { seq: 7, line: { kind: "admin", text: "and then?", links: [], at: 6 } });
+    p.stream().send("line", {
+      seq: 8,
+      line: { kind: "note", text: "Millwright could not take the last message. If it was yours, please send it again.", links: [], at: 7 },
+    });
+    await settle();
+    check(thinking.hidden, "still thinking after a refused message");
+    // A tab opened on an unanswered message shows it from the start.
+    const api = p.root.querySelector('.tab[data-factory="acme-api"]');
+    api.click();
+    await settle();
+    check(thinking.hidden, "thinking carried over to another tab");
+    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "status?", links: [], at: 1 } });
+    await settle();
+    check(!thinking.hidden, "no thinking on a tab opened on an unanswered message");
+  },
+
+  async a_link_opens_at_its_line() {
+    const p = await page({ hash: "#acme-web/150" });
+    const url = p.stream().url;
+    check(url.startsWith("/api/acme-web/events?") && url.includes("after=129") && !url.includes("tail="), "stream: " + url);
+    for (let i = 130; i <= 400; i++) {
+      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "admin" : "millwright", text: "line " + i, links: [], at: i } });
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))));
+    const log = p.root.querySelector(".stream");
+    const line = log.querySelector("#l150");
+    check(line && line.classList.contains("is-target"), "the line is not marked");
+    check(log.querySelectorAll(".is-target").length === 1, "more than one line is marked");
+    const box = log.getBoundingClientRect();
+    const r = line.getBoundingClientRect();
+    check(r.top >= box.top && r.bottom <= box.bottom, "the line is not in view");
+    check(log.scrollHeight - log.scrollTop - log.clientHeight > 40, "the log went to its end");
+
+    // A link to another line of the same tab moves to it without a new stream.
+    p.go("#acme-web/300");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    check(p.streams.all.length === 1, "a new stream for a line already shown");
+    check(log.querySelector("#l300").classList.contains("is-target") && !line.classList.contains("is-target"), "the mark did not move");
+    // One to another tab opens it there.
+    p.go("#acme-api/7");
+    await settle();
+    check(p.stream().url.startsWith("/api/acme-api/events?") && p.stream().url.includes("after=0"), p.stream().url);
+  },
+
+  async a_message_copies_its_link() {
+    const p = await page();
+    p.stream().send("line", { seq: 41, line: { kind: "millwright", text: "Merged #9.", links: [], at: 1700000000 } });
+    p.stream().send("line", { seq: 42, line: { kind: "admin", text: "thanks", links: [], at: 1700000060 } });
+    p.stream().send("line", { seq: 43, line: { kind: "folded", text: "1 event, nothing to act on", links: [], at: 1700000061 } });
+    await settle();
+    const stamps = [...p.root.querySelectorAll(".stream .stamp")];
+    check(stamps.length === 2, "stamps: " + stamps.length);
+    check(stamps[0].querySelector("a.at").getAttribute("href") === "#acme-web/41", stamps[0].innerHTML);
+    check(stamps[0].querySelector("a.at").textContent.length > 0, "no time");
+    stamps[1].querySelector(".copy").click();
+    await settle();
+    check(JSON.stringify(p.copied) === JSON.stringify(["https://chat.example.org/#acme-web/42"]), "copied: " + JSON.stringify(p.copied));
+    check(stamps[1].querySelector(".copy").textContent === "Copied", "no word that it was copied");
+
+    const no = await page({ noClipboard: true });
+    no.stream().send("line", { seq: 5, line: { kind: "millwright", text: "Hi.", links: [], at: 1 } });
+    await settle();
+    no.root.querySelector(".stream .copy").click();
+    await settle();
+    const notes = [...no.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("https://chat.example.org/#acme-web/5")), "the link is not given: " + JSON.stringify(notes));
+  },
+
+  async drop_posts_one_move() {
+    const p = await page();
+    at(p, null);
+    p.stream().send("queue", queue());
+    await settle();
+    const ten = p.root.querySelector('.item[data-kind="issue"][data-n="10"]');
+    const prio = p.root.querySelector('[data-list="prio"]');
+    drag(ten, prio);
+    await settle();
+    const posts = p.server.posts("/api/acme-web/queue");
+    check(posts.length === 1, "posts: " + posts.length);
+    check(posts[0].headers["X-Viewer"], "the move has no X-Viewer");
+    const m = JSON.parse(posts[0].body);
+    check(JSON.stringify(m) === JSON.stringify({ kind: "pin", pin: { issue: 10 }, at: 0 }), "move: " + posts[0].body);
+    // The page shows the server's answer: #10 is in Priority now.
+    check(prio.querySelector('.item[data-n="10"]'), "the answer was not drawn");
+
+    // Reordering in Bugs and chores: #9 dropped above the first item.
+    p.stream().send("queue", queue());
+    await settle();
+    const nine = p.root.querySelector('[data-list="loose"] .item[data-n="9"]');
+    const loose = p.root.querySelector('[data-list="loose"]');
+    const first = loose.querySelector(".item");
+    drag(nine, loose, first.getBoundingClientRect().top + 1);
+    await settle();
+    const again = p.server.posts("/api/acme-web/queue");
+    check(again.length === 2, "posts: " + again.length);
+    check(again[1].body === JSON.stringify({ kind: "loose", issue: 9, at: 0 }), "move: " + again[1].body);
+  },
+
+  async running_work_is_shown_not_handled() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Running";
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    await settle();
+    const now = p.root.querySelector(".now");
+    const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
+    check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
+    check(now.textContent.includes("part of epic #1 Maps"), "the part does not name its epic: " + now.textContent);
+    check(!now.querySelector("button, .grip, input"), "something in Working on now can be handled");
+    check(!now.querySelector(".item"), "a running row is a queue item");
+    // A running bug leaves its column; a running part stays in its epic,
+    // fixed in place.
+    check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
+    const part = p.root.querySelector('.item.part[data-n="2"]');
+        check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]').getAttribute("draggable") === "true", "the epic around it is fixed too");
+
+    // Dropping it anyway posts nothing, and taking control back does not
+    // free it.
+    drag(part, p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a running issue's drop was posted");
+    at(p, "Viewer 1");
+    at(p, "Viewer 2");
+    await settle();
+    drag(part, p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "taking control back freed a running issue");
+  },
+
+  async running_work_shows_its_tokens() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    p.stream().send("activity", { issues: { 11: { input: 1200, output: 300 } } });
+    await settle();
+    const row = p.root.querySelector('.now .work[data-n="11"] .tokens');
+    check(row, "the running row has no tokens");
+    check(row.dataset.known === "true", "known tokens drawn as unknown");
+    check(row.textContent.includes("1,500 tokens"), "the row does not show the total: " + row.textContent);
+    check(row.textContent.includes("1,200 in") && row.textContent.includes("300 out"), "the row does not split them: " + row.textContent);
+    // A new queue keeps the figure: it is the activity's, not the queue's.
+    p.stream().send("queue", q);
+    await settle();
+    check(p.root.querySelector('.now .work[data-n="11"] .tokens').textContent.includes("1,500"), "a queue event lost the tokens");
+  },
+
+  async running_work_with_no_reading_says_so() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.loose[11] = item(11, "Rotate the keys", "Running");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    p.stream().send("activity", { issues: { 11: null } });
+    await settle();
+    const row = p.root.querySelector('.now .work[data-n="11"] .tokens');
+    check(row, "the running row has no tokens");
+    check(row.dataset.known === "false", "unknown tokens drawn as known");
+    check(row.textContent.includes("not counted yet"), "the row does not say it does not know: " + row.textContent);
+    check(!/\b0\b/.test(row.textContent), "the row draws a zero: " + row.textContent);
+  },
+
+  async planning_is_work_going_on() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Planning";
+    q.view.loose[11] = item(11, "Rotate the keys", "Planning");
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    await settle();
+    const now = p.root.querySelector(".now");
+    const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
+    check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
+    const pills = [...now.querySelectorAll(".pill")].map((x) => x.textContent);
+    check(JSON.stringify(pills) === '["planning","planning"]', "pills: " + JSON.stringify(pills));
+    check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
+    const part = p.root.querySelector('.item.part[data-n="2"]');
+    check(part, "the planning part is gone from its epic");
+    const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
+    check(epic.textContent === "planning #2", "the epic's pill: " + epic.textContent);
+  },
+
+  async a_stuck_pull_request_says_so_in_words_and_links_to_it() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = { Stuck: 72 };
+    q.view.loose[11] = item(11, "Rotate the keys", { Stuck: 73 });
+    q.order.loose = [9, 10, 11];
+    p.stream().send("queue", q);
+    await settle();
+    const pill = p.root.querySelector('[data-list="loose"] .item[data-n="11"] > .pill');
+    check(pill.textContent.startsWith("stuck, PR #73"), "the pill: " + pill.textContent);
+    check(pill.title.includes("needs someone"), "the pill's title: " + pill.title);
+    check(pill.href.endsWith("/73"), "the pill's link: " + pill.href);
+    const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
+    check(epic.textContent.startsWith("stuck, PR #72"), "the epic's pill: " + epic.textContent);
+  },
+
+  async nothing_running_says_so() {
+    const p = await page();
+    p.stream().send("queue", queue());
+    await settle();
+    check(p.root.querySelector(".now").textContent === "Nothing is running.", p.root.querySelector(".now").textContent);
+  },
+
+  async refused_move_is_a_note() {
+    const p = await page({ routes: { "POST /api/acme-web/queue": [409, { error: "#10 is not open, or the factory does not have it." }] } });
+    at(p, null);
+    p.stream().send("queue", queue());
+    await settle();
+    drag(p.root.querySelector('.item[data-n="10"]'), p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("#10 is not open")), "notes: " + JSON.stringify(notes));
+    check(!p.root.querySelector('[data-list="prio"] .item'), "the page guessed the move");
+  },
+
+  async tab_switch_shows_one_console() {
+    const p = await page();
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "web says hello", links: [], at: 1 } });
+    await settle();
+    check(p.streams.open().length === 1, "streams open: " + p.streams.open().length);
+    check(p.stream().url.startsWith("/api/acme-web/events?"), p.stream().url);
+    const api = [...p.root.querySelectorAll(".tab")].find((t) => t.dataset.factory === "acme-api");
+    check(api.querySelector(".dot"), "the waiting tab has no dot");
+    api.click();
+    await settle();
+    check(p.streams.open().length === 1, "streams open after the switch: " + p.streams.open().length);
+    check(p.stream().url.startsWith("/api/acme-api/events?"), p.stream().url);
+    check(p.streams.all[0].closed, "the first stream was left open");
+    check(!p.root.querySelector(".stream").textContent.includes("web says hello"), "the old console is still shown");
+    check(p.root.querySelectorAll(".stream").length === 1, "more than one console");
+    // The tabs are drawn again on a switch: find it anew.
+    const now = p.root.querySelector('.tab[data-factory="acme-api"]');
+    check(now.getAttribute("aria-selected") === "true", "the tab is not selected");
+    check(p.root.querySelector('.tab[data-factory="acme-web"]').getAttribute("aria-selected") === "false", "two tabs are selected");
+  },
+
+  async reader_cannot_type_or_drag() {
+    const p = await page();
+    p.stream().send("queue", queue());
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    const send = p.root.querySelector(".compose button");
+    check(box.disabled && send.disabled, "a reader can type");
+    const items = [...p.root.querySelectorAll(".item")];
+    check(items.length > 0 && items.every((i) => i.getAttribute("draggable") === "false"), "a reader can drag");
+    check(!p.root.querySelector(".take").hidden, "no Take control button");
+    check(p.root.querySelector(".presence").textContent.includes("Viewer 1 has control"), p.root.querySelector(".presence").textContent);
+    drag(p.root.querySelector('.item[data-n="10"]'), p.root.querySelector('[data-list="prio"]'));
+    await settle();
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a reader's drop was posted");
+
+    at(p, "Viewer 2", "Viewer 2");
+    await settle();
+    check(!box.disabled && p.root.querySelector(".take").hidden, "the holder is still a reader");
+  },
+
+  async free_control_is_taken_by_the_first_send() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    check(!box.disabled, "the box is greyed while control is free");
+    box.value = "prioritize epic 1";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    const says = p.server.posts("/api/acme-web/say");
+    check(says.length === 1 && JSON.parse(says[0].body).text === "prioritize epic 1", "say: " + JSON.stringify(says));
+    check(p.asked.length === 0, "free control asked for a warning");
+    check(box.value === "", "the box was not cleared");
+  },
+
+  async enter_sends_and_ctrl_enter_makes_a_line() {
+    const p = await page();
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    const press = (init) => {
+      const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      box.dispatchEvent(e);
+      return e;
+    };
+    const says = () => p.server.posts("/api/acme-web/say");
+    const before = box.offsetHeight;
+
+    box.value = "one two";
+    box.setSelectionRange(3, 4);
+    const ctrl = press({ ctrlKey: true });
+    check(ctrl.defaultPrevented, "ctrl+enter was left to the browser");
+    check(box.value === "one\ntwo", "the line went wrong: " + JSON.stringify(box.value));
+    check(box.selectionStart === 4 && box.selectionEnd === 4, "the caret is not after the new line");
+
+    box.value = "one\ntwo\nthree\nfour";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    check(box.offsetHeight > before, "the box did not grow");
+
+    check(!press({ shiftKey: true }).defaultPrevented, "shift+enter did not make a line");
+    press({ isComposing: true });
+    await settle();
+    check(says().length === 0, "a line or a composition was sent");
+
+    press();
+    press();
+    await settle();
+    check(says().length === 1, "enter sent " + says().length + " times");
+    check(JSON.parse(says()[0].body).text === "one\ntwo\nthree\nfour", "say: " + says()[0].body);
+    check(box.value === "", "the box was not cleared");
+    check(box.offsetHeight === before, "the box did not shrink back");
+  },
+
+  async a_drop_on_the_chat_asks_for_a_summary() {
+    const p = await page();
+    at(p, null);
+    const q = queue();
+    q.view.epics[1].parts[0].state = "Running";
+    p.stream().send("queue", q);
+    await settle();
+    const chat = p.root.querySelector(".panel.chat");
+    const said = () => p.server.posts("/api/acme-web/say").map((c) => JSON.parse(c.body).text);
+    const ask = (n) => "Summarize #" + n + " in at most 3 short paragraphs";
+
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    drag(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.now .work[data-n="2"]'), chat);
+    await settle();
+    drag(p.root.querySelector('.item.part[data-n="2"]'), p.root.querySelector(".compose textarea"));
+    await settle();
+    check(JSON.stringify(said()) === JSON.stringify([ask(9), ask(1), ask(2), ask(2)]), "said: " + JSON.stringify(said()));
+    check(p.server.posts("/api/acme-web/queue").length === 0, "a drop on the chat moved the queue");
+    check(p.root.querySelector(".compose textarea").value === "", "the drop landed in the box");
+    check(!chat.classList.contains("over"), "the chat stayed lit");
+
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    check(p.root.querySelector(".now .work").getAttribute("draggable") === "false", "a reader can drag what runs");
+    drag(p.root.querySelector('[data-list="loose"] .item[data-n="9"]'), chat);
+    await settle();
+    check(said().length === 4, "a reader's drop was sent");
+  },
+
+  async locked_answer_makes_a_reader() {
+    const p = await page({ routes: { "POST /api/acme-web/say": [423, { error: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    box.value = "hello";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    check(box.disabled, "the page is not a reader after a 423");
+    check(box.value === "hello", "the message was lost");
+    check(p.root.querySelector(".presence").textContent.includes("Viewer 3 has control"), p.root.querySelector(".presence").textContent);
+  },
+
+  async take_control_warns_first() {
+    const no = await page({ confirm: false });
+    at(no, "Viewer 1", "Viewer 2");
+    await settle();
+    no.root.querySelector(".take").click();
+    await settle();
+    const warning =
+      "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.";
+    check(no.asked.length === 1 && no.asked[0] === warning, "asked: " + JSON.stringify(no.asked));
+    check(no.server.posts("/api/acme-web/control").length === 0, "cancelling sent the request");
+
+    const yes = await page({ confirm: true });
+    at(yes, "Viewer 1", "Viewer 2");
+    await settle();
+    yes.root.querySelector(".take").click();
+    await settle();
+    check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
+    check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
+  },
+};
+
+(async () => {
+  const report = document.getElementById("report");
+  let failed = 0;
+  for (const [name, fn] of Object.entries(tests)) {
+    try {
+      await fn();
+      report.textContent += "ok    " + name + "\n";
+    } catch (e) {
+      failed += 1;
+      report.textContent += "FAIL  " + name + ": " + e.message + "\n";
+    }
+  }
+  document.getElementById("stage").replaceChildren();
+  report.textContent += failed ? "FAIL\n" : "PASS\n";
+  document.title = failed ? "FAIL" : "PASS";
+})();
+</script>
+</body>
+</html>

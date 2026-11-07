@@ -1,0 +1,11 @@
+# Bring the container's clone of the settings to its merged default branch,
+# as industry-pull does for the host's checkout. Fast-forward only. git asks
+# gh for the App's token, which industry-workshop keeps fresh in GH_CONFIG_DIR.
+[Unit]
+Description=industry-workshop: pull the settings clone
+
+[Service]
+Type=oneshot
+User=millwright
+Environment=GH_CONFIG_DIR=@STATE@/gh
+ExecStart=/usr/bin/git -C @CLONE@ pull --ff-only --quiet
