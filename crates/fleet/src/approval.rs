@@ -45,6 +45,14 @@ fn on_host(target: &str, args: &[&str]) -> Vec<String> {
     a
 }
 
+/// A command run as root on the host: `systemd-run` starts a system unit
+/// only for root.
+pub(crate) fn on_root(target: &str, args: &[String]) -> Vec<String> {
+    let mut a = vec![target.to_owned(), "sudo".to_owned()];
+    a.extend_from_slice(args);
+    a
+}
+
 /// The plan file's bytes, as the host has them.
 pub fn read_back(r: &dyn Runner, target: &str, layout: &Layout) -> Result<Vec<u8>, String> {
     let file = layout.plan_file().display().to_string();
