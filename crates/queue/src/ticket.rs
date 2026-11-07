@@ -115,11 +115,11 @@ pub enum Source {
     Factory,
     /// A person, by their login.
     Person(String),
-    /// Foreman's own App: what the queue writes.
+    /// Workshop's own App: what the queue writes.
     App,
 }
 
-/// Who changed `label`: foreman's App when `actor` is `app` (either form of
+/// Who changed `label`: workshop's App when `actor` is `app` (either form of
 /// its login, `<slug>` or `<slug>[bot]`), the factory for a label only it
 /// writes, else the person `actor` names. An event with no actor (a deleted
 /// account) is the factory's: nobody can be named for it.

@@ -1,0 +1,33 @@
+//! industry-workshop: one millwright per factory, shown as a chat beside the
+//! factory's queue, and the landing page. The name is
+//! `docs/plans/2026-11-03-foreman-rename.md`.
+
+pub mod achievements;
+pub mod activity;
+pub mod ask;
+pub mod assistant;
+pub mod auth;
+pub mod config;
+pub mod feed;
+pub mod fields;
+pub mod github;
+pub mod line;
+pub mod liveness;
+pub mod milestones;
+pub mod news;
+pub mod pacer;
+pub mod pages;
+pub mod presence;
+pub mod record;
+pub mod relay;
+pub mod rpc;
+pub mod scrub;
+pub mod session;
+pub mod shift;
+pub mod store;
+pub mod ticket_chat;
+pub mod tickets;
+pub mod usage;
+pub mod watch;
+pub mod web;
+pub mod wizard_api;

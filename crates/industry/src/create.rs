@@ -48,7 +48,7 @@ pub struct Step {
     /// The program `unless` runs: incus, unless a step says otherwise.
     pub check: &'static str,
     /// Given on its standard input, and never shown: a secret on its way
-    /// into a credential or a file of foreman's container travels here.
+    /// into a credential or a file of workshop's container travels here.
     pub stdin: Option<String>,
     /// The container whose boot this step waits for: the step asks for its
     /// state, again and again, until [`boot_state`] says it has booted.
@@ -1085,7 +1085,7 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// Switch the factory's MCP server on: it is in `[foreman]` or a managed
+    /// Switch the factory's MCP server on: it is in `[workshop]` or a managed
     /// factory of `[concierge]`, and its tokens carry the switch and the keys.
     pub mcp: bool,
 }
@@ -1667,7 +1667,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             ),
         ]);
     } else {
-        // A factory taken out of [foreman] and [concierge] has an env with no
+        // A factory taken out of [workshop] and [concierge] has an env with no
         // keys, but its server keeps the ones it started with until it is
         // restarted, and then stays stopped. One the factory's own env
         // switches on starts again on that env. Nothing that is off starts.
@@ -2063,11 +2063,11 @@ fn mcp_key(all: &str, name: &str, section: &str, key_env: &str) -> Result<String
     }
 }
 
-/// Whether `[foreman]` and `[concierge]` read factory `name` through its MCP
+/// Whether `[workshop]` and `[concierge]` read factory `name` through its MCP
 /// server, each with a key of its own.
 fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
     let chat = settings
-        .foreman
+        .workshop
         .as_ref()
         .is_some_and(|c| c.factories.iter().any(|f| f == name));
     let concierge = settings
@@ -2107,7 +2107,7 @@ pub fn check_mcp_keys(
     Ok(())
 }
 
-/// The tokens of a factory that is in `[foreman]`, or is a managed factory of
+/// The tokens of a factory that is in `[workshop]`, or is a managed factory of
 /// `[concierge]`: `tokens` with its MCP server switched on and given the
 /// factory's keys from industry's secrets (`all`), a full key that the chat
 /// reads with and a dashboard key that the concierge reads with. tehas reads
@@ -2122,7 +2122,7 @@ pub fn with_mcp(
     concierge: bool,
 ) -> Result<String, String> {
     let full = chat
-        .then(|| mcp_key(all, name, "[foreman]", &settings::mcp_key_env(name)))
+        .then(|| mcp_key(all, name, "[workshop]", &settings::mcp_key_env(name)))
         .transpose()?;
     let dashboard_env = settings::concierge_mcp_key_env(name);
     let dashboard = concierge

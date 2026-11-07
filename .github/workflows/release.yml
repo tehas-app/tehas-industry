@@ -4,13 +4,13 @@
 #
 # Assets of a release vX.Y.Z, for ARCH x86_64 and aarch64:
 #   industry-vX.Y.Z-linux-ARCH.tar.gz           industry, industry-gateway,
-#                                               industry-foreman (and as
+#                                               industry-workshop (and as
 #                                               industry-chat, for one
 #                                               release), industry-mcp,
 #                                               industry-millwright,
 #                                               industry-concierge,
 #                                               industry-fleet (the
-#                                               laptop's) and foreman's
+#                                               laptop's) and workshop's
 #                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.minisig   its signature
@@ -77,10 +77,10 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p foreman -p mcp -p millwright -p concierge -p fleet
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p concierge -p fleet
             bin=$target/$arch-unknown-linux-musl/release
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
-              "$bin/industry-foreman" "$bin/industry-mcp" "$bin/industry-millwright" \
+              "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
               "$bin/industry-concierge" "$bin/industry-fleet"
           done
           cp deploy/install "$DIST/install"

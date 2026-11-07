@@ -1222,13 +1222,13 @@ MCP_EVENTS_RC=0 mf follow >/dev/null 2>&1
 check "mcp reach: an empty MW_FOLLOW_EVERY exits 78" 78 $?
 check "and industry-mcp was not asked for events" 0 "$(wc -l <"$MCP_LOG")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
-printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-foreman"
-chmod +x "$tmp/bin/industry-foreman"
-check "queue hands a move to industry-foreman, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
+printf '#!/usr/bin/env bash\necho "chat $*"\n' >"$tmp/bin/industry-workshop"
+chmod +x "$tmp/bin/industry-workshop"
+check "queue hands a move to industry-workshop, with the factory" 'chat queue m1 {"kind":"loose","issue":12,"at":1}' \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
 check "queue with no move is the read, with the factory alone" "chat queue m1" \
   "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
-printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-foreman"
+printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
 echo "mw $* $(cat)"
@@ -1242,7 +1242,7 @@ check "approvals takes no argument" 64 $?
 rm "$tmp/bin/industry-millwright"
 PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
 check "approvals without industry-millwright exits 78" 78 $?
-rm "$tmp/bin/industry-foreman" "$tmp/bin/industry-mcp"
+rm "$tmp/bin/industry-workshop" "$tmp/bin/industry-mcp"
 # A PATH without a cargo bin, where an installed industry-mcp may be.
 PATH="$tmp/bin:/usr/bin:/bin" mf status >/dev/null 2>&1
 check "mcp reach without industry-mcp exits 78" 78 $?
@@ -1516,7 +1516,7 @@ printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.ts
 check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
 
 # The queue takes no argument (the read) or one move as JSON; anything else
-# is a wrong call, stopped before settings or industry-foreman are looked at,
+# is a wrong call, stopped before settings or industry-workshop are looked at,
 # with both forms named.
 q() { MW_FACTORY=f1 "$here/queue" "$@"; }
 err=$(q next 2>&1 >/dev/null)

@@ -1,4 +1,4 @@
-//! The App's token: the App is foreman's, so the wizard asks for a token that
+//! The App's token: the App is workshop's, so the wizard asks for a token that
 //! can only read.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

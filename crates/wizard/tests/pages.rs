@@ -14,7 +14,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
-use wizard::foreman::Foreman;
+use wizard::workshop::Workshop;
 use wizard::web::App;
 
 const LANDING: &str = "http://industry.example.org";
@@ -33,7 +33,7 @@ struct Site {
 fn site() -> Site {
     let dir = common::tmp("pages");
     let github = fake::start();
-    let f = Foreman::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
+    let f = Workshop::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
     let mut app = App::new(
         Shared::default(),
         common::store(&dir),
@@ -230,7 +230,7 @@ async fn the_review_shows_what_is_filed() {
         "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
     ));
     assert!(review.contains("el(\"p\", \"muted\", SHAPED)"));
-    // The words foreman's `wizard_api::SHAPED` starts every body with.
+    // The words workshop's `wizard_api::SHAPED` starts every body with.
     assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
 }
 
@@ -319,7 +319,7 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
     let dir = common::tmp("pages-escape");
     let github = fake::start();
     let odd = "http://a.example.org:8\"x<y>";
-    let f = Foreman::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();
+    let f = Workshop::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();
     assert_eq!(f.landing(), odd);
     let mut app = App::new(
         Shared::default(),

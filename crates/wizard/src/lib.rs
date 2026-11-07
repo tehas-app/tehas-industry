@@ -6,7 +6,7 @@
 //! issues with the reading tools, and every one of them only reads. Its one
 //! other tool writes the draft to the wizard's own store. The checkout is
 //! the one place that runs `git`, and it never puts a token in an argument
-//! or in the repository's configuration. Filing goes to foreman, which
+//! or in the repository's configuration. Filing goes to workshop, which
 //! writes it with the person's own token: the wizard never holds one.
 
 use std::sync::{Arc, RwLock};
@@ -15,7 +15,7 @@ pub mod app;
 pub mod checkout;
 pub mod config;
 pub mod decide;
-pub mod foreman;
+pub mod workshop;
 pub mod issues;
 pub mod memory;
 pub mod read;

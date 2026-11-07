@@ -10,7 +10,7 @@
 #
 # The tarball is checked against its sha256 file and against industry's
 # release key, written below, with a trusted comment that must name this
-# release's file. Then the programs go to /usr/local/bin and foreman's
+# release's file. Then the programs go to /usr/local/bin and workshop's
 # skills to /usr/local/share/industry/skills, replacing what was there.
 # Next: sudo industry init.
 #
@@ -20,8 +20,8 @@ set -eu
 REPO=tehas-app/tehas-industry
 # deploy/minisign.pub; scripts/pack-release_test.sh checks that they match.
 KEY=RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1
-PROGRAMS="industry industry-gateway industry-foreman industry-mcp industry-millwright industry-concierge"
-# Where industry foreman create takes foreman's skills from.
+PROGRAMS="industry industry-gateway industry-workshop industry-mcp industry-millwright industry-concierge"
+# Where industry workshop create takes workshop's skills from.
 SKILLS=/usr/local/share/industry/skills
 
 die() {

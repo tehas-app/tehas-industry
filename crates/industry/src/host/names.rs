@@ -8,15 +8,15 @@
 //! here. Plain HTTP: no authority signs a name under a made-up suffix, and
 //! the tailnet is the login. Caddy binds the bridge's address only.
 //!
-//! With `[foreman]` (spec `2026-10-29-millwright-chat.md`, "The name"),
-//! `chat.<suffix>` and `industry.<suffix>` go to foreman's container on
-//! `[foreman] listen`'s port, and each factory named in `[foreman]` gets a site of
+//! With `[workshop]` (spec `2026-10-29-millwright-chat.md`, "The name"),
+//! `chat.<suffix>` and `industry.<suffix>` go to workshop's container on
+//! `[workshop] listen`'s port, and each factory named in `[workshop]` gets a site of
 //! its own that sends `/mcp` to the factory's MCP server on 8082 (tehas
 //! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
 //!
-//! With `[foreman]` foreman's site refuses a client on the bridge; the rule,
+//! With `[workshop]` workshop's site refuses a client on the bridge; the rule,
 //! its one exception and its limits are written once in `deploy/README.md`,
 //! "The door".
 //!
@@ -28,7 +28,7 @@
 //! With `[concierge]` (spec `2026-10-30-concierge.md`, "The name"),
 //! `concierge.<suffix>` goes to its own container on `[concierge] listen`'s
 //! port, and each managed factory gets the same site of its own, once
-//! whether it is in `[foreman]` too or not.
+//! whether it is in `[workshop]` too or not.
 //!
 //! The concierge must reach Caddy for `/mcp`, and the dashboards have no
 //! login: on the bridge, the name is all that picks them. So every other
@@ -45,19 +45,19 @@ use super::layout::Layout;
 use super::settings_phase::concierge_address;
 use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::create::{Runner, Step, run_steps};
-use crate::foreman::CONTAINER;
+use crate::workshop::CONTAINER;
 
-/// What the names need of `[foreman]`.
+/// What the names need of `[workshop]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForemanNames {
-    /// The port of `[foreman] listen`, in foreman's container.
+pub struct WorkshopNames {
+    /// The port of `[workshop] listen`, in workshop's container.
     pub port: u16,
-    /// The factories with a session, whose MCP server foreman reads.
+    /// The factories with a session, whose MCP server workshop reads.
     pub factories: Vec<String>,
 }
 
-impl From<&settings::Foreman> for ForemanNames {
-    fn from(c: &settings::Foreman) -> Self {
+impl From<&settings::Workshop> for WorkshopNames {
+    fn from(c: &settings::Workshop) -> Self {
         Self {
             port: c.listen.port(),
             factories: c.factories.clone(),
@@ -99,7 +99,7 @@ impl ConciergeNames {
 /// The sites besides the factories' wildcards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sites {
-    pub chat: Option<ForemanNames>,
+    pub chat: Option<WorkshopNames>,
     pub concierge: Option<ConciergeNames>,
     /// See [`gateway_site`].
     pub gateway: Option<std::net::SocketAddr>,
@@ -110,7 +110,7 @@ impl Sites {
     /// for every writer of the Caddyfile, so none drops a site another wrote.
     pub fn of(s: &settings::Settings, bridge: Ipv4Addr) -> Self {
         Self {
-            chat: s.foreman.as_ref().map(ForemanNames::from),
+            chat: s.workshop.as_ref().map(WorkshopNames::from),
             concierge: s.concierge.as_ref().map(|c| ConciergeNames::new(c, bridge)),
             gateway: gateway_site(s),
         }
@@ -124,7 +124,7 @@ const MCP_PORT: u16 = 8082;
 /// matches on it.
 pub const REFUSED: &str = "refused";
 
-/// Foreman's site refuses a client on the bridge's network, other than `ip`
+/// Workshop's site refuses a client on the bridge's network, other than `ip`
 /// itself: a factory, a cycle's container or the millwright container are on
 /// the bridge, and a tailnet client is not (spec
 /// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
@@ -172,7 +172,7 @@ pub fn caddyfile(
     domain: &str,
     ip: Ipv4Addr,
     prefix: u8,
-    chat: Option<&ForemanNames>,
+    chat: Option<&WorkshopNames>,
     concierge: Option<&ConciergeNames>,
     gateway: Option<std::net::SocketAddr>,
 ) -> String {

@@ -1,5 +1,5 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them,
-//! and the units inside foreman's container, from `deploy/foreman/`, and the
+//! and the units inside workshop's container, from `deploy/workshop/`, and the
 //! concierge's, from `deploy/concierge/`.
 
 use std::path::Path;
@@ -75,35 +75,35 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
 
 const CHAT: [(&str, &str); 4] = [
     (
-        "industry-foreman.service",
-        include_str!("../../../../deploy/foreman/industry-foreman.service"),
+        "industry-workshop.service",
+        include_str!("../../../../deploy/workshop/industry-workshop.service"),
     ),
     (
-        "industry-foreman-relay.service",
-        include_str!("../../../../deploy/foreman/industry-foreman-relay.service"),
+        "industry-workshop-relay.service",
+        include_str!("../../../../deploy/workshop/industry-workshop-relay.service"),
     ),
     (
-        "industry-foreman-pull.service",
-        include_str!("../../../../deploy/foreman/industry-foreman-pull.service"),
+        "industry-workshop-pull.service",
+        include_str!("../../../../deploy/workshop/industry-workshop-pull.service"),
     ),
     (
-        "industry-foreman-pull.timer",
-        include_str!("../../../../deploy/foreman/industry-foreman-pull.timer"),
+        "industry-workshop-pull.timer",
+        include_str!("../../../../deploy/workshop/industry-workshop-pull.timer"),
     ),
 ];
 
-/// The units inside foreman's container, from `deploy/foreman/`, as (file
+/// The units inside workshop's container, from `deploy/workshop/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
 /// the gateway's URL, which the relay forwards to.
-pub fn foreman_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
+pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@SETTINGS@", settings)
-            .replace("@CLONE@", crate::foreman::CLONE)
-            .replace("@STATE@", crate::foreman::STATE)
-            .replace("@RELAY_USER@", crate::foreman::RELAY_USER)
-            .replace("@RELAY_LISTEN@", crate::foreman::RELAY_LISTEN)
-            .replace("@RELAY_KEY@", crate::foreman::RELAY_KEY)
+            .replace("@CLONE@", crate::workshop::CLONE)
+            .replace("@STATE@", crate::workshop::STATE)
+            .replace("@RELAY_USER@", crate::workshop::RELAY_USER)
+            .replace("@RELAY_LISTEN@", crate::workshop::RELAY_LISTEN)
+            .replace("@RELAY_KEY@", crate::workshop::RELAY_KEY)
             .replace("@GATEWAY@", gateway)
     };
     CHAT.iter()

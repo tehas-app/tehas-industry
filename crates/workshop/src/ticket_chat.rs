@@ -1,0 +1,535 @@
+//! The ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
+//! ticket page"): one person's chat about one ticket, the ticket's logbook,
+//! and what may be pressed on it.
+//!
+//! What the page shows is worked out here from what was read, with no
+//! network, clock or store (AGENTS.md rule 4): the issue as GitHub gave it,
+//! the person's own chat rows, everyone's presses and the ticket's history.
+//! The server reads those and applies a press through [`Issues`], as the
+//! person who pressed.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+
+use queue::ticket::{self, Action, Step, Ticket};
+use queue::{State, View};
+use serde_json::{Value, json};
+
+use crate::github::{self, Gh};
+use crate::store::{ChatKind, ChatRow, HistoryRow};
+
+/// The largest issue number a page is asked for: nine digits, which
+/// GitHub's GraphQL `Int` holds.
+pub const ISSUE_MAX: u64 = 999_999_999;
+/// The longest message a person may send in the chat, in characters.
+pub const SAY_MAX: usize = 4000;
+/// The longest text one logbook entry shows, in characters.
+const LOGBOOK_TEXT_MAX: usize = 2000;
+/// How long after a press a history row that says the same is the same
+/// change, read back from GitHub, and not shown twice.
+const ECHO: i64 = 600;
+
+/// What a press says when the person's account is not one the factory
+/// takes work from: tehas would not count it, so it is not written.
+pub const NOT_ALLOWED: &str = "Your account is not one this factory takes work from, so the \
+     factory would not count this. Ask someone who may assign work here.";
+/// What an answer that is not one of the question's choices says.
+pub const NOT_A_CHOICE: &str = "That is not one of the question's answers.";
+/// What a press on a ticket of a factory kept by labels alone says.
+pub const LABELS_ONLY: &str = "This factory's tickets are kept on GitHub alone. Change it there.";
+
+/// An issue number as a page names it: digits, no leading zero, from 1 to
+/// [`ISSUE_MAX`].
+pub fn issue_number(s: &str) -> Option<u64> {
+    let digits = !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits || s.starts_with('0') {
+        return None;
+    }
+    s.parse().ok().filter(|n| (1..=ISSUE_MAX).contains(n))
+}
+
+/// A boxed future, so [`Issues`] can be held as a trait object.
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// GitHub as the ticket page reaches it. A trait, so tests can stand in.
+pub trait Issues: Send + Sync {
+    /// Issue `n` of `repo`, in the shape of `github::ISSUE_QUERY`, as the
+    /// App reads it; None when there is no such issue.
+    fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>>;
+    /// Writes `step` to issue `n` as the person whose `token` it is, and
+    /// returns the address of the comment it posted.
+    fn write<'a>(
+        &'a self,
+        repo: &'a str,
+        n: u64,
+        step: &'a Step,
+        token: &'a str,
+    ) -> Fut<'a, String>;
+}
+
+impl Issues for Gh {
+    fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
+        Box::pin(Gh::issue(self, repo, n))
+    }
+
+    fn write<'a>(
+        &'a self,
+        repo: &'a str,
+        n: u64,
+        step: &'a Step,
+        token: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(self.write_step(repo, n, step, token))
+    }
+}
+
+/// What the ticket pages need of one factory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub factory: String,
+    pub repo: String,
+    pub tickets: settings::Tickets,
+    /// The accounts tehas takes work from: its allowed labellers and the
+    /// chat's login.
+    pub markers: BTreeSet<String>,
+}
+
+impl Setup {
+    pub fn managed(&self) -> bool {
+        self.tickets == settings::Tickets::Managed
+    }
+}
+
+/// Where `n` sits in an epic of `view`: the epic, and its place among the
+/// parts, from 1.
+pub fn epic_of(view: &View, n: u64) -> Option<(u64, usize)> {
+    view.epics.values().find_map(|e| {
+        e.parts
+            .iter()
+            .position(|p| p.issue == n)
+            .map(|i| (e.epic, i + 1))
+    })
+}
+
+/// What `n` waits on, as the page holds it: the open tickets its blocked
+/// marker names, as the queue reads them, and the open parts before it in
+/// its epic, which go to the factory first.
+pub fn waits_of(view: &View, n: u64) -> Vec<u64> {
+    let mut on: Vec<u64> = match view.state(n) {
+        Some(State::Waits(b)) => b.clone(),
+        _ => Vec::new(),
+    };
+    if let Some(e) = view
+        .epics
+        .values()
+        .find(|e| e.parts.iter().any(|p| p.issue == n))
+    {
+        for p in e.parts.iter().take_while(|p| p.issue != n) {
+            if !on.contains(&p.issue) {
+                on.push(p.issue);
+            }
+        }
+    }
+    on.sort_unstable();
+    on
+}
+
+/// The ticket's state as the page shows it, from the issue as read and
+/// what it waits on. A factory kept by labels has no holds.
+pub fn state(issue: &Value, managed: bool, waits: &[u64]) -> Ticket {
+    if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
+        return Ticket::Done;
+    }
+    let labels = github::labels_of(issue);
+    let hold = if managed {
+        github::hold_of(issue, &github::label_events(issue)).map(|(h, _)| h)
+    } else {
+        None
+    };
+    ticket::read(&labels, waits, hold.as_ref())
+}
+
+fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
+    v["nodes"].as_array().into_iter().flatten()
+}
+
+/// A checkbox line's text: `- [ ] text`, `* [x] text`.
+fn checkbox(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
+    let rest = rest
+        .strip_prefix("[ ]")
+        .or_else(|| rest.strip_prefix("[x]"))
+        .or_else(|| rest.strip_prefix("[X]"))?;
+    let text = rest.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The choices of the question that waits: the checkboxes of the newest
+/// comment that has any.
+pub fn choices(issue: &Value) -> Vec<String> {
+    let comments: Vec<&Value> = nodes(&issue["comments"]).collect();
+    comments
+        .iter()
+        .rev()
+        .map(|c| {
+            c["body"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .filter_map(checkbox)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| !c.is_empty())
+        .unwrap_or_default()
+}
+
+/// Whether an action needs an account the factory takes work from: each
+/// one tehas reads as a person's say on the work.
+pub fn needs_allowed(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::Start
+            | Action::Retry
+            | Action::Plan
+            | Action::Refine
+            | Action::Release
+            | Action::Answer { .. }
+    )
+}
+
+/// What a press did, in plain words, as every chat about the ticket shows
+/// it. The same words as the history's, where the history says it too.
+pub fn pressed(a: &Action, by: &str) -> String {
+    match a {
+        Action::Start => format!("{by} assigned this to be worked on"),
+        Action::Hold { reason } => format!("{by} held this: {}", reason.trim()),
+        Action::Release => format!("{by} released the hold"),
+        Action::Top => format!("{by} moved this to the top of the queue"),
+        Action::Retry => format!("{by} asked the factory to try again"),
+        Action::Plan => format!("{by} asked for a plan"),
+        Action::Refine => format!("{by} asked to refine this"),
+        Action::Answer { choice } => format!("{by} answered: {}", choice.trim()),
+        Action::Log { .. } => format!("{by} added a message to the logbook"),
+    }
+}
+
+/// Whether the assistant may propose `a`: any press but "Add to logbook",
+/// which only the person makes, on a message of their own.
+pub fn proposable(a: &Action) -> bool {
+    !matches!(a, Action::Log { .. })
+}
+
+/// A proposed press as its button says it.
+pub fn proposal(a: &Action) -> String {
+    match a {
+        Action::Start => "Start".to_owned(),
+        Action::Hold { reason } => format!("Hold: {}", reason.trim()),
+        Action::Release => "Release the hold".to_owned(),
+        Action::Top => "To the top".to_owned(),
+        Action::Retry => "Retry".to_owned(),
+        Action::Plan => "Plan".to_owned(),
+        Action::Refine => "Refine".to_owned(),
+        Action::Answer { choice } => format!("Answer: {}", choice.trim()),
+        Action::Log { .. } => "Add to logbook".to_owned(),
+    }
+}
+
+/// The quick actions above the message box, in the page's order.
+const QUICK: [(&str, &str); 6] = [
+    ("start", "Start"),
+    ("hold", "Hold"),
+    ("release", "Release"),
+    ("top", "To the top"),
+    ("retry", "Retry"),
+    ("plan", "Plan"),
+];
+
+fn probe(kind: &str) -> Action {
+    match kind {
+        "start" => Action::Start,
+        // Any reason: the page asks for one before it sends the press.
+        "hold" => Action::Hold {
+            reason: "a reason".to_owned(),
+        },
+        "release" => Action::Release,
+        "top" => Action::Top,
+        "retry" => Action::Retry,
+        _ => Action::Plan,
+    }
+}
+
+/// Why `action` by `by` may not be pressed now, or None. The server asks
+/// this again when a press arrives, so a page drawn from an old state
+/// cannot write.
+pub fn refused(now: &Ticket, action: &Action, by: &str, allowed: bool) -> Option<String> {
+    if let Err(why) = ticket::act(now, action, by) {
+        return Some(why);
+    }
+    (needs_allowed(action) && !allowed).then(|| NOT_ALLOWED.to_owned())
+}
+
+/// The quick actions of a managed ticket, each with why it is greyed out.
+/// A factory kept by labels has none.
+pub fn actions(now: &Ticket, managed: bool, allowed: bool, by: &str) -> Vec<Value> {
+    if !managed {
+        return Vec::new();
+    }
+    let held = matches!(now, Ticket::Held(_));
+    QUICK
+        .iter()
+        // Release is offered only on a held ticket, Hold only on one that
+        // is not: one of the two is the button.
+        .filter(|(kind, _)| match *kind {
+            "hold" => !held,
+            "release" => held,
+            _ => true,
+        })
+        .map(|(kind, text)| {
+            let why = refused(now, &probe(kind), by, allowed);
+            json!({ "kind": kind, "text": text, "enabled": why.is_none(), "why": why })
+        })
+        .collect()
+}
+
+/// `text` without HTML comments, the hidden markers a comment carries.
+fn without_markers(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("-->") {
+            Some(end) => rest = &rest[start + end + 3..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
+/// The ticket's logbook: the issue's own text and its comments on GitHub,
+/// oldest first, with who and when. A hold comment is said in plain words,
+/// as the page says every hold, without the label that releases it.
+pub fn logbook(issue: &Value) -> Vec<Value> {
+    let mut out = vec![json!({
+        "at": github::created(issue),
+        "who": issue["author"]["login"].as_str().unwrap_or("someone"),
+        "kind": "opened",
+        "text": cut(&without_markers(issue["body"].as_str().unwrap_or("")), LOGBOOK_TEXT_MAX),
+        "url": issue["url"].as_str(),
+    })];
+    for c in nodes(&issue["comments"]) {
+        let who = c["author"]["login"].as_str().unwrap_or("someone");
+        let body = c["body"].as_str().unwrap_or("");
+        let at = github::created(c);
+        let hold = ticket::hold_live(&[(0, who, body)], None);
+        let (kind, text) = match hold {
+            Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
+            None if body.lines().any(|l| checkbox(l).is_some()) => {
+                ("question", without_markers(body))
+            }
+            None => ("", without_markers(body)),
+        };
+        out.push(json!({
+            "at": at,
+            "who": who,
+            "kind": kind,
+            "text": cut(&text, LOGBOOK_TEXT_MAX),
+            "url": c["url"].as_str(),
+        }));
+    }
+    out
+}
+
+/// One person's chat as the page draws it, oldest first: their own
+/// messages and presses as bubbles, everyone else's presses and the
+/// ticket's history as lines between them. A history row that only says
+/// again what a press just did is left out.
+pub fn thread(
+    own: &[ChatRow],
+    presses: &[ChatRow],
+    history: &[HistoryRow],
+    login: &str,
+) -> Vec<Value> {
+    let mut out: Vec<(i64, i64, Value)> = Vec::new();
+    for r in own {
+        let row = match r.kind {
+            ChatKind::Say | ChatKind::Press => json!({
+                "id": r.id,
+                "at": r.at,
+                "kind": if r.kind == ChatKind::Say { "say" } else { "press" },
+                "who": r.login,
+                "text": r.text,
+                "logged": r.logged,
+            }),
+            ChatKind::Assistant => json!({
+                "id": r.id,
+                "at": r.at,
+                "kind": "assistant",
+                "text": r.text,
+            }),
+            // A row that does not read as a press is no button.
+            ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
+                Ok(a) if proposable(&a) => json!({
+                    "id": r.id,
+                    "at": r.at,
+                    "kind": "propose",
+                    "press": a,
+                    "text": proposal(&a),
+                }),
+                _ => continue,
+            },
+        };
+        out.push((r.at, r.id, row));
+    }
+    for r in presses.iter().filter(|r| r.login != login) {
+        out.push((
+            r.at,
+            r.id,
+            json!({ "at": r.at, "kind": "line", "text": r.text, "logged": r.logged }),
+        ));
+    }
+    let all_presses: Vec<&ChatRow> = own
+        .iter()
+        .filter(|r| r.kind == ChatKind::Press)
+        .chain(presses.iter().filter(|r| r.login != login))
+        .collect();
+    for h in history {
+        let echo = all_presses.iter().any(|p| {
+            (p.at..=p.at + ECHO).contains(&h.at)
+                && (p.text == h.what || p.text.starts_with(&format!("{}:", h.what)))
+        });
+        if !echo {
+            out.push((
+                h.at,
+                0,
+                json!({ "at": h.at, "kind": "line", "text": h.what }),
+            ));
+        }
+    }
+    out.sort_by_key(|(at, id, _)| (*at, *id));
+    out.into_iter().map(|(_, _, v)| v).collect()
+}
+
+fn numbers(on: &[u64]) -> String {
+    let names: Vec<String> = on.iter().map(|n| format!("#{n}")).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The line at the top of the chat for a ticket that waits.
+pub fn waits_line(on: &[u64], epic: Option<(u64, usize)>) -> String {
+    let head = match epic {
+        Some((e, part)) => format!("Part {part} of epic #{e}. "),
+        None => String::new(),
+    };
+    format!(
+        "{head}It waits on {}, and can be assigned to be worked on once {}.",
+        numbers(on),
+        if on.len() == 1 {
+            "it closes"
+        } else {
+            "they close"
+        }
+    )
+}
+
+/// The state's colour on the page.
+fn tone(now: &Ticket) -> &'static str {
+    match now {
+        Ticket::Running | Ticket::Planning | Ticket::Refreshing => "run",
+        Ticket::Question | Ticket::NeedsPerson => "ask",
+        Ticket::Held(_) | Ticket::Waits(_) | Ticket::InReview => "wait",
+        Ticket::Queued => "go",
+        Ticket::Done | Ticket::NotReady => "idle",
+    }
+}
+
+/// What one person's ticket page is drawn from.
+pub struct Page<'a> {
+    pub factory: &'a str,
+    pub number: u64,
+    pub issue: &'a Value,
+    pub managed: bool,
+    pub now: &'a Ticket,
+    pub epic: Option<(u64, usize)>,
+    pub allowed: bool,
+    pub login: &'a str,
+    pub own: &'a [ChatRow],
+    pub presses: &'a [ChatRow],
+    pub history: &'a [HistoryRow],
+    /// Whether this workshop has the assistant, and whether it is answering
+    /// this person about this ticket now.
+    pub assistant: bool,
+    pub thinking: bool,
+}
+
+/// The page's JSON: everything the script draws. It holds this person's
+/// chat and no one else's, and names no label.
+pub fn view(p: &Page<'_>) -> Value {
+    let lock = ticket::locked(p.now);
+    let waits = match p.now {
+        Ticket::Waits(on) => Some(json!({
+            "on": on,
+            "epic": p.epic.map(|(e, _)| e),
+            "text": waits_line(on, p.epic),
+        })),
+        _ => None,
+    };
+    let question = match p.now {
+        Ticket::Question if p.managed && lock.is_none() => {
+            let why = (!p.allowed).then_some(NOT_ALLOWED);
+            Some(json!({ "choices": choices(p.issue), "why": why }))
+        }
+        _ => None,
+    };
+    json!({
+        "factory": p.factory,
+        "issue": p.number,
+        "title": p.issue["title"].as_str().unwrap_or(""),
+        "url": p.issue["url"].as_str(),
+        "you": p.login,
+        "managed": p.managed,
+        "state": { "says": ticket::says(p.now), "tone": tone(p.now) },
+        "lock": lock,
+        "waits": waits,
+        "question": question,
+        "actions": actions(p.now, p.managed, p.allowed, p.login),
+        "chat": proposals(thread(p.own, p.presses, p.history, p.login), p),
+        "assistant": { "on": p.assistant, "thinking": p.thinking },
+        "logbook": logbook(p.issue),
+    })
+}
+
+/// The chat with each proposed press greyed out, and why, as the quick
+/// action of the same press would be. The server asks again on the press.
+fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
+    for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
+        let why = match serde_json::from_value::<Action>(row["press"].clone()) {
+            Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
+            Ok(Action::Answer { choice })
+                if !choices(p.issue).iter().any(|c| c == choice.trim()) =>
+            {
+                Some(NOT_A_CHOICE.to_owned())
+            }
+            Ok(a) => refused(p.now, &a, p.login, p.allowed),
+            Err(_) => Some("This is not a press.".to_owned()),
+        };
+        row["enabled"] = json!(why.is_none());
+        row["why"] = json!(why);
+    }
+    chat
+}

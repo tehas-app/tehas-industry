@@ -38,7 +38,7 @@ fn moved(factory: &str, from: &str, to: &str) -> MovedFactory {
 }
 
 fn factory_toml(tag: &str) -> String {
-    format!("tag = \"{tag}\"\npool = \"slow\"\nsize = \"small\"\n\n[foreman]\ntickets = true\n")
+    format!("tag = \"{tag}\"\npool = \"slow\"\nsize = \"small\"\n\n[workshop]\ntickets = true\n")
 }
 
 /// A checkout on disk with these factories at these tags. Its git is the

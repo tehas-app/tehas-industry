@@ -834,10 +834,10 @@ fn an_array_element_names_its_variable_in_every_check() {
         Some("a/b")
     );
 
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{FOREMAN_ENV_MORE}TEHAS_MCP[0]=1\n"),
+        &format!("{ENV}{WORKSHOP_ENV_MORE}TEHAS_MCP[0]=1\n"),
     );
     refused(&repo, "TEHAS_MCP is set");
 }
@@ -872,10 +872,10 @@ fn every_setting_after_a_here_document_is_read() {
         assert!(env_is_readable(&env), "{env:?}");
     }
 
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{FOREMAN_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
+        &format!("{ENV}{WORKSHOP_ENV_MORE}cat <<EOF\nit's\nEOF\nTEHAS_MCP=1\n"),
     );
     refused(&repo, "TEHAS_MCP is set");
 }
@@ -1562,9 +1562,9 @@ fn a_gateway_says_which_pools_have_servers() {
 }
 
 #[test]
-fn a_pool_with_no_servers_serves_no_foreman_millwright_or_concierge() {
+fn a_pool_with_no_servers_serves_no_workshop_millwright_or_concierge() {
     for (repo, who) in [
-        (foreman_repo(), "foreman"),
+        (workshop_repo(), "workshop"),
         (millwright_repo(), "millwright"),
         (concierge_repo(), "concierge"),
     ] {
@@ -1853,25 +1853,25 @@ fn example_with_servers(text: &str) -> String {
     format!("{before}servers = [\n{entries}]\n{after}")
 }
 
-// --- Foreman ----------------------------------------------------------------
+// --- Workshop ----------------------------------------------------------------
 
-const FOREMAN: &str = "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
+const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
 app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-const FOREMAN_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
-const FOREMAN_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+const WORKSHOP_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
+const WORKSHOP_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
 
-/// A repository with a gateway, `[foreman]` for acme-web, and acme-web ready
+/// A repository with a gateway, `[workshop]` for acme-web, and acme-web ready
 /// for it.
-fn foreman_repo() -> Repo {
+fn workshop_repo() -> Repo {
     let repo = Repo::new();
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{FOREMAN}"));
-    repo.write("models.json", FOREMAN_MODELS);
+    repo.write("industry.toml", &format!("{text}{WORKSHOP}"));
+    repo.write("models.json", WORKSHOP_MODELS);
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{FOREMAN_ENV_MORE}"),
+        &format!("{ENV}{WORKSHOP_ENV_MORE}"),
     );
     repo.write(
         "factories/acme-web/millwright.env",
@@ -1888,19 +1888,19 @@ fn rewrite_industry(repo: &Repo, from: &str, to: &str) {
 }
 
 #[test]
-fn foreman_is_optional() {
+fn workshop_is_optional() {
     let repo = Repo::new();
     with_gateway(&repo);
     repo.factory("acme-web");
-    assert_eq!(repo.load().unwrap().foreman, None);
+    assert_eq!(repo.load().unwrap().workshop, None);
 }
 
 #[test]
-fn foreman_loads() {
-    let s = foreman_repo().load().unwrap();
+fn workshop_loads() {
+    let s = workshop_repo().load().unwrap();
     assert_eq!(
-        s.foreman,
-        Some(settings::Foreman {
+        s.workshop,
+        Some(settings::Workshop {
             listen: "0.0.0.0:8490".parse().unwrap(),
             factories: vec!["acme-web".to_owned()],
             pass_minutes: 10,
@@ -1920,19 +1920,19 @@ fn foreman_loads() {
 }
 
 #[test]
-fn foreman_loads_with_no_notes() {
-    assert!(foreman_repo().load().unwrap().notes.is_empty());
+fn workshop_loads_with_no_notes() {
+    assert!(workshop_repo().load().unwrap().notes.is_empty());
 }
 
 #[test]
-fn chat_is_read_as_foreman_with_a_note() {
-    let repo = foreman_repo();
-    rewrite_industry(&repo, "\n[foreman]\n", "\n[chat]\n");
+fn chat_is_read_as_workshop_with_a_note() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[chat]\n");
     let s = repo.load().unwrap();
-    assert_eq!(s.foreman, foreman_repo().load().unwrap().foreman);
+    assert_eq!(s.workshop, workshop_repo().load().unwrap().workshop);
     assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
     assert!(
-        s.notes[0].contains("[chat] is now [foreman]"),
+        s.notes[0].contains("[chat] is now [workshop]"),
         "{:?}",
         s.notes
     );
@@ -1940,13 +1940,13 @@ fn chat_is_read_as_foreman_with_a_note() {
 
 #[test]
 fn a_sender_parses() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
+        &format!("{text}\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n"),
     );
-    let senders = repo.load().unwrap().foreman.unwrap().senders;
+    let senders = repo.load().unwrap().workshop.unwrap().senders;
     assert_eq!(
         senders,
         std::collections::BTreeMap::from([(
@@ -1958,22 +1958,22 @@ fn a_sender_parses() {
     );
     assert_eq!(
         settings::sender_key_env("work-session"),
-        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION"
+        "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION"
     );
 }
 
 #[test]
-fn a_sender_naming_a_factory_outside_foreman_is_refused() {
-    let repo = foreman_repo();
+fn a_sender_naming_a_factory_outside_workshop_is_refused() {
+    let repo = workshop_repo();
     repo.factory("acme-api");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-api\"]\n"),
+        &format!("{text}\n[workshop.senders.work-session]\nfactories = [\"acme-api\"]\n"),
     );
     refused(
         &repo,
-        "factory \"acme-api\" is not one of [foreman] factories",
+        "factory \"acme-api\" is not one of [workshop] factories",
     );
 }
 
@@ -1986,41 +1986,41 @@ fn a_malformed_sender_is_refused() {
         ("work", "[]", "factories is empty"),
         ("work", "[\"acme-web\", \"acme-web\"]", "named twice"),
     ] {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
         repo.write(
             "industry.toml",
-            &format!("{text}\n[foreman.senders.\"{name}\"]\nfactories = {factories}\n"),
+            &format!("{text}\n[workshop.senders.\"{name}\"]\nfactories = {factories}\n"),
         );
         refused(&repo, says);
     }
 }
 
 #[test]
-fn chat_and_foreman_together_are_refused() {
-    let repo = foreman_repo();
+fn chat_and_workshop_together_are_refused() {
+    let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}{}", FOREMAN.replace("[foreman]", "[chat]")),
+        &format!("{text}{}", WORKSHOP.replace("[workshop]", "[chat]")),
     );
-    refused(&repo, "both [foreman] and [chat]");
+    refused(&repo, "both [workshop] and [chat]");
 }
 
 #[test]
-fn foreman_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
-    let repo = foreman_repo();
+fn workshop_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
     );
-    let chat = repo.load().unwrap().foreman.unwrap();
+    let chat = repo.load().unwrap().workshop.unwrap();
     assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
 }
 
 #[test]
-fn foreman_url_refuses_what_is_no_origin_or_not_the_industry_name() {
+fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
     for bad in [
         "industry.tehas",
         "http://industry.tehas/",
@@ -2032,13 +2032,13 @@ fn foreman_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         "http://industry-two.tehas",
         "http://www.industry.tehas",
     ] {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         rewrite_industry(
             &repo,
             "pass_minutes = 10\n",
             &format!("pass_minutes = 10\nurl = \"{bad}\"\n"),
         );
-        refused(&repo, "industry.toml: foreman url");
+        refused(&repo, "industry.toml: workshop url");
     }
 }
 
@@ -2067,15 +2067,15 @@ fn a_dashboard_origin_is_the_url_with_the_factorys_name_for_its_first_label() {
 }
 
 #[test]
-fn foreman_pass_minutes_defaults_to_ten() {
-    let repo = foreman_repo();
+fn workshop_pass_minutes_defaults_to_ten() {
+    let repo = workshop_repo();
     rewrite_industry(&repo, "pass_minutes = 10\n", "");
-    assert_eq!(repo.load().unwrap().foreman.unwrap().pass_minutes, 10);
+    assert_eq!(repo.load().unwrap().workshop.unwrap().pass_minutes, 10);
 }
 
 #[test]
-fn foreman_shifts_default_to_eight_hours_and_56000() {
-    let chat = foreman_repo().load().unwrap().foreman.unwrap();
+fn workshop_shifts_default_to_eight_hours_and_56000() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
     assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_DEFAULT);
     assert_eq!(chat.shift_hours, 8);
     assert_eq!(
@@ -2086,14 +2086,14 @@ fn foreman_shifts_default_to_eight_hours_and_56000() {
 }
 
 #[test]
-fn foreman_shifts_can_be_set() {
-    let repo = foreman_repo();
+fn workshop_shifts_can_be_set() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_hours = 24\nshift_context_tokens = 16000\n",
     );
-    let chat = repo.load().unwrap().foreman.unwrap();
+    let chat = repo.load().unwrap().workshop.unwrap();
     assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_MAX);
     assert_eq!(
         chat.shift_context_tokens,
@@ -2102,57 +2102,57 @@ fn foreman_shifts_can_be_set() {
 }
 
 #[test]
-fn foreman_shift_hours_range() {
+fn workshop_shift_hours_range() {
     for hours in [0, 25] {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         rewrite_industry(
             &repo,
             "pass_minutes = 10\n",
             &format!("pass_minutes = 10\nshift_hours = {hours}\n"),
         );
-        refused(&repo, "foreman shift_hours");
+        refused(&repo, "workshop shift_hours");
     }
 }
 
 #[test]
-fn foreman_shift_context_tokens_floor() {
-    let repo = foreman_repo();
+fn workshop_shift_context_tokens_floor() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 15999\n",
     );
-    refused(&repo, "foreman shift_context_tokens");
+    refused(&repo, "workshop shift_context_tokens");
 }
 
 #[test]
-fn foreman_shift_limit_must_sit_below_the_window() {
-    let repo = foreman_repo();
+fn workshop_shift_limit_must_sit_below_the_window() {
+    let repo = workshop_repo();
     repo.write(
         "models.json",
-        &FOREMAN_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
+        &WORKSHOP_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
     );
-    refused(&repo, "foreman shift_context_tokens 56000");
+    refused(&repo, "workshop shift_context_tokens 56000");
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 55999\n",
     );
     assert_eq!(
-        repo.load().unwrap().foreman.unwrap().shift_context_tokens,
+        repo.load().unwrap().workshop.unwrap().shift_context_tokens,
         55999
     );
 }
 
 #[test]
-fn foreman_model_needs_a_window_pi_can_compact_in() {
-    let repo = foreman_repo();
+fn workshop_model_needs_a_window_pi_can_compact_in() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nshift_context_tokens = 16000\n",
     );
-    let at = |window: u64| FOREMAN_MODELS.replace("262144", &window.to_string());
+    let at = |window: u64| WORKSHOP_MODELS.replace("262144", &window.to_string());
     // Accepted before: below pi's keepRecentTokens, and just above them.
     for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
         repo.write("models.json", &at(small));
@@ -2163,21 +2163,21 @@ fn foreman_model_needs_a_window_pi_can_compact_in() {
 }
 
 #[test]
-fn foreman_model_needs_a_context_window() {
-    let repo = foreman_repo();
+fn workshop_model_needs_a_context_window() {
+    let repo = workshop_repo();
     repo.write(
         "models.json",
-        &FOREMAN_MODELS.replace(",\"contextWindow\":262144", ""),
+        &WORKSHOP_MODELS.replace(",\"contextWindow\":262144", ""),
     );
     refused(
         &repo,
-        "foreman model \"qwen3.8-flash-next\" has no contextWindow",
+        "workshop model \"qwen3.8-flash-next\" has no contextWindow",
     );
 }
 
 #[test]
-fn foreman_model_needs_a_context_window_under_every_provider() {
-    let repo = foreman_repo();
+fn workshop_model_needs_a_context_window_under_every_provider() {
+    let repo = workshop_repo();
     repo.write(
         "models.json",
         r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]},"other":{"baseUrl":"http://y/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next"}]}}}"#,
@@ -2189,17 +2189,17 @@ fn foreman_model_needs_a_context_window_under_every_provider() {
 /// industry.toml names in it are not blamed beside it.
 #[test]
 fn models_json_that_is_not_json_is_the_only_problem() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write("models.json", "{\"providers\": {");
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(problems[0].starts_with("models.json: "), "{problems:#?}");
-    assert!(!problems[0].contains("foreman model"), "{problems:#?}");
+    assert!(!problems[0].contains("workshop model"), "{problems:#?}");
 }
 
 #[test]
 fn models_json_with_providers_as_a_list_names_the_file() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "models.json",
         r#"{"providers":[{"baseUrl":"http://x/v1","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}]}"#,
@@ -2207,12 +2207,12 @@ fn models_json_with_providers_as_a_list_names_the_file() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(problems[0].starts_with("models.json: "), "{problems:#?}");
-    assert!(!problems[0].contains("foreman model"), "{problems:#?}");
+    assert!(!problems[0].contains("workshop model"), "{problems:#?}");
 }
 
 #[test]
 fn models_json_that_cannot_be_read_is_the_only_problem() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     std::fs::remove_file(repo.path().join("models.json")).unwrap();
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
@@ -2220,8 +2220,8 @@ fn models_json_that_cannot_be_read_is_the_only_problem() {
 }
 
 #[test]
-fn foreman_keys_are_still_exact() {
-    let repo = foreman_repo();
+fn workshop_keys_are_still_exact() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -2231,8 +2231,8 @@ fn foreman_keys_are_still_exact() {
 }
 
 #[test]
-fn foreman_problems_are_all_listed() {
-    let repo = foreman_repo();
+fn workshop_problems_are_all_listed() {
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "factories = [\"acme-web\"]",
@@ -2244,10 +2244,10 @@ fn foreman_problems_are_all_listed() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 4, "{problems:#?}");
     for says in [
-        "foreman factory \"acme-api\" is not in factories/",
-        "foreman pass_minutes 0",
-        "foreman model \"other\" is not a model in models.json",
-        "foreman pool \"nope\" is not a pool with model servers",
+        "workshop factory \"acme-api\" is not in factories/",
+        "workshop pass_minutes 0",
+        "workshop model \"other\" is not a model in models.json",
+        "workshop pool \"nope\" is not a pool with model servers",
     ] {
         assert!(
             problems.iter().any(|p| p.contains(says)),
@@ -2257,23 +2257,23 @@ fn foreman_problems_are_all_listed() {
 }
 
 #[test]
-fn foreman_s_other_settings_are_checked() {
+fn workshop_s_other_settings_are_checked() {
     let cases = [
         (
             "listen = \"0.0.0.0:8490\"",
             "listen = \"nowhere\"",
-            "foreman listen",
+            "workshop listen",
         ),
         (
             "pass_minutes = 10",
             "pass_minutes = 121",
-            "foreman pass_minutes 121",
+            "workshop pass_minutes 121",
         ),
-        ("app_id = 123456", "app_id = 0", "foreman app_id"),
+        ("app_id = 123456", "app_id = 0", "workshop app_id"),
         (
             "installation = 7890123",
             "installation = 0",
-            "foreman installation",
+            "workshop installation",
         ),
         (
             "login = \"acme-millwright[bot]\"",
@@ -2283,7 +2283,7 @@ fn foreman_s_other_settings_are_checked() {
         (
             "factories = [\"acme-web\"]",
             "factories = []",
-            "foreman factories is empty",
+            "workshop factories is empty",
         ),
         (
             "factories = [\"acme-web\"]",
@@ -2297,28 +2297,28 @@ fn foreman_s_other_settings_are_checked() {
         ),
     ];
     for (from, to, says) in cases {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         rewrite_industry(&repo, from, to);
         refused(&repo, says);
     }
 }
 
 #[test]
-fn foreman_needs_the_gateway() {
+fn workshop_needs_the_gateway() {
     let repo = Repo::new();
-    repo.write("industry.toml", &format!("{INDUSTRY}{FOREMAN}"));
+    repo.write("industry.toml", &format!("{INDUSTRY}{WORKSHOP}"));
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}{FOREMAN_ENV_MORE}"),
+        &format!("{ENV}{WORKSHOP_ENV_MORE}"),
     );
     repo.write("factories/acme-web/millwright.env", "MW_ADAPTER=tehas\n");
-    refused(&repo, "[foreman] needs a [gateway]");
+    refused(&repo, "[workshop] needs a [gateway]");
 }
 
 #[test]
-fn foreman_factory_needs_the_login() {
-    let repo = foreman_repo();
+fn workshop_factory_needs_the_login() {
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/instance.env",
         &format!("{ENV}TEHAS_MILLWRIGHT_LOGIN=someone\n"),
@@ -2334,7 +2334,7 @@ fn foreman_factory_needs_the_login() {
 }
 
 #[test]
-fn foreman_factory_leaves_its_mcp_server_to_industry() {
+fn workshop_factory_leaves_its_mcp_server_to_industry() {
     // tehas reads the switch and the keys from ~/.config/tehas/env, which
     // factory create writes; in instance.env they would be in a repository.
     for (line, name) in [
@@ -2345,13 +2345,13 @@ fn foreman_factory_leaves_its_mcp_server_to_industry() {
             "TEHAS_MCP_KEYS ",
         ),
     ] {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         repo.write(
             "factories/acme-web/instance.env",
-            &format!("{ENV}{FOREMAN_ENV_MORE}{line}"),
+            &format!("{ENV}{WORKSHOP_ENV_MORE}{line}"),
         );
         let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which foreman then
+        // A key list is refused for the factory itself, which workshop then
         // does not find.
         problems.retain(|p| !p.contains("is not in factories/"));
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
@@ -2366,8 +2366,8 @@ fn foreman_factory_leaves_its_mcp_server_to_industry() {
 }
 
 #[test]
-fn a_factory_outside_foreman_may_set_its_mcp_server() {
-    let repo = foreman_repo();
+fn a_factory_outside_workshop_may_set_its_mcp_server() {
+    let repo = workshop_repo();
     repo.factory("acme-api");
     repo.write(
         "factories/acme-api/instance.env",
@@ -2377,15 +2377,15 @@ fn a_factory_outside_foreman_may_set_its_mcp_server() {
 }
 
 #[test]
-fn foreman_factory_needs_millwright_env() {
-    let repo = foreman_repo();
+fn workshop_factory_needs_millwright_env() {
+    let repo = workshop_repo();
     repo.remove("factories/acme-web/millwright.env");
     refused(&repo, "factories/acme-web/millwright.env");
 }
 
 #[test]
-fn a_foreman_factory_with_a_bad_schedule_is_refused() {
-    let repo = foreman_repo();
+fn a_workshop_factory_with_a_bad_schedule_is_refused() {
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/millwright.env",
         "MW_ADAPTER=tehas\nMW_TRIAGE_HOURS=1d\n",
@@ -2397,8 +2397,8 @@ fn a_foreman_factory_with_a_bad_schedule_is_refused() {
 }
 
 #[test]
-fn a_foreman_factory_with_a_bad_pass_max_age_is_refused() {
-    let repo = foreman_repo();
+fn a_workshop_factory_with_a_bad_pass_max_age_is_refused() {
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/millwright.env",
         "MW_ADAPTER=tehas\nMW_PASS_MAX_AGE=60\n",
@@ -2410,7 +2410,7 @@ fn a_foreman_factory_with_a_bad_pass_max_age_is_refused() {
 }
 
 #[test]
-fn schedule_defaults_and_pass_from_foreman() {
+fn schedule_defaults_and_pass_from_workshop() {
     use settings::{Schedule, schedule};
     assert_eq!(
         schedule("acme-web", "MW_REPO=acme/acme-web\n", 15).unwrap(),
@@ -2490,10 +2490,10 @@ fn a_factory_may_have_a_sandbox_layer() {
 }
 
 #[test]
-fn foreman_refuses_a_factory_named_millwright() {
-    // Foreman's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
+fn workshop_refuses_a_factory_named_millwright() {
+    // Workshop's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
     // name a factory called millwright would get.
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.factory("millwright");
     let problems = repo.load().unwrap_err();
     let named: Vec<_> = problems
@@ -2504,10 +2504,10 @@ fn foreman_refuses_a_factory_named_millwright() {
 }
 
 #[test]
-fn millwright_and_foreman_refuse_a_factory_named_millwright_once() {
+fn millwright_and_workshop_refuse_a_factory_named_millwright_once() {
     let repo = millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{FOREMAN}"));
+    repo.write("industry.toml", &format!("{text}{WORKSHOP}"));
     repo.factory("millwright");
     let problems = repo.load().unwrap_err();
     let named: Vec<_> = problems
@@ -2550,7 +2550,7 @@ fn mcp_key_env_forms_name() {
         settings::mcp_key_env("acme-web"),
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::FOREMAN_APP_KEY, "INDUSTRY_FOREMAN_APP_KEY");
+    assert_eq!(settings::WORKSHOP_APP_KEY, "INDUSTRY_WORKSHOP_APP_KEY");
     assert_eq!(settings::OLD_APP_KEY, "INDUSTRY_CHAT_APP_KEY");
 }
 
@@ -2569,11 +2569,11 @@ fn an_mcp_key_is_long_and_of_tehas_s_alphabet() {
     }
 }
 
-/// foreman_repo with `[millwright]` too, on the same pool. Millwright works
-/// acme-api: its login is a user's, foreman's an app's, and a factory names
+/// workshop_repo with `[millwright]` too, on the same pool. Millwright works
+/// acme-api: its login is a user's, workshop's an app's, and a factory names
 /// one TEHAS_MILLWRIGHT_LOGIN.
-fn foreman_and_millwright_repo() -> Repo {
-    let repo = foreman_repo();
+fn workshop_and_millwright_repo() -> Repo {
+    let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
@@ -2595,17 +2595,17 @@ fn foreman_and_millwright_repo() -> Repo {
 }
 
 #[test]
-fn foreman_and_millwright_load_on_one_pool() {
-    let s = foreman_and_millwright_repo().load().unwrap();
-    assert_eq!(s.foreman.unwrap().pool, "main");
+fn workshop_and_millwright_load_on_one_pool() {
+    let s = workshop_and_millwright_repo().load().unwrap();
+    assert_eq!(s.workshop.unwrap().pool, "main");
     assert_eq!(s.millwright.unwrap().pool, "main");
 }
 
 #[test]
-fn foreman_and_millwright_refuse_two_pools() {
+fn workshop_and_millwright_refuse_two_pools() {
     // Both call the gateway with INDUSTRY_GATEWAY_KEY_MILLWRIGHT, and one key
-    // is one caller on one pool: foreman's pool would be ignored.
-    let repo = foreman_and_millwright_repo();
+    // is one caller on one pool: workshop's pool would be ignored.
+    let repo = workshop_and_millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let chat_pool = text.find("pool = \"main\"\n").unwrap();
     let mut text = text;
@@ -2614,15 +2614,15 @@ fn foreman_and_millwright_refuse_two_pools() {
     let problems = repo.load().unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(
-        problems[0].contains("foreman pool \"slow\" is not millwright's pool \"main\""),
+        problems[0].contains("workshop pool \"slow\" is not millwright's pool \"main\""),
         "{problems:#?}"
     );
 }
 
 #[test]
 fn the_wizard_shares_millwrights_pool() {
-    // The wizard calls the gateway with millwright's key, as foreman does.
-    let repo = foreman_and_millwright_repo();
+    // The wizard calls the gateway with millwright's key, as workshop does.
+    let repo = workshop_and_millwright_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
@@ -2671,7 +2671,7 @@ fn concierge_repo() -> Repo {
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{CONCIERGE}"));
-    repo.write("models.json", FOREMAN_MODELS);
+    repo.write("models.json", WORKSHOP_MODELS);
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
@@ -3012,7 +3012,7 @@ fn concierge_needs_the_gateway() {
 fn concierge_needs_a_factory() {
     let repo = Repo::new();
     with_gateway(&repo);
-    repo.write("models.json", FOREMAN_MODELS);
+    repo.write("models.json", WORKSHOP_MODELS);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let head = CONCIERGE.split("[concierge.factory.").next().unwrap();
     repo.write("industry.toml", &format!("{text}{head}"));
@@ -3174,7 +3174,7 @@ fn concierge_login_is_an_outsider() {
 }
 
 #[test]
-fn concierge_login_is_not_foremans_or_millwrights() {
+fn concierge_login_is_not_workshops_or_millwrights() {
     let repo = concierge_repo();
     with_concierge_app(&repo);
     rewrite_industry(&repo, "acme-concierge[bot]", "acme-millwright[bot]");
@@ -3254,12 +3254,12 @@ fn dashboard_keys_setting_refused_in_instance_env() {
 }
 
 #[test]
-fn a_foreman_factory_leaves_the_dashboard_keys_to_industry_too() {
-    let repo = foreman_repo();
+fn a_workshop_factory_leaves_the_dashboard_keys_to_industry_too() {
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/instance.env",
         &format!(
-            "{ENV}{FOREMAN_ENV_MORE}TEHAS_MCP_DASHBOARD_KEYS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+            "{ENV}{WORKSHOP_ENV_MORE}TEHAS_MCP_DASHBOARD_KEYS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
         ),
     );
     refused(&repo, "TEHAS_MCP_DASHBOARD_KEYS is set");
@@ -3575,7 +3575,7 @@ fn no_factory_may_be_called_gateway() {
 
 #[test]
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     assert!(
         settings::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
@@ -3586,7 +3586,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     );
     assert!(
         settings::endpoints(&repo.load().unwrap()).is_empty(),
-        "no [foreman] url"
+        "no [workshop] url"
     );
     rewrite_industry(
         &repo,
@@ -3890,16 +3890,16 @@ fn the_examples_commented_app_loads() {
 
 #[test]
 fn tickets_default_to_labels() {
-    let s = foreman_repo().load().unwrap();
+    let s = workshop_repo().load().unwrap();
     assert_eq!(
-        s.foreman.as_ref().unwrap().tickets,
+        s.workshop.as_ref().unwrap().tickets,
         settings::Tickets::Labels
     );
     assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
 }
 
 #[test]
-fn tickets_without_foreman_are_labels() {
+fn tickets_without_workshop_are_labels() {
     let repo = Repo::new();
     repo.factory("acme-web");
     assert_eq!(
@@ -3910,7 +3910,7 @@ fn tickets_without_foreman_are_labels() {
 
 #[test]
 fn industry_sets_tickets_for_every_factory() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -3922,7 +3922,7 @@ fn industry_sets_tickets_for_every_factory() {
 
 #[test]
 fn a_factory_overrides_industry() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -3931,7 +3931,7 @@ fn a_factory_overrides_industry() {
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"labels\"\n"),
+        &format!("{FACTORY}\n[workshop]\ntickets = \"labels\"\n"),
     );
     let s = repo.load().unwrap();
     assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
@@ -3940,10 +3940,10 @@ fn a_factory_overrides_industry() {
 
 #[test]
 fn a_factory_can_be_managed_alone() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
+        &format!("{FACTORY}\n[workshop]\ntickets = \"managed\"\n"),
     );
     assert_eq!(
         repo.load().unwrap().tickets("acme-web"),
@@ -3953,7 +3953,7 @@ fn a_factory_can_be_managed_alone() {
 
 #[test]
 fn a_bad_tickets_value_stops_loading() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -3961,29 +3961,29 @@ fn a_bad_tickets_value_stops_loading() {
     );
     refused(
         &repo,
-        "industry.toml: foreman tickets \"auto\" is not labels or managed",
+        "industry.toml: workshop tickets \"auto\" is not labels or managed",
     );
 }
 
 #[test]
 fn a_bad_factory_tickets_value_stops_loading() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"Managed\"\n"),
+        &format!("{FACTORY}\n[workshop]\ntickets = \"Managed\"\n"),
     );
     refused(
         &repo,
-        "factory.toml: foreman tickets \"Managed\" is not labels or managed",
+        "factory.toml: workshop tickets \"Managed\" is not labels or managed",
     );
 }
 
 #[test]
-fn a_factory_foreman_table_takes_only_tickets() {
-    let repo = foreman_repo();
+fn a_factory_workshop_table_takes_only_tickets() {
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\npass_minutes = 5\n"),
+        &format!("{FACTORY}\n[workshop]\npass_minutes = 5\n"),
     );
     refused(&repo, "factory.toml");
 }
@@ -3993,9 +3993,9 @@ fn a_factory_foreman_table_takes_only_tickets() {
 const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
 model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 
-/// `foreman_repo` with `[wizard]` and the wizard on for every factory.
+/// `workshop_repo` with `[wizard]` and the wizard on for every factory.
 fn wizard_repo() -> Repo {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -4008,8 +4008,8 @@ fn wizard_repo() -> Repo {
 
 #[test]
 fn wizard_is_off_when_unset() {
-    let s = foreman_repo().load().unwrap();
-    assert!(!s.foreman.as_ref().unwrap().wizard);
+    let s = workshop_repo().load().unwrap();
+    assert!(!s.workshop.as_ref().unwrap().wizard);
     assert!(!s.wizard("acme-web"));
     assert_eq!(s.wizard, None);
     let repo = Repo::new();
@@ -4044,13 +4044,13 @@ fn wizard_loads_with_the_default_limits() {
 
 #[test]
 fn a_factory_without_release_settings_has_none() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     assert_eq!(repo.load().unwrap().factories["acme-web"].release, None);
 }
 
 #[test]
 fn a_factory_names_its_release_files_and_pattern() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
         &format!(
@@ -4082,17 +4082,17 @@ fn a_wizard_section_sets_its_limits() {
 
 #[test]
 fn a_wizard_value_of_yes_stops_loading() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nwizard = \"yes\"\n",
     );
     refused(&repo, "expected a boolean");
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\nwizard = \"yes\"\n"),
+        &format!("{FACTORY}\n[workshop]\nwizard = \"yes\"\n"),
     );
     refused(&repo, "expected a boolean");
 }
@@ -4103,7 +4103,7 @@ fn a_factory_turns_its_wizard_off() {
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\nwizard = false\n"),
+        &format!("{FACTORY}\n[workshop]\nwizard = false\n"),
     );
     let s = repo.load().unwrap();
     assert!(!s.wizard("acme-web"));
@@ -4112,13 +4112,13 @@ fn a_factory_turns_its_wizard_off() {
 
 #[test]
 fn a_factory_turns_its_wizard_on_alone() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\nwizard = true\n"),
+        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
     );
     let s = repo.load().unwrap();
     assert!(s.wizard("acme-web"));
@@ -4127,7 +4127,7 @@ fn a_factory_turns_its_wizard_on_alone() {
 
 #[test]
 fn wizard_on_without_a_wizard_section_stops_loading() {
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
@@ -4137,10 +4137,10 @@ fn wizard_on_without_a_wizard_section_stops_loading() {
         &repo,
         "wizard is on for acme-web, and industry.toml has no [wizard]",
     );
-    let repo = foreman_repo();
+    let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\nwizard = true\n"),
+        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
     );
     refused(
         &repo,
@@ -4149,14 +4149,14 @@ fn wizard_on_without_a_wizard_section_stops_loading() {
 }
 
 #[test]
-fn a_wizard_without_foreman_stops_loading() {
+fn a_wizard_without_workshop_stops_loading() {
     let repo = Repo::new();
     with_gateway(&repo);
-    repo.write("models.json", FOREMAN_MODELS);
+    repo.write("models.json", WORKSHOP_MODELS);
     repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    refused(&repo, "industry.toml: [wizard] needs a [foreman]");
+    refused(&repo, "industry.toml: [wizard] needs a [workshop]");
 }
 
 #[test]
@@ -4238,7 +4238,7 @@ fn a_bad_release_setting_stops_loading() {
         ),
         ("files = [\"a\"]", "missing field `pattern`"),
     ] {
-        let repo = foreman_repo();
+        let repo = workshop_repo();
         repo.write(
             "factories/acme-web/factory.toml",
             &format!("{FACTORY}\n[release]\n{release}\n"),
@@ -4343,9 +4343,9 @@ fn millwright_is_on_while_the_millwright_field_is_some() {
 }
 
 #[test]
-fn foreman_is_on_while_the_foreman_field_is_some() {
-    feature_follows_its_field(foreman_repo().load().unwrap(), "foreman", |s| {
-        s.foreman = None
+fn workshop_is_on_while_the_workshop_field_is_some() {
+    feature_follows_its_field(workshop_repo().load().unwrap(), "workshop", |s| {
+        s.workshop = None
     });
 }
 
@@ -4359,7 +4359,7 @@ fn concierge_is_on_while_the_concierge_field_is_some() {
 #[test]
 fn wizard_is_on_while_the_wizard_field_is_some() {
     let s = wizard_repo().load().unwrap();
-    assert!(s.features().contains(&"foreman"), "{:?}", s.features());
+    assert!(s.features().contains(&"workshop"), "{:?}", s.features());
     feature_follows_its_field(s, "wizard", |s| s.wizard = None);
 }
 
@@ -4483,8 +4483,8 @@ fn archive_is_on_while_the_archive_field_is_some() {
 
 #[test]
 fn features_keep_the_order_of_the_settings() {
-    let s = foreman_and_millwright_repo().load().unwrap();
-    assert_eq!(s.features(), ["gateway", "millwright", "foreman"]);
+    let s = workshop_and_millwright_repo().load().unwrap();
+    assert_eq!(s.features(), ["gateway", "millwright", "workshop"]);
 }
 
 #[test]

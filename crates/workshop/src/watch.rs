@@ -1,0 +1,545 @@
+//! What runs beside the sessions: the factory's events handed to its
+//! session, its queue kept in step with GitHub, the App's token kept fresh
+//! for pi's `gh`, and industry's status and token use for the landing page.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mcp::McpError;
+use serde_json::{Value, json};
+
+use crate::achievements;
+use crate::activity;
+use crate::fields;
+use crate::github::{self, Gh};
+use crate::news::News;
+use crate::pacer::Input;
+use crate::scrub::Scrub;
+use crate::store::Store;
+use crate::tickets;
+use crate::web::{App, Sink};
+
+/// How often the factory's events are read.
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
+/// How often the queue is synced when nothing asks for it sooner.
+pub const SYNC_EVERY: Duration = Duration::from_secs(120);
+/// How often a managed factory's milestones are kept: a merged release is
+/// tagged within this, and a closed bug joins the current milestone.
+pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
+/// How often industry's status is read for the landing page.
+pub const STATUS_EVERY: Duration = Duration::from_secs(30);
+/// How often the App's token is checked; it is renewed five minutes before
+/// it expires, so this must be shorter than that.
+pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the watch and the queue need of one factory.
+pub struct Watched {
+    pub name: String,
+    pub repo: String,
+    /// The project as the gate's `factory history <p>` names it: the name of
+    /// its directory under `factories/`, which is `name` today and is kept
+    /// apart so a gate request never names the wrong factory.
+    pub project: String,
+    /// Its size's `concurrency`.
+    pub lanes: u32,
+    /// `MW_RESERVED`, expanded.
+    pub reserved: BTreeSet<u64>,
+    /// The accounts whose blocked marker tehas counts: its allowed
+    /// labellers and the chat's login.
+    pub markers: BTreeSet<String>,
+    /// How its tickets are kept: by labels alone, or managed in the store.
+    pub tickets: settings::Tickets,
+    /// Workshop's App login, `<slug>[bot]`: a label it set is the queue's.
+    pub login: String,
+    pub mcp: Arc<mcp::Client>,
+    /// Where this factory sits in workshop's list, and how many are read: the
+    /// achievements passes of the factories are spread over their interval by
+    /// these, so none of them asks its gate at the instant its neighbour does.
+    pub index: usize,
+    pub of: usize,
+}
+
+/// The note for a factory whose tehas has no events tool yet.
+pub const NO_WATCH: &str =
+    "The live watch is not available until the factory's tehas has factory_events";
+
+/// Reads `f`'s events from the stored cursor every `WATCH_EVERY` and hands
+/// those that are news to its session, a `done` as `Input::Done` so it is
+/// acted on as a turn of its own. With no cursor kept yet, the first read
+/// only takes the cursor: what happened before the chat ran is not news to
+/// it.
+pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<dyn Sink>) {
+    let mut said = false;
+    let mut news = News::default();
+    let mut every = tokio::time::interval(WATCH_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let cursor = match store.cursor(&f.name) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", f.name);
+                continue;
+            }
+        };
+        let args = match &cursor {
+            Some(c) => json!({"after": c}),
+            None => json!({}),
+        };
+        let answer = match f.mcp.call("factory_events", args).await {
+            Ok(a) => a,
+            Err(McpError::Unavailable(_)) => {
+                if !said {
+                    app.note(&f.name, NO_WATCH);
+                    said = true;
+                }
+                continue;
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {}: factory_events: {e}", f.name);
+                continue;
+            }
+        };
+        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        // Even a read that hands nothing over, so its lines are known.
+        let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
+        if cursor.is_some() {
+            for e in fresh {
+                sink.input(if e["kind"] == "done" {
+                    Input::Done(e.to_string())
+                } else {
+                    Input::Event(e.to_string())
+                });
+            }
+        }
+        let next = answer["next"]
+            .as_str()
+            .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
+        if let Some(next) = next
+            && let Err(e) = store.set_cursor(&f.name, next)
+        {
+            eprintln!("industry-workshop: {}: {e}", f.name);
+        }
+        if !events.is_empty()
+            && let Some(wanted) = app.sync_wanted(&f.name)
+        {
+            wanted.notify_one();
+        }
+    }
+}
+
+/// The note for a managed factory whose organisation has no Priority field
+/// of named options: the priority is left alone, not guessed.
+pub const NO_PRIORITY: &str =
+    "GitHub's Priority field is not set up for this organisation, so the queue writes no priority";
+
+/// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
+/// every move and event that asks, and every `SYNC_EVERY`. A sync that
+/// fails changes no label, and the tab says the queue is paused and why.
+/// For a managed factory, each sync that worked is followed by a pass over
+/// GitHub's own fields; one that fails is logged and leaves the queue as it
+/// is, since the labels are what tehas reads.
+pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
+    let Some(wanted) = app.sync_wanted(&f.name) else {
+        return;
+    };
+    let mut said = false;
+    loop {
+        match queue_pass(&app, &store, &gh, &f).await {
+            Ok((view, next)) if f.tickets == settings::Tickets::Managed => {
+                match fields::keep(&gh, &f.repo, &view, &next).await {
+                    Ok(r) if r.no_priority && !said => {
+                        app.note(&f.name, NO_PRIORITY);
+                        said = true;
+                    }
+                    Ok(_) => {}
+                    Err(why) => eprintln!("industry-workshop: {}: issue fields: {why}", f.name),
+                }
+            }
+            Ok(_) => {}
+            Err(why) => {
+                eprintln!("industry-workshop: {}: queue paused: {why}", f.name);
+                app.paused(&f.name, why);
+            }
+        }
+        tokio::select! {
+            () = wanted.notified() => {}
+            () = tokio::time::sleep(SYNC_EVERY) => {}
+        }
+    }
+}
+
+/// Keeps a managed factory's milestones, and its view on the page, once a
+/// [`MILESTONES_EVERY`] and after each press.
+pub async fn keep_milestones(
+    app: Arc<App>,
+    store: Arc<Store>,
+    gh: Arc<Gh>,
+    setup: crate::milestones::Setup,
+) {
+    let Some(wanted) = app.milestones_wanted(&setup.factory) else {
+        return;
+    };
+    loop {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
+        if let Err(why) = &read {
+            eprintln!("industry-workshop: {}: milestones: {why}", setup.factory);
+        }
+        app.milestones_read(&setup.factory, read);
+        tokio::select! {
+            () = wanted.notified() => {}
+            () = tokio::time::sleep(MILESTONES_EVERY) => {}
+        }
+    }
+}
+
+/// One sync of `f`'s queue: `tehas:next` kept on what the rule picks, and,
+/// for a factory whose tickets are managed, each ticket's state, hold and
+/// history kept in the store. A store that cannot keep the tickets is logged
+/// and does not pause the queue: the labels were already put right, and the
+/// next sync records what this one missed.
+pub async fn queue_pass(
+    app: &App,
+    store: &Store,
+    gh: &Gh,
+    f: &Watched,
+) -> Result<(queue::View, Vec<u64>), String> {
+    let order = store.order(&f.name)?;
+    let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
+    let rules = github::Rules {
+        lanes: f.lanes,
+        reserved: &f.reserved,
+        markers: &f.markers,
+        managed,
+    };
+    let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    if let Some(login) = managed {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
+            eprintln!("industry-workshop: {}: tickets: {e}", f.name);
+        }
+    }
+    let kept = (r.view.clone(), r.next.clone());
+    app.synced(&f.name, r.view, r.next, r.notes).await?;
+    app.line_read(&f.name, r.created, r.running);
+    Ok(kept)
+}
+
+/// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
+/// and tells `scrub` each one before pi can read it.
+pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
+    let mut written = String::new();
+    loop {
+        match gh.token().await {
+            Ok(t) if t != written => {
+                scrub.rotate(&t);
+                match github::write_gh_config(&dir, &t) {
+                    Ok(()) => written = t,
+                    Err(e) => eprintln!("industry-workshop: {}: {e}", dir.display()),
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("industry-workshop: the App's token: {e}"),
+        }
+        tokio::time::sleep(TOKEN_EVERY).await;
+    }
+}
+
+/// How to ask industry for something: through the gate, as
+/// `<program> <args...> <words...>`.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// The exit code the gate answers with when it did what was asked.
+const GATE_OK: i32 = 0;
+
+/// What the gate prints for `words`, once. The words are the whole request,
+/// sent as they are: the gate matches the request whole, so each caller
+/// names one of its forms exactly (`gate::parse` in industry). Its exit
+/// code is the only thing the gate says of a read that went wrong, so the
+/// reason names the verb and the code, never what it printed: a line of the
+/// gate's could hold what a person typed on the machine.
+async fn ask(gate: &Gate, words: &[&str]) -> Result<Value, String> {
+    ask_ok(gate, words, &[GATE_OK], &[]).await
+}
+
+/// The same, treating the codes in `ok` as an answer rather than a failure.
+///
+/// `busy` names the codes of a read that was refused rather than broken, each
+/// with the reason the page keeps: only a read that holds a lock passes one,
+/// so a verb that holds none never reports a lock it never took.
+async fn ask_ok(
+    gate: &Gate,
+    words: &[&str],
+    ok: &[i32],
+    busy: &[(i32, &str)],
+) -> Result<Value, String> {
+    let mut command = tokio::process::Command::new(&gate.program);
+    command
+        .args(&gate.args)
+        .args(words)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "the gate did not answer in time".to_owned())?
+        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    let asked = words.join(" ");
+    match out.status.code() {
+        Some(c) if ok.contains(&c) => {}
+        // A read the gate refused rather than one that broke: only a read that
+        // holds a lock passes a code in `busy`, so a verb that holds none can
+        // never be told it waited on a lock. A refused read is asked again on
+        // the next pass, which is what a failure does anyway.
+        Some(c) => match busy.iter().find(|(code, _)| *code == c) {
+            Some((_, why)) => return Err((*why).to_owned()),
+            None => return Err(format!("the gate's {asked} exited {c}")),
+        },
+        None => return Err(format!("the gate's {asked} was killed")),
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
+}
+
+/// Industry's status once, as the gate prints it.
+pub async fn status_once(gate: &Gate) -> Result<Value, String> {
+    ask(gate, &["status", "--json"]).await
+}
+
+/// The token use of one factory, as the gate prints it: `usage --json
+/// <project>`, which is what the gate allows. The factory is named because
+/// the verb answers for one factory's settings only, so the gate cannot print
+/// a factory the caller was not asking about. An older gate refuses the form,
+/// which is a failed read like any other.
+pub async fn usage_once(gate: &Gate, factory: &str) -> Result<Value, String> {
+    ask(gate, &["usage", "--json", factory]).await
+}
+
+/// The exit codes of the gate's `factory history <p>`: 1 when the factory
+/// gave no lines, 75 when another read of the project holds its lock.
+const HISTORY_NO_LINES: i32 = 1;
+const HISTORY_BUSY: i32 = 75;
+/// What the page keeps of a history read the gate refused because another
+/// read of the same project holds its lock. The only verb that answers 75,
+/// and the only read of workshop's that holds a lock.
+const HISTORY_BUSY_WHY: &str = "another history read of this factory is running";
+
+/// One factory's history, as the gate's `factory history <p>` prints it, read
+/// by [`achievements::gate_history`] - which is what says what an answer must
+/// be, and the only reader of the gate's body. An answer workshop does not
+/// speak, and any other exit, is a failed read; the reason names the read and
+/// never what the gate printed.
+pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Lines, String> {
+    let answer = ask_ok(
+        gate,
+        &["factory", "history", project],
+        &[GATE_OK, HISTORY_NO_LINES],
+        &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
+    )
+    .await?;
+    achievements::gate_history(&answer)
+        .ok_or_else(|| "the gate's factory history is not an answer workshop reads".to_owned())
+}
+
+/// Reads industry's status every `STATUS_EVERY` for the landing page. A
+/// failed read keeps the last one.
+///
+/// Each change the loop's liveness check reports goes into the chat of
+/// `factories` it is about as it is read, once: the time of the last one
+/// put there is kept in `state`, so a restart does not say it again.
+pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: Vec<String>) {
+    let noted = crate::liveness::noted_path(&state);
+    let mut mark =
+        crate::liveness::read_mark(&noted, i64::try_from(github_app::now()).unwrap_or(i64::MAX));
+    loop {
+        match status_once(&gate).await {
+            Ok(v) => {
+                let (notes, latest) = crate::liveness::due(&v, mark, &factories);
+                for (factory, text) in notes {
+                    app.note(&factory, &text);
+                }
+                if latest != mark {
+                    mark = latest;
+                    if let Err(e) = crate::liveness::write_mark(&noted, mark) {
+                        eprintln!("industry-workshop: {}: {e}", noted.display());
+                    }
+                }
+                app.set_status(v);
+            }
+            Err(e) => eprintln!("industry-workshop: industry status: {e}"),
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
+/// Reads the token use every `STATUS_EVERY` for the landing page, apart from
+/// the status so neither can touch the other. A failed read keeps the last
+/// one, and its age shows it. The gate answers for one factory's settings
+/// only, so `factory` names the one the page is drawn from.
+pub async fn keep_usage(app: Arc<App>, gate: Gate, factory: String) {
+    loop {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let read = usage_once(&gate, &factory).await;
+        if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
+            eprintln!("industry-workshop: token use: {e}");
+            app.usage_failed();
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
+/// How long to wait before opening the live stream again after it ends.
+const LIVE_AGAIN: Duration = Duration::from_secs(5);
+/// How long to wait after a gate refused the stream: an older gate, which
+/// only an upgrade changes.
+const LIVE_REFUSED_AGAIN: Duration = Duration::from_secs(600);
+/// The gate's exit code for a request it will never allow.
+const REFUSED: i32 = 77;
+
+/// Keeps the gate's `live --json` open and hands each line to the page. The
+/// gate ends it after an hour, and an older gate refuses it; either way it is
+/// opened again after `LIVE_AGAIN`, so one stream at a time, never a storm.
+pub async fn keep_live(app: Arc<App>, gate: Gate) {
+    loop {
+        let wait = match live_once(&app, &gate).await {
+            Ok(Some(REFUSED)) => {
+                eprintln!("industry-workshop: live tokens: the gate refuses live --json");
+                LIVE_REFUSED_AGAIN
+            }
+            Ok(Some(code)) => {
+                eprintln!("industry-workshop: live tokens: the gate's live --json exited {code}");
+                LIVE_AGAIN
+            }
+            Ok(None) => LIVE_AGAIN,
+            Err(e) => {
+                eprintln!("industry-workshop: live tokens: {e}");
+                LIVE_AGAIN
+            }
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// One `live --json` stream, read to its end: `None` when it ended well,
+/// else the gate's exit code.
+async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new(&gate.program)
+        .args(&gate.args)
+        .args(["live", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+    let out = child.stdout.take().ok_or("the gate has no output")?;
+    let mut lines = tokio::io::BufReader::new(out).lines();
+    // A line a second is promised; none for this long is a stream that hangs.
+    while let Some(line) = tokio::time::timeout(STATUS_TIMEOUT, lines.next_line())
+        .await
+        .map_err(|_| "the gate's live stream went quiet".to_owned())?
+        .map_err(|e| format!("the gate's live stream: {e}"))?
+    {
+        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let v: Value = serde_json::from_str(&line)
+            .map_err(|_| "a line of the gate's live stream is not JSON".to_owned())?;
+        app.set_live(&v, at)?;
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
+}
+
+/// Reads the closed issues of `f` from GitHub and its history from the gate
+/// every `ACHIEVEMENTS_EVERY`, for the achievements panel. The two are read
+/// apart: one failing keeps the cards the other gave. A failed read keeps the
+/// last good one and records the failure and its time, so the panel says the
+/// read failed and when rather than showing a factory that did nothing.
+pub async fn keep_achievements(
+    app: Arc<App>,
+    gh: Arc<Gh>,
+    gate: Gate,
+    f: Arc<Watched>,
+    scrub: Scrub,
+) {
+    let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The factories workshop reads are spread over the interval by where each
+    // sits in its list, so N factories do not ask their gate and GitHub at the
+    // same instant on boot and every pass after it.
+    let of = u32::try_from(f.of).unwrap_or(1).max(1);
+    let index = u32::try_from(f.index).unwrap_or(0).min(of - 1);
+    let spread = achievements::ACHIEVEMENTS_EVERY.mul_f64(f64::from(index) / f64::from(of));
+    tokio::time::sleep(spread).await;
+    loop {
+        every.tick().await;
+        achievements_pass(&app, &gh, &gate, &f, &scrub).await;
+    }
+}
+
+/// One pass of the achievements reads for one factory: the closed issues from
+/// GitHub and the history from the gate, each kept as it comes, both stamped
+/// with one moment so the two reads of a pass age together. Its own function
+/// so a test can take two passes in a row and see a read fail against what the
+/// pass before it kept.
+///
+/// A reason is run through `scrub` before it is logged or kept: the readers
+/// name a verb or a status and never a request, and this is the second layer
+/// for that promise, the one the chat's lines are given.
+pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched, scrub: &Scrub) {
+    // The clock once, and the window read with it: the window arithmetic is
+    // the achievements module's, not this reader's.
+    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let since = achievements::since(at);
+    let closed = gh.closed_issues(&f.repo, since);
+    let history = history_once(gate, &f.project);
+    // The two reads share nothing and are kept apart, so a GitHub endpoint
+    // that stalls cannot hold up the history card of the same pass.
+    let (closed, history) = tokio::join!(closed, history);
+    match closed {
+        Ok(issues) => {
+            app.closed_read(&f.name, achievements::Closed::read(issues, since), at);
+        }
+        Err(e) => {
+            let why = scrub.clean(&e);
+            eprintln!("industry-workshop: {}: closed issues: {why}", f.name);
+            app.closed_failed(&f.name, why, at);
+        }
+    }
+    match history {
+        Ok(lines) => app.history_read(&f.name, lines, at),
+        Err(e) => {
+            let why = scrub.clean(&e);
+            eprintln!("industry-workshop: {}: history: {why}", f.name);
+            app.history_failed(&f.name, why, at);
+        }
+    }
+}
+
+/// Reads millwright's actions from its memory at `memory` every
+/// `STATUS_EVERY` for the landing page, off the async threads: SQLite
+/// blocks. A failed read keeps the last one, and the page says why.
+pub async fn keep_activity(app: Arc<App>, memory: PathBuf) {
+    let memory: Arc<Path> = memory.into();
+    loop {
+        let factories = app.known_factories();
+        let path = Arc::clone(&memory);
+        let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
+            .await
+            .unwrap_or_else(|e| Err(format!("read: {e}")));
+        match read {
+            Ok(acts) => app.set_activity(acts),
+            Err(e) => {
+                eprintln!("industry-workshop: millwright activity: {e}");
+                app.activity_failed(e);
+            }
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}

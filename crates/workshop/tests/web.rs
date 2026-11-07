@@ -1,0 +1,1892 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use workshop::line::{Kind, Line};
+use workshop::pacer::Input;
+use workshop::store::Store;
+use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, Sink, TAIL_MAX};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+
+const FACTORY: &str = "acme-web";
+const CHAT: &str = "chat.example.org";
+/// A sender's key for `FACTORY`, and one of a sender for another factory.
+const KEY: &str = "key-of-work-session";
+const ELSEWHERE_KEY: &str = "key-of-elsewhere";
+/// A second sender to the same factory.
+const SCRIPT_KEY: &str = "key-of-release-script";
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "chat-web-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+/// Stands in for the session: keeps what it is handed.
+#[derive(Default)]
+struct Double(Mutex<Vec<Input>>);
+
+impl Sink for Double {
+    fn input(&self, i: Input) {
+        self.0.lock().unwrap().push(i);
+    }
+}
+
+impl Double {
+    fn got(&self) -> Vec<Input> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn item(issue: u64, state: State) -> Item {
+    Item {
+        issue,
+        title: format!("Issue {issue}"),
+        state,
+    }
+}
+
+/// Epic #1 with parts #2 and #3; loose #9 and #10.
+fn view() -> View {
+    let mut epics = BTreeMap::new();
+    epics.insert(
+        1,
+        Epic {
+            epic: 1,
+            title: "Maps".into(),
+            parts: vec![item(2, State::CanStart), item(3, State::NeedsApproval)],
+        },
+    );
+    let mut loose = BTreeMap::new();
+    loose.insert(9, item(9, State::CanStart));
+    loose.insert(10, item(10, State::CanStart));
+    View { epics, loose }
+}
+
+struct Server {
+    _dir: Dir,
+    addr: SocketAddr,
+    store: Arc<Store>,
+    session: Arc<Double>,
+    app: Arc<App>,
+}
+
+async fn server() -> Server {
+    let d = dir();
+    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(64);
+    let session = Arc::new(Double::default());
+    let sink: Arc<dyn Sink> = session.clone();
+    let app = App::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
+    app.synced(FACTORY, view(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    app.senders_with(vec![
+        Sender {
+            name: "work-session".into(),
+            key: KEY.into(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        },
+        Sender {
+            name: "release-script".into(),
+            key: SCRIPT_KEY.into(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        },
+        Sender {
+            name: "elsewhere".into(),
+            key: ELSEWHERE_KEY.into(),
+            factories: BTreeSet::from(["acme-api".to_owned()]),
+        },
+    ]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(app.clone().serve(listener));
+    Server {
+        _dir: d,
+        addr,
+        store,
+        session,
+        app,
+    }
+}
+
+impl Server {
+    fn lines(&self) -> Vec<Line> {
+        self.store
+            .since(FACTORY, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect()
+    }
+
+    fn notes(&self) -> Vec<String> {
+        self.lines()
+            .into_iter()
+            .filter(|l| l.kind == Kind::Note)
+            .map(|l| l.text)
+            .collect()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        host: &str,
+        viewer: Option<&str>,
+        body: Option<String>,
+    ) -> Response<Incoming> {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host);
+        if let Some(v) = viewer {
+            req = req.header("x-viewer", v);
+        }
+        let body = body.unwrap_or_default();
+        if !body.is_empty() {
+            req = req.header("content-type", "application/json");
+        }
+        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        viewer: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, String) {
+        let resp = self
+            .send(method, path, CHAT, viewer, body.map(|b| b.to_string()))
+            .await;
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn say(&self, viewer: &str, text: &str) -> (u16, String) {
+        self.ask(
+            "POST",
+            &format!("/api/{FACTORY}/say"),
+            Some(viewer),
+            Some(json!({"text": text})),
+        )
+        .await
+    }
+
+    /// A sender's `POST /api/<factory>/messages`, with `key` as its bearer
+    /// key and the cookie of `cookie`, if any.
+    async fn message(&self, key: Option<&str>, cookie: Option<&str>, text: &str) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/{FACTORY}/messages"))
+            .header("host", CHAT)
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        if let Some(c) = cookie {
+            req = req.header("cookie", c);
+        }
+        let body = json!({ "text": text }).to_string();
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// `GET /api/<factory>/messages/<id>` with `key`, and no sign-in.
+    async fn answer(&self, key: Option<&str>, id: &str) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/{FACTORY}/messages/{id}"))
+            .header("host", CHAT);
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::new())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn queue(&self, viewer: &str, m: Value) -> (u16, String) {
+        self.ask(
+            "POST",
+            &format!("/api/{FACTORY}/queue"),
+            Some(viewer),
+            Some(m),
+        )
+        .await
+    }
+
+    async fn stream(&self, viewer: &str) -> Stream {
+        let resp = self
+            .send(
+                "GET",
+                &format!("/api/{FACTORY}/events?viewer={viewer}"),
+                CHAT,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()["content-type"].to_str().unwrap(),
+            "text/event-stream"
+        );
+        Stream {
+            body: resp.into_body(),
+            buf: String::new(),
+        }
+    }
+}
+
+struct Stream {
+    body: Incoming,
+    buf: String,
+}
+
+impl Stream {
+    /// The next event, as its name and its data read as JSON.
+    async fn next(&mut self) -> (String, Value) {
+        loop {
+            if let Some(end) = self.buf.find("\n\n") {
+                let event: String = self.buf.drain(..end + 2).collect();
+                let mut name = String::new();
+                let mut data = String::new();
+                for line in event.lines() {
+                    if let Some(n) = line.strip_prefix("event: ") {
+                        name = n.to_string();
+                    } else if let Some(d) = line.strip_prefix("data: ") {
+                        data.push_str(d);
+                    }
+                }
+                if name.is_empty() {
+                    // A comment, which keeps the stream open.
+                    continue;
+                }
+                return (name, serde_json::from_str(&data).unwrap());
+            }
+            let frame = tokio::time::timeout(Duration::from_secs(10), self.body.frame())
+                .await
+                .expect("an event within ten seconds")
+                .expect("the stream is open")
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                self.buf.push_str(&String::from_utf8_lossy(&data));
+            }
+        }
+    }
+
+    /// The next event called `name`, skipping others.
+    async fn next_named(&mut self, name: &str) -> Value {
+        loop {
+            let (n, v) = self.next().await;
+            if n == name {
+                return v;
+            }
+        }
+    }
+}
+
+fn pin9(at: usize) -> Value {
+    json!({"kind": "pin", "pin": {"issue": 9}, "at": at})
+}
+
+// --- what waits on the administrator ---------------------------------------------
+
+/// The report `text` as the session's keeper leaves it: the waits it names,
+/// read into the store the page serves from.
+fn feed(s: &Server, text: &str) {
+    // The hold ages a row out from the report's own time, so a test's report
+    // is dated now: an old one would be held no more than it is in life.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let mut held = s.store.waits(FACTORY).unwrap();
+    held.record(workshop::ask::waits_of(text, at));
+    s.store.set_waits(FACTORY, &held).unwrap();
+}
+
+/// A report that names two waits, as the skill teaches the model to write it.
+fn report() -> &'static str {
+    "2 pushes, 1 merged.\n\nWhat waits:\n\n\
+     - #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge | Leave it\n\
+     - #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:\n\n\
+     Nothing else waits."
+}
+
+#[tokio::test]
+async fn the_deck_is_served_and_a_press_takes_its_row() {
+    let s = crate::server().await;
+    // Nothing has said anything waits, so the deck is empty and says so.
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "[]", "{body}");
+
+    feed(&s, report());
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(v[0]["issue"], 1260);
+    assert_eq!(v[0]["options"][0], "Read and merge");
+    assert_eq!(v[0]["link"], "o/r/pull/1260");
+
+    // A press takes its row and leaves the other.
+    let (status, _) = s
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/waits"),
+            Some("v1"),
+            Some(json!({"issue": 1260})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (_, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(v[0]["issue"], 1207);
+}
+
+#[tokio::test]
+async fn a_press_follows_the_presence_rule_and_needs_an_issue() {
+    let s = crate::server().await;
+    feed(&s, report());
+    // Someone else has control: a press is an act on the factory, so it is
+    // refused as a message is.
+    s.ask(
+        "POST",
+        &format!("/api/{FACTORY}/control"),
+        Some("other"),
+        None,
+    )
+    .await;
+    let (status, body) = s
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/waits"),
+            Some("v1"),
+            Some(json!({"issue": 1260})),
+        )
+        .await;
+    assert_eq!(status, 423, "{body}");
+    // The row is still held: a refused press changes nothing.
+    let (_, kept) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // A press with no issue, or one that is not a number, is a bad request.
+    for bad in [
+        json!({}),
+        json!({"issue": 0}),
+        json!({"issue": "x"}),
+        json!(null),
+    ] {
+        let (status, _) = s
+            .ask(
+                "POST",
+                &format!("/api/{FACTORY}/waits"),
+                Some("v1"),
+                Some(bad.clone()),
+            )
+            .await;
+        assert_eq!(status, 400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_reply_of_the_millwright_fills_the_deck() {
+    let s = crate::server().await;
+    // What the administrator typed is not a report, even when it reads like
+    // one: the deck is what the millwright says waits, and only the session's
+    // own reply puts rows in the store.
+    let (status, _) = s.say("v1", report()).await;
+    assert_eq!(status, 200);
+    let (_, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
+        .await;
+    assert_eq!(body, "[]", "{body}");
+}
+
+#[tokio::test]
+async fn say_appends_and_reaches_session() {
+    let s = server().await;
+    let (status, _) = s.say("w1", "prioritize epic 1").await;
+    assert_eq!(status, 200);
+    let lines = s.lines();
+    let admin: Vec<&Line> = lines.iter().filter(|l| l.kind == Kind::Admin).collect();
+    assert_eq!(admin.len(), 1);
+    assert_eq!(admin[0].text, "prioritize epic 1");
+    assert_eq!(
+        s.session.got(),
+        vec![Input::Admin("prioritize epic 1".into())]
+    );
+}
+
+#[tokio::test]
+async fn empty_say_is_400_and_not_sent() {
+    let s = server().await;
+    let (status, _) = s.say("w1", "   ").await;
+    assert_eq!(status, 400);
+    assert!(s.session.got().is_empty());
+}
+
+#[tokio::test]
+async fn move_is_noted_in_chat_and_stored() {
+    let s = server().await;
+    let (status, body) = s.queue("w1", pin9(0)).await;
+    assert_eq!(status, 200, "{body}");
+    let order = s.store.order(FACTORY).unwrap();
+    assert_eq!(order.priority, vec![Pin::Issue(9)]);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["order"]["priority"], json!([{"issue": 9}]));
+    let note = "Viewer 1 moved #9 to Priority: it goes next";
+    assert!(s.notes().iter().any(|n| n == note), "{:?}", s.notes());
+    assert!(s.session.got().contains(&Input::Moved(note.into())));
+}
+
+#[tokio::test]
+async fn refused_move_is_409_with_reason() {
+    let s = server().await;
+    let (status, body) = s
+        .queue("w1", json!({"kind": "loose", "issue": 2, "at": 0}))
+        .await;
+    assert_eq!(status, 409);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        answer["error"],
+        "#2 is a part of epic #1, which keeps its chain order."
+    );
+    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
+    assert!(s.session.got().is_empty());
+}
+
+#[tokio::test]
+async fn bad_move_is_400() {
+    let s = server().await;
+    let (status, _) = s.queue("w1", json!({"kind": "close", "issue": 9})).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn racing_moves_last_wins_both_noted() {
+    let s = server().await;
+    // The holder first, so both moves are its own.
+    assert_eq!(s.say("w1", "hello").await.0, 200);
+    let a = s.queue("w1", pin9(0));
+    let b = s.queue("w1", json!({"kind": "loose", "issue": 9, "at": 1}));
+    let (a, b) = (a.await, b.await);
+    assert_eq!((a.0, b.0), (200, 200));
+    let order = s.store.order(FACTORY).unwrap();
+    assert_eq!(order.priority, vec![Pin::Issue(9)]);
+    assert_eq!(order.loose, vec![10, 9]);
+    let moved: Vec<String> = s
+        .notes()
+        .into_iter()
+        .filter(|n| n.starts_with("Viewer 1 moved #9"))
+        .collect();
+    assert_eq!(
+        moved,
+        vec![
+            "Viewer 1 moved #9 to Priority: it goes next".to_string(),
+            "Viewer 1 moved #9 to place 2 in Bugs and chores".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn first_act_notes_control() {
+    let s = server().await;
+    s.say("w1", "hello").await;
+    s.say("w1", "again").await;
+    let had: Vec<String> = s
+        .notes()
+        .into_iter()
+        .filter(|n| n.ends_with("has control"))
+        .collect();
+    assert_eq!(had, vec!["Viewer 1 has control".to_string()]);
+}
+
+#[tokio::test]
+async fn locked_say_is_423_and_not_sent() {
+    let s = server().await;
+    assert_eq!(s.say("w1", "first").await.0, 200);
+    let before = s.lines().len();
+    let (status, body) = s.say("w2", "second").await;
+    assert_eq!(status, 423);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["holder"], "Viewer 1");
+    assert_eq!(s.session.got(), vec![Input::Admin("first".into())]);
+    assert_eq!(s.lines().len(), before);
+}
+
+#[tokio::test]
+async fn locked_move_is_423_and_order_unchanged() {
+    let s = server().await;
+    assert_eq!(s.say("w1", "first").await.0, 200);
+    let before = s.store.order(FACTORY).unwrap();
+    let (status, _) = s.queue("w2", pin9(0)).await;
+    assert_eq!(status, 423);
+    assert_eq!(s.store.order(FACTORY).unwrap(), before);
+    assert!(!s.session.got().iter().any(|i| matches!(i, Input::Moved(_))));
+}
+
+#[tokio::test]
+async fn take_control_is_noted_for_everyone() {
+    let s = server().await;
+    let mut watcher = s.stream("w3").await;
+    assert_eq!(watcher.next_named("presence").await["you"], "Viewer 1");
+    assert_eq!(s.say("w1", "first").await.0, 200);
+    let (status, _) = s
+        .ask("POST", &format!("/api/{FACTORY}/control"), Some("w2"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        s.notes().iter().any(|n| n == "Viewer 3 took control"),
+        "{:?}",
+        s.notes()
+    );
+    // The watcher sees the note as a line, and the new holder, in either
+    // order.
+    let (mut noted, mut holder) = (false, false);
+    while !(noted && holder) {
+        let (name, v) = watcher.next().await;
+        noted |= name == "line" && v["line"]["text"] == "Viewer 3 took control";
+        holder |= name == "presence" && v["holder"] == "Viewer 3";
+    }
+    assert_eq!(s.say("w2", "mine now").await.0, 200);
+    assert_eq!(s.say("w1", "and mine?").await.0, 423);
+}
+
+#[tokio::test]
+async fn taking_free_control_is_not_noted_as_taken() {
+    let s = server().await;
+    let (status, _) = s
+        .ask("POST", &format!("/api/{FACTORY}/control"), Some("w1"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(!s.notes().iter().any(|n| n.ends_with("took control")));
+}
+
+#[tokio::test]
+async fn stream_sends_presence_on_connect_and_change() {
+    let s = server().await;
+    let mut a = s.stream("wa").await;
+    let p = a.next_named("presence").await;
+    assert_eq!(p, json!({"here": 1, "holder": null, "you": "Viewer 1"}));
+    let mut b = s.stream("wb").await;
+    assert_eq!(
+        b.next_named("presence").await,
+        json!({"here": 2, "holder": null, "you": "Viewer 2"})
+    );
+    assert_eq!(
+        a.next_named("presence").await,
+        json!({"here": 2, "holder": null, "you": "Viewer 1"})
+    );
+    assert_eq!(s.say("wb", "hi").await.0, 200);
+    assert_eq!(
+        a.next_named("presence").await,
+        json!({"here": 2, "holder": "Viewer 2", "you": "Viewer 1"})
+    );
+    drop(b);
+    assert_eq!(
+        a.next_named("presence").await,
+        json!({"here": 1, "holder": "Viewer 2", "you": "Viewer 1"})
+    );
+}
+
+#[tokio::test]
+async fn events_stream_sends_new_lines() {
+    let s = server().await;
+    let first = s
+        .store
+        .append(
+            FACTORY,
+            &Line {
+                kind: Kind::Millwright,
+                text: "before".into(),
+                links: Vec::new(),
+                at: 1,
+                from: None,
+            },
+        )
+        .unwrap();
+    let mut a = s.stream("wa").await;
+    assert_eq!(s.say("wa", "hello").await.0, 200);
+    let mut texts = Vec::new();
+    while texts.len() < 2 {
+        let v = a.next_named("line").await;
+        assert!(v["seq"].as_i64().unwrap() > first);
+        texts.push(v["line"]["text"].as_str().unwrap().to_string());
+    }
+    // Lines from before the stream opened are the lines route's.
+    assert_eq!(texts, vec!["Viewer 1 has control", "hello"]);
+
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/lines?after=0"), None, None)
+        .await;
+    assert_eq!(status, 200);
+    let lines: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(lines[0]["seq"], first);
+    assert_eq!(lines[0]["line"]["text"], "before");
+}
+
+#[tokio::test]
+async fn stream_after_sends_what_was_missed() {
+    let s = server().await;
+    let seq = s
+        .store
+        .append(
+            FACTORY,
+            &Line {
+                kind: Kind::Millwright,
+                text: "missed".into(),
+                links: Vec::new(),
+                at: 1,
+                from: None,
+            },
+        )
+        .unwrap();
+    let resp = s
+        .send(
+            "GET",
+            &format!("/api/{FACTORY}/events?viewer=wa&after={}", seq - 1),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    let mut a = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    assert_eq!(a.next_named("line").await["line"]["text"], "missed");
+}
+
+#[tokio::test]
+async fn stream_tail_sends_only_the_last_lines() {
+    let s = server().await;
+    let seqs: Vec<i64> = (0..5)
+        .map(|i| {
+            s.store
+                .append(
+                    FACTORY,
+                    &Line {
+                        kind: Kind::Millwright,
+                        text: format!("line {i}"),
+                        links: Vec::new(),
+                        at: i,
+                        from: None,
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
+    let resp = s
+        .send(
+            "GET",
+            &format!("/api/{FACTORY}/events?viewer=wa&tail=2"),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut a = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    let first = a.next_named("line").await;
+    assert_eq!(first["seq"], seqs[3]);
+    assert_eq!(a.next_named("line").await["seq"], seqs[4]);
+}
+
+#[tokio::test]
+async fn stream_tail_is_at_most_tail_max() {
+    let s = server().await;
+    let line = |i: i64| Line {
+        kind: Kind::Note,
+        text: format!("line {i}"),
+        links: Vec::new(),
+        at: i,
+        from: None,
+    };
+    let first = s.store.append(FACTORY, &line(0)).unwrap();
+    for i in 1..=i64::from(TAIL_MAX) {
+        s.store.append(FACTORY, &line(i)).unwrap();
+    }
+    let resp = s
+        .send(
+            "GET",
+            &format!(
+                "/api/{FACTORY}/events?viewer=wa&tail={}",
+                u64::from(TAIL_MAX) * 2
+            ),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut a = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    assert_eq!(a.next_named("line").await["seq"], first + 1);
+}
+
+#[tokio::test]
+async fn stream_with_a_bad_tail_is_400() {
+    let s = server().await;
+    let resp = s
+        .send(
+            "GET",
+            &format!("/api/{FACTORY}/events?viewer=wa&tail=lots"),
+            CHAT,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 400);
+}
+
+#[tokio::test]
+async fn stream_sends_the_queue() {
+    let s = server().await;
+    let mut a = s.stream("wa").await;
+    let q = a.next_named("queue").await;
+    assert_eq!(q["next"], json!([2]));
+    assert_eq!(q["view"]["loose"]["9"]["title"], "Issue 9");
+    assert_eq!(s.queue("wa", pin9(0)).await.0, 200);
+    let q = a.next_named("queue").await;
+    assert_eq!(q["order"]["priority"], json!([{"issue": 9}]));
+}
+
+// --- activity of the work going on -----------------------------------------------
+
+/// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
+/// gives this factory's #31 1200 tokens in and 300 out, and no other row of
+/// this factory.
+fn usage() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn seconds_now() -> i64 {
+    i64::try_from(github_app::now()).unwrap()
+}
+
+/// The fixture's view, with #31 running and #32 being planned.
+fn working() -> View {
+    let mut v = view();
+    v.loose.insert(31, item(31, State::Running));
+    v.loose.insert(32, item(32, State::Planning));
+    v
+}
+
+#[tokio::test]
+async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
+    // The source is the gate's `usage --json`, whose `by_issue` adds up the
+    // gateway's records by factory and issue. Nothing here is a number
+    // workshop was not given: 1200 and 300 are the fixture's row for #31.
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    // Only work going on has a field, and the issues that wait have none.
+    assert_eq!(
+        got["issues"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["31", "32"]
+    );
+}
+
+#[tokio::test]
+async fn a_running_issue_with_no_reading_is_unknown_and_never_zero() {
+    let s = server().await;
+    s.app
+        .synced(FACTORY, working(), vec![2], Vec::new())
+        .await
+        .unwrap();
+    let mut a = s.stream("wa").await;
+    // No answer of the gate yet: both are unknown, a null and not a 0.
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"31": null, "32": null}));
+    // The gate answers, with a row for #31 and none for #32: #31 gets its
+    // tokens, and #32 stays unknown rather than drawn as nothing spent.
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"]["31"], json!({"input": 1200, "output": 300}));
+    assert_eq!(got["issues"]["32"], Value::Null);
+}
+
+#[tokio::test]
+async fn activity_has_no_tokens_of_another_factory() {
+    // The fixture's `by_issue` gives acme-api's #7 4000 tokens. The same
+    // number running here is this factory's #7, which the gate has no row
+    // for, so it is unknown.
+    let s = server().await;
+    let mut v = view();
+    v.loose.insert(7, item(7, State::Running));
+    s.app.synced(FACTORY, v, vec![2], Vec::new()).await.unwrap();
+    s.app.set_usage(usage(), seconds_now()).unwrap();
+    let mut a = s.stream("wa").await;
+    let got = a.next_named("activity").await;
+    assert_eq!(got["issues"], json!({"7": null}));
+}
+
+#[tokio::test]
+async fn queue_route_says_paused_and_why() {
+    let s = server().await;
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+        .await;
+    assert_eq!(status, 200);
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["paused"], Value::Null);
+    assert_eq!(q["order"]["loose"], json!([9, 10]));
+    s.app
+        .paused(FACTORY, "the factory's status could not be read".into());
+    let (_, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+        .await;
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["paused"], "the factory's status could not be read");
+}
+
+#[tokio::test]
+async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
+    let s = server().await;
+    let get = || async {
+        let (status, body) = s
+            .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+            .await;
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let q = get().await;
+    let at = q["generatedAt"]
+        .as_str()
+        .expect("a time once GitHub was read");
+    assert!(at.ends_with('Z') && at.len() == 20, "{at}");
+    let age = q["age"].as_i64().expect("an age in seconds");
+    assert!((0..60).contains(&age), "{age}");
+    s.app.paused(FACTORY, "GitHub did not answer".into());
+    let after = get().await;
+    assert_eq!(
+        after["generatedAt"], q["generatedAt"],
+        "a failed sync read nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_move_asks_for_a_sync() {
+    let s = server().await;
+    let wanted = s.app.sync_wanted(FACTORY).unwrap();
+    let waiting = tokio::spawn(async move { wanted.notified().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.queue("w1", pin9(0)).await.0, 200);
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("a sync is asked for")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sync_settles_priority_without_losing_a_move() {
+    let s = server().await;
+    assert_eq!(s.queue("w1", pin9(0)).await.0, 200);
+    // #9 started: it leaves Priority once the sync sees it running.
+    let mut v = view();
+    v.loose.get_mut(&9).unwrap().state = State::Running;
+    s.app
+        .synced(FACTORY, v, vec![10], Vec::new())
+        .await
+        .unwrap();
+    let order = s.store.order(FACTORY).unwrap();
+    assert_eq!(
+        order,
+        Order {
+            priority: Vec::new(),
+            epics: vec![1],
+            loose: vec![9, 10],
+        }
+    );
+}
+
+#[tokio::test]
+async fn factories_lists_tabs_and_who_waits() {
+    let s = server().await;
+    let (status, body) = s.ask("GET", "/api/factories", None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!([{"name": FACTORY, "waiting": false, "repo": null}])
+    );
+    s.store
+        .append(
+            FACTORY,
+            &Line {
+                kind: Kind::Question,
+                text: "Can you approve #3?".into(),
+                links: vec!["https://github.com/acme/acme-web/issues/3".into()],
+                at: 2,
+                from: None,
+            },
+        )
+        .unwrap();
+    let (_, body) = s.ask("GET", "/api/factories", None, None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!([{"name": FACTORY, "waiting": true, "repo": null}])
+    );
+}
+
+#[tokio::test]
+async fn health_is_ok() {
+    let s = server().await;
+    assert_eq!(
+        s.ask("GET", "/health", None, None).await,
+        (200, "ok".into())
+    );
+}
+
+#[tokio::test]
+async fn unknown_host_is_404() {
+    let s = server().await;
+    let resp = s
+        .send("GET", "/api/factories", "evil.example.org", None, None)
+        .await;
+    assert_eq!(resp.status(), 404);
+    let resp = s.send("GET", "/", "industry.example.org", None, None).await;
+    assert_eq!(resp.status(), 200);
+    let resp = s
+        .send("GET", "/", "chat.example.org:8490", None, None)
+        .await;
+    assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn unknown_factory_is_404() {
+    let s = server().await;
+    let (status, _) = s
+        .ask(
+            "POST",
+            "/api/other/say",
+            Some("w1"),
+            Some(json!({"text": "hi"})),
+        )
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = s
+        .ask("POST", "/api/other/queue", Some("w1"), Some(pin9(0)))
+        .await;
+    assert_eq!(status, 404);
+    assert!(s.session.got().is_empty());
+}
+
+#[tokio::test]
+async fn big_body_is_413() {
+    let s = server().await;
+    let text = "x".repeat(70 * 1024);
+    let (status, _) = s.say("w1", &text).await;
+    assert_eq!(status, 413);
+    assert!(s.session.got().is_empty());
+}
+
+#[tokio::test]
+async fn move_with_a_bad_viewer_is_400_and_moves_nothing() {
+    // A missing X-Viewer from afar is refused too; the test's requests come
+    // from the loopback, so the unit tests of mover_of in web.rs cover that.
+    let s = server().await;
+    let (status, body) = s.queue("not a viewer id", pin9(0)).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
+    assert!(s.session.got().is_empty());
+    assert!(s.notes().is_empty(), "{:?}", s.notes());
+}
+
+#[tokio::test]
+async fn say_with_a_bad_viewer_is_400() {
+    let s = server().await;
+    let (status, _) = s.say("not a viewer id", "hi").await;
+    assert_eq!(status, 400);
+    assert!(s.session.got().is_empty());
+}
+
+#[tokio::test]
+async fn queue_cli_posts_move() {
+    let s = server().await;
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+        .args(["queue", FACTORY, &pin9(0).to_string()])
+        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        s.store.order(FACTORY).unwrap().priority,
+        vec![Pin::Issue(9)]
+    );
+    assert!(
+        s.notes()
+            .iter()
+            .any(|n| n == "Millwright moved #9 to Priority: it goes next"),
+        "{:?}",
+        s.notes()
+    );
+    // Millwright made the move, so it is not handed back to it.
+    assert!(!s.session.got().iter().any(|i| matches!(i, Input::Moved(_))));
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["order"]["priority"], json!([{"issue": 9}]));
+
+    // A refused move: its reason, and exit 1.
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+        .args(["queue", FACTORY, r#"{"kind":"loose","issue":2,"at":0}"#])
+        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("keeps its chain order"));
+
+    // With no move, the queue as it stands.
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+        .args(["queue", FACTORY])
+        .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success());
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["next"], json!([2]));
+}
+
+#[tokio::test]
+async fn queue_cli_fails_closed() {
+    let run = |args: &[&str], listen: Option<&str>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
+        c.args(args).env_remove("INDUSTRY_WORKSHOP_LISTEN");
+        if let Some(l) = listen {
+            c.env("INDUSTRY_WORKSHOP_LISTEN", l);
+        }
+        c.output().unwrap().status.code()
+    };
+    assert_eq!(run(&["queue", FACTORY], None), Some(78));
+    assert_eq!(run(&["queue", FACTORY], Some("not an address")), Some(78));
+    assert_eq!(
+        run(&["queue", FACTORY, "not json"], Some("127.0.0.1:9")),
+        Some(64)
+    );
+    assert_eq!(run(&["queue"], Some("127.0.0.1:9")), Some(64));
+    assert_eq!(run(&["nonsense"], None), Some(64));
+}
+
+// --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
+
+use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+
+const LANDING: &str = "industry.example.org";
+const WIZARD: &str = "http://wizard.tehas";
+const WIZARD_KEY: &str = "wizard-key-not-real";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+/// `server` with the sign-in and the wizard's access, and janit's landing
+/// cookie.
+async fn signed_server() -> (Server, Arc<Auth>, String) {
+    let s = server().await;
+    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(Arc::clone(&auth));
+    s.app
+        .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let id = auth
+        .session_for(Person::new("janit".into(), "gho_secret".into()), now)
+        .unwrap();
+    (s, auth, format!("industry_session={id}"))
+}
+
+/// A request with `headers`: the status, the headers and the body.
+async fn raw(
+    s: &Server,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (u16, hyper::HeaderMap, String) {
+    let stream = TcpStream::connect(s.addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", LANDING);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let resp = tx
+        .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn frame_path(origin: &str, challenge: &str) -> String {
+    format!(
+        "/auth/frame?origin={}&challenge={challenge}",
+        workshop::auth::form(origin)
+    )
+}
+
+/// The code in the frame page's script.
+fn code_in(page: &str) -> String {
+    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
+    page[at..at + 64].to_owned()
+}
+
+#[tokio::test]
+async fn the_frame_page_posts_only_to_the_wizard_origin() {
+    let (s, auth, cookie) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, _, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page.matches("<script").count(), 1, "{page}");
+    assert!(!page.contains("src="), "{page}");
+    let code = code_in(&page);
+    assert!(
+        page.contains(&format!(
+            "window.opener.postMessage({{code:\"{code}\"}},\"{WIZARD}\")"
+        )),
+        "{page}"
+    );
+    assert!(page.contains("window.close()"), "{page}");
+    assert!(!page.contains("gho_secret"));
+    assert!(auth.frame_take(&code, VERIFIER, now_secs()).is_some());
+
+    // Any other origin is refused before anything else.
+    for other in [
+        "http://evil.example",
+        "http://wizard.tehas/",
+        "http://wizard.tehas:8080",
+        "https://wizard.tehas",
+        "*",
+    ] {
+        let (status, _, body) = raw(
+            &s,
+            "GET",
+            &frame_path(other, &challenge(VERIFIER)),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{other}: {body}");
+        assert!(!body.contains("postMessage"));
+    }
+    for bad in ["", "short", &"A".repeat(44)] {
+        let (status, _, _) = raw(
+            &s,
+            "GET",
+            &frame_path(WIZARD, bad),
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{bad}");
+    }
+
+    // Not signed in: the sign-in page, which comes back here.
+    let (status, _, page) = raw(&s, "GET", &path, &[], None).await;
+    assert_eq!(status, 200);
+    assert!(!page.contains("postMessage"), "{page}");
+    assert!(
+        page.contains(&format!(
+            "/auth/signin?back={}",
+            workshop::auth::form(&path).replace('&', "&amp;")
+        )),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn the_frame_page_is_not_framable() {
+    let (s, _, cookie) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, headers, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 200);
+    let csp = headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    // The one script is allowed by its hash, and nothing else inline is.
+    let at = page.find("<script>").unwrap() + "<script>".len();
+    let end = page[at..].find("</script>").unwrap() + at;
+    let hash = {
+        use base64::Engine;
+        use sha2::Digest;
+        base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&page[at..end]))
+    };
+    assert!(
+        csp.contains(&format!("script-src 'sha256-{hash}'")),
+        "{csp}"
+    );
+    assert_eq!(headers["cache-control"], "no-store");
+}
+
+#[tokio::test]
+async fn the_frame_page_is_only_on_the_landing_site() {
+    let (s, _, _) = signed_server().await;
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let resp = s.send("GET", &path, CHAT, None, None).await;
+    assert_ne!(resp.status(), 200);
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A frame session for janit, the way the wizard gets one.
+async fn frame_session(s: &Server, cookie: &str) -> String {
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (_, _, page) = raw(s, "GET", &path, &[("cookie", cookie)], None).await;
+    let code = code_in(&page);
+    let (status, _, body) = raw(
+        s,
+        "POST",
+        "/wizard/take",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        Some(json!({"code": code, "verifier": VERIFIER})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    v["session"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn wizard_routes_without_the_key_are_401() {
+    let (s, _, cookie) = signed_server().await;
+    let session = frame_session(&s, &cookie).await;
+    let (status, _, body) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", &session),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!((status, body.as_str()), (200, "{\"login\":\"janit\"}"));
+
+    let wrong = [
+        vec![("x-industry-session", session.as_str())],
+        vec![
+            ("x-industry-wizard", "nope"),
+            ("x-industry-session", session.as_str()),
+        ],
+        vec![
+            ("x-industry-wizard", ""),
+            ("x-industry-session", session.as_str()),
+        ],
+        vec![
+            ("x-industry-wizard", "nope"),
+            ("x-industry-session", session.as_str()),
+            ("cookie", cookie.as_str()),
+        ],
+    ];
+    for headers in &wrong {
+        for (method, path) in [
+            ("GET", "/wizard/who"),
+            ("POST", "/wizard/take"),
+            ("GET", "/wizard/other"),
+        ] {
+            let (status, _, body) = raw(&s, method, path, headers, Some(json!({}))).await;
+            assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
+            assert!(!body.contains("janit"));
+        }
+    }
+    // The key without a live session is 401 too, and a cookie is no session.
+    for headers in [
+        vec![("x-industry-wizard", WIZARD_KEY)],
+        vec![
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", "nope"),
+        ],
+        vec![
+            ("x-industry-wizard", WIZARD_KEY),
+            ("cookie", cookie.as_str()),
+        ],
+    ] {
+        let (status, _, _) = raw(&s, "GET", "/wizard/who", &headers, None).await;
+        assert_eq!(status, 401, "{headers:?}");
+    }
+    // A code workshop never gave is 401.
+    let (status, _, _) = raw(
+        &s,
+        "POST",
+        "/wizard/take",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        Some(json!({"code": "0".repeat(64), "verifier": VERIFIER})),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_landing_sign_out_ends_the_frame_session() {
+    let (s, _, cookie) = signed_server().await;
+    let session = frame_session(&s, &cookie).await;
+    let (status, _, _) = raw(
+        &s,
+        "POST",
+        "/auth/signout",
+        &[
+            ("cookie", &cookie),
+            ("origin", &format!("http://{LANDING}")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 303);
+    let (status, _, _) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[
+            ("x-industry-wizard", WIZARD_KEY),
+            ("x-industry-session", &session),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
+    let s = server().await;
+    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    ));
+    s.app.sign_in_with(Arc::clone(&auth));
+    let id = auth
+        .session_for(Person::new("janit".into(), "gho_secret".into()), now_secs())
+        .unwrap();
+    let cookie = format!("industry_session={id}");
+    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (status, _, _) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
+    assert_eq!(status, 404);
+    let (status, _, _) = raw(
+        &s,
+        "GET",
+        "/wizard/who",
+        &[("x-industry-wizard", WIZARD_KEY)],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+/// A pass that guessed a verb (`queue next`) is told its argument was read as
+/// a move and shown what a move looks like; JSON of another shape is told
+/// apart from text that is not JSON at all.
+#[test]
+fn queue_cli_names_a_bad_move() {
+    let stderr = |m: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"))
+            .args(["queue", FACTORY, m])
+            .env("INDUSTRY_WORKSHOP_LISTEN", "127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "{m}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let next = stderr("next");
+    assert!(next.contains("the move is not JSON"), "{next}");
+    let shapes: Vec<&str> = next
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .collect();
+    assert_eq!(shapes.len(), 5, "{next}");
+    for shape in shapes {
+        serde_json::from_str::<queue::Move>(shape).unwrap_or_else(|e| panic!("{shape}: {e}"));
+    }
+    let other = stderr(r#"{"kind":"next"}"#);
+    assert!(
+        other.contains("the move is JSON but not a queue move"),
+        "{other}"
+    );
+    assert!(
+        other.contains(r#"{"kind":"loose","issue":9,"at":0}"#),
+        "{other}"
+    );
+}
+
+// --- Milestones (spec 2026-11-05-ticket-state.md) -----------------------------
+
+const INDUSTRY: &str = "industry.example.org";
+
+fn managed(release: bool) -> workshop::milestones::Setup {
+    workshop::milestones::Setup {
+        factory: FACTORY.to_owned(),
+        repo: "acme/acme-web".to_owned(),
+        release: release.then(|| settings::Release {
+            files: vec!["Cargo.toml".to_owned()],
+            pattern: "version = \"{version}\"".to_owned(),
+        }),
+    }
+}
+
+impl Server {
+    async fn industry(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let resp = self
+            .send(method, path, INDUSTRY, None, body.map(|b| b.to_string()))
+            .await;
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+fn milestone_view(release: bool) -> workshop::milestones::View {
+    let m = |number, title: &str| workshop::milestones::Milestone {
+        number,
+        title: title.to_owned(),
+        open: true,
+        open_issues: 0,
+        closed_issues: 1,
+    };
+    workshop::milestones::view(
+        &managed(release),
+        &[m(1, "0.9 Ripeä Ilves"), m(2, "0.10 Rohkea Karhu")],
+        &["v0.9.1".to_owned()],
+        &[],
+        Vec::new(),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn the_milestones_view_is_served_for_a_managed_factory() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    let (status, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(body.contains("not been read yet"), "{body}");
+    s.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["view"]["current"]["title"], "0.9 Ripeä Ilves");
+    assert_eq!(v["view"]["buttons"]["patch"], "0.9.2");
+    let (status, page) = s
+        .industry("GET", "/factory/acme-web/milestones", None)
+        .await;
+    assert_eq!(status, 200);
+    assert!(page.contains("/milestones.js"), "{page}");
+    let (status, _) = s.industry("GET", "/milestones.js", None).await;
+    assert_eq!(status, 200);
+    for other in [
+        "/factory/other/milestones",
+        "/factory/other/milestones.json",
+    ] {
+        assert_eq!(s.industry("GET", other, None).await.0, 404, "{other}");
+    }
+}
+
+#[tokio::test]
+async fn a_factory_without_release_settings_shows_no_buttons() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(false)], None);
+    s.app.milestones_read(FACTORY, Ok(milestone_view(false)));
+    let (_, body) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["view"]["buttons"],
+        json!({"patch": null, "minor": null, "major": null})
+    );
+    assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
+}
+
+#[tokio::test]
+async fn a_labels_factory_has_no_milestones_view() {
+    let s = server().await;
+    let (status, _) = s
+        .industry("GET", "/factory/acme-web/milestones.json", None)
+        .await;
+    assert_eq!(status, 404);
+    let (status, _) = s
+        .industry(
+            "POST",
+            "/factory/acme-web/milestones",
+            Some(json!({"action": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn a_press_without_a_sign_in_is_401() {
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    let (status, _) = s
+        .industry(
+            "POST",
+            "/factory/acme-web/milestones",
+            Some(json!({"action": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 401);
+}
+
+// --- why a held issue does not start ---
+
+/// One loose issue `n` in `state`.
+fn alone(n: u64, state: State) -> View {
+    View {
+        epics: BTreeMap::new(),
+        loose: [(
+            n,
+            Item {
+                issue: n,
+                title: "t".into(),
+                state,
+            },
+        )]
+        .into(),
+    }
+}
+
+/// The words a person acts on for each reason tehas holds an issue, and
+/// for a real wait, pinned as text: a substring would let the place to look
+/// drift out of them.
+#[test]
+fn held_back_says_why_a_held_issue_does_not_start() {
+    let says = |state: State| queue::held_back(&Pin::Issue(7), &alone(7, state));
+    for (state, want) in [
+        (
+            State::Unnamed(Unnamed::NoMarker),
+            "tehas holds it, and no comment names its blockers; the dispatcher counts a `<!-- tehas:blocked by=N -->` marker from an allowed account only",
+        ),
+        (
+            State::Unnamed(Unnamed::Edited),
+            "its blocker marker was edited by another account, so the dispatcher does not count it",
+        ),
+        (
+            State::Unreadable,
+            "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it",
+        ),
+        (
+            State::Unnamed(Unnamed::InBody),
+            "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only",
+        ),
+        (State::Waits(vec![2]), "it waits on #2"),
+        (State::Waits(vec![2, 3, 5]), "it waits on #2, #3 and #5"),
+        (State::Waits(vec![]), "it waits on other issues"),
+    ] {
+        assert_eq!(says(state.clone()).as_deref(), Some(want), "{state:?}");
+    }
+}
+
+/// The page shows each reason in the queue's own words, so the pill and the
+/// chat's note cannot say different things.
+#[test]
+fn the_page_holds_the_queues_words_for_each_reason() {
+    let js = include_str!("../assets/chat.js");
+    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
+        let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unnamed(why))).unwrap();
+        let line = format!("{why:?}: {},", serde_json::to_string(&said).unwrap());
+        assert!(js.contains(&line), "chat.js lacks {line}");
+        assert_eq!(
+            serde_json::to_value(State::Unnamed(why)).unwrap(),
+            json!({ "Unnamed": format!("{why:?}") })
+        );
+    }
+    // A marker that does not read is a state of its own, a bare string.
+    let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unreadable)).unwrap();
+    let line = format!("Unreadable: {},", serde_json::to_string(&said).unwrap());
+    assert!(js.contains(&line), "chat.js lacks {line}");
+    assert_eq!(
+        serde_json::to_value(State::Unreadable).unwrap(),
+        json!("Unreadable")
+    );
+}
+
+fn sent(s: &Server) -> Vec<Input> {
+    s.session
+        .got()
+        .into_iter()
+        .filter(|i| matches!(i, Input::Sender { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_needs_its_senders_key_for_that_factory() {
+    let s = server().await;
+    assert_eq!(s.message(None, None, "hold #12").await.0, 401);
+    assert_eq!(s.message(Some("not-a-key"), None, "hold #12").await.0, 401);
+    // One byte off, at either end, is no key.
+    assert_eq!(
+        s.message(Some("key-of-work-sessio"), None, "x").await.0,
+        401
+    );
+    assert_eq!(
+        s.message(Some("key-of-work-session!"), None, "x").await.0,
+        401
+    );
+    assert_eq!(
+        s.message(Some(ELSEWHERE_KEY), None, "hold #12").await.0,
+        403
+    );
+    assert!(s.session.got().is_empty());
+    assert!(s.lines().is_empty());
+}
+
+#[tokio::test]
+async fn a_message_is_at_most_8_kib() {
+    let s = server().await;
+    let (status, _) = s
+        .message(Some(KEY), None, &"x".repeat(MESSAGE_MAX + 1))
+        .await;
+    assert_eq!(status, 413);
+    assert!(s.session.got().is_empty());
+    let (status, _) = s.message(Some(KEY), None, &"x".repeat(MESSAGE_MAX)).await;
+    assert_eq!(status, 202);
+    assert_eq!(s.message(Some(KEY), None, "  ").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_good_message_is_202_with_its_id_a_sender_line_and_a_sender_input() {
+    let s = server().await;
+    let (status, body) = s.message(Some(KEY), None, "hold #12 for the release").await;
+    assert_eq!(status, 202, "{body}");
+    let id = body["id"].as_i64().expect("no id");
+    let kept = s.store.since(FACTORY, 0, 100).unwrap();
+    let (seq, line) = kept.last().unwrap();
+    assert_eq!(*seq, id);
+    assert_eq!(line.kind, Kind::Sender);
+    assert_eq!(line.from.as_deref(), Some("work-session"));
+    assert_eq!(line.text, "hold #12 for the release");
+    assert_eq!(
+        s.session.got(),
+        vec![Input::Sender {
+            id,
+            name: "work-session".into(),
+            text: "hold #12 for the release".into(),
+        }]
+    );
+    assert!(!s.lines().iter().any(|l| l.kind == Kind::Admin));
+}
+
+#[tokio::test]
+async fn the_eleventh_message_in_an_hour_is_429() {
+    let s = server().await;
+    for i in 0..MESSAGES_PER_HOUR {
+        assert_eq!(
+            s.message(Some(KEY), None, &format!("m{i}")).await.0,
+            202,
+            "{i}"
+        );
+    }
+    assert_eq!(s.message(Some(KEY), None, "one more").await.0, 429);
+    assert_eq!(sent(&s).len(), MESSAGES_PER_HOUR);
+}
+
+#[tokio::test]
+async fn a_message_while_a_person_holds_control_is_taken_and_they_keep_it() {
+    let s = server().await;
+    assert_eq!(s.say("w1", "first").await.0, 200);
+    let (status, _) = s.message(Some(KEY), None, "hold #12").await;
+    assert_eq!(status, 202);
+    assert_eq!(sent(&s).len(), 1);
+    // Viewer 1 still has control: another window is refused, they are not.
+    let (status, body) = s.say("w2", "second").await;
+    assert_eq!(status, 423);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["holder"], "Viewer 1");
+    assert_eq!(s.say("w1", "third").await.0, 200);
+}
+
+#[tokio::test]
+async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
+    use workshop::auth::{Auth, Oauth};
+    use workshop::github::Gh;
+    let s = server().await;
+    s.app.sign_in_with(Arc::new(Auth::new(
+        Oauth {
+            client_id: "client".into(),
+            client_secret: "secret".into(),
+            web: "https://github.com".into(),
+            origin: "http://industry.example.org".into(),
+        },
+        Arc::new(Gh::new(1, 1, String::new())),
+    )));
+    let (status, body) = s.message(Some(KEY), None, "hold #12").await;
+    assert_eq!(status, 202);
+    assert_eq!(s.message(None, None, "hold #12").await.0, 401);
+    // Its answer is read the same way.
+    let id = body["id"].as_i64().unwrap().to_string();
+    assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
+    assert_eq!(s.answer(None, &id).await.0, 401);
+    // Every other route still needs the sign-in.
+    let (status, _) = s.say("w1", "hello").await;
+    assert_eq!(status, 401);
+    assert_eq!(sent(&s).len(), 1);
+    assert!(!s.session.got().iter().any(|i| matches!(i, Input::Admin(_))));
+}
+
+#[tokio::test]
+async fn a_message_is_waiting_until_its_turn_ends_and_then_answered() {
+    let s = server().await;
+    let (_, body) = s.message(Some(KEY), None, "is #12 held?").await;
+    let id = body["id"].as_i64().unwrap();
+    let (status, got) = s.answer(Some(KEY), &id.to_string()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got, json!({"state": "waiting"}));
+    // What the session keeps as the turn ends.
+    s.store
+        .set_answer(FACTORY, id, "Yes, until the release.")
+        .unwrap();
+    let (status, got) = s.answer(Some(KEY), &id.to_string()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(
+        got,
+        json!({"state": "answered", "answer": "Yes, until the release."})
+    );
+}
+
+#[tokio::test]
+async fn a_sender_reads_only_its_own_messages() {
+    let s = server().await;
+    let (_, body) = s.message(Some(KEY), None, "is #12 held?").await;
+    let id = body["id"].as_i64().unwrap();
+    s.store.set_answer(FACTORY, id, "Yes.").unwrap();
+    let id = id.to_string();
+    // Another sender's id is 404, as an id that is not there.
+    let (status, got) = s.answer(Some(SCRIPT_KEY), &id).await;
+    assert_eq!(status, 404, "{got}");
+    assert_eq!(s.answer(Some(SCRIPT_KEY), "999999").await.0, 404);
+    assert_eq!(s.answer(Some(KEY), "999999").await.0, 404);
+    assert_eq!(s.answer(Some(KEY), "twelve").await.0, 404);
+    // A line that is no sender's message is 404 too.
+    assert_eq!(s.say("w1", "the administrator").await.0, 200);
+    let admin = s.store.last_seq(FACTORY).unwrap().to_string();
+    assert_eq!(s.answer(Some(KEY), &admin).await.0, 404);
+    // No key, or a key for another factory, as when posting.
+    assert_eq!(s.answer(None, &id).await.0, 401);
+    assert_eq!(s.answer(Some("key-of-work-sessio"), &id).await.0, 401);
+    assert_eq!(s.answer(Some(ELSEWHERE_KEY), &id).await.0, 403);
+    assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
+}
