@@ -453,6 +453,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         alerts: settings::Alerts::default(),
         repo: "acme/web".to_owned(),
         domain: None,
+        remanufacture: settings::Remanufacture::default(),
     };
     let size = settings::Size {
         cpus: 4,
@@ -533,6 +534,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         alerts: settings::Alerts::default(),
         repo: "acme/web".to_owned(),
         domain: None,
+        remanufacture: settings::Remanufacture::default(),
     };
     let size = settings::Size {
         cpus: 4,
@@ -973,6 +975,7 @@ impl Dirs {
                     alerts: settings::Alerts::default(),
                     repo: "acme/web".to_owned(),
                     domain: None,
+                    remanufacture: settings::Remanufacture::default(),
                 },
             )]),
             gateway: None,
