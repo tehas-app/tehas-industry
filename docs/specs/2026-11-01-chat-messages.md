@@ -42,6 +42,13 @@ address. Tailnet clients arrive through the subnet route. Confirm the address
 Caddy sees for them before relying on this. A test asserts the file, and a
 manual check from a cycle's container is recorded in the pull request.
 
+One exception, since 2026-11-07 (spec `2026-11-06-ticket-wizard.md`, "How it
+was built"): the ticket wizard's container, at its one fixed and filtered
+address on the bridge, may reach `/wizard/*` and nothing else of this site.
+foreman takes those routes only with the wizard's key. Any other address on
+the bridge is still refused there, and every other site answers the wizard's
+address with 403.
+
 ### Senders
 
 ```toml

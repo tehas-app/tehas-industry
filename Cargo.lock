@@ -670,6 +670,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "wizard",
 ]
 
 [[package]]

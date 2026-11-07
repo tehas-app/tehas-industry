@@ -15,18 +15,19 @@ fail() {
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for p in a b c d e f g; do printf '%s\n' "$p" >"$tmp/$p"; done
-"$root/scripts/pack-release.sh" v0.0.1 "$tmp/dist" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" >/dev/null
+for p in a b c d e f g h; do printf '%s\n' "$p" >"$tmp/$p"; done
+"$root/scripts/pack-release.sh" v0.0.1 "$tmp/dist" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" >/dev/null
 tarball=$tmp/dist/industry-v0.0.1-linux-x86_64.tar.gz
 (cd "$tmp/dist" && sha256sum -c industry-v0.0.1-linux-x86_64.tar.gz.sha256 >/dev/null)
 tar -tzf "$tarball" >"$tmp/list"
-for p in industry industry-gateway industry-foreman industry-chat industry-mcp industry-millwright industry-concierge industry-fleet; do
+for p in industry industry-gateway industry-foreman industry-chat industry-mcp industry-millwright industry-concierge industry-wizard industry-fleet; do
   grep -qx "$p" "$tmp/list" || fail "no $p in the pack"
 done
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
 [ "$(cat "$tmp/x/industry-foreman")" = c ] && [ "$(cat "$tmp/x/industry-chat")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
-  [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-concierge")" = f ] && [ "$(cat "$tmp/x/industry-fleet")" = g ] ||
+  [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-concierge")" = f ] && [ "$(cat "$tmp/x/industry-wizard")" = g ] &&
+  [ "$(cat "$tmp/x/industry-fleet")" = h ] ||
   fail "the programs are not where they were given"
 grep -v '^#' "$root/crates/industry/src/foreman-skills" | grep . | sort >"$tmp/want"
 (cd "$tmp/x/skills" && printf '%s\n' *) | grep -vx COMMIT | sort >"$tmp/got"
@@ -36,13 +37,13 @@ cmp -s "$tmp/want" "$tmp/got" || fail "the skills packed are not foreman's: $(tr
 while read -r s; do
   diff -r "$root/skills/$s" "$tmp/x/skills/$s" >/dev/null || fail "skills/$s is not packed as it is"
 done <"$tmp/want"
-if grep -v '^skills/' "$tmp/list" | grep -vqx 'industry\|industry-gateway\|industry-foreman\|industry-chat\|industry-mcp\|industry-millwright\|industry-concierge\|industry-fleet'; then
+if grep -v '^skills/' "$tmp/list" | grep -vqx 'industry\|industry-gateway\|industry-foreman\|industry-chat\|industry-mcp\|industry-millwright\|industry-concierge\|industry-wizard\|industry-fleet'; then
   fail "the pack has more than the programs and the skills"
 fi
-if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null; then
+if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" 2>/dev/null; then
   fail "a tag without v was packed"
 fi
-if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" i686 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null; then
+if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" i686 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" 2>/dev/null; then
   fail "an architecture other than x86_64 and aarch64 was packed"
 fi
 if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" 2>/dev/null; then
@@ -52,6 +53,9 @@ if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tm
   fail "a pack without the concierge was made"
 fi
 if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" 2>/dev/null; then
+  fail "a pack without the wizard was made"
+fi
+if "$root/scripts/pack-release.sh" v0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" 2>/dev/null; then
   fail "a pack without industry-fleet was made"
 fi
 echo "pack-release: ok"

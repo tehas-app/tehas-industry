@@ -1157,6 +1157,67 @@ fn a_senders_key_travels_on_stdin_to_foremans_secrets() {
     }
 }
 
+/// `[wizard]`, and the wizard on for every factory, added to a world's
+/// settings.
+fn with_wizard(w: &World) {
+    let toml = w.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "url = \"http://industry.lan\"\n",
+        "url = \"http://industry.lan\"\nwizard = true\n",
+    );
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.lan\"\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn with_the_wizard_foreman_needs_its_key_before_any_step() {
+    let w = full_world();
+    with_wizard(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("INDUSTRY_WIZARD_KEY"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+#[test]
+fn the_wizard_s_key_travels_on_stdin_to_foremans_secrets() {
+    let key = "wizard-key-0123456789abcdefghijklmnopqrst";
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_WIZARD_KEY", key.to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_wizard(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let file = "/var/lib/industry-foreman/secrets/INDUSTRY_WIZARD_KEY";
+    assert_eq!(f.input_of(file).unwrap().trim(), key);
+    for l in f.every_line() {
+        assert!(!l.contains(key), "the wizard's key on a command line: {l}");
+    }
+}
+
+#[test]
+fn without_the_wizard_foreman_gets_no_wizard_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    assert!(f.input_of("INDUSTRY_WIZARD_KEY").is_none());
+}
+
 #[test]
 fn a_bad_app_key_is_78() {
     let mut s = all_secrets();

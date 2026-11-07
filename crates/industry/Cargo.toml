@@ -37,6 +37,8 @@ testing = { path = "../testing" }
 # The clock a drain test pauses and moves on.
 tokio = { version = "1", features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }
+# The config `wizard create` writes is checked against the one the wizard reads.
+wizard_service = { package = "wizard", path = "../wizard" }
 
 [lints]
 workspace = true
