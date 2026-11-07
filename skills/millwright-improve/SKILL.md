@@ -41,7 +41,10 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
 3. **Change it in a worktree of its own**, branched from the default branch,
    never in the checkout the passes run from. A trait lesson that held twice
    goes in `../millwright/traits/<key>-<value>.md`, a new file for the first
-   one of its trait (`../millwright/traits/README.md`). Write it generic: no
+   one of its trait (`../millwright/traits/README.md`). A change to a step of
+   the pass goes in that step's file under `../millwright/references/`, not
+   in the pass's `SKILL.md`, which every pass reads whole and stays a short
+   core (its "Reading this skill" names each file). Write it generic: no
    installation's names, hosts, repositories or issue numbers. Run
    `scripts/test.sh`, and the repository's gate. Commit, push and open one
    small, focused pull request. If an earlier review's pull request is still
