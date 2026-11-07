@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::foreman::Stop;
 use industry::host::layout::Layout;
 use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use industry::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
@@ -28,7 +28,7 @@ const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t000000
 /// The wizard's fixed address on the example's bridge, below the concierge's.
 const ADDRESS: &str = "192.0.2.253";
 
-const FOREMAN: &str = "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
     app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
     wizard = true\n";
@@ -204,14 +204,14 @@ fn all_secrets() -> Vec<(&'static str, String)> {
     let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
     vec![
         ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
-        ("INDUSTRY_FOREMAN_APP_KEY", b64),
+        ("INDUSTRY_WORKSHOP_APP_KEY", b64),
         ("INDUSTRY_WIZARD_KEY", WIZARD_KEY.to_owned()),
-        ("INDUSTRY_FOREMAN_CLIENT_ID", "client".to_owned()),
-        ("INDUSTRY_FOREMAN_CLIENT_SECRET", "secret".to_owned()),
+        ("INDUSTRY_WORKSHOP_CLIENT_ID", "client".to_owned()),
+        ("INDUSTRY_WORKSHOP_CLIENT_SECRET", "secret".to_owned()),
     ]
 }
 
-/// The example settings with `[foreman]` and `[wizard]`, the wizard on, and a
+/// The example settings with `[workshop]` and `[wizard]`, the wizard on, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -232,7 +232,7 @@ fn world() -> World {
         "\nservers = []\n",
         "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
     );
-    std::fs::write(&toml, format!("{text}{FOREMAN}{WIZARD}")).unwrap();
+    std::fs::write(&toml, format!("{text}{WORKSHOP}{WIZARD}")).unwrap();
     let web = repo.join("factories/acme-web");
     append(
         &web.join("instance.env"),
@@ -249,7 +249,7 @@ fn world() -> World {
         .unwrap()
         .replace("example-org/acme-web", "example-org/acme-api");
     std::fs::write(api.join("instance.env"), env).unwrap();
-    append(&api.join("factory.toml"), "\n[foreman]\nwizard = false\n");
+    append(&api.join("factory.toml"), "\n[workshop]\nwizard = false\n");
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("industry-wizard"), "the program").unwrap();
     let dir = root.join("secrets");
@@ -471,10 +471,10 @@ fn a_bad_setting_stops_create_before_any_machine() {
     w.write_secrets(&s);
     assert!(refused_before_any_machine(&w).contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"));
 
-    // No [foreman] url: no landing site, and no dashboard origin.
+    // No [workshop] url: no landing site, and no dashboard origin.
     let w = world();
     w.industry_toml("url = \"http://industry.tehas\"\n", "");
-    assert!(refused_before_any_machine(&w).contains("[foreman] url"));
+    assert!(refused_before_any_machine(&w).contains("[workshop] url"));
 
     // A factory whose repository cannot be told.
     let w = world();
@@ -572,9 +572,9 @@ fn the_config_is_one_the_wizard_takes() {
         settings::dashboard_origin("http://industry.tehas", "acme-web").as_deref()
     );
     assert_eq!(web.dashboard.as_deref(), Some("http://acme-web.tehas"));
-    // foreman through Caddy on the bridge, as the landing site.
-    assert_eq!(c.foreman.url, "http://192.0.2.1");
-    assert_eq!(c.foreman.landing, "http://industry.tehas");
+    // The workshop through Caddy on the bridge, as the landing site.
+    assert_eq!(c.workshop.url, "http://192.0.2.1");
+    assert_eq!(c.workshop.landing, "http://industry.tehas");
     assert_eq!(c.wizard.url, "http://wizard.tehas");
     for secret in [GATEWAY_KEY, WIZARD_KEY] {
         assert!(!text.contains(secret));
@@ -750,13 +750,13 @@ fn with_names(w: &World, suffix: &str) {
 }
 
 #[test]
-fn on_a_host_with_names_foreman_and_the_wizard_must_be_on_them() {
+fn on_a_host_with_names_the_workshop_and_the_wizard_must_be_on_them() {
     // The world's urls are industry.tehas and wizard.tehas.
     let w = world();
     with_names(&w, "lan");
     let e = refused_before_any_machine(&w);
     assert!(
-        e.contains("[foreman] url \"http://industry.tehas\" is not on industry.lan"),
+        e.contains("[workshop] url \"http://industry.tehas\" is not on industry.lan"),
         "{e}"
     );
     assert!(
@@ -789,13 +789,14 @@ fn create_puts_no_app_key_in_the_container() {
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
     for (line, text) in f.inputs.borrow().iter() {
-        assert!(!line.contains("INDUSTRY_FOREMAN_APP_KEY"), "{line}");
+        assert!(!line.contains("INDUSTRY_WORKSHOP_APP_KEY"), "{line}");
+        assert!(!line.contains(settings::OLD_APP_KEY), "{line}");
         for key in ["PRIVATE KEY", "BEGIN", b64.as_str()] {
             assert!(!text.contains(key), "the App's key goes in with {line}");
         }
     }
     for l in f.every_line() {
-        assert!(!l.contains("INDUSTRY_FOREMAN_APP_KEY"), "{l}");
+        assert!(!l.contains("INDUSTRY_WORKSHOP_APP_KEY"), "{l}");
     }
     // A key an earlier release put there goes: the sweep keeps only the
     // secrets written now, and the App's key is not one.
@@ -818,7 +819,7 @@ fn create_puts_no_app_key_in_the_container() {
 fn the_wizard_needs_no_app_key_in_industry_s_secrets() {
     let w = world();
     let mut s = all_secrets();
-    s.retain(|(k, _)| *k != "INDUSTRY_FOREMAN_APP_KEY");
+    s.retain(|(k, _)| *k != "INDUSTRY_WORKSHOP_APP_KEY");
     w.write_secrets(&s);
     let f = Fake::default();
     fresh(&f);

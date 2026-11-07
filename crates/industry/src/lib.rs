@@ -8,7 +8,6 @@ pub mod backend;
 pub mod concierge;
 pub mod create;
 pub mod edit;
-pub mod foreman;
 pub mod gate;
 pub mod github_app;
 pub mod history;
@@ -29,6 +28,7 @@ pub mod tick;
 pub mod usage;
 pub mod usage_db;
 pub mod wizard;
+pub mod workshop;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};

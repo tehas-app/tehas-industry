@@ -1,5 +1,5 @@
 //! `industry concierge create` and `status` against a fake runner, as
-//! `tests/chat.rs` runs `chat create`: what is refused before anything runs,
+//! `tests/workshop.rs` runs `workshop create`: what is refused before anything runs,
 //! which commands run, what a second run leaves alone, and that no secret is
 //! on a command line.
 
@@ -14,8 +14,8 @@ use base64::Engine;
 use industry::backend::Output;
 use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
 use industry::create::Runner;
-use industry::foreman::Stop;
 use industry::host::layout::Layout;
+use industry::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
@@ -755,13 +755,20 @@ fn only_its_own_container_is_touched() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let chats = f
+    let workshops = f
         .every_line()
         .into_iter()
         .chain(f.inputs.borrow().iter().map(|(l, _)| l.clone()))
-        .filter(|l| l.contains("millwright") || l.contains("industry-chat"))
+        .filter(|l| {
+            ["millwright", "foreman", "workshop", "industry-chat"]
+                .iter()
+                .any(|n| l.contains(n))
+        })
         .collect::<Vec<_>>();
-    assert!(chats.is_empty(), "the chat's container: {chats:#?}");
+    assert!(
+        workshops.is_empty(),
+        "the workshop's container: {workshops:#?}"
+    );
     for l in f.ran().iter().filter(|l| l.starts_with("incus")) {
         assert!(
             l.contains("concierge") || l.contains("exec acme-web"),
@@ -998,7 +1005,7 @@ fn the_service_reads_what_config_json_writes() {
 #[test]
 fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
     let section = format!(
-        "{CONCIERGE}\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+        "{CONCIERGE}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
          wizard = true\n\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\

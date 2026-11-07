@@ -657,7 +657,7 @@ pub struct IssueTokens {
     pub output: u64,
 }
 
-/// What `usage --json` prints. Foreman is built from this shape on its own:
+/// What `usage --json` prints. The workshop is built from this shape on its own:
 /// see `docs/specs/2026-11-01-token-dashboard.md`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Answer {
@@ -683,7 +683,7 @@ pub struct Answer {
     /// `usage_db::answer_at` answers for one factory only (`gate::parse`), and
     /// the key names it: a reader that kept the whole answer has to say which
     /// factory's rows it is taking, so a factory's card cannot be drawn from
-    /// another's. `foreman`'s `usage::narrow` drops that outer key when it
+    /// another's. `workshop`'s `usage::narrow` drops that outer key when it
     /// narrows an answer to one factory, and what is left — the object of
     /// issue numbers, `{"101": {"input": 1200, "output": 300}}` — is exactly
     /// what `achievements::read_tokens` reads, so a card is built from the

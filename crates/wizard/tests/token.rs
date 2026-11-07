@@ -1,4 +1,4 @@
-//! The wizard's read token: foreman mints it, for one factory's repository,
+//! The wizard's read token: the workshop mints it, for one factory's repository,
 //! and the wizard keeps it in memory until shortly before it expires. The
 //! wizard holds no App key.
 
@@ -8,15 +8,15 @@ mod fake;
 use std::sync::Arc;
 
 use serde_json::json;
-use wizard::foreman::Foreman;
+use wizard::workshop::Workshop;
 use wizard::{RENEW_BEFORE, Secret, Token};
 
 const NOW: u64 = 1_800_000_000;
 const KEY: &str = "wizard-key-for-the-test";
 
 fn token(f: &fake::Fake) -> Token {
-    let foreman = Foreman::new(&f.url, "http://industry.example.org", Secret::new(KEY)).unwrap();
-    Token::from_foreman(Arc::new(foreman), "acme")
+    let workshop = Workshop::new(&f.url, "http://industry.example.org", Secret::new(KEY)).unwrap();
+    Token::from_workshop(Arc::new(workshop), "acme")
 }
 
 fn lasting(f: &fake::Fake, value: &str, until: u64) {
@@ -63,7 +63,7 @@ async fn the_token_is_asked_with_the_key_for_the_factory_only() {
 }
 
 #[tokio::test]
-async fn a_refused_or_unreachable_foreman_gives_no_token() {
+async fn a_refused_or_unreachable_workshop_gives_no_token() {
     let f = fake::start();
     f.set(
         "/wizard/token",
@@ -72,23 +72,23 @@ async fn a_refused_or_unreachable_foreman_gives_no_token() {
     );
     assert!(token(&f).get_at(NOW).await.is_none());
 
-    // A token already expired is not used, whatever foreman says next.
+    // A token already expired is not used, whatever the workshop says next.
     let f = fake::start();
     lasting(&f, "ghs_old", NOW - 1);
     let t = token(&f);
     assert!(t.get_at(NOW).await.is_none());
 
     // Nowhere to ask.
-    let gone = Foreman::new(
+    let gone = Workshop::new(
         "http://127.0.0.1:9",
         "http://industry.example.org",
         Secret::new(KEY),
     )
     .unwrap();
-    let t = Token::from_foreman(Arc::new(gone), "acme");
+    let t = Token::from_workshop(Arc::new(gone), "acme");
     assert!(t.get_at(NOW).await.is_none());
 
-    // No foreman at all: every read is a stranger's.
+    // No the workshop at all: every read is a stranger's.
     assert!(Token::default().get_at(NOW).await.is_none());
 }
 

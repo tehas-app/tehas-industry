@@ -969,7 +969,7 @@ impl Dirs {
             )]),
             gateway: None,
             millwright: None,
-            foreman: None,
+            workshop: None,
             notes: Vec::new(),
             concierge: None,
             wizard: None,

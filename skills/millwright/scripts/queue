@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# The queue's order of the configured factory, kept by industry-foreman. In
-# grant mode this is the only way to change it: industry-foreman keeps
+# The queue's order of the configured factory, kept by industry-workshop. In
+# grant mode this is the only way to change it: industry-workshop keeps
 # tehas:next on what its queue rule picks.
 #
 # Usage: MW_FACTORY=<name> queue               read the queue
 #        MW_FACTORY=<name> queue '<move json>'  make one move, then read it
 #        queue --help                          the forms and every move's shape
-# Exit: industry-foreman's; 64 an argument that is not a move; 78 settings
-# missing or industry-foreman not on PATH.
+# Exit: industry-workshop's; 64 an argument that is not a move; 78 settings
+# missing or industry-workshop not on PATH.
 set -uo pipefail
 usage='usage: queue               read the queue: one line of JSON with order,
                             view, next (what the queue picks next, in order),
@@ -19,7 +19,7 @@ usage='usage: queue               read the queue: one line of JSON with order,
                              {"kind":"epic","epic":1,"at":0}
                              {"kind":"loose","issue":9,"at":0}
                            "at" counts from 0; past the end is last'
-# Only the shape of the call is checked here; industry-foreman reads the move.
+# Only the shape of the call is checked here; industry-workshop reads the move.
 case $# in
   0) ;;
   1) [ "$1" = --help ] && { echo "$usage"; exit 0; }
@@ -29,5 +29,5 @@ esac
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-command -v industry-foreman >/dev/null || { echo "millwright: queue needs industry-foreman on PATH" >&2; exit 78; }
-exec industry-foreman queue "$MW_FACTORY" "$@"
+command -v industry-workshop >/dev/null || { echo "millwright: queue needs industry-workshop on PATH" >&2; exit 78; }
+exec industry-workshop queue "$MW_FACTORY" "$@"

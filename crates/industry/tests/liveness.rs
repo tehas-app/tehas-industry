@@ -12,9 +12,9 @@ use industry::liveness::{
 };
 use testing::TestDir;
 
-/// What foreman's session writes; `crates/foreman/tests` checks the writer
+/// What workshop's session writes; `crates/workshop/tests` checks the writer
 /// against the same file.
-const BEAT: &str = include_str!("../../foreman/tests/fixtures/liveness-beat.json");
+const BEAT: &str = include_str!("../../workshop/tests/fixtures/liveness-beat.json");
 
 const T: i64 = 1_763_000_000;
 const MAX: i64 = 1800;
@@ -46,7 +46,7 @@ fn failing(v: &[Verdict]) -> Vec<(&str, &str)> {
 }
 
 #[test]
-fn the_file_foreman_writes_reads() {
+fn the_file_workshop_writes_reads() {
     let b: Beat = serde_json::from_str(BEAT).unwrap();
     assert_eq!(b.started, T);
     assert_eq!(b.pass, Some(T + 600));
@@ -59,7 +59,7 @@ fn all_working_is_no_failure() {
     let names: Vec<&str> = v.iter().map(|v| v.part.as_str()).collect();
     assert_eq!(
         names,
-        ["foreman", "relay", "acme-web millwright", "acme-web chat"]
+        ["workshop", "relay", "acme-web millwright", "acme-web chat"]
     );
     assert!(failing(&v).is_empty(), "{v:?}");
 }
@@ -69,12 +69,12 @@ fn a_service_down_fails() {
     let v = verdicts(&reading([false, true], beat(T, Some(T), None)), T + 10);
     assert_eq!(
         failing(&v),
-        [("foreman", "industry-foreman.service is not active")]
+        [("workshop", "industry-workshop.service is not active")]
     );
     let v = verdicts(&reading([true, false], beat(T, Some(T), None)), T + 10);
     assert_eq!(
         failing(&v),
-        [("relay", "industry-foreman-relay.service is not active")]
+        [("relay", "industry-workshop-relay.service is not active")]
     );
 }
 
@@ -155,19 +155,19 @@ fn a_failure_is_said_once_and_its_end_once() {
     let up = verdicts(&reading([true, true], beat(T, Some(T), None)), T);
     assert_eq!(
         step(&mut state, &down, T),
-        ["foreman: failing: industry-foreman.service is not active"]
+        ["workshop: failing: industry-workshop.service is not active"]
     );
     // Turn after turn, every 30 seconds, nothing more is said.
     for turn in 1..20 {
         assert!(step(&mut state, &down, T + 30 * turn).is_empty());
     }
-    assert_eq!(state.failing["foreman"].since, T);
+    assert_eq!(state.failing["workshop"].since, T);
     let shown = parts(&state, &down);
     assert_eq!(shown[0].failing_since, Some(T));
     assert_eq!(shown[1].failing_since, None);
     assert_eq!(
         step(&mut state, &up, T + 600),
-        ["foreman: working again after 10 min"]
+        ["workshop: working again after 10 min"]
     );
     assert!(step(&mut state, &up, T + 630).is_empty());
     assert!(state.failing.is_empty());
@@ -176,7 +176,7 @@ fn a_failure_is_said_once_and_its_end_once() {
         .iter()
         .map(|a| (a.failing, a.part.as_str()))
         .collect();
-    assert_eq!(said, [(true, "foreman"), (false, "foreman")]);
+    assert_eq!(said, [(true, "workshop"), (false, "workshop")]);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_part_no_longer_checked_ends_its_failure() {
     step(&mut state, &down, T);
     assert_eq!(
         step(&mut state, &[], T + 30),
-        ["foreman: no longer checked"]
+        ["workshop: no longer checked"]
     );
     assert!(state.failing.is_empty());
 }
@@ -236,7 +236,7 @@ fn the_state_survives_a_restart_of_the_loop() {
     assert!(step(&mut again, &down, T + 30).is_empty(), "not said again");
 }
 
-/// Answers each command in foreman's container from a list, and keeps what
+/// Answers each command in workshop's container from a list, and keeps what
 /// was asked.
 struct Fake {
     answers: Vec<(&'static str, io::Result<Output>)>,
@@ -283,21 +283,21 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// The example settings, with `[foreman]` for acme-web when `foreman`.
-fn settings(d: &TestDir, foreman: bool, millwright_env: &str) -> settings::Settings {
+/// The example settings, with `[workshop]` for acme-web when `workshop`.
+fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Settings {
     let repo = d.path().join("repo");
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
-    if foreman {
+    if workshop {
         let toml = repo.join("industry.toml");
         let mut text = std::fs::read_to_string(&toml).unwrap().replace(
             "\nservers = []\n",
             "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
         );
         text.push_str(
-            "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+            "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
              app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
              url = \"http://industry.example.org\"\n",
@@ -314,7 +314,7 @@ fn settings(d: &TestDir, foreman: bool, millwright_env: &str) -> settings::Setti
 }
 
 #[tokio::test]
-async fn without_foreman_nothing_is_asked() {
+async fn without_workshop_nothing_is_asked() {
     let d = TestDir::new("industry-liveness");
     let fake = Fake {
         answers: Vec::new(),
@@ -325,7 +325,7 @@ async fn without_foreman_nothing_is_asked() {
 }
 
 #[tokio::test]
-async fn the_services_and_each_factory_s_file_are_read_in_foreman_s_container() {
+async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container() {
     let d = TestDir::new("industry-liveness");
     let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
     let fake = Fake {
@@ -350,15 +350,15 @@ async fn the_services_and_each_factory_s_file_are_read_in_foreman_s_container() 
             vec![
                 "systemctl",
                 "is-active",
-                "industry-foreman.service",
-                "industry-foreman-relay.service"
+                "industry-workshop.service",
+                "industry-workshop-relay.service"
             ],
-            vec!["cat", "/var/lib/industry-foreman/liveness/acme-web.json"],
+            vec!["cat", "/var/lib/industry-workshop/liveness/acme-web.json"],
         ]
     );
     assert_eq!(
         industry::liveness::exec_args(&["cat".to_owned()]),
-        ["exec", "foreman", "--", "cat"]
+        ["exec", "workshop", "--", "cat"]
     );
 }
 
@@ -408,7 +408,7 @@ fn status_shows_what_fails_and_for_how_long() {
     };
     let text = industry::status::render(&snap, T + 90, None);
     assert!(
-        text.contains("failing for 90 s: foreman: industry-foreman.service is not active"),
+        text.contains("failing for 90 s: workshop: industry-workshop.service is not active"),
         "{text}"
     );
     let up = verdicts(&reading([true, true], beat(T, Some(T), None)), T);
@@ -418,7 +418,7 @@ fn status_shows_what_fails_and_for_how_long() {
         ..snap
     };
     let text = industry::status::render(&snap, T + 150, None);
-    assert!(text.contains("foreman: all 4 parts working"), "{text}");
+    assert!(text.contains("workshop: all 4 parts working"), "{text}");
     assert!(!text.contains("failing for"), "{text}");
 }
 
@@ -440,7 +440,7 @@ fn line_record(factory: &str, at: i64) -> String {
 }
 
 #[tokio::test]
-async fn without_foreman_no_line_record_is_asked_for() {
+async fn without_workshop_no_line_record_is_asked_for() {
     let d = TestDir::new("industry-line");
     let fake = Fake {
         answers: Vec::new(),
@@ -455,12 +455,12 @@ async fn without_foreman_no_line_record_is_asked_for() {
 }
 
 #[tokio::test]
-async fn each_factory_s_line_record_is_read_from_foreman_s_container() {
+async fn each_factory_s_line_record_is_read_from_workshop_s_container() {
     let d = TestDir::new("industry-line");
     let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
     let fake = Fake {
         answers: vec![(
-            "cat /var/lib/industry-foreman/line/acme-web.json",
+            "cat /var/lib/industry-workshop/line/acme-web.json",
             out(0, &line_record("acme-web", T)),
         )],
         asked: Mutex::new(Vec::new()),

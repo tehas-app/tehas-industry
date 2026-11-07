@@ -266,13 +266,13 @@ fn gateway_keys_are_generated_not_asked() {
 #[test]
 fn chat_alone_gets_millwrights_gateway_key() {
     // The chat calls the gateway with millwright's key, so the key is
-    // generated for a [foreman] even with no [millwright].
+    // generated for a [workshop] even with no [millwright].
     let (root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
-        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
@@ -303,7 +303,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
-        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
@@ -325,7 +325,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
         needs
             .secrets
             .iter()
-            .any(|s| s == "INDUSTRY_FOREMAN_APP_KEY"),
+            .any(|s| s == "INDUSTRY_WORKSHOP_APP_KEY"),
         "{:?}",
         needs.secrets
     );
@@ -360,7 +360,7 @@ fn init_generates_the_wizard_s_key() {
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
-        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\nwizard = true\n\
          \n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
@@ -617,5 +617,120 @@ fn names_added_later_are_set_on_the_bridge() {
     assert!(
         h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// `[workshop]` for acme-web, as `chat_asks_for_its_apps_key_and_generates_each_mcp_key` sets it.
+fn with_workshop(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    let factory = dir.join("factories/acme-web");
+    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    let env = factory.join("instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
+    std::fs::write(&env, text).unwrap();
+}
+
+#[test]
+fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
+    let (root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "GH_TOKEN=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_FOREMAN_CLIENT_ID=id\n\
+         INDUSTRY_FOREMAN_CLIENT_SECRET=secret\n",
+    );
+    let mut said = Vec::new();
+    let mut p = Script::default();
+    run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let written = h
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    for (old, new, value) in [
+        (
+            "INDUSTRY_FOREMAN_APP_KEY",
+            "INDUSTRY_WORKSHOP_APP_KEY",
+            "key",
+        ),
+        (
+            "INDUSTRY_FOREMAN_CLIENT_ID",
+            "INDUSTRY_WORKSHOP_CLIENT_ID",
+            "id",
+        ),
+        (
+            "INDUSTRY_FOREMAN_CLIENT_SECRET",
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "secret",
+        ),
+    ] {
+        assert_eq!(
+            settings::envfile::value_of(&written, new).as_deref(),
+            Some(value),
+            "{written}"
+        );
+        assert!(
+            settings::envfile::value_of(&written, old).is_none(),
+            "{written}"
+        );
+        assert!(
+            said.iter()
+                .any(|m| m == &format!("{old} is now {new}: moved")),
+            "{said:?}"
+        );
+        assert!(!p.asked_hidden.iter().any(|a| a == new), "{new} was asked");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
+    let (root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "GH_TOKEN=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_WORKSHOP_CLIENT_ID=new\n\
+         INDUSTRY_FOREMAN_CLIENT_ID=old\n",
+    );
+    let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_ID"),
+        "{e}"
+    );
+    assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn init_refuses_a_workshop_secret_under_its_chat_era_name() {
+    let (root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "GH_TOKEN=a\nINDUSTRY_CHAT_APP_KEY=key\n",
+    );
+    let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
+    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
+    assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
     std::fs::remove_dir_all(root).unwrap();
 }

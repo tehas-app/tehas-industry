@@ -1,9 +1,0 @@
-[Unit]
-Description=industry-foreman: pull the settings clone every five minutes
-
-[Timer]
-OnBootSec=1min
-OnUnitActiveSec=5min
-
-[Install]
-WantedBy=timers.target

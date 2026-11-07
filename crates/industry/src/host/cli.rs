@@ -42,11 +42,11 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run init there, asking here
   doctor          the preflight and the check, and each factory's
                   machine against its size, changing nothing
-  upgrade         move this host's programs and foreman's skills to a
+  upgrade         move this host's programs and the workshop's skills to a
                   release: checked, kept as .prev, and put back when the
-                  check fails. Then, when foreman's container is there,
-                  foreman create gives it the new ones and restarts
-                  foreman. Factories and the concierge's container are
+                  check fails. Then, when the workshop's container is there,
+                  workshop create gives it the new ones and restarts
+                  the workshop. Factories and the concierge's container are
                   not touched: concierge create after it gives the
                   concierge the new ones
   secrets         set one secret, or list the names of a layer
@@ -60,7 +60,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run that died left. status says what holds the industry.
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, foreman create and wizard
+  run as industry with that factory's secrets, workshop create and wizard
   create as root with millwright's, and concierge create as industry with
   the shared secrets";
 
@@ -122,18 +122,18 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
     a
 }
 
-/// `systemd-run`'s arguments for `foreman create` as root, with the shared
-/// layer and, when the host has one, millwright's: foreman shares
+/// `systemd-run`'s arguments for `workshop create` as root, with the shared
+/// layer and, when the host has one, millwright's: the workshop shares
 /// millwright's gateway key. Root, not industry: it writes the gate's
 /// sudoers rule and the gate user's key, which only root may change.
 /// industry is in incus-admin, root on the host, so this gives nothing
 /// away.
-pub fn elevate_foreman(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "foreman")
+pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "workshop")
 }
 
-/// `systemd-run`'s arguments for `wizard create`, as `foreman create`'s: the
-/// wizard's keys are millwright's and foreman's, and it writes Caddy's names,
+/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
+/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
 /// which are root's.
 pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
     elevate_root(l, settings, millwright_layer, "wizard")
@@ -167,7 +167,7 @@ fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &s
 }
 
 /// `systemd-run`'s arguments for `concierge create` as the industry user,
-/// with the shared layer, where init puts the concierge's keys. Unlike `foreman
+/// with the shared layer, where init puts the concierge's keys. Unlike `workshop
 /// create` it changes nothing that is root's on the host.
 pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
     let mut a: Vec<String> = [
@@ -195,9 +195,9 @@ pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
     a
 }
 
-/// `foreman create` on a host init set up: run as root, without `--repo`.
-fn foreman(rest: &[String]) -> Option<ExitCode> {
-    as_root(rest, elevate_foreman)
+/// `workshop create` on a host init set up: run as root, without `--repo`.
+fn workshop(rest: &[String]) -> Option<ExitCode> {
+    as_root(rest, elevate_workshop)
 }
 
 /// `wizard create` on a host init set up: run as root, without `--repo`.
@@ -681,9 +681,25 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
             check_settings(&rest[1..])
         }
         "factory" => return factory(rest),
-        "foreman" => return foreman(rest),
-        // Foreman's name before the rename, for one release.
-        "chat" => return foreman(rest),
+        "workshop" => return workshop(rest),
+        // The workshop's name before the rename, for one release. A host's
+        // upgrade from foreman runs it, so it must do the same.
+        "foreman" => {
+            if rest.first().map(String::as_str) == Some("create") {
+                say("foreman create is workshop create's old name; running workshop create");
+            }
+            return workshop(rest);
+        }
+        // The chat era's name. A host's upgrade from it runs this, and is
+        // told the way on.
+        "chat" => {
+            say(&format!(
+                "chat create is the chat era's name for workshop create, which this release \
+                 no longer knows; {}",
+                settings::CHAT_ERA_UPGRADE
+            ));
+            return Some(ExitCode::from(78));
+        }
         "concierge" => return concierge(rest),
         "wizard" => return wizard(rest),
         "version" if rest.is_empty() => {

@@ -1,5 +1,5 @@
 //! The line's record: what one factory was allowed, what stood in its queue
-//! and how its millwright's shift went, as of one millwright pass. Foreman
+//! and how its millwright's shift went, as of one millwright pass. The workshop
 //! writes one each pass; `industry status` and the landing page show the
 //! latest of each factory, and [`table`] lays them out as one table.
 //!
@@ -34,7 +34,7 @@ pub struct Slots {
     /// Its size's concurrency.
     pub lanes: u32,
     /// What industry allows it now; none before industry's first decision
-    /// reached foreman.
+    /// reached the workshop.
     pub allowed: Option<u32>,
     /// The cycles its own status says are running.
     pub busy: u32,

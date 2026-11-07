@@ -10,9 +10,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use settings::Wizard;
 
-use crate::foreman::authority;
+use crate::workshop::authority;
 
-/// The gateway caller whose key the wizard uses: millwright's, as foreman
+/// The gateway caller whose key the wizard uses: millwright's, as the workshop
 /// does, so the wizard's pool must be millwright's.
 pub const CALLER: &str = settings::MILLWRIGHT;
 
@@ -21,16 +21,16 @@ pub const CALLER: &str = settings::MILLWRIGHT;
 pub struct Config {
     pub wizard: Wizard,
     pub gateway_url: String,
-    pub foreman: ForemanReach,
+    pub workshop: WorkshopReach,
     pub factories: BTreeMap<String, Factory>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ForemanReach {
-    /// Where foreman listens, on this machine.
+pub struct WorkshopReach {
+    /// Where the workshop listens, on this machine.
     pub url: String,
-    /// The landing site's origin, `[foreman] url`: foreman serves the
+    /// The landing site's origin, `[workshop] url`: the workshop serves the
     /// wizard's routes only to its host.
     pub landing: String,
 }
@@ -101,12 +101,12 @@ pub fn problems(c: &Config) -> Vec<String> {
         "a wizard limit of 0 lets no one in".to_owned(),
     );
     check(
-        settings::is_server_url(&c.foreman.url),
-        "foreman url is not an http(s) URL without a user or a query".to_owned(),
+        settings::is_server_url(&c.workshop.url),
+        "workshop url is not an http(s) URL without a user or a query".to_owned(),
     );
     check(
-        settings::is_origin(&c.foreman.landing) && authority(&c.foreman.landing).is_some(),
-        "foreman landing is not an origin".to_owned(),
+        settings::is_origin(&c.workshop.landing) && authority(&c.workshop.landing).is_some(),
+        "workshop landing is not an origin".to_owned(),
     );
     check(!c.factories.is_empty(), "no factory is named".to_owned());
     for (name, f) in &c.factories {
