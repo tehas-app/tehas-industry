@@ -3,9 +3,8 @@ The samples of tehas status --json, copied byte for byte from tehas
 tehas makes them from its own code and its tests keep them in step with it;
 its docs/specs/2026-10-24-status-json-contract.md says how.
 
-tag:    none yet; no release carries the files. Copy them again from the first
-        tag that does, and name it here.
-commit: 3d29b7df76835d1e351eebd81b4ce3e162e87b72 (tehas#693; the PR may still change it)
+tag:    v0.25.1
+commit: 9d4ffb87dd67d778a3906338802f22fe8d69fa09
 
 panels.json is the example of `tehas panel --json` in host/docs/api.md at tag
 v0.25.0 (section "tehas panel"), copied as it stands. tehas ships no api/
