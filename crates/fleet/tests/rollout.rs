@@ -11,10 +11,16 @@ use fleet::rollout::{self, Step, Stopped};
 use fleet::run::{Output, Runner};
 use testing::TestDir;
 
+/// Something another process does to the host while a step runs.
+type During = Option<(&'static str, Box<dyn FnOnce()>)>;
+
 /// Answers each program with its status, or an error for `missing`, and
 /// at every step tries the lock as another rollout would.
 struct Fake {
     layout: Layout,
+    /// Run once, while the step of this program runs: what another
+    /// process does to the host meanwhile.
+    during: RefCell<During>,
     fails: Vec<(&'static str, i32)>,
     missing: Vec<&'static str>,
     ran: RefCell<Vec<String>>,
@@ -26,6 +32,7 @@ impl Fake {
     fn new(layout: &Layout) -> Fake {
         Fake {
             layout: layout.clone(),
+            during: RefCell::new(None),
             fails: Vec::new(),
             missing: Vec::new(),
             ran: RefCell::new(Vec::new()),
@@ -35,6 +42,14 @@ impl Fake {
 
     fn call(&self, program: &str) -> io::Result<Output> {
         self.ran.borrow_mut().push(program.to_owned());
+        let now = self
+            .during
+            .borrow()
+            .as_ref()
+            .is_some_and(|(p, _)| *p == program);
+        if now && let Some((_, f)) = self.during.borrow_mut().take() {
+            f();
+        }
         let other = lock::take(&self.layout, &other());
         self.held
             .borrow_mut()
@@ -184,4 +199,198 @@ fn a_held_lock_runs_nothing_and_exits_75() {
         e.message()
     );
     assert!(fake.ran.borrow().is_empty());
+}
+
+const PLAN: &[u8] = br#"{"format":1,"industry":"tehas","settings":"","release":{"from":"","to":""},"factories":[]}"#;
+const SHOWN: fleet::Seconds = 1_794_000_000;
+
+fn key() -> fleet::keys::Key {
+    fleet::keys::Key::from_bytes(&[5; 32]).unwrap()
+}
+
+/// Two factories, each drained, moved and undrained. Only the drain of each
+/// is a step boundary.
+fn factories() -> Vec<Step> {
+    vec![
+        Step::check("check the host", "look", &[]),
+        Step::act("drain a", "drain-a", &[]),
+        Step::act("move a", "move-a", &[]).within(),
+        Step::act("undrain a", "undrain-a", &[]).within(),
+        Step::act("drain b", "drain-b", &[]),
+        Step::act("move b", "move-b", &[]).within(),
+        Step::act("undrain b", "undrain-b", &[]).within(),
+    ]
+}
+
+fn names(s: &[&str]) -> Vec<String> {
+    s.iter().map(|x| (*x).to_owned()).collect()
+}
+
+/// The check a rollout makes before each step: the ticket against the plan
+/// file the host has now, at the time `clock` gives.
+fn approval(
+    l: &Layout,
+    t: &fleet::ticket::Ticket,
+    clock: &RefCell<fleet::Seconds>,
+) -> Result<(), String> {
+    let plan = std::fs::read(l.plan_file()).map_err(|e| format!("the plan: {e}"))?;
+    fleet::ticket::verify(&key(), &plan, t, t.expires, *clock.borrow()).map_err(|e| e.to_string())
+}
+
+fn cancelled_after_a() -> Stopped {
+    Stopped::Cancelled {
+        why: String::new(),
+        done: names(&["check the host", "drain a", "move a", "undrain a"]),
+        left: names(&["drain b", "move b", "undrain b"]),
+    }
+}
+
+fn without_why(e: Stopped) -> (Stopped, String) {
+    match e {
+        Stopped::Cancelled { why, done, left } => (
+            Stopped::Cancelled {
+                why: String::new(),
+                done,
+                left,
+            },
+            why,
+        ),
+        e => panic!("not cancelled: {e:?}"),
+    }
+}
+
+#[test]
+fn an_unlock_mid_step_stops_the_run_at_the_next_boundary_with_no_factory_drained() {
+    let dir = TestDir::new("fleet-rollout");
+    let l = host(&dir);
+    std::fs::write(l.plan_file(), PLAN).unwrap();
+    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let clock = RefCell::new(SHOWN + 1);
+    let fake = Fake::new(&l);
+    let unlocked = l.clone();
+    // The unlock comes from another process while a's move runs.
+    *fake.during.borrow_mut() = Some((
+        "move-a",
+        Box::new(move || {
+            let u = fleet::unlock::void_and_clear(&unlocked, "tehas", false).unwrap();
+            assert!(matches!(u.lock, fleet::unlock::Lock::Held(_)), "{u:?}");
+        }),
+    ));
+    let e = rollout::run_while(
+        &fake,
+        &l,
+        &me(),
+        &factories(),
+        &mut || approval(&l, &t, &clock),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(e.code(), 1);
+    let message = e.message();
+    assert!(message.contains("nothing cut short"), "{message}");
+    assert!(
+        message.contains("Done: check the host; drain a; move a; undrain a"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Not done: drain b; move b; undrain b"),
+        "{message}"
+    );
+    let (e, why) = without_why(e);
+    assert_eq!(e, cancelled_after_a());
+    assert!(why.contains("the plan"), "{why}");
+    // The step running finished, a's undrain ran, b was never drained.
+    assert_eq!(
+        *fake.ran.borrow(),
+        ["look", "drain-a", "move-a", "undrain-a"]
+    );
+    assert!(free(&l));
+}
+
+#[test]
+fn an_expired_ticket_stops_the_run_the_same_way() {
+    let dir = TestDir::new("fleet-rollout");
+    let l = host(&dir);
+    std::fs::write(l.plan_file(), PLAN).unwrap();
+    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let clock = std::rc::Rc::new(RefCell::new(SHOWN + 1));
+    let fake = Fake::new(&l);
+    let later = clock.clone();
+    *fake.during.borrow_mut() = Some((
+        "move-a",
+        Box::new(move || *later.borrow_mut() = t_expires()),
+    ));
+    let e = rollout::run_while(
+        &fake,
+        &l,
+        &me(),
+        &factories(),
+        &mut || approval(&l, &t, &clock),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    let (e, why) = without_why(e);
+    assert_eq!(e, cancelled_after_a());
+    assert!(why.contains("expired"), "{why}");
+    assert_eq!(
+        *fake.ran.borrow(),
+        ["look", "drain-a", "move-a", "undrain-a"]
+    );
+    assert!(free(&l));
+}
+
+fn t_expires() -> fleet::Seconds {
+    SHOWN + fleet::ticket::TICKET_LIFE
+}
+
+#[test]
+fn an_unlock_before_the_start_runs_nothing() {
+    let dir = TestDir::new("fleet-rollout");
+    let l = host(&dir);
+    std::fs::write(l.plan_file(), PLAN).unwrap();
+    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let clock = RefCell::new(SHOWN + 1);
+    fleet::unlock::void_and_clear(&l, "tehas", false).unwrap();
+    let fake = Fake::new(&l);
+    let e = rollout::run_while(
+        &fake,
+        &l,
+        &me(),
+        &factories(),
+        &mut || approval(&l, &t, &clock),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    let (e, _) = without_why(e);
+    assert!(
+        matches!(&e, Stopped::Cancelled { done, left, .. } if done.is_empty() && left.len() == 7),
+        "{e:?}"
+    );
+    assert!(fake.ran.borrow().is_empty());
+    assert!(free(&l));
+}
+
+#[test]
+fn a_holding_approval_runs_every_step() {
+    let dir = TestDir::new("fleet-rollout");
+    let l = host(&dir);
+    std::fs::write(l.plan_file(), PLAN).unwrap();
+    let t = fleet::ticket::sign(&key(), PLAN, SHOWN);
+    let clock = RefCell::new(SHOWN + 1);
+    let fake = Fake::new(&l);
+    let mut asked = 0;
+    rollout::run_while(
+        &fake,
+        &l,
+        &me(),
+        &factories(),
+        &mut || {
+            asked += 1;
+            approval(&l, &t, &clock)
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(fake.ran.borrow().len(), 7);
+    assert_eq!(asked, 3, "before the check and before each drain");
 }

@@ -178,7 +178,7 @@ pub fn take(layout: &Layout, holder: &Holder) -> Result<File, Locked> {
     Ok(file)
 }
 
-fn read(file: &mut File) -> Option<Holder> {
+pub(crate) fn read(file: &mut File) -> Option<Holder> {
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     Holder::parse(&text)

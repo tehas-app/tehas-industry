@@ -1061,3 +1061,22 @@ fn gate_history_refuses_an_operator_edited_cursor_of_a_fantastic_length() {
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("longer than"), "{err}");
 }
+
+/// The host side of industry-fleet's unlock is the operator's, run as
+/// industry over `sudo`. The gate's list stays as it is and admits none of
+/// it.
+#[test]
+fn gate_refuses_the_fleet_commands() {
+    let c = chat();
+    for command in [
+        "fleet unlock acme-web",
+        "fleet unlock --force acme-web",
+        "fleet status acme-web",
+        "fleet unlock tehas",
+        "unlock acme-web",
+        "unlock --force acme-web",
+        "factory fleet unlock acme-web",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command}");
+    }
+}
