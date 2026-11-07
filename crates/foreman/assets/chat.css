@@ -95,6 +95,7 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }
 .me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }
 .who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }
+.sender { align-self: flex-start; background: var(--surface); border: var(--edge) dashed var(--line); border-bottom-left-radius: calc(var(--radius) / 2); }
 .ask { background: var(--stage-stop-soft); border-color: color-mix(in srgb, var(--stage-stop) 30%, transparent); }
 .ask .who { color: var(--stage-stop); font-weight: 500; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -153,9 +154,11 @@ button.btn:disabled:hover { border-color: var(--line); color: var(--text); }
 /* The queue */
 .queue { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
 .label { font-size: var(--type-small); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); margin: 0 0 7px; }
-.list.prio { flex-direction: row; border: 1.5px dashed color-mix(in srgb, var(--good) 40%, transparent); background: var(--accent-soft); border-radius: calc(var(--radius) * 1.5); padding: 8px; min-height: 54px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+/* Two cards a row at most, and one a row once half the strip is under
+   240px: three side by side left each title too narrow to read. The 5px
+   leaves room for the 8px gap without rounding a second column away. */
+.list.prio { border: 1.5px dashed color-mix(in srgb, var(--good) 40%, transparent); background: var(--accent-soft); border-radius: calc(var(--radius) * 1.5); padding: 8px; min-height: 54px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(240px, calc(50% - 5px))), 1fr)); gap: 8px; align-items: start; }
 .list.prio:empty::before { content: "Drop an item here to make it go next"; color: var(--text-faint); font-size: max(var(--type-small), 12px); padding: 8px 6px; }
-.list.prio > .item { flex: 1 1 240px; max-width: 100%; }
 .next { font-size: max(var(--type-small), 12px); color: var(--text-quiet); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: var(--radius); padding: 7px 11px; }
 .next b { color: var(--text-cool); }
 .next.is-paused { color: var(--stage-review); background: var(--stage-review-soft); }

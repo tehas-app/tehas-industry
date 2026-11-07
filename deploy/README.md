@@ -107,6 +107,7 @@ decided on its last turn.
 | `/var/lib/industry-gate` | The home of `industry-gate`, foreman's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
+| `/var/lib/industry/state/fleet` | `industry-fleet`'s rollout lock, `fleet.lock`, held by the one rollout unit running, the plan file a person is asked about, and `plan.void`, the plan an unlock voided. `industry fleet unlock|status` reads and writes here, as industry, and nowhere else |
 | The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` and `history/<project>/archive.lock` beside it. Nothing prunes it: it grows with the factories |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
@@ -163,6 +164,18 @@ from it, or remove it, then run `create` again.
 older than v0.10.0 has no installer and is refused before any machine is
 touched.
 
+With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
+"Archiving a factory's history") after the drain and before `tehas update`,
+also with `--no-drain`. A run that fails, at the export, the copy or the
+fetch of the analytics, stops the upgrade there: the factory stays drained
+and is not moved, so a release that starts an empty analytics file cannot
+lose what was not copied. A warehouse that does not take the copy does not
+stop it: the copy waits in the archive. The upgrade holds the project's
+`archive.lock` from before the drain to its end, and an archive that holds it
+already stops the upgrade before the drain. A missing archive directory, or
+`[warehouse]` with no key, stops it before anything is written. Without
+`[archive]` the upgrade says that nothing is archived and goes on.
+
 Without `--tag`, an upgrade from a release first asks GitHub for the newest
 release of `release_repo`, with no token, so that repository must be public.
 When it is newer than the tag in `factory.toml`, the upgrade writes it into
@@ -179,8 +192,9 @@ another `upgrade --tag`.
 
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
-holds, a person's or a drain, is left alone. It runs only `tehas update --to
-<tag>` and checks the tag the factory then reports. It does not run the
+holds, a person's or a drain, is left alone. It runs only the archive job
+(with `[archive]`) and `tehas update --to <tag>`, and checks the tag the
+factory then reports. It does not run the
 install again, because `tehas setup` under running cycles is not proven safe,
 so a change to the instance or the tokens needs `industry factory create`.
 Use it only for a release that updates without a drain, and only for a factory
@@ -285,7 +299,27 @@ What it does, in order:
 4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into
    `<dir>/history/<project>/cycles/`, and removes `<tmp>` from the machine;
 5. writes the export's `next` as the new cursor, only after the copy is in
-   place, and by a temporary file of the run's own renamed over the name.
+   place, and by a temporary file of the run's own renamed over the name;
+6. when the factory's `tehas api --json` names `analytics`, runs `tehas
+   analytics export <tmp>/analytics.db --json` before `<tmp>` is removed and
+   pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
+   being ten digits of Unix seconds. Exit 69 from tehas is analytics off and
+   is said, not a failure; any other failure of the fetch fails the run,
+   after the cursor has moved;
+7. posts every waiting copy of the project, oldest first, to `[warehouse]
+   url`'s `/v1/analytics/<project>` with `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`
+   from the secrets' `industry.env`, and deletes each one the warehouse
+   answers 200. A warehouse that does not answer or answers 5xx leaves the
+   rest waiting for the next run; a 4xx (422: an unknown schema version)
+   leaves that copy and keeps the reason for `industry status`. Neither fails
+   the run. Without `[warehouse]` the copies wait and the run says so.
+
+The loop shows under a factory on `industry status` a last copy older than
+seven days, copies that waited longer than seven days, copies no
+`[warehouse]` takes, and the warehouse's last refusal while its copy waits.
+With `[warehouse]`, the run reads the key from `industry.env` in `--secrets
+DIR` or in the unit's credentials (`CREDENTIALS_DIRECTORY`), and exits 78
+before it touches the machine when there is none.
 
 So a run that fails at the export or the copy leaves the cursor where it was
 and those cycles are copied again next time; it never skips a cycle. What a
@@ -308,9 +342,9 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-Nothing runs it on a schedule yet (epic #244's part 3), and it does not copy
-the analytics database (#58). Until the timer exists, run it by hand, or from
-a timer of your own:
+`industry factory upgrade` runs it too, before it moves the factory. Nothing
+runs it on a schedule yet (epic #244's part 3). Until the timer exists, run
+it by hand, or from a timer of your own:
 
 ```
 sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings
@@ -669,8 +703,34 @@ foreman reads each factory's MCP server over the bridge.
 ### Senders
 
 A sender is a program that may message a factory's session with a key of its
-own (spec `docs/specs/2026-11-01-chat-messages.md`). The route that takes the
-messages comes in a later release; this one knows the senders and their keys.
+own (spec `docs/specs/2026-11-01-chat-messages.md`). It posts to
+`POST /api/<factory>/messages` on the chat's site with
+`Authorization: Bearer <key>` and `{"text": "..."}`, and gets 202 and the
+message's id. The route needs no GitHub sign-in: the key is its check. No key
+or a wrong one is 401, a factory the sender is not listed for is 403, a text
+over 8 KiB is 413, and more than 10 messages an hour to one factory is 429.
+The session gets the message framed as a program's, never the
+administrator's, and the chat shows it with the sender's name. Whoever holds
+control of the chat keeps it.
+
+Keep the key off the command line, in a header file curl reads:
+
+```
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat sender-key)" > sender-header)
+curl -sS -H @sender-header -H 'content-type: application/json' \
+  -d '{"text": "hold #12 until the release"}' \
+  https://chat.<domain>/api/tehas/messages
+```
+
+The answer to it is read with the same key, by the id:
+
+```
+curl -sS -H @sender-header https://chat.<domain>/api/tehas/messages/412
+```
+
+It is `{"state": "waiting"}` until the turn that took the message ends, then
+`{"state": "answered", "answer": "..."}` with the millwright's reply. A sender
+reads only its own messages: another's id is 404.
 
 To add one:
 

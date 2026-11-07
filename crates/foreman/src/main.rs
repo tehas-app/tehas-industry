@@ -25,7 +25,7 @@ use foreman::session::{self, Passed, Reach, Session, Spec};
 use foreman::shift::{self, Shift};
 use foreman::store::Store;
 use foreman::watch::{self, Gate, Watched};
-use foreman::web::{App, Sink};
+use foreman::web::{self, App, Sink};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
@@ -366,6 +366,8 @@ struct Ready {
     wizard: Option<auth::WizardAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<foreman::milestones::Setup>,
+    /// The programs that may message the sessions, with their keys.
+    senders: Vec<web::Sender>,
     /// What each factory's line record takes from the settings, and the
     /// passes its session tells of.
     lines: BTreeMap<String, record::Setup>,
@@ -421,12 +423,25 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ));
     }
     secret(GATE_KEY, &mut problems);
-    // Read so a sender with no key stops the start; the route that takes
-    // them is the next part of the spec. Scrubbed like every other secret.
-    match config::sender_keys(&s.secrets, foreman.senders.keys()) {
-        Ok(keys) => keys.values().for_each(|k| scrub.add(k)),
-        Err(p) => problems.extend(p),
-    }
+    // A sender with no key stops the start. Scrubbed like every other
+    // secret.
+    let senders = match config::sender_keys(&s.secrets, foreman.senders.keys()) {
+        Ok(keys) => keys
+            .into_iter()
+            .map(|(name, key)| {
+                scrub.add(&key);
+                web::Sender {
+                    factories: foreman.senders[&name].factories.iter().cloned().collect(),
+                    name,
+                    key,
+                }
+            })
+            .collect(),
+        Err(p) => {
+            problems.extend(p);
+            Vec::new()
+        }
+    };
     // The wizard's routes take only its key, so without one they stay shut
     // and foreman does not start.
     let wizard = settings.wizard.as_ref().and_then(|w| {
@@ -510,7 +525,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             record::Setup {
                 fresh_for: i64::from(fresh_for),
                 lanes,
-                feed: session::feed(&reach.instance_env),
+                feed: foreman::feed::read(&reach.instance_env),
             },
         );
         let mut env = session::pi_env(name, &reach);
@@ -522,6 +537,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
+            instance_env: Some(reach.instance_env.clone()),
             args: session::pi_args(&s.state, &foreman.model),
             env,
             state: s.state.clone(),
@@ -572,6 +588,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         origin: foreman.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
+        senders,
         milestones,
         oauth,
         wizard,
@@ -676,6 +693,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
+    app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
     }

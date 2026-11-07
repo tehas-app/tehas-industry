@@ -249,3 +249,22 @@ fn the_gate_user_has_a_shell_and_no_group() {
         }
     }
 }
+
+#[test]
+fn every_state_directory_is_the_industry_users_at_0750() {
+    let l = lines(&[]);
+    for part in ["loop", "millwright", "gateway", "fleet"] {
+        position(
+            &l,
+            &format!("install -d -m 0750 -o industry -g industry /var/lib/industry/state/{part}"),
+        );
+    }
+    // Rooted like the rest of the layout, so a test host keeps it inside.
+    let under = steps(
+        &Layout::under(std::path::Path::new("/tmp/x")),
+        &report(&[]),
+        true,
+    );
+    assert!(under.iter().any(|s| s.program == "install"
+        && s.args.last().map(String::as_str) == Some("/tmp/x/var/lib/industry/state/fleet")));
+}

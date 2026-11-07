@@ -547,3 +547,239 @@ fn a_refused_call_names_the_url_and_the_key_file() {
     );
     assert!(!err.contains(&dir.display().to_string()), "{err}");
 }
+
+/// A fake chat (foreman) for `chat-send`: `POST /api/tehas/messages` with
+/// the sender's key gives the id 412, and `GET /api/tehas/messages/412` is
+/// waiting for the first `waits` reads, then answered with `answer`, or
+/// waiting for ever when `answer` is None.
+struct FakeChat {
+    url: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+}
+
+impl FakeChat {
+    fn posted(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m == "POST")
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    }
+
+    fn reads(&self) -> usize {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m == "GET")
+            .count()
+    }
+}
+
+fn fake_chat(waits: usize, answer: Option<&str>) -> FakeChat {
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::{Request, Response};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let answer = answer.map(str::to_owned);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let record = record.clone();
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                        let record = record.clone();
+                        let answer = answer.clone();
+                        async move {
+                            let method = req.method().to_string();
+                            let path = req.uri().path().to_owned();
+                            let keyed = req
+                                .headers()
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                == Some(&format!("Bearer {KEY}"));
+                            let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                            let reads = {
+                                let mut seen = record.lock().unwrap();
+                                seen.push((method.clone(), path.clone(), body));
+                                seen.iter().filter(|(m, _, _)| m == "GET").count()
+                            };
+                            let (status, reply) = if !keyed {
+                                (401, json!({"error": "a sender's key is needed"}))
+                            } else {
+                                match (method.as_str(), path.as_str()) {
+                                    ("POST", "/api/tehas/messages") => (202, json!({"id": 412})),
+                                    ("GET", "/api/tehas/messages/412") => match &answer {
+                                        Some(a) if reads > waits => {
+                                            (200, json!({"state": "answered", "answer": a}))
+                                        }
+                                        _ => (200, json!({"state": "waiting"})),
+                                    },
+                                    _ => (404, json!({"error": "not found"})),
+                                }
+                            };
+                            Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(status)
+                                    .header("content-type", "application/json")
+                                    .body(Full::new(bytes::Bytes::from(reply.to_string())))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    });
+    FakeChat {
+        url: format!("http://127.0.0.1:{port}"),
+        seen,
+    }
+}
+
+/// `chat-send` with `text` on standard input, the chat at `url` and the key
+/// file `key`, with no MCP settings at all: the verb needs none.
+fn chat_send(url: Option<&str>, key: Option<&Path>, args: &[&str], text: &str) -> Output {
+    use std::io::Write;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_industry-mcp"));
+    cmd.arg("chat-send")
+        .args(args)
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env_remove("MW_CHAT_URL")
+        .env_remove("MW_CHAT_KEY_FILE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(u) = url {
+        cmd.env("MW_CHAT_URL", u);
+    }
+    if let Some(k) = key {
+        cmd.env("MW_CHAT_KEY_FILE", k);
+    }
+    let mut child = cmd.spawn().unwrap();
+    // The command may stop before it reads, on a setting that is missing.
+    let _ = child.stdin.take().unwrap().write_all(text.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn chat_send_prints_the_answer_to_its_message() {
+    let chat = fake_chat(2, Some("Noted: #12 waits for the release."));
+    let dir = key_dir("chat-answer");
+    let out = chat_send(
+        Some(&chat.url),
+        Some(&dir.join("key")),
+        &["tehas", "--wait", "30"],
+        "hold #12 until the release\n",
+    );
+    assert_eq!(stdout(&out), "Noted: #12 waits for the release.\n");
+    assert_eq!(
+        chat.posted(),
+        [json!({"text": "hold #12 until the release\n"})]
+    );
+    assert_eq!(chat.reads(), 3);
+}
+
+#[test]
+fn chat_send_answered_with_nothing_new_prints_nothing() {
+    let chat = fake_chat(0, Some(""));
+    let dir = key_dir("chat-nothing");
+    let out = chat_send(Some(&chat.url), Some(&dir.join("key")), &["tehas"], "ping");
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn chat_send_that_runs_out_says_the_message_was_delivered() {
+    let chat = fake_chat(0, None);
+    let dir = key_dir("chat-timeout");
+    let out = chat_send(
+        Some(&chat.url),
+        Some(&dir.join("key")),
+        &["tehas", "--wait", "1"],
+        "hold #12",
+    );
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("message 412 was delivered to tehas"), "{err}");
+    assert!(err.contains("no answer in 1 seconds"), "{err}");
+    assert!(out.stdout.is_empty());
+    assert_eq!(chat.posted().len(), 1);
+}
+
+#[test]
+fn chat_send_without_its_settings_exits_78_and_sends_nothing() {
+    let chat = fake_chat(0, Some("x"));
+    let dir = key_dir("chat-missing");
+    let gone = dir.join("no-such-key");
+    for (url, key) in [
+        (Some(chat.url.as_str()), Some(gone.as_path())),
+        (Some(chat.url.as_str()), None),
+        (None, Some(dir.join("key").as_path())),
+    ] {
+        let out = chat_send(url, key, &["tehas"], "hold #12");
+        assert_eq!(out.status.code(), Some(78), "{url:?} {key:?}: {out:?}");
+    }
+    assert!(chat.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn chat_send_with_a_key_the_chat_refuses_exits_77_without_the_key() {
+    let chat = fake_chat(0, Some("x"));
+    let dir = TestDir::new("industry-mcp-verbs-chat-refused");
+    std::fs::write(dir.join("INDUSTRY_FOREMAN_SENDER_OTHER"), "wrong-key\n").unwrap();
+    let out = chat_send(
+        Some(&chat.url),
+        Some(&dir.join("INDUSTRY_FOREMAN_SENDER_OTHER")),
+        &["tehas"],
+        "hold #12",
+    );
+    assert_eq!(out.status.code(), Some(77), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("refused the key: 401"), "{err}");
+    assert!(
+        err.contains("MW_CHAT_KEY_FILE INDUSTRY_FOREMAN_SENDER_OTHER"),
+        "{err}"
+    );
+    assert!(!err.contains("wrong-key"), "{err}");
+    assert!(!err.contains(&dir.display().to_string()), "{err}");
+}
+
+#[test]
+fn chat_send_takes_a_name_text_and_a_bounded_wait() {
+    let chat = fake_chat(0, Some("x"));
+    let dir = key_dir("chat-args");
+    let key = dir.join("key");
+    for (args, text) in [
+        (&["Not_A_Name"][..], "hold"),
+        (&["tehas", "--wait", "0"][..], "hold"),
+        (&["tehas", "--wait", "3601"][..], "hold"),
+        (&["tehas", "--wait"][..], "hold"),
+        (&["tehas"][..], " \n"),
+    ] {
+        let out = chat_send(Some(&chat.url), Some(&key), args, text);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
+    }
+    let long = "x".repeat(8 * 1024 + 1);
+    let out = chat_send(Some(&chat.url), Some(&key), &["tehas"], &long);
+    assert_eq!(out.status.code(), Some(64), "{out:?}");
+    assert!(chat.seen.lock().unwrap().is_empty());
+}

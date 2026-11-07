@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, FactoryMachine, GithubApp, Instance, Settings, Source, concurrency_in_env,
-    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
-    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, FactoryMachine, FleetIndustry, GithubApp, Instance, Settings, Source,
+    concurrency_in_env, credentials_in_models, credentials_in_settings, env_is_readable, env_value,
+    instance_in_env, is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env,
+    secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -3591,6 +3592,287 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     );
 }
 
+// --- The apps industry deploys: `[[app]]` ------------------------------------
+
+fn with_app(repo: &Repo, entry: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}\n[[app]]\n{entry}"));
+}
+
+/// The settings load, the app is left out, and `says` is a note of it.
+fn app_dropped(repo: &Repo, app: &str, says: &str) -> settings::Settings {
+    let s = match repo.load() {
+        Ok(s) => s,
+        Err(problems) => panic!("refused; expected a note {says:?}: {problems:#?}"),
+    };
+    assert!(!s.apps.contains_key(app), "{app:?} loaded: {:#?}", s.apps);
+    let at = format!("industry.toml: app {app:?}: ");
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.starts_with(&at) && n.contains(says)),
+        "{says:?} not in {:#?}",
+        s.notes
+    );
+    s
+}
+
+const APP: &str =
+    "name = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n";
+
+#[test]
+fn an_app_loads_beside_the_other_sections() {
+    let repo = front_repo();
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    with_app(&repo, APP);
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.apps["billing"],
+        settings::App {
+            name: "billing".to_owned(),
+            repo: "acme/billing".to_owned(),
+            factory: "acme-web".to_owned(),
+            schema_floor: 3,
+        }
+    );
+    assert_eq!(s.pools["main"].ceiling, 4);
+    assert_eq!(s.developers["alice"].project, "acme-web");
+    assert!(settings::front(repo.path()).is_ok(), "[front] still reads");
+}
+
+#[test]
+fn apps_are_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(repo.load().unwrap().apps.is_empty());
+}
+
+#[test]
+fn an_app_is_checked() {
+    let entry = |name: &str, repo: &str, factory: &str, floor: &str| {
+        format!("name = {name:?}\nrepo = {repo:?}\nfactory = {factory:?}\n{floor}")
+    };
+    let floor = "schema_floor = 3\n";
+    for (entry, name, says) in [
+        (
+            entry("Billing", "acme/billing", "acme-web", floor),
+            "Billing",
+            "not a name",
+        ),
+        (
+            entry("billing", "acme", "acme-web", floor),
+            "billing",
+            "repo \"acme\" is not owner/name",
+        ),
+        (
+            entry("billing", "acme/..", "acme-web", floor),
+            "billing",
+            "is not owner/name",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-nope", floor),
+            "billing",
+            "factory \"acme-nope\" is not a factory of factories/",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-web", ""),
+            "billing",
+            "no schema_floor",
+        ),
+        (
+            entry(
+                "billing",
+                "acme/billing",
+                "acme-web",
+                "schema_floor = \"3\"\n",
+            ),
+            "billing",
+            "is not a whole number",
+        ),
+        (
+            entry("billing", "acme/billing", "acme-web", "schema_floor = -1\n"),
+            "billing",
+            "is not a whole number",
+        ),
+        (
+            entry(
+                "billing",
+                "acme/billing",
+                "acme-web",
+                "schema_floor = 2.5\n",
+            ),
+            "billing",
+            "is not a whole number",
+        ),
+        (
+            entry("acme-web", "acme/billing", "acme-web", floor),
+            "acme-web",
+            "factory \"acme-web\"'s name",
+        ),
+        (
+            entry("millwright", "acme/billing", "acme-web", floor),
+            "millwright",
+            "\"millwright\" is one of industry's own names",
+        ),
+        (
+            entry("industry", "acme/billing", "acme-web", floor),
+            "industry",
+            "\"industry\" is one of industry's own names",
+        ),
+        (
+            entry("chat", "acme/billing", "acme-web", floor),
+            "chat",
+            "\"chat\" is one of industry's own names",
+        ),
+        (format!("{APP}token = \"x\"\n"), "billing", "unknown field"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_app(&repo, &entry);
+        app_dropped(&repo, name, says);
+    }
+}
+
+#[test]
+fn a_key_twice_in_an_app_is_not_toml() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(&repo, &format!("{APP}schema_floor = 4\n"));
+    refused(&repo, "duplicate key");
+}
+
+#[test]
+fn each_defect_of_an_app_is_its_own_note() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(
+        &repo,
+        "name = \"Billing\"\nrepo = \"acme\"\nfactory = \"acme-nope\"\nschema_floor = \"x\"\n",
+    );
+    for says in [
+        "not a name",
+        "repo \"acme\" is not owner/name",
+        "factory \"acme-nope\" is not a factory",
+        "schema_floor \"x\" is not a whole number",
+    ] {
+        app_dropped(&repo, "Billing", says);
+    }
+}
+
+#[test]
+fn a_bad_app_is_left_out_and_the_rest_loads() {
+    let repo = front_repo();
+    repo.factory("acme-api").factory("acme-ops");
+    with_app(&repo, APP);
+    with_app(
+        &repo,
+        "name = \"ledger\"\nrepo = \"acme/ledger\"\nfactory = \"acme-api\"\n",
+    );
+    with_app(
+        &repo,
+        "name = \"audit\"\nrepo = \"acme/audit\"\nfactory = \"acme-ops\"\nschema_floor = 0\n",
+    );
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    let s = app_dropped(
+        &repo,
+        "ledger",
+        "no schema_floor; it has no default, so set it",
+    );
+    assert_eq!(
+        s.apps.keys().collect::<Vec<_>>(),
+        ["audit", "billing"],
+        "the other apps load"
+    );
+    assert_eq!(s.pools["main"].ceiling, 4);
+    assert_eq!(s.developers["alice"].project, "acme-web");
+    assert!(s.factories.contains_key("acme-api"));
+    assert!(
+        !s.notes
+            .iter()
+            .any(|n| n.contains("app \"billing\"") || n.contains("app \"audit\"")),
+        "the good apps have no note: {:#?}",
+        s.notes
+    );
+}
+
+#[test]
+fn an_app_without_a_name_is_noted() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(
+        &repo,
+        "repo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n",
+    );
+    let s = repo.load().unwrap();
+    assert!(s.apps.is_empty());
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.starts_with("industry.toml: app: ") && n.contains("name")),
+        "{:#?}",
+        s.notes
+    );
+}
+
+#[test]
+fn an_app_is_named_once() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_app(&repo, APP);
+    with_app(&repo, &APP.replace("acme-web", "acme-api"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.apps["billing"].factory, "acme-web", "the first one stays");
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n == "industry.toml: app \"billing\": twice"),
+        "{:#?}",
+        s.notes
+    );
+}
+
+#[test]
+fn a_factory_takes_one_app() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_app(&repo, APP);
+    with_app(&repo, &APP.replace("billing", "ledger"));
+    let s = app_dropped(
+        &repo,
+        "ledger",
+        "factory \"acme-web\" is app \"billing\"'s already",
+    );
+    assert_eq!(s.apps["billing"].factory, "acme-web");
+}
+
+#[test]
+fn the_examples_commented_app_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[[app]]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let s = repo.load().unwrap();
+    let app = &s.apps["billing"];
+    assert_eq!(app.factory, "acme-web");
+    assert_eq!(app.schema_floor, 3);
+}
+
 // --- Ticket state: `tickets` (spec 2026-11-05-ticket-state.md) ---------------
 
 #[test]
@@ -4096,6 +4378,86 @@ fn developers_are_on_while_the_developers_field_is_not_empty() {
     feature_follows_its_field(s, "developers", |s| s.developers.clear());
 }
 
+// --- The warehouse ----------------------------------------------------------
+
+const WAREHOUSE: &str = "\n[warehouse]\nurl = \"http://192.0.2.1:7480/\"\n";
+
+#[test]
+fn warehouse_is_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
+    assert_eq!(repo.load().unwrap().warehouse, None);
+}
+
+/// The URL loads with its trailing slash taken off, so the job's path is
+/// added once.
+#[test]
+fn warehouse_loads_its_url() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
+    assert_eq!(
+        repo.load().unwrap().warehouse,
+        Some(settings::Warehouse {
+            url: "http://192.0.2.1:7480".to_owned()
+        })
+    );
+}
+
+/// No key rides in the URL, and nothing that is not an http(s) address loads.
+#[test]
+fn warehouse_refuses_a_url_that_is_not_one() {
+    for bad in [
+        "192.0.2.1:7480",
+        "ftp://192.0.2.1",
+        "http://",
+        "http://key@192.0.2.1:7480",
+        "http://192.0.2.1:7480/?key=x",
+        "http://192.0.2.1 :7480",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{ARCHIVE}\n[warehouse]\nurl = {bad:?}\n"),
+        );
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: warehouse url {bad:?} is not an http(s) URL without a user or a query"
+            ),
+        );
+    }
+}
+
+/// The copies wait in the archive, so a warehouse with no archive is refused
+/// (AGENTS.md rule 2) rather than loading with nowhere to post from.
+#[test]
+fn warehouse_needs_the_archive() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{WAREHOUSE}"));
+    refused(
+        &repo,
+        "industry.toml: [warehouse] needs [archive]: the analytics copies wait there",
+    );
+}
+
+/// The key is a secret and never a setting: a `key` here is refused.
+#[test]
+fn warehouse_refuses_a_key_or_any_other_field() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}key = \"x\"\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].contains("unknown field `key`"), "{problems:#?}");
+}
+
 #[test]
 fn archive_is_on_while_the_archive_field_is_some() {
     let repo = Repo::new();
@@ -4128,4 +4490,163 @@ fn the_hop_by_hop_headers_are_these_nine() {
             "upgrade",
         ]
     );
+}
+
+// --- The industries industry-fleet drives -----------------------------------
+
+const FLEET: &str = "\n[fleet]\n[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"v0.10.2\"\n";
+
+/// A repository with one factory and `fleet` appended to its industry.toml.
+fn fleet_repo(fleet: &str) -> Repo {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{fleet}"));
+    repo
+}
+
+/// A file without `[fleet]` loads, and gives no fleet.
+#[test]
+fn fleet_is_optional() {
+    let s = fleet_repo("").load().unwrap();
+    assert_eq!(s.fleet, None);
+}
+
+#[test]
+fn a_fleet_loads() {
+    let fleet = fleet_repo(FLEET).load().unwrap().fleet.unwrap();
+    assert_eq!(
+        fleet.industries,
+        std::collections::BTreeMap::from([(
+            "acme".to_owned(),
+            FleetIndustry {
+                factories: vec!["acme-web".to_owned()],
+                tag: Some("v0.10.2".to_owned()),
+            }
+        )])
+    );
+}
+
+/// `tag` is optional: without it the industry loads with none.
+#[test]
+fn a_fleet_tag_is_optional() {
+    let repo = fleet_repo("\n[fleet.acme]\nfactories = [\"acme-web\"]\n");
+    let fleet = repo.load().unwrap().fleet.unwrap();
+    assert_eq!(fleet.industries["acme"].tag, None);
+}
+
+/// Each case is refused with exactly one problem, which says `says`.
+#[test]
+fn fleet_refuses() {
+    let two =
+        "\n[fleet.acme]\nfactories = [\"acme-web\"]\n[fleet.other]\nfactories = [\"acme-web\"]\n";
+    for (fleet, says) in [
+        (
+            "\n[fleet]\n",
+            "industry.toml: fleet industries is empty; name the industries industry-fleet drives",
+        ),
+        (
+            "\n[fleet.acme]\nfactories = [\"acme-site\"]\n",
+            "industry.toml: fleet factory \"acme-site\" is not in factories/",
+        ),
+        (
+            two,
+            "industry.toml: fleet factory \"acme-web\" is named twice, under \"acme\" and \"other\"",
+        ),
+        (
+            "\n[fleet.acme]\nfactories = [\"acme-web\", \"acme-web\"]\n",
+            "industry.toml: fleet factory \"acme-web\" is named twice under \"acme\"",
+        ),
+        (
+            "\n[fleet.Acme]\nfactories = [\"acme-web\"]\n",
+            "industry.toml: fleet industry \"Acme\" is not a name (lowercase letters, digits and -)",
+        ),
+        (
+            "\n[fleet.acme]\nfactories = [\"Acme_Web\"]\n",
+            "industry.toml: fleet factory \"Acme_Web\" is not a name (lowercase letters, digits and -)",
+        ),
+        (
+            "\n[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"latest\"\n",
+            "industry.toml: fleet industry \"acme\" tag \"latest\" is not a release tag (vX.Y.Z)",
+        ),
+        (
+            "\n[fleet.acme]\ntag = \"v0.10.2\"\n",
+            "industry.toml: fleet industry \"acme\" needs factories",
+        ),
+        (
+            "\n[fleet.acme]\nfactories = []\n",
+            "industry.toml: fleet industry \"acme\" factories is empty",
+        ),
+        // deny_unknown_fields, asserted for this section's tables.
+        (
+            "\n[fleet.acme]\nfactories = [\"acme-web\"]\nhost = \"x\"\n",
+            "unknown field `host`",
+        ),
+        // A key directly under [fleet] is not an industry's table.
+        ("\n[fleet]\nkeep = 30\n", "invalid type"),
+    ] {
+        let problems = fleet_repo(fleet).load().unwrap_err();
+        assert_eq!(problems.len(), 1, "{fleet:?}: {problems:#?}");
+        assert!(problems[0].contains(says), "{says:?} not in {problems:#?}");
+    }
+}
+
+/// A section wrong in several ways lists every problem in one load, and no
+/// other section's.
+#[test]
+fn fleet_problems_are_all_listed() {
+    let fleet = "\n[fleet.Acme]\nfactories = [\"acme-site\"]\ntag = \"latest\"\n";
+    let problems = fleet_repo(fleet).load().unwrap_err();
+    for says in [
+        "fleet industry \"Acme\" is not a name",
+        "fleet factory \"acme-site\" is not in factories/",
+        "fleet industry \"Acme\" tag \"latest\" is not a release tag",
+    ] {
+        assert!(
+            problems.iter().any(|p| p.contains(says)),
+            "{says:?} not in {problems:#?}"
+        );
+    }
+    assert_eq!(problems.len(), 3, "{problems:#?}");
+}
+
+/// Over a baseline repository, a bad `[fleet]` adds its own one problem and
+/// no other.
+#[test]
+fn a_fleet_problem_adds_one_over_a_baseline() {
+    let repo = millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[fleet.acme]\nfactories = [\"acme-site\"]\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    let clean = millwright_repo();
+    let clean_problems = clean.load().err().unwrap_or_default();
+    assert_eq!(
+        problems.len(),
+        clean_problems.len() + 1,
+        "the fleet's own problem, and no other: {problems:#?}"
+    );
+}
+
+/// The commented `[fleet]` of `example/industry.toml` loads once uncommented.
+#[test]
+fn the_examples_commented_fleet_loads() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[fleet]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let fleet = repo.load().unwrap().fleet.unwrap();
+    assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
+    assert_eq!(fleet.industries["acme"].tag.as_deref(), Some("v0.10.2"));
 }

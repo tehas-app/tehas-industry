@@ -499,12 +499,16 @@ fn factory(name: &str) -> industry::status::Factory {
         plan: Some(true),
         why: Some("given".to_owned()),
         held: 0,
+        passed_over: false,
+        waiting: Some(1),
+        all_hands: Some(false),
         stuck: false,
         stuck_for: 0,
         blockers: Vec::new(),
         problem: None,
         limit_at: Some(T),
         hold: None,
+        analytics: None,
     }
 }
 

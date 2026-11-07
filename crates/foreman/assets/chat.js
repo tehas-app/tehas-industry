@@ -723,6 +723,16 @@ const Chat = (() => {
         }
         case "admin":
           return el("div", { class: "msg me" }, el("div", { class: "body md" }, markdown(text)), stamp());
+        // A program with a key: on the other side from the administrator, and
+        // named, so it is never read as theirs.
+        case "sender":
+          return el(
+            "div",
+            { class: "msg sender" },
+            el("div", { class: "who", text: String(line.from || "A sender") + " · a program, not the administrator" }),
+            el("div", { class: "body md" }, markdown(text)),
+            stamp(),
+          );
         case "factory":
         case "folded":
         case "note":
@@ -755,7 +765,7 @@ const Chat = (() => {
       // the reply that says it. The server holds the same rows and sends them
       // to every window, so this is a repaint, not a second source of truth.
       if (line.kind === "millwright" || line.kind === "question") {
-        const rows = waitsOf(text);
+        const rows = waitsOf(String(line.text || ""));
         if (rows.length) drawWaits(rows);
       }
       if (seq === wanted) {

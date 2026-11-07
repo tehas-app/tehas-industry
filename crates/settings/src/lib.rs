@@ -201,13 +201,47 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
-//! Anything missing or malformed is refused, with every problem listed, so a
+//! The warehouse is optional too: `url` is where the archive job posts each
+//! factory's analytics copy (spec `2026-10-17-industry.md`, "The analytics
+//! copy"). The copies wait in the archive, so `[warehouse]` needs
+//! `[archive]`. The key is a secret, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`, and is
+//! never written here. Without the section the copies wait and `industry
+//! status` says that nothing takes them.
+//!
+//! ```toml
+//! [warehouse]
+//! url = "http://192.0.2.1:7480"
+//! ```
+//!
+//! The apps industry deploys are optional too, and read by nothing yet: the
+//! deploy and rollback commands that use them are later parts of epic #415.
+//! Each `[[app]]` names one app: its repository, the one factory whose
+//! machine it deploys to, and `schema_floor`, the oldest store schema a
+//! release of it may run against. The floor is required, with no default, as
+//! a default would widen what a deploy accepts. Only a deploy or a rollback
+//! compares it with what a factory runs; [`load`] checks its shape alone. The
+//! name names the app's credential layer, so it is no factory's and none of
+//! industry's own, and no two apps share a factory.
+//! A malformed `[[app]]` does not stop the load: that app is left out and
+//! each of its defects is a note, as every program loads these settings.
+//!
+//! ```toml
+//! [[app]]
+//! name = "billing"
+//! repo = "acme/billing"  # the app's repository, not the factory's TEHAS_REPO
+//! factory = "acme-web"   # a factory of factories/
+//! schema_floor = 3       # a whole number, 0 or more
+//! ```
+//!
+//! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
 //! must set what tehas requires of an instance, because `create` hands those
 //! values to `tehas setup` on a command line.
 
+pub mod deploy_gate;
 pub mod envfile;
+pub mod release_parse;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -306,6 +340,12 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// Where the analytics copies go, when industry sets one.
+    pub warehouse: Option<Warehouse>,
+    /// The industries and factories industry-fleet drives, when set.
+    pub fleet: Option<Fleet>,
+    /// The apps industry deploys, by name.
+    pub apps: BTreeMap<String, App>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -358,6 +398,39 @@ fn wizard_on(factory: Option<&Factory>, foreman: Option<&Foreman>) -> bool {
         .unwrap_or(false)
 }
 
+/// `[fleet]` in industry.toml: the industries industry-fleet drives, and the
+/// factories of each, in one table per industry.
+///
+/// ```toml
+/// [fleet]
+/// [fleet.acme]                 # an industry, by name
+/// factories = ["acme-web"]     # each one a project under factories/
+/// tag = "v0.10.2"              # optional: the release the rollout moves to
+/// ```
+///
+/// An industry is a name and nothing more: every factory of this settings
+/// tree is under one `factories/`, so there is no directory to check an
+/// industry against. Each factory is checked against `factories/`, and a
+/// factory is under one industry only, since two rollouts of one factory are
+/// what the rollout lock exists to prevent. An industry named twice is a toml
+/// error, a table defined twice. Without the section nothing reads it and
+/// nothing else changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fleet {
+    /// The industries, by name. Never empty, or [`load`] refused the file.
+    pub industries: BTreeMap<String, FleetIndustry>,
+}
+
+/// One industry of [`Fleet`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FleetIndustry {
+    /// Its factories, in the order written. Never empty, each a project of
+    /// `factories/`, and none under another industry.
+    pub factories: Vec<String>,
+    /// The release its rollout moves to, when set. [`is_tag`] accepts it.
+    pub tag: Option<String>,
+}
+
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
 /// module doc says who reads it and what is checked of `dir`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,6 +439,15 @@ pub struct Archive {
     /// nothing else is checked, so a reader canonicalises it and checks the
     /// directory.
     pub dir: PathBuf,
+}
+
+/// `[warehouse]` in industry.toml: where the archive job posts the analytics
+/// copies. The module doc says what needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warehouse {
+    /// The warehouse's base URL, `http://` or `https://`, with no trailing
+    /// slash: the job adds `/v1/analytics/<project>`.
+    pub url: String,
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -385,6 +467,28 @@ pub struct Developer {
     pub name: String,
     pub project: String,
     pub pool: String,
+}
+
+/// An app industry deploys to one factory's machine: `[[app]]` in
+/// industry.toml. The module doc says what is checked.
+///
+/// ```toml
+/// [[app]]
+/// name = "billing"
+/// repo = "acme/billing"
+/// factory = "acme-web"
+/// schema_floor = 3
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    pub name: String,
+    /// The app's own repository, `owner/name`.
+    pub repo: String,
+    /// The factory whose machine it deploys to.
+    pub factory: String,
+    /// The oldest store schema a release of it may run against. Only a
+    /// deploy or a rollback compares it.
+    pub schema_floor: u64,
 }
 
 /// Headers that belong to one connection, not to the message. The gateway,
@@ -1168,6 +1272,29 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    warehouse: Option<WarehouseFile>,
+    fleet: Option<FleetFile>,
+    /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
+    /// that app alone, not the whole file.
+    #[serde(rename = "app", default)]
+    apps: Vec<toml::Value>,
+}
+
+/// `[fleet]` as written: one table per industry, so any other key directly
+/// under `[fleet]` fails to parse as one. [`fleet`] refuses the rest.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct FleetFile {
+    industries: BTreeMap<String, FleetIndustryFile>,
+}
+
+/// `[fleet.<industry>]` as written. Each key is optional so the table can say
+/// what it is malformed about; [`fleet`] is what refuses one that is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FleetIndustryFile {
+    factories: Option<Vec<String>>,
+    tag: Option<String>,
 }
 
 /// `[mcp]` as written. Each key is optional so the section can say what it
@@ -1189,12 +1316,30 @@ struct ArchiveFile {
     dir: PathBuf,
 }
 
+/// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WarehouseFile {
+    url: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeveloperFile {
     name: String,
     project: String,
     pool: String,
+}
+
+/// `schema_floor` is read as any value, so a missing or wrong one is a
+/// defect of its app, listed with its others, not a parse error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFile {
+    name: String,
+    repo: String,
+    factory: String,
+    schema_floor: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2478,8 +2623,13 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
+    let warehouse = file
+        .warehouse
+        .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
+    let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
+    let apps = apps(file.apps, &factories, &mut notes);
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -2494,7 +2644,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             wizard,
             mcp,
             archive,
+            warehouse,
+            fleet,
             developers,
+            apps,
             notes,
         }),
         _ => Err(Problems(problems)),
@@ -2560,6 +2713,115 @@ fn developers(
                     name: d.name,
                     project: d.project,
                     pool: d.pool,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// The apps of `[[app]]`, each checked. A name names the app's credential
+/// layer, so it may be no factory's and none of industry's own; a factory
+/// takes one app.
+///
+/// A refused app is left out and each of its defects goes to `notes`, not to
+/// the problems that stop [`load`]: every program loads these settings, the
+/// loop and the gateway among them, and nothing reads an app yet. The deploy
+/// command refuses an app that is not here on its own.
+fn apps(
+    values: Vec<toml::Value>,
+    factories: &BTreeMap<String, Factory>,
+    notes: &mut Vec<String>,
+) -> BTreeMap<String, App> {
+    let mut out = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    for v in values {
+        let named = v
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        let a: AppFile = match v.try_into() {
+            Ok(a) => a,
+            Err(e) => {
+                let at = match named {
+                    Some(n) => format!("industry.toml: app {n:?}"),
+                    None => "industry.toml: app".to_owned(),
+                };
+                notes.push(format!("{at}: {}", e.message()));
+                continue;
+            }
+        };
+        let at = format!("industry.toml: app {:?}", a.name);
+        let mut ok = true;
+        if !is_name(&a.name) {
+            notes.push(format!(
+                "{at}: not a name (lowercase letters, digits and -)"
+            ));
+            ok = false;
+        } else if !seen.insert(a.name.clone()) {
+            notes.push(format!("{at}: twice"));
+            ok = false;
+        } else if factories.contains_key(&a.name) {
+            notes.push(format!("{at}: factory {:?}'s name; pick another", a.name));
+            ok = false;
+        } else if [
+            MILLWRIGHT,
+            CONCIERGE,
+            CHAT_NAME,
+            INDUSTRY_NAME,
+            GATEWAY_NAME,
+        ]
+        .contains(&a.name.as_str())
+        {
+            notes.push(format!(
+                "{at}: {:?} is one of industry's own names; pick another",
+                a.name
+            ));
+            ok = false;
+        }
+        if !is_repo(&a.repo) {
+            notes.push(format!("{at}: repo {:?} is not owner/name", a.repo));
+            ok = false;
+        }
+        if !factories.contains_key(&a.factory) {
+            notes.push(format!(
+                "{at}: factory {:?} is not a factory of factories/",
+                a.factory
+            ));
+            ok = false;
+        } else if let Some(other) = taken.get(&a.factory) {
+            notes.push(format!(
+                "{at}: factory {:?} is app {other:?}'s already; a factory takes one app",
+                a.factory
+            ));
+            ok = false;
+        } else {
+            taken.insert(a.factory.clone(), a.name.clone());
+        }
+        let floor = match &a.schema_floor {
+            None => {
+                notes.push(format!(
+                    "{at}: no schema_floor; it has no default, so set it"
+                ));
+                None
+            }
+            Some(toml::Value::Integer(n)) if *n >= 0 => Some(*n as u64),
+            Some(v) => {
+                notes.push(format!(
+                    "{at}: schema_floor {v} is not a whole number of 0 or more"
+                ));
+                None
+            }
+        };
+        if let (true, Some(schema_floor)) = (ok, floor) {
+            out.insert(
+                a.name.clone(),
+                App {
+                    name: a.name,
+                    repo: a.repo,
+                    factory: a.factory,
+                    schema_floor,
                 },
             );
         }
@@ -3467,6 +3729,115 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
+/// checked as a model server's is ([`is_server_url`]: http(s), a host, no
+/// user, query or space), so no key rides in it; a trailing slash is taken
+/// off, so the path the job adds is never doubled. The copies wait in the
+/// archive, so a warehouse without `[archive]` is refused rather than left
+/// with nothing to post.
+fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Option<Warehouse> {
+    let start = problems.len();
+    let url = w.url.trim_end_matches('/');
+    if !is_server_url(url) {
+        problems.push(format!(
+            "industry.toml: warehouse url {:?} is not an http(s) URL without a user or a query",
+            w.url
+        ));
+    }
+    if !archive {
+        problems.push(
+            "industry.toml: [warehouse] needs [archive]: the analytics copies wait there"
+                .to_owned(),
+        );
+    }
+    (problems.len() == start).then(|| Warehouse {
+        url: url.to_owned(),
+    })
+}
+
+/// `[fleet]`: see [`Fleet`]. Every problem of the section is listed, and the
+/// section gives nothing back when it has one (AGENTS.md rule 2).
+fn fleet(
+    f: FleetFile,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<Fleet> {
+    let start = problems.len();
+    if f.industries.is_empty() {
+        problems.push(
+            "industry.toml: fleet industries is empty; name the industries industry-fleet drives"
+                .to_owned(),
+        );
+    }
+    // Which industry each factory was first named under.
+    let mut under: BTreeMap<&str, &str> = BTreeMap::new();
+    for (industry, i) in &f.industries {
+        if !is_name(industry) {
+            problems.push(format!(
+                "industry.toml: fleet industry {industry:?} is not a name (lowercase letters, digits and -)"
+            ));
+        }
+        match &i.factories {
+            None => problems.push(format!(
+                "industry.toml: fleet industry {industry:?} needs factories: the factories industry-fleet drives there"
+            )),
+            Some(list) if list.is_empty() => problems.push(format!(
+                "industry.toml: fleet industry {industry:?} factories is empty; name the factories industry-fleet drives there"
+            )),
+            Some(list) => {
+                for name in list {
+                    if !is_name(name) {
+                        problems.push(format!(
+                            "industry.toml: fleet factory {name:?} is not a name (lowercase letters, digits and -)"
+                        ));
+                        continue;
+                    }
+                    if let Some(first) = under.get(name.as_str()) {
+                        problems.push(if first == industry {
+                            format!(
+                                "industry.toml: fleet factory {name:?} is named twice under {industry:?}"
+                            )
+                        } else {
+                            format!(
+                                "industry.toml: fleet factory {name:?} is named twice, under {first:?} and {industry:?}"
+                            )
+                        });
+                        continue;
+                    }
+                    under.insert(name, industry);
+                    if !factories.contains_key(name) {
+                        problems.push(format!(
+                            "industry.toml: fleet factory {name:?} is not in factories/"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(tag) = &i.tag
+            && !is_tag(tag)
+        {
+            problems.push(format!(
+                "industry.toml: fleet industry {industry:?} tag {tag:?} is not a release tag (vX.Y.Z)"
+            ));
+        }
+    }
+    if problems.len() != start {
+        return None;
+    }
+    let industries = f
+        .industries
+        .into_iter()
+        .map(|(name, i)| {
+            let industry = FleetIndustry {
+                factories: i.factories.unwrap_or_default(),
+                tag: i.tag,
+            };
+            (name, industry)
+        })
+        .collect();
+    Some(Fleet { industries })
 }
 
 /// Whether `var` holds the key of one tehas factory's MCP server: the name

@@ -160,3 +160,12 @@ fn bootstrap_runs_init_on_a_terminal() {
         |s| s.args.join(" ") == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"
     ));
 }
+
+/// `industry version` prints this, and industry-fleet reads it over ssh as
+/// the host's release, so it must be a tag `settings::is_tag` takes.
+#[test]
+fn the_version_command_prints_the_release_tag() {
+    let tag = industry::host::release::tag();
+    assert_eq!(tag, format!("v{}", env!("CARGO_PKG_VERSION")));
+    assert!(settings::is_tag(&tag), "{tag}");
+}
