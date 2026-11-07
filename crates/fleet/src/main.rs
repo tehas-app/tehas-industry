@@ -17,9 +17,10 @@ const USAGE: &str = "usage: industry-fleet init-keys <industry>
                          under $XDG_CONFIG_HOME/industry-fleet/keys (or
                          ~/.config/industry-fleet/keys), readable by you only
   unlock <industry>      void the approval ticket on the industry's host, so
-                         a running rollout stops before its next step, as on
-                         expiry. Never a kill. --force also clears the lock a
-                         run that died left; a live holder is left alone
+                         a running rollout ends itself before its next step,
+                         as on expiry, and no step is cut short. --force also
+                         clears the lock a run that died left; a live holder
+                         is left alone
   status <industry>      the rollout unit and how to follow it, the ticket
                          and when it expires, and the lock and who holds it";
 

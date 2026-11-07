@@ -27,6 +27,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry settings check --repo DIR
+       industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
   init            set this host up, or bring it up to date: Incus, the
@@ -52,6 +53,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong
+  version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
                   next step, never killed; --force also clears the lock a
@@ -666,6 +668,10 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         // Foreman's name before the rename, for one release.
         "chat" => return foreman(rest),
         "concierge" => return concierge(rest),
+        "version" if rest.is_empty() => {
+            println!("{}", release::tag());
+            Some(ExitCode::SUCCESS)
+        }
         "fleet" => return Some(fleet_command(rest)),
         _ => return None,
     };

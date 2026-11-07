@@ -4,8 +4,12 @@
 //! This much of it is the approval: the plan as canonical bytes, the file
 //! the laptop writes them to on the host before it asks, the per-industry
 //! key that never leaves the laptop, and the ticket that proves a person
-//! said yes to exactly those bytes. Nothing here reads a clock: `now` is
-//! always a parameter.
+//! said yes to exactly those bytes. The report reads each industry of
+//! `[fleet]` and says what a rollout would do, changing nothing. Nothing
+//! here reads a clock: `now` is always a parameter.
+//!
+//! The rollout itself runs on the host as one transient unit per industry,
+//! started from the laptop and left running when the laptop goes away.
 //!
 //! Then the rollout's frame on the host: the lock one rollout of an
 //! industry holds for its whole run, and the steps it runs under it. And the
@@ -24,9 +28,11 @@ pub mod layout;
 pub mod lock;
 pub mod plan;
 pub mod releases;
+pub mod report;
 pub mod rollout;
 pub mod run;
 pub mod ticket;
+pub mod unit;
 pub mod unlock;
 
 /// Seconds since the epoch, as the laptop's clock gives them.
