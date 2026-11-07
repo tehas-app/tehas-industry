@@ -72,6 +72,12 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }
 .tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
 .tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
+.tk-walk .tk-note { flex: 1 1 100%; text-align: left; margin: 0; }
+.tk-edit { display: grid; gap: 6px; }
+.tk-edit .tk-edit-body { font-size: 13px; color: var(--text); }
+.tk-changing { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }
+.tk-changing span { flex: 1 1 200px; min-width: 0; }
+.tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
 .tk-row { display: flex; gap: 8px; align-items: flex-end; }
 .tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
 .tk-row textarea::placeholder { color: var(--text-quiet); }
