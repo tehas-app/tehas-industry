@@ -2476,6 +2476,19 @@ fn millwright_files_are_files_a_factory_may_have() {
 }
 
 #[test]
+fn a_factory_may_have_a_sandbox_layer() {
+    // tehas builds an instance's sandbox.Dockerfile on its sandbox image, so a
+    // product that needs a tool there keeps the file with its other settings.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/sandbox.Dockerfile",
+        "ARG TEHAS_BASE\nFROM $TEHAS_BASE\n",
+    );
+    repo.load().unwrap();
+}
+
+#[test]
 fn foreman_refuses_a_factory_named_millwright() {
     // Foreman's gateway key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT, the same
     // name a factory called millwright would get.
