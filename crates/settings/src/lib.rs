@@ -208,6 +208,32 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
+//! The disk guard's part is optional too: what `industry disk guard` reads
+//! the host's disk against. The guard watches the file system that holds the
+//! Incus storage pool `pool` (`incus storage get <pool> source`), not `/`.
+//! Each step has a fire line, an undo line below it and a free-bytes floor:
+//! it fires when the disk is above its line or the free bytes fall under its
+//! floor, whichever comes first, and stays on until the disk is at or under
+//! its undo line and the floor has the same margin of free bytes again (the
+//! undo line's points of the disk). Without the margin a cycle writing near a
+//! line would switch the step on and off every minute. Every key is optional;
+//! these are the defaults. The lines rise from prune to pause and the floors
+//! fall, and an undo line at or above its fire line is refused.
+//!
+//! ```toml
+//! [disk]
+//! pool = "default"
+//! prune_above = 75
+//! prune_undo = 70
+//! prune_free_bytes = 34359738368 # 32 GiB
+//! hold_above = 85
+//! hold_undo = 80
+//! hold_free_bytes = 17179869184  # 16 GiB
+//! pause_above = 92
+//! pause_undo = 87
+//! pause_free_bytes = 8589934592  # 8 GiB
+//! ```
+//!
 //! The warehouse is optional too: `url` is where the archive job posts each
 //! factory's analytics copy (spec `2026-10-17-industry.md`, "The analytics
 //! copy"). The copies wait in the archive, so `[warehouse]` needs
@@ -356,6 +382,9 @@ pub struct Settings {
     pub fleet: Option<Fleet>,
     /// The apps industry deploys, by name.
     pub apps: BTreeMap<String, App>,
+    /// The disk guard's lines. Always there: what `[disk]` does not set is
+    /// [`Disk::default`].
+    pub disk: Disk,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -439,6 +468,56 @@ pub struct FleetIndustry {
     pub factories: Vec<String>,
     /// The release its rollout moves to, when set. [`is_tag`] accepts it.
     pub tag: Option<String>,
+}
+
+/// `[disk]` in industry.toml: the lines `industry disk guard` reads the
+/// host's disk against. The module doc says what each means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disk {
+    /// The Incus storage pool whose file system is watched.
+    pub pool: String,
+    /// Prune what the host can make again.
+    pub prune: DiskLine,
+    /// Start no new cycle.
+    pub hold: DiskLine,
+    /// Pause the cycle that writes most.
+    pub pause: DiskLine,
+}
+
+/// One step's lines: percent of the file system in use, and free bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskLine {
+    /// The step fires above this percent in use.
+    pub above: u8,
+    /// Once on, the step stays on until the disk is at or under this.
+    pub undo: u8,
+    /// The step fires when fewer bytes than this are free.
+    pub free_bytes: u64,
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+impl Default for Disk {
+    fn default() -> Disk {
+        Disk {
+            pool: "default".to_owned(),
+            prune: DiskLine {
+                above: 75,
+                undo: 70,
+                free_bytes: 32 * GIB,
+            },
+            hold: DiskLine {
+                above: 85,
+                undo: 80,
+                free_bytes: 16 * GIB,
+            },
+            pause: DiskLine {
+                above: 92,
+                undo: 87,
+                free_bytes: 8 * GIB,
+            },
+        }
+    }
 }
 
 /// `[archive]` in industry.toml: where a factory's archive is copied. The
@@ -1378,6 +1457,7 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
@@ -1420,6 +1500,23 @@ struct McpFile {
 #[serde(deny_unknown_fields)]
 struct ArchiveFile {
     dir: PathBuf,
+}
+
+/// `[disk]` as written. Every key is optional; [`disk`] fills in the rest
+/// and checks the whole.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskFile {
+    pool: Option<String>,
+    prune_above: Option<u8>,
+    prune_undo: Option<u8>,
+    prune_free_bytes: Option<u64>,
+    hold_above: Option<u8>,
+    hold_undo: Option<u8>,
+    hold_free_bytes: Option<u64>,
+    pause_above: Option<u8>,
+    pause_undo: Option<u8>,
+    pause_free_bytes: Option<u64>,
 }
 
 /// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
@@ -2761,6 +2858,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
+    let disk = disk(file.disk.unwrap_or_default(), &mut problems);
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
@@ -2786,6 +2884,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             apps,
+            disk,
             notes,
         }),
         _ => Err(Problems(problems)),
@@ -3883,6 +3982,71 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// The disk guard's lines: `[disk]` with [`Disk::default`] for what it does
+/// not set. Each problem names the step, so the owner knows which line to move.
+fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
+    let def = Disk::default();
+    let line = |above: Option<u8>, undo: Option<u8>, free: Option<u64>, def: DiskLine| DiskLine {
+        above: above.unwrap_or(def.above),
+        undo: undo.unwrap_or(def.undo),
+        free_bytes: free.unwrap_or(def.free_bytes),
+    };
+    let out = Disk {
+        pool: d.pool.unwrap_or(def.pool),
+        prune: line(d.prune_above, d.prune_undo, d.prune_free_bytes, def.prune),
+        hold: line(d.hold_above, d.hold_undo, d.hold_free_bytes, def.hold),
+        pause: line(d.pause_above, d.pause_undo, d.pause_free_bytes, def.pause),
+    };
+    // The pool's name reaches `incus storage get` as an argument.
+    if !is_name(&out.pool) {
+        problems.push(format!(
+            "industry.toml: disk pool {:?} is not a storage pool name",
+            out.pool
+        ));
+    }
+    let steps = [
+        ("prune", out.prune),
+        ("hold", out.hold),
+        ("pause", out.pause),
+    ];
+    for (step, l) in steps {
+        // 100 is a line no disk is above, so the step would never fire.
+        if !(1..=99).contains(&l.above) {
+            problems.push(format!(
+                "industry.toml: disk {step}_above {} is not a percent between 1 and 99",
+                l.above
+            ));
+        }
+        if l.undo >= l.above {
+            problems.push(format!(
+                "industry.toml: disk {step}_undo {} is not below {step}_above {}: the {step} step would switch on and off at the line",
+                l.undo, l.above
+            ));
+        }
+        if l.free_bytes == 0 {
+            problems.push(format!(
+                "industry.toml: disk {step}_free_bytes is 0: the {step} step would wait for a full disk"
+            ));
+        }
+    }
+    for pair in steps.windows(2) {
+        let ((a, la), (b, lb)) = (pair[0], pair[1]);
+        if la.above >= lb.above {
+            problems.push(format!(
+                "industry.toml: disk {a}_above {} is not below {b}_above {}: the {a} step comes first",
+                la.above, lb.above
+            ));
+        }
+        if la.free_bytes <= lb.free_bytes {
+            problems.push(format!(
+                "industry.toml: disk {a}_free_bytes {} is not above {b}_free_bytes {}: the {a} step comes first",
+                la.free_bytes, lb.free_bytes
+            ));
+        }
+    }
+    out
 }
 
 /// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
