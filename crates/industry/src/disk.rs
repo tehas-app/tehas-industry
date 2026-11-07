@@ -89,13 +89,15 @@ pub struct Steps {
 /// whichever comes first. Once on, it stays on until the disk is at or under
 /// its undo line and the free bytes are back over the floor by the same
 /// margin, the undo line's points of the disk, so a cycle writing near a line
-/// does not switch the step every minute.
+/// does not switch the step every minute. A step that was unknown keeps the
+/// undo-line rule too: it may have been on, and a turn that could not read
+/// the disk must not lift it early.
 pub fn step(line: &DiskLine, fs: &Fs, was: State) -> State {
     let percent = fs.percent();
     if percent > line.above || fs.free < line.free_bytes {
         return State::On;
     }
-    if was != State::On {
+    if was == State::Off {
         return State::Off;
     }
     let margin = u64::try_from(u128::from(fs.total) * u128::from(line.above - line.undo) / 100)
@@ -109,7 +111,8 @@ pub fn step(line: &DiskLine, fs: &Fs, was: State) -> State {
 }
 
 /// Every step at one reading, against the last finding's. No reading, no
-/// answer: each step is unknown.
+/// answer: each step is unknown. No last finding at all, as on the first
+/// turn, starts each step from off.
 pub fn steps(disk: &Disk, fs: Option<&Fs>, was: Option<&Steps>) -> Steps {
     let Some(fs) = fs else {
         return Steps {
@@ -606,9 +609,33 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
 /// here changes anything anywhere; `previous` is the last finding, for the
 /// hysteresis and the writer's growth.
 pub fn read<R: Runner>(r: &R, s: &Settings, at: i64, previous: Option<&Finding>) -> Finding {
+    read_after(r, s, at, Ok(previous))
+}
+
+/// [`read`], after a last finding that may not have read. One that did not
+/// read is said in the finding, and its steps count as unknown, not off: a
+/// step that was on keeps its undo line. The writer starts over.
+pub fn read_after<R: Runner>(
+    r: &R,
+    s: &Settings,
+    at: i64,
+    last: Result<Option<&Finding>, &str>,
+) -> Finding {
     let settings::Backend::Incus { user, .. } = &s.backend;
     let incus = Incus { user: user.clone() };
     let mut unread = Vec::new();
+    let lost = Steps {
+        prune: State::Unknown,
+        hold: State::Unknown,
+        pause: State::Unknown,
+    };
+    let (previous, was) = match last {
+        Ok(p) => (p, p.map(|p| p.steps)),
+        Err(e) => {
+            unread.push(format!("the last finding: {e}"));
+            (None, Some(lost))
+        }
+    };
     let fs = match read_fs(r, &s.disk.pool) {
         Ok(fs) => Some(fs),
         Err(e) => {
@@ -621,7 +648,7 @@ pub fn read<R: Runner>(r: &R, s: &Settings, at: i64, previous: Option<&Finding>)
         .keys()
         .map(|name| read_factory(r, &incus, name, &mut unread))
         .collect();
-    let steps = steps(&s.disk, fs.as_ref(), previous.map(|p| &p.steps));
+    let steps = steps(&s.disk, fs.as_ref(), was.as_ref());
     let writer = writer(&factories, previous);
     let mut finding = Finding {
         at,

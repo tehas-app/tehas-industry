@@ -659,17 +659,16 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
         Err(code) => return code,
     };
     let say = |line: &str| println!("industry disk: {line}");
-    // A last finding that does not read is said and not used: the steps
-    // start from off, which this part only reports.
-    let previous = match industry::disk::load(state) {
-        Ok(p) => p,
-        Err(e) => {
-            say(&format!("the last finding is not used: {e}"));
-            None
-        }
-    };
+    // A last finding that does not read is said in the finding, and its
+    // steps count as unknown rather than off.
+    let last = industry::disk::load(state);
     let at = Utc::now().timestamp();
-    let finding = industry::disk::read(&industry::create::System, &s, at, previous.as_ref());
+    let finding = industry::disk::read_after(
+        &industry::create::System,
+        &s,
+        at,
+        last.as_ref().map(Option::as_ref).map_err(String::as_str),
+    );
     finding.lines.iter().for_each(|l| say(l));
     if let Err(e) = industry::disk::save(state, &finding) {
         say(&format!(

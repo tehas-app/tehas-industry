@@ -233,6 +233,51 @@ fn a_pool_that_cannot_be_read_is_unknown_not_off() {
     assert_eq!(f.steps, steps(Unknown, Unknown, Unknown));
 }
 
+/// A turn that cannot read the disk does not lift a step that was on: the
+/// next reading between the lines keeps the undo-line rule.
+#[test]
+fn a_step_on_stays_on_across_an_unread_turn() {
+    let s = settings();
+    let on = disk::read(&at(86), &s, T - 120, None);
+    assert_eq!(on.steps, steps(On, On, Off), "{:#?}", on.lines);
+    let h = at(50);
+    h.answer("incus storage get default source", 1, "");
+    let unread = disk::read(&h, &s, T - 60, Some(&on));
+    assert_eq!(unread.steps, steps(Unknown, Unknown, Unknown));
+    let f = disk::read(&at(82), &s, T, Some(&unread));
+    assert_eq!(
+        f.steps.hold, On,
+        "82% is above hold's undo line: {:#?}",
+        f.lines
+    );
+    assert_eq!(f.steps.prune, On, "{:#?}", f.lines);
+    let f = disk::read(&at(73), &s, T, Some(&unread));
+    assert_eq!(
+        f.steps.prune, On,
+        "73% is above prune's undo line: {:#?}",
+        f.lines
+    );
+    // At or under the undo lines, an unknown step goes off as an on one does.
+    let f = disk::read(&at(60), &s, T, Some(&unread));
+    assert_eq!(f.steps, steps(Off, Off, Off), "{:#?}", f.lines);
+}
+
+/// A last finding that does not read is said in the finding, and its steps
+/// count as unknown: a step between its lines stays on, not off.
+#[test]
+fn a_last_finding_that_does_not_read_is_said_and_not_off() {
+    let s = settings();
+    let f = disk::read_after(&at(82), &s, T, Err("disk.json: expected value"));
+    assert!(
+        said(&f, "could not read: the last finding: disk.json"),
+        "{:#?}",
+        f.lines
+    );
+    assert_eq!(f.steps, steps(On, On, Off), "{:#?}", f.lines);
+    let f = disk::read_after(&at(60), &s, T, Err("disk.json: expected value"));
+    assert_eq!(f.steps, steps(Off, Off, Off), "{:#?}", f.lines);
+}
+
 /// A failed `docker stats` is a failure in the finding, never "nothing
 /// wrote": no writer is named and the finding says who writes is unknown.
 #[test]
