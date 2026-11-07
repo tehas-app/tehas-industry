@@ -26,6 +26,7 @@ pub mod keys;
 pub mod layout;
 pub mod lock;
 pub mod plan;
+pub mod pull_request;
 pub mod push;
 pub mod releases;
 pub mod report;
