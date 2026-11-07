@@ -14,7 +14,7 @@ Caddy file reaches it (issue #112, "Later parts").
 
 ## What the server answers
 
-Four tools, and nothing else. The list is the server's own, held in one
+Six tools, and nothing else. The list is the server's own, held in one
 constant in `crates/mcp/src/server.rs`, and a call naming any other tool is
 refused.
 
@@ -24,6 +24,8 @@ refused.
 | `factory_issues` | One factory's `factory_issues`, as the factory gave it, with `factory` added |
 | `factory_sessions` | One factory's `factory_sessions`, as the factory gave it, with `factory` added |
 | `industry_status` | Industry's own state, with `factory` set to `industry` |
+| `industry_schedule` | One factory's place in the scheduler's last turn, with `factory` added |
+| `industry_spend` | One factory's gateway token totals, with `factory` added |
 
 The three factory tools forward the whole structured content of the factory's
 answer and add one key of their own, `factory`, naming the factory that gave
@@ -32,6 +34,52 @@ text is forwarded only for a factory the caller may read.
 
 `industry_status` is answered by industry itself, for its own settings. It
 does not fan out across the factories: that is the next part.
+
+## The scheduler and the gateway
+
+`industry_schedule` and `industry_spend` answer what only industry knows
+about a factory: why it did not start a cycle, who holds the slots, and what
+it spends. Each takes `factory`, the one argument it declares, and is refused
+for a factory the key does not name the same way the factory tools are. Each
+answers from records industry already keeps and asks no factory anything.
+The server holds no paths and no clock for them: `Config::from_options` takes
+the two readers as `Records`, and `industry::mcp` holds the two it is meant to
+be given.
+
+`industry_schedule` is `industry::mcp::schedule`: the factory's row of the
+snapshot the loop writes each turn (`status.json`, the file `industry status`
+reads), its pool, and what follows from the two.
+
+| Key | What it is |
+| --- | --- |
+| `at`, `age` | The turn the snapshot was written at, and its age in seconds |
+| `stopped` | The snapshot is older than three periods: the loop may have stopped, and its limits have expired |
+| `pool` | `name`, `ceiling`, `max_wait`, and `running`: the cycles running across the pool |
+| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at` and the person's `hold` |
+| `held_since` | When the held clock started, while it holds anything |
+| `limit_until` | When the last limit set runs out: `limit_at` plus `control::LIMIT_FOR` |
+| `limit_expired` | The last limit set has run out |
+
+`why` is the reason the decision gave, in the words of `industry status`:
+given, given after the waiting limit, held for priority, another factory is
+all-hands, the pool is full, and the rest of `decision::Why`. `passed_over`
+is how two factories of one priority take turns: a slot this one could use
+went to another since its last start. `waiting` and `all_hands` are what the
+factory said of itself on the turn the decision read it, and are null when it
+did not answer.
+
+`industry_spend` is `industry::mcp::spend`: the answer of `usage --json`, the
+same reader foreman's Token use panel is built from (#57), for the one
+factory. `hours` holds the last 24 hours and `days` the last 30, one row per
+pool, model, person and issue. A request whose usage the gateway could not read is
+counted in a row's `unknown` and never as zero tokens, and lines of the
+records file that did not read are counted in `unreadable`.
+
+A snapshot that is not there, a factory it does not hold yet, and a records
+file that does not read are each a tool error, never an empty answer or a
+total of zero. The caller is told only that industry's records for the
+factory could not be read; the reason, which names paths on the host, goes to
+the operator's log. Nothing over MCP changes a priority or a limit.
 
 A factory's MCP URL is what the caller of the server supplies, not something
 the `[mcp]` section holds: the settings own the URL of a factory's server
@@ -126,8 +174,10 @@ value the caller holds on to is never written into a factory's request body.
   that step, as they do for the gateway's records file.
 - No `factory_events`, `factory_decisions` or `factory_park`: tehas does not
   serve them yet.
-- No scheduler, gateway or millwright tools, and no fan-out of
-  `industry_status` across factories.
+- No millwright tools, and no fan-out of `industry_status` across
+  factories.
+- Nothing constructs the two readers of `Records` from the settings yet:
+  that is the same step that constructs the `Server`.
 
 ## The tests
 
@@ -138,5 +188,8 @@ answer, that a factory's client is kept across calls, and that a factory which
 is slow, silent or wide is a tool error and not a hung connection. It binds
 `Config::listen()` rather than an address of its own, so the address the
 section gives is the one the server actually answers on.
+The two tools of industry's records are pinned there against readers of the
+test's own, and `crates/industry/tests/mcp_records.rs` pins those readers
+against a snapshot and a records file on disk.
 `crates/mcp/tests/settings_mcp.rs` holds the `[mcp]` section's own
 fail-closed cases.
