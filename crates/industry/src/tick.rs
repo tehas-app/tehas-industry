@@ -82,6 +82,10 @@ pub struct Memory {
     /// it, so the snapshot can show what the decision saw. None for one that
     /// did not answer or answered stale, which is what the decision saw too.
     pub reported: BTreeMap<String, decision::Report>,
+    /// What each factory said it runs on this turn's fresh status read, for
+    /// the snapshot. None for one that did not answer, answered stale or
+    /// runs a tehas that does not say: unknown, never a guess.
+    pub versions: BTreeMap<String, factory_api::Versions>,
 }
 
 /// What survives a restart of the loop.
@@ -227,9 +231,15 @@ pub async fn tick<B: Backend + Sync>(
     }))
     .await;
     let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
+    memory.versions.clear();
     for ((name, answer), limit) in managed.iter().zip(answers).zip(limits) {
         match answer {
             Ok(mut s) => {
+                if let Some(v) = s.versions.as_ref().filter(|_| !s.stale) {
+                    memory
+                        .versions
+                        .insert((*name).to_owned(), usable_versions(v));
+                }
                 match limit {
                     // The limit read is newer than the status's copy of it,
                     // and the decision and the send both go by it.
@@ -424,6 +434,22 @@ enum Runs {
 
 /// The most a factory may report it runs, in characters.
 const REPORTED_MAX: usize = 64;
+
+/// `v` with each version that is not fit to keep made unknown: the
+/// versions reach `status.json` and `industry status` as a tag does.
+fn usable_versions(v: &factory_api::Versions) -> factory_api::Versions {
+    let keep = |t: &Option<String>| t.clone().filter(|t| usable_tag(t));
+    let mut v = v.clone();
+    for t in [
+        &mut v.platform.release,
+        &mut v.platform.latest,
+        &mut v.rukas.version,
+        &mut v.rukas.latest,
+    ] {
+        *t = keep(t);
+    }
+    v
+}
 
 /// Whether `tag` is fit to keep: one line, no longer than `REPORTED_MAX`
 /// characters, and with no control character in it. Holding no control

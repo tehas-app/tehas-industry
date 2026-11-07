@@ -58,6 +58,7 @@ fn factory(name: &str, running: u32) -> Factory {
         limit_at: None,
         hold: None,
         analytics: None,
+        versions: None,
     }
 }
 
