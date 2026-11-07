@@ -86,6 +86,9 @@ pub struct Memory {
     /// the snapshot. None for one that did not answer, answered stale or
     /// runs a tehas that does not say: unknown, never a guess.
     pub versions: BTreeMap<String, factory_api::Versions>,
+    /// Whether the disk guard holds every factory, as this turn read its
+    /// finding. None when the loop has no `--state` to find it beside.
+    pub disk: Option<crate::disk::Hold>,
 }
 
 /// What survives a restart of the loop.
@@ -285,6 +288,24 @@ pub async fn tick<B: Backend + Sync>(
     // for (AGENTS.md rule 2), and the factory keeps what runs.
     let spent = spent_totals(settings, state, now, &mut log, memory);
 
+    // The disk guard's finding, read outside the decision as the totals are.
+    // While its hold is on, or cannot be shown off, every factory gets a
+    // limit of 0: no new cycle starts, and what runs keeps running.
+    let disk = state.map(|st| disk_hold(st, now));
+    if let Some(d) = &disk {
+        let was = memory.disk.as_ref().map(|d| d.holding);
+        match (was, d.holding) {
+            (Some(true), true) | (None | Some(false), false) => {}
+            (_, true) => log.push(format!(
+                "disk: hold on, every factory gets a limit of 0: {}",
+                d.why
+            )),
+            (Some(true), false) => log.push(format!("disk: hold lifted: {}", d.why)),
+        }
+    }
+    let disk_held = disk.as_ref().is_some_and(|d| d.holding);
+    memory.disk = disk;
+
     // Decide each pool.
     let mut allowances: BTreeMap<String, Allowance> = BTreeMap::new();
     for (pool_name, pool) in &settings.pools {
@@ -301,7 +322,9 @@ pub async fn tick<B: Backend + Sync>(
                 };
                 let own = at_budget(&f.name, AsPool::Factory, &f.budget, &spent);
                 pool_holds(&mut log, memory, &f.name, pool_name, pool_spent);
-                observe(&f.name, f.priority, answer, known, own || pool_spent)
+                let mut seen = observe(&f.name, f.priority, answer, known, own || pool_spent);
+                seen.disk_held = disk_held;
+                seen
             })
             .collect();
         for f in &factories {
@@ -619,7 +642,21 @@ pub fn why_text(why: Why) -> &'static str {
         Why::Priority => "held for priority",
         Why::PoolFull => "the pool is full",
         Why::BudgetSpent => "token budget spent",
+        Why::DiskHeld => "held by the disk guard",
     }
+}
+
+/// The disk guard's hold at `now`, from the finding beside the loop's
+/// `state`. A directory that cannot be found is a finding that does not
+/// read, which holds.
+fn disk_hold(state: &Path, now: Seconds) -> crate::disk::Hold {
+    let loaded = crate::disk::dir_beside(state)
+        .ok_or_else(|| format!("{}: no state directory above it", state.display()))
+        .and_then(|dir| crate::disk::load(&dir));
+    crate::disk::hold(
+        loaded.as_ref().map(Option::as_ref).map_err(String::as_str),
+        now,
+    )
 }
 
 /// An allowance in a few words, for the log.

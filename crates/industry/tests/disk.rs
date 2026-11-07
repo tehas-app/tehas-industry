@@ -1,7 +1,7 @@
-//! `industry disk guard --once` against a fake host (issue #449, parts 1 and
-//! 2): what it reads, what it says for each line, what it records, the two
-//! safe actions it takes when the prune step is on, and their bounds. Every
-//! answer comes from a string.
+//! `industry disk guard --once` against a fake host (issue #449, parts 1 to
+//! 3): what it reads, what it says for each line, what it records, the two
+//! safe actions it takes when the prune step is on, their bounds, and the
+//! hold the loop reads from each finding. Every answer comes from a string.
 
 mod common;
 
@@ -997,4 +997,120 @@ fn the_actions_are_recorded() {
     let back: Finding = serde_json::from_value(old).unwrap();
     assert!(back.actions.is_empty());
     assert_eq!(back.acted, None);
+}
+
+/// The hold as the loop reads it from each finding of a run of guard turns:
+/// applied above the hold line, kept between the lines, and lifted by
+/// itself at the undo line, with no person in between.
+#[test]
+fn the_hold_applies_and_lifts_on_its_own() {
+    let s = settings();
+    let mut last: Option<Finding> = None;
+    let mut seen = Vec::new();
+    for (turn, percent) in [70, 86, 83, 81, 80, 84].into_iter().enumerate() {
+        let now = T + 60 * i64::try_from(turn).unwrap();
+        let f = disk::read(&at(percent), &s, now, last.as_ref());
+        let h = disk::hold(Ok(Some(&f)), now + 30);
+        assert!(!h.stale, "{h:?}");
+        seen.push((percent, h.holding));
+        last = Some(f);
+    }
+    assert_eq!(
+        seen,
+        [
+            (70, false),
+            (86, true),
+            (83, true),
+            (81, true),
+            (80, false),
+            // Back above the undo line but not over the fire line: no hold.
+            (84, false),
+        ]
+    );
+}
+
+/// The byte floor holds beside the percentage: a small disk at 60% with
+/// under 16 GiB free is held, and lifts only with the margin back.
+#[test]
+fn the_hold_s_byte_floor_applies_and_lifts_on_its_own() {
+    let s = settings();
+    let total = 40 * GIB;
+    let on = disk::read(&host(total, 15 * GIB, GIB), &s, T, None);
+    assert!(disk::hold(Ok(Some(&on)), T).holding, "{:#?}", on.lines);
+    // 17 GiB free is over the floor, but not by 5% of the disk (2 GiB).
+    let still = disk::read(&host(total, 17 * GIB, GIB), &s, T + 60, Some(&on));
+    assert!(
+        disk::hold(Ok(Some(&still)), T + 60).holding,
+        "{:#?}",
+        still.lines
+    );
+    let off = disk::read(&host(total, 19 * GIB, GIB), &s, T + 120, Some(&still));
+    assert!(
+        !disk::hold(Ok(Some(&off)), T + 120).holding,
+        "{:#?}",
+        off.lines
+    );
+}
+
+/// The finding says what the loop does with the hold.
+#[test]
+fn a_finding_with_the_hold_on_says_the_loop_gives_0() {
+    let f = disk::read(&at(86), &settings(), T, None);
+    assert!(
+        said(&f, "the loop gives every factory a limit of 0"),
+        "{:#?}",
+        f.lines
+    );
+    let f = disk::read(&at(60), &settings(), T, None);
+    assert!(!said(&f, "limit of 0"), "{:#?}", f.lines);
+}
+
+/// What cannot be shown to be room holds: a disk the guard could not read,
+/// and a finding that does not read. No finding at all holds nothing.
+#[test]
+fn the_hold_fails_closed() {
+    let h = at(50);
+    h.answer("incus storage get default source", 1, "");
+    let unread = disk::read(&h, &settings(), T, None);
+    let hold = disk::hold(Ok(Some(&unread)), T);
+    assert!(hold.holding && hold.fs.is_none(), "{hold:?}");
+    assert!(hold.why.contains("could not read"), "{hold:?}");
+
+    let hold = disk::hold(Err("disk.json: EOF"), T);
+    assert!(
+        hold.holding && hold.why.contains("disk.json: EOF"),
+        "{hold:?}"
+    );
+
+    let hold = disk::hold(Ok(None), T);
+    assert!(!hold.holding && hold.at.is_none(), "{hold:?}");
+}
+
+/// A stale finding is told from a fresh one, and keeps what it said: a hold
+/// the guard set stays until a turn of the guard lifts it, and a stale
+/// finding of room makes no hold.
+#[test]
+fn a_stale_finding_keeps_what_it_said_and_says_it_is_stale() {
+    let on = disk::read(&at(90), &settings(), T, None);
+    let later = T + disk::STALE_AFTER + 1;
+    let hold = disk::hold(Ok(Some(&on)), later);
+    assert!(hold.holding && hold.stale, "{hold:?}");
+    assert!(hold.why.contains("it may have stopped"), "{hold:?}");
+    assert_eq!(hold.at, Some(T));
+
+    let off = disk::read(&at(50), &settings(), T, None);
+    let hold = disk::hold(Ok(Some(&off)), later);
+    assert!(!hold.holding && hold.stale, "{hold:?}");
+    assert!(!disk::hold(Ok(Some(&off)), T + 60).stale);
+}
+
+/// The loop finds the guard's directory beside its own, as the units lay
+/// them out.
+#[test]
+fn the_finding_is_found_beside_the_loop_s_state() {
+    assert_eq!(
+        disk::dir_beside(std::path::Path::new("/var/lib/industry/state/loop")),
+        Some(PathBuf::from("/var/lib/industry/state/disk"))
+    );
+    assert_eq!(disk::dir_beside(std::path::Path::new("loop")), None);
 }

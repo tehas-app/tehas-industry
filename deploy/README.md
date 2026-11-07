@@ -101,7 +101,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and each factory's Docker, and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it prunes each factory's build cache and keeps its two newest sandbox images. It holds and pauses nothing yet |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and each factory's Docker, and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it prunes each factory's build cache and keeps its two newest sandbox images. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. It pauses nothing yet |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 
 `sudo industry init --units-only` writes the units from this program and

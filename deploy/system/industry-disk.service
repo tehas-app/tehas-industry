@@ -3,7 +3,8 @@
 # to disk.json. When the prune step is on it prunes each factory's build
 # cache and keeps its two newest sandbox images, each action bounded inside
 # the guard; a oneshot has no start timeout of its own, so none is set here
-# to cut an action short. No hold, no pause. It reaches the pool and the
+# to cut an action short. The loop reads the hold from the finding; the
+# guard sets no limit and pauses nothing. It reaches the pool and the
 # factories' machines through Incus, so it runs with the incus-admin group.
 # It needs no secret.
 [Unit]

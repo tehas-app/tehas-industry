@@ -477,6 +477,111 @@ pub fn tabs(body: &str) -> String {
     out
 }
 
+/// Bytes as a person reads them, in binary units, as the guard says them.
+fn human_bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut n = b as f64;
+    let mut unit = 0;
+    while n >= 1024.0 && unit < UNITS.len() - 1 {
+        n /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{b} B")
+    } else {
+        format!("{n:.1} {}", UNITS[unit])
+    }
+}
+
+/// The disk guard's hold as the loop wrote it under `disk`, every field
+/// read, or None when one is missing or of the wrong kind. A field the loop
+/// did not know is null, which is not a field missing.
+struct DiskHold<'a> {
+    host: Option<&'a str>,
+    holding: bool,
+    why: &'a str,
+    stale: bool,
+    /// Mount, free and total of the pool's file system, when it was read.
+    fs: Option<(&'a str, u64, u64)>,
+}
+
+fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
+    let o = d.as_object()?;
+    let nullable_str = |key: &str| match o.get(key)? {
+        Value::Null => Some(None),
+        Value::String(s) => Some(Some(s.as_str())),
+        _ => None,
+    };
+    let fs = match o.get("fs")? {
+        Value::Null => None,
+        f => Some((text(f, "mount")?, number(f, "free")?, number(f, "total")?)),
+    };
+    Some(DiskHold {
+        host: nullable_str("host")?,
+        holding: o.get("holding")?.as_bool()?,
+        why: o.get("why")?.as_str()?,
+        stale: o.get("stale")?.as_bool()?,
+        fs,
+    })
+}
+
+/// The disk guard's panel: whether a hold is in force on the host, and why.
+/// Nothing when the status says nothing of the disk, as from a loop older
+/// than the hold. A block that lacks a field is refused and said so: a page
+/// that guessed `holding` would say factories may start when they may not.
+/// Every value from the status is escaped, the host's name among them.
+fn disk_panel(status: &Value) -> String {
+    let d = &status["disk"];
+    if d.is_null() {
+        return String::new();
+    }
+    let body = match disk_hold(d) {
+        None => "<p class=\"lede pad\"><span class=\"problem\">The loop's word on the disk \
+                 hold is incomplete, so whether a hold is in force is not known. \
+                 <code>industry status</code> on the host says it.</span></p>\n"
+            .to_owned(),
+        Some(h) => {
+            let host = h.host.map_or_else(
+                || "<span class=\"quiet\">a host whose name was not read</span>".to_owned(),
+                |n| format!("<b>{}</b>", escape(n)),
+            );
+            let state = if h.holding {
+                "<span class=\"problem\">Hold in force: every factory has a limit of 0. \
+                 Running cycles go on; no new one starts.</span>"
+            } else {
+                "No hold: the factories start cycles as the pools allow."
+            };
+            let fs = h.fs.map_or_else(String::new, |(mount, free, total)| {
+                format!(
+                    " <code>{}</code>: {} free of {}.",
+                    escape(mount),
+                    human_bytes(free),
+                    human_bytes(total)
+                )
+            });
+            let stale = if h.stale {
+                " <span class=\"problem\">The guard's finding is stale.</span>"
+            } else {
+                ""
+            };
+            format!(
+                "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
+                 <p class=\"lede pad\">{}.{stale}</p>\n",
+                escape(h.why)
+            )
+        }
+    };
+    let head = match disk_hold(d) {
+        Some(h) if h.holding => "holding",
+        Some(_) => "no hold",
+        None => "not known",
+    };
+    format!(
+        "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Disk</h2>\
+         <span>{head}</span></div>\n{body}</section>\n"
+    )
+}
+
 /// The landing page: the pools and their ceilings, and each factory with
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
@@ -515,6 +620,8 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
              It is read every 30 seconds.</p></section>\n",
         ),
         Some(s) => {
+            // Before the pools: a hold explains every allowance below it.
+            body.push_str(&disk_panel(s));
             let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
             if pools.is_empty() {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
