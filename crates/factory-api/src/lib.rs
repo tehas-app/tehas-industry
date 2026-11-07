@@ -10,7 +10,7 @@
 //! field with no value is left out by tehas; null is accepted as the same.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The API version industry speaks.
 pub const API: u64 = 1;
@@ -135,6 +135,11 @@ pub struct Status {
     /// None when no poll reported in ten minutes.
     #[serde(default)]
     pub room: Option<Room>,
+    /// What the factory runs and whether it is behind, from tehas v0.25.1
+    /// (feature `status-versions`). None from an older tehas, which does not
+    /// say.
+    #[serde(default)]
+    pub versions: Option<Versions>,
 }
 
 impl Status {
@@ -150,6 +155,40 @@ impl Status {
     pub fn last_start(&self) -> Option<DateTime<Utc>> {
         self.running.iter().map(|r| r.since).max()
     }
+}
+
+/// `versions` of `status --json`. Each value is none when the factory does
+/// not know it: none is never a guess at false or at the current release.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Versions {
+    #[serde(default)]
+    pub platform: PlatformVersion,
+    #[serde(default)]
+    pub rukas: RukasVersion,
+}
+
+/// The tehas release the factory runs, the newest one, and whether it is
+/// behind that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformVersion {
+    #[serde(default)]
+    pub release: Option<String>,
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub behind: Option<bool>,
+}
+
+/// The pi-rukas version the factory's cycles run, the newest one, and
+/// whether its image is behind that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RukasVersion {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub behind: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
