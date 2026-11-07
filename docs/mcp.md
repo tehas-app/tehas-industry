@@ -55,7 +55,7 @@ reads), its pool, and what follows from the two.
 | `at`, `age` | The turn the snapshot was written at, and its age in seconds |
 | `stopped` | The snapshot is older than three periods: the loop may have stopped, and its limits have expired |
 | `pool` | `name`, `ceiling`, `max_wait`, and `running`: the cycles running across the pool |
-| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at` and the person's `hold` |
+| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold` and `versions` |
 | `held_since` | When the held clock started, while it holds anything |
 | `limit_until` | When the last limit set runs out: `limit_at` plus `control::LIMIT_FOR` |
 | `limit_expired` | The last limit set has run out |
@@ -66,7 +66,11 @@ all-hands, the pool is full, and the rest of `decision::Why`. `passed_over`
 is how two factories of one priority take turns: a slot this one could use
 went to another since its last start. `waiting` and `all_hands` are what the
 factory said of itself on the turn the decision read it, and are null when it
-did not answer.
+did not answer. `versions` is the `versions` block of the same status read,
+as tehas prints it (`platform` with `release`, `latest` and `behind`, `rukas`
+with `version`, `latest` and `behind`). It is null when the factory did not
+answer, answered stale or runs a tehas before v0.25.1, and each value in it is
+null when the factory does not know it.
 
 `industry_spend` is `industry::mcp::spend`: the answer of `usage --json`, the
 same reader the workshop's Token use panel is built from (#57), for the one

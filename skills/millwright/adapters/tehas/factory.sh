@@ -169,7 +169,12 @@ if [ "$reach" = mcp ]; then
       [ "$rc" -eq 69 ] && no_mcp park-evidence factory_park
       exit "$rc"
       ;;
-    takeover) no_mcp takeover tehas-app/tehas#1131 ;;
+    takeover)
+      # Over MCP there is no SSH to read the kept workspace with. The factory
+      # finishes the cycle itself when asked on the issue.
+      echo "millwright: takeover needs SSH reach; over MCP ask the factory to finish the cycle (the adapter's README, \"Asking the factory to finish\")" >&2
+      exit 69
+      ;;
     eras) no_mcp eras "factory_sessions with the agent image" ;;
     disk | clean)
       if [ -z "${MW_GATE:-}" ]; then
@@ -417,9 +422,9 @@ case "$1" in
     ;;
   takeover)
     # GAP: a stopped cycle's work is only in its kept workspace, and the API
-    # has no way to get it out; tehas-app/tehas#1131 has the factory finish it
-    # instead. The binary reads it with these ssh settings, and holds the
-    # logic.
+    # has no way to get it out, short of asking the factory to finish it (the
+    # README's "Asking the factory to finish"). The binary reads it with these
+    # ssh settings, and holds the logic.
     num "${2:-}"
     if ! command -v industry-millwright >/dev/null; then
       echo "millwright: takeover needs industry-millwright on PATH (an industry release has it)" >&2
