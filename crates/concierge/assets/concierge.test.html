@@ -72,7 +72,9 @@ test("wizard_card_links_only_the_wizard", () => {
   equal(got.length, 1);
   equal(got[0], "http://wizard.tehas/f/acme-web");
   equal(holder(view(good, THE_REPO)).querySelector("a").textContent, "Open the ticket wizard");
-  for (const link of [undefined, "javascript:alert(1)", "http://wizard.tehas/f/acme-web?x=1", "https://evil.example.org/"]) {
+  equal(links(view({ ...good, link: "https://wizard.example.org:8492/f/acme-web" }, THE_REPO)).length, 1);
+  for (const link of [undefined, "javascript:alert(1)", "http://wizard.tehas/f/acme-web?x=1", "https://evil.example.org/",
+    "http://wizard.tehas/prefix/f/acme-web", "http://Wizard.tehas/f/acme-web", "http://user@wizard.tehas/f/acme-web"]) {
     const bad = holder(view({ ...good, link }, THE_REPO));
     equal(bad.querySelector("a"), null, String(link));
   }

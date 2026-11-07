@@ -164,9 +164,10 @@ pub const REFUSED: &str = "refused";
 /// `pad` is the site's indentation, the 4 `proxy` uses.
 ///
 /// `wizard` is the wizard's fixed address, the one exception besides `ip`,
-/// and only for `/wizard/*`, the routes it calls with its key. Caddy matches
-/// the cleaned path, and foreman routes by exact path, so `/wizard/../x`
-/// reaches no other route of foreman's.
+/// and only for `/wizard/...`, the routes it calls with its key. A regular
+/// expression, as Caddy's `path` matcher ignores case and would let
+/// `/WIZARD/` through too. Caddy matches the cleaned path, so `/wizard/../x`
+/// is `/x` and refused.
 fn refuse_bridge(ip: Ipv4Addr, prefix: u8, wizard: Option<Ipv4Addr>, pad: usize) -> String {
     let p = " ".repeat(pad);
     // The network is the address masked by the prefix, whatever the prefix,
@@ -175,7 +176,7 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, wizard: Option<Ipv4Addr>, pad: usize)
     let net = Ipv4Addr::from(u32::from(ip) & mask);
     let wizard = wizard.map_or_else(String::new, |w| {
         format!(
-            "{p}    not {{\n{p}        remote_ip {w}\n{p}        path {WIZARD_PATHS}\n{p}    }}\n"
+            "{p}    not {{\n{p}        remote_ip {w}\n{p}        path_regexp {WIZARD_PATHS}\n{p}    }}\n"
         )
     });
     format!(
@@ -184,8 +185,9 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, wizard: Option<Ipv4Addr>, pad: usize)
     )
 }
 
-/// What of foreman's the wizard calls (`crates/wizard/src/foreman.rs`).
-pub const WIZARD_PATHS: &str = "/wizard/*";
+/// What of foreman's the wizard calls (`crates/wizard/src/foreman.rs`), as
+/// Caddy's `path_regexp`, which is case-sensitive.
+pub const WIZARD_PATHS: &str = "^/wizard/";
 
 /// The snippet that shuts a site to the concierge.
 const GUARD: &str = "not_the_concierge";

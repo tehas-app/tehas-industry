@@ -389,6 +389,40 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
     Ok(text)
 }
 
+/// The host of an origin, without its scheme and port.
+fn host_of(origin: &str) -> &str {
+    let rest = origin.split_once("://").map_or(origin, |(_, r)| r);
+    rest.split(':').next().unwrap_or(rest)
+}
+
+/// What is wrong with the names, on a host whose Caddy serves `suffix`: the
+/// wizard sends foreman's site the landing site's host, so `[foreman] url`
+/// must be `industry.<suffix>`, the name Caddy's door is written for, and
+/// `[wizard] url` must be `wizard.<suffix>`, the name its site has.
+pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let want = format!("{}.{suffix}", settings::INDUSTRY_NAME);
+    match s.foreman.as_ref().and_then(|f| f.url.as_deref()) {
+        Some(url) if host_of(url) == want => {}
+        Some(url) => out.push(format!(
+            "industry.toml: [foreman] url {url:?} is not on {want}, the name Caddy gives \
+             foreman here: the wizard's calls would not reach it"
+        )),
+        None => out.push("industry.toml: [foreman] url is needed for the wizard".to_owned()),
+    }
+    let want = format!("{}.{suffix}", settings::WIZARD_NAME);
+    if let Some(w) = &s.wizard
+        && host_of(&w.url) != want
+    {
+        out.push(format!(
+            "industry.toml: wizard url {:?} is not on {want}, the name Caddy gives the \
+             wizard here",
+            w.url
+        ));
+    }
+    out
+}
+
 /// The shortest key foreman takes from the wizard.
 pub const KEY_MIN: usize = 32;
 
@@ -518,6 +552,31 @@ fn turn_off() -> Step {
     )
 }
 
+/// The wizard off for good: the unit off, and the digest gone with it, so the
+/// run that turns the wizard on again applies and starts it whatever the
+/// files say.
+fn off_steps() -> [Step; 2] {
+    [
+        incus(
+            "forget what the last run applied",
+            exec_in(CONTAINER, &["rm", "-f", APPLIED]),
+        ),
+        turn_off(),
+    ]
+}
+
+/// Whether the unit is on at boot and running now. A digest that matches is
+/// not enough to skip the apply without both.
+fn running<R: Runner>(r: &R) -> bool {
+    ["is-enabled", "is-active"].iter().all(|q| {
+        r.ask(
+            "incus",
+            &exec_in(CONTAINER, &["systemctl", q, "--quiet", UNIT]),
+        )
+        .is_ok_and(|o| o.ok())
+    })
+}
+
 /// Refused unless the running service has the sandbox the unit asks for, as
 /// the concierge's is. One that does not hold is stopped and kept off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
@@ -581,6 +640,13 @@ pub fn create<R: Runner>(
     let container = match (&s.wizard, on.is_empty()) {
         (Some(w), false) => {
             let config = config_json(s)?;
+            let answers = crate::host::answers::load(l).map_err(Stop::Settings)?;
+            if let Some(suffix) = answers.and_then(|a| a.names) {
+                let problems = names_problems(s, &suffix);
+                if !problems.is_empty() {
+                    return Err(Stop::Settings(problems.join("\n")));
+                }
+            }
             let f = s
                 .foreman
                 .as_ref()
@@ -625,6 +691,7 @@ pub fn create<R: Runner>(
         .map(|m| (m.name.to_owned(), reach(r, m)))
         .collect();
 
+    let wizard_on = container.is_some();
     if let Some((w, address, files, bin)) = container {
         let machine = WizardMachine {
             image,
@@ -635,7 +702,7 @@ pub fn create<R: Runner>(
         run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
         check_address(r, address)?;
         let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
-        if applied.as_deref() == Some(digest.as_str()) {
+        if applied.as_deref() == Some(digest.as_str()) && running(r) {
             say("the wizard's files and program: already applied");
         } else {
             run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
@@ -657,12 +724,6 @@ pub fn create<R: Runner>(
             run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
         }
         crate::foreman::names_again(r, l, s, say)?;
-    } else if r
-        .ask("incus", &strings(&["info", CONTAINER]))
-        .is_ok_and(|o| o.ok())
-    {
-        say("the wizard is on for no factory");
-        run_steps(r, &[turn_off()], say).map_err(Stop::Failed)?;
     }
 
     let mut failed = Vec::new();
@@ -686,12 +747,29 @@ pub fn create<R: Runner>(
             }
         }
     }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(Stop::Failed(format!(
+    let mut problems = Vec::new();
+    if !failed.is_empty() {
+        problems.push(format!(
             "the ticket panel was not set or cleared on: {}",
             failed.join("; ")
-        )))
+        ));
+    }
+    // After the panels, so none is left pointing at a wizard that is off. A
+    // container that is not there, or not running, is off already: its unit
+    // cannot run, and the next run that turns the wizard on starts it and
+    // applies again, as the digest is then asked with the unit's state.
+    if !wizard_on
+        && r.ask("incus", &exec_in(CONTAINER, &["true"]))
+            .is_ok_and(|o| o.ok())
+    {
+        say("the wizard is on for no factory");
+        if let Err(e) = run_steps(r, &off_steps(), say) {
+            problems.push(e);
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Stop::Failed(problems.join("; ")))
     }
 }
