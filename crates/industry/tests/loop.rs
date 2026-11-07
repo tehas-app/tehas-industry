@@ -1390,6 +1390,120 @@ async fn the_snapshot_carries_what_the_decision_saw() {
     );
 }
 
+/// `industry status` shows what each factory says it runs, from the same
+/// status read the decision uses, and names one whose image is behind
+/// pi-rukas. What a factory does not say stays unknown.
+#[tokio::test]
+async fn the_status_shows_each_factory_versions() {
+    let fake = Fake::default()
+        .with("old", machine())
+        .with("new", machine())
+        .with("before", machine())
+        .with("gone", machine());
+    let versions = |behind: bool| {
+        json!({
+            "platform": {"release": "v0.25.1", "latest": "v0.25.1", "behind": false},
+            "rukas": {"version": "v0.14.53", "latest": if behind { json!("v0.14.54") } else { Value::Null }, "behind": if behind { json!(true) } else { Value::Null }}
+        })
+    };
+    fake.set("old", |m| {
+        m.status = status(|v| v["versions"] = versions(true))
+    });
+    fake.set("new", |m| {
+        m.status = status(|v| v["versions"] = versions(false))
+    });
+    fake.set("before", |m| {
+        m.status = status(|v| {
+            v.as_object_mut().unwrap().remove("versions");
+        })
+    });
+    fake.set("gone", |m| m.status = failed(78, "tehas: no instance"));
+    let s = settings(
+        4,
+        &[
+            ("old", Priority::Normal),
+            ("new", Priority::Normal),
+            ("before", Priority::Normal),
+            ("gone", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    let snap = industry::status::snapshot(&s, &m, T);
+    let row = |name: &str| {
+        snap.pools[0]
+            .factories
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .clone()
+    };
+    let old = row("old").versions.unwrap();
+    assert_eq!(old.rukas.behind, Some(true));
+    assert_eq!(old.rukas.latest.as_deref(), Some("v0.14.54"));
+    let new = row("new").versions.unwrap();
+    assert_eq!((new.rukas.latest, new.rukas.behind), (None, None));
+    assert_eq!(row("before").versions, None, "its tehas does not say");
+    assert_eq!(row("gone").versions, None, "no answer, nothing said");
+
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains("tehas v0.25.1, the latest; pi-rukas v0.14.53, behind v0.14.54"),
+        "{text}"
+    );
+    assert!(
+        text.contains("pi-rukas v0.14.53, latest unknown, behind unknown"),
+        "{text}"
+    );
+    assert!(
+        text.contains("behind pi-rukas, its image did not follow it: old"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&snap).unwrap();
+    let rows = json["pools"][0]["factories"].as_array().unwrap();
+    let new_json = rows.iter().find(|f| f["name"] == "new").unwrap();
+    assert_eq!(new_json["versions"]["rukas"]["behind"], Value::Null);
+
+    // A version that could forge a line is kept out, as a tag is.
+    fake.set("new", |m| {
+        m.status = status(|v| {
+            v["versions"] = versions(false);
+            v["versions"]["platform"]["release"] = json!("v1\nforged: line");
+        })
+    });
+    tick(&fake, &s, None, &mut m, T + 15).await;
+    let snap = industry::status::snapshot(&s, &m, T + 15);
+    let new = snap.pools[0]
+        .factories
+        .iter()
+        .find(|f| f.name == "new")
+        .unwrap()
+        .versions
+        .clone()
+        .unwrap();
+    assert_eq!(new.platform.release, None);
+    assert_eq!(new.rukas.version.as_deref(), Some("v0.14.53"));
+
+    // A stale answer says nothing of what runs now.
+    fake.set("old", |m| {
+        m.status = status_exit_1(|v| {
+            v["stale"] = json!(true);
+            v["versions"] = versions(true);
+        })
+    });
+    tick(&fake, &s, None, &mut m, T + 30).await;
+    let snap = industry::status::snapshot(&s, &m, T + 30);
+    assert_eq!(
+        snap.pools[0]
+            .factories
+            .iter()
+            .find(|f| f.name == "old")
+            .unwrap()
+            .versions,
+        None
+    );
+}
+
 #[tokio::test]
 async fn the_status_shows_a_factory_at_its_token_budget() {
     // The reason is the spec's own words ("Limits, later"), and it reaches
