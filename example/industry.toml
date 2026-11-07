@@ -51,6 +51,14 @@ url = "http://192.0.2.1:8480"
 # [archive]
 # dir = "/var/lib/industry/archive"
 
+# Where the archive job posts each factory's analytics copy
+# (docs/specs/2026-10-17-industry.md, "The analytics copy"). Optional, and
+# needs [archive]: the copies wait in <dir>/analytics/pending/ until the
+# warehouse takes them. The key is INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the
+# secrets' industry.env, never here.
+# [warehouse]
+# url = "http://192.0.2.1:7480"
+
 # People who call the gateway from their own machines over the tailnet, at
 # gateway.<suffix>. Optional. What each uses counts toward one project, and
 # against no budget. A person's key is made by `sudo industry developer key

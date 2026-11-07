@@ -177,6 +177,18 @@
 //! dir = "/var/lib/industry/archive"
 //! ```
 //!
+//! The warehouse is optional too: `url` is where the archive job posts each
+//! factory's analytics copy (spec `2026-10-17-industry.md`, "The analytics
+//! copy"). The copies wait in the archive, so `[warehouse]` needs
+//! `[archive]`. The key is a secret, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`, and is
+//! never written here. Without the section the copies wait and `industry
+//! status` says that nothing takes them.
+//!
+//! ```toml
+//! [warehouse]
+//! url = "http://192.0.2.1:7480"
+//! ```
+//!
 //! The apps industry deploys are optional too, and read by nothing yet: the
 //! deploy and rollback commands that use them are later parts of epic #415.
 //! Each `[[app]]` names one app: its repository, the one factory whose
@@ -302,6 +314,8 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<Archive>,
+    /// Where the analytics copies go, when industry sets one.
+    pub warehouse: Option<Warehouse>,
     /// The industries and factories industry-fleet drives, when set.
     pub fleet: Option<Fleet>,
     /// The apps industry deploys, by name.
@@ -385,6 +399,15 @@ pub struct Archive {
     /// nothing else is checked, so a reader canonicalises it and checks the
     /// directory.
     pub dir: PathBuf,
+}
+
+/// `[warehouse]` in industry.toml: where the archive job posts the analytics
+/// copies. The module doc says what needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warehouse {
+    /// The warehouse's base URL, `http://` or `https://`, with no trailing
+    /// slash: the job adds `/v1/analytics/<project>`.
+    pub url: String,
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -1162,6 +1185,7 @@ struct IndustryFile {
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
+    warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
     /// that app alone, not the whole file.
@@ -1203,6 +1227,13 @@ struct McpFile {
 #[serde(deny_unknown_fields)]
 struct ArchiveFile {
     dir: PathBuf,
+}
+
+/// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WarehouseFile {
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -2459,6 +2490,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
+    let warehouse = file
+        .warehouse
+        .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
     let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
@@ -2476,6 +2510,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             concierge,
             mcp,
             archive,
+            warehouse,
             fleet,
             developers,
             apps,
@@ -3558,6 +3593,32 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
         ));
     }
     (problems.len() == start).then_some(Archive { dir: a.dir })
+}
+
+/// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
+/// checked as a model server's is ([`is_server_url`]: http(s), a host, no
+/// user, query or space), so no key rides in it; a trailing slash is taken
+/// off, so the path the job adds is never doubled. The copies wait in the
+/// archive, so a warehouse without `[archive]` is refused rather than left
+/// with nothing to post.
+fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Option<Warehouse> {
+    let start = problems.len();
+    let url = w.url.trim_end_matches('/');
+    if !is_server_url(url) {
+        problems.push(format!(
+            "industry.toml: warehouse url {:?} is not an http(s) URL without a user or a query",
+            w.url
+        ));
+    }
+    if !archive {
+        problems.push(
+            "industry.toml: [warehouse] needs [archive]: the analytics copies wait there"
+                .to_owned(),
+        );
+    }
+    (problems.len() == start).then(|| Warehouse {
+        url: url.to_owned(),
+    })
 }
 
 /// `[fleet]`: see [`Fleet`]. Every problem of the section is listed, and the
