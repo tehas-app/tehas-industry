@@ -40,6 +40,10 @@
 //!                        # calendar month, one of the two. A factory at it
 //!                        # starts no new cycle (spec, "Limits, later")
 //!
+//! [alerts]               # optional; a factory's own [alerts] keys win
+//! pause_after = "2h"     # optional, this is the default; or "off"
+//! freeze_after = "90m"   # optional, this is the default; or "off"
+//!
 //! [size.small]
 //! cpus = 4
 //! memory_gib = 8
@@ -57,6 +61,12 @@
 //!                        # calendar month, one of the two. Both it and its
 //!                        # pool's budget hold: at either it starts no new
 //!                        # cycle (spec, "Limits, later")
+//!
+//! [alerts]               # optional: industry.toml's [alerts], or these defaults.
+//! pause_after = "2h"     # taking no new work this long is the `paused` alert
+//! freeze_after = "90m"   # work waiting and nothing moved this long is `frozen`,
+//!                        # and one ticket holding this long is `held-by-one`.
+//!                        # A span (1m to 30d, in s, m, h or d) or "off"
 //!
 //! [machine]              # optional; what the image lacks, kept over a rebuild
 //! packages = ["sqlite3"] # apt packages installed on the machine
@@ -332,6 +342,97 @@ fn budget_problems(where_: &str, budget: &Budget) -> Vec<String> {
         _ => {}
     }
     problems
+}
+
+/// When `pause_after` is not set: a factory that takes no new work for two
+/// hours is paused too long (tehas-industry#470).
+pub const PAUSE_AFTER_DEFAULT: i64 = 2 * 3600;
+/// When `freeze_after` is not set: work that waits while nothing moves for
+/// ninety minutes is frozen.
+pub const FREEZE_AFTER_DEFAULT: i64 = 90 * 60;
+
+/// `[alerts]`, in industry.toml and in a factory's factory.toml, whose keys
+/// win: how long a factory may take no new work (`pause_after`) and how long
+/// work may wait while nothing moves (`freeze_after`), in seconds. `None` is
+/// `"off"`: that alert is never raised for the factory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alerts {
+    pub pause_after: Option<i64>,
+    pub freeze_after: Option<i64>,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Alerts {
+            pause_after: Some(PAUSE_AFTER_DEFAULT),
+            freeze_after: Some(FREEZE_AFTER_DEFAULT),
+        }
+    }
+}
+
+/// `[alerts]` as written: each key a span such as `"2h"` or `"90m"`, or
+/// `"off"`.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertsFile {
+    pause_after: Option<String>,
+    freeze_after: Option<String>,
+}
+
+/// A span of `[alerts]`: `off`, or a whole number and one of `s`, `m`, `h`
+/// and `d`, at least one minute and at most 30 days. `Some(None)` is off;
+/// `None` is not a span.
+pub fn alert_span(s: &str) -> Option<Option<i64>> {
+    if s == "off" {
+        return Some(None);
+    }
+    let unit = match s.chars().last()? {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        _ => return None,
+    };
+    let digits = &s[..s.len() - 1];
+    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = digits.parse::<i64>().ok()? * unit;
+    (60..=30 * 86_400)
+        .contains(&seconds)
+        .then_some(Some(seconds))
+}
+
+/// `file`'s keys over `base`'s, each checked; a key that is not a span is a
+/// problem, said under `at`.
+fn alerts_of(
+    at: &str,
+    base: Alerts,
+    file: Option<&AlertsFile>,
+    problems: &mut Vec<String>,
+) -> Alerts {
+    let Some(file) = file else {
+        return base;
+    };
+    let mut span = |key: &str, value: Option<&String>, fallback: Option<i64>| {
+        match value {
+        None => fallback,
+        Some(v) => alert_span(v).unwrap_or_else(|| {
+            problems.push(format!(
+                "{at}: alerts {key} {v:?} is not off or a span such as \"90m\" or \"2h\" (1m to 30d)"
+            ));
+            fallback
+        }),
+    }
+    };
+    Alerts {
+        pause_after: span("pause_after", file.pause_after.as_ref(), base.pause_after),
+        freeze_after: span(
+            "freeze_after",
+            file.freeze_after.as_ref(),
+            base.freeze_after,
+        ),
+    }
 }
 
 /// The files a factory's directory may hold. `sandbox.Dockerfile` is the
@@ -1338,6 +1439,14 @@ pub struct Factory {
     /// How its releases are made, when it says (spec
     /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
     pub release: Option<Release>,
+    /// Its alerts' settings: its own `[alerts]` keys over industry.toml's,
+    /// over the defaults.
+    pub alerts: Alerts,
+    /// `TEHAS_REPO`, `owner/name`, for the alerts' links.
+    pub repo: String,
+    /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one that is a
+    /// domain.
+    pub domain: Option<String>,
 }
 
 /// A factory's `[release]`: the files that carry the project's version, and
@@ -1461,6 +1570,7 @@ struct IndustryFile {
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
+    alerts: Option<AlertsFile>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
     /// that app alone, not the whole file.
     #[serde(rename = "app", default)]
@@ -1692,6 +1802,7 @@ struct FactoryFile {
     /// `[workshop]`'s name before the rename, read for one release.
     foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
+    alerts: Option<AlertsFile>,
 }
 
 /// A factory's `[release]` as written; [`release_of`] checks it.
@@ -2740,6 +2851,13 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         (w, _) => w,
     };
 
+    let alerts = alerts_of(
+        "industry.toml",
+        Alerts::default(),
+        file.alerts.as_ref(),
+        &mut problems,
+    );
+
     let mut factories = BTreeMap::new();
     let dir = root.join("factories");
     let entries = match std::fs::read_dir(&dir) {
@@ -2803,7 +2921,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        match factory(&name, &at, &path, &pools, &file.size, &mut notes) {
+        match factory(&name, &at, &path, &pools, &file.size, alerts, &mut notes) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
                     problems.push(format!(
@@ -3081,6 +3199,7 @@ fn factory(
     path: &Path,
     pools: &BTreeMap<String, Pool>,
     sizes: &BTreeMap<String, Size>,
+    industry_alerts: Alerts,
     notes: &mut Vec<String>,
 ) -> Result<Factory, Vec<String>> {
     let mut problems = Vec::new();
@@ -3254,6 +3373,15 @@ fn factory(
         &mut problems,
     );
     let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
+    let alerts = alerts_of(
+        &format!("{at}/factory.toml"),
+        industry_alerts,
+        file.alerts.as_ref(),
+        &mut problems,
+    );
+    let env = env.unwrap_or_default();
+    let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
+    let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| is_domain(d));
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -3269,6 +3397,9 @@ fn factory(
         tickets,
         wizard: own.as_ref().and_then(|f| f.wizard),
         release,
+        alerts,
+        repo,
+        domain,
     })
 }
 
