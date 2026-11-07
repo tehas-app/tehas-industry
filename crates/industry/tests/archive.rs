@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use industry::analytics;
 use industry::archive::{self, FIRST_CURSOR, archive, check_dir};
@@ -81,6 +82,9 @@ struct Fake {
     said: RefCell<Vec<String>>,
     /// What each `input` call was given on its standard input.
     stdin: RefCell<Vec<Vec<u8>>>,
+    /// The bound each `input_within` call was given: the fake has no clock,
+    /// so a test reads what the real runner would wait.
+    bounds: RefCell<Vec<Duration>>,
 }
 
 impl Fake {
@@ -239,6 +243,17 @@ impl Runner for Fake {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         self.stdin.borrow_mut().push(stdin.to_vec());
         self.record("ask", program, args)
+    }
+
+    fn input_within(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        self.bounds.borrow_mut().push(bound);
+        self.input(program, args, stdin)
     }
 }
 
@@ -1129,6 +1144,33 @@ fn a_failed_analytics_pull_leaves_no_copy() {
     assert_eq!(
         analytics::read_state(&d.0, "acme-web").unwrap().fetched,
         None
+    );
+}
+
+/// A copy of 256 MB over a slow link takes minutes. The post is not a
+/// question, whose bound is seconds: the runner waits past curl's own
+/// `--max-time`, so curl ends a post that is too slow and says why.
+#[test]
+fn a_post_waits_as_long_as_curl_does_not_the_bound_on_a_question() {
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing("curl", warehouse(200, "{}"));
+    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+
+    let posts = f.lines("curl");
+    assert_eq!(posts.len(), 1, "{posts:#?}");
+    let max_time = analytics::POST_MAX_TIME.as_secs();
+    assert!(
+        posts[0].contains(&format!("--max-time {max_time} ")),
+        "{posts:#?}"
+    );
+    let bounds = f.bounds.borrow();
+    assert_eq!(bounds.len(), 1, "every post goes through input_within");
+    assert!(
+        bounds[0] > analytics::POST_MAX_TIME,
+        "the runner kills the post before curl's --max-time: {:?}",
+        bounds[0]
     );
 }
 

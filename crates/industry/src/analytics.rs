@@ -17,6 +17,7 @@ use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -34,8 +35,12 @@ pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;
 /// The most of a warehouse's reason kept, the same bound
 /// [`crate::backend::first_line`] keeps of a command's answer.
 pub const REASON_MAX: usize = 200;
-/// How long one post may take: a copy is at most 256 MB.
-const POST_MAX_TIME: &str = "600";
+/// How long one post may take: a copy is at most 256 MB. It is curl's
+/// `--max-time`, and the runner waits [`POST_SLACK`] more, so curl ends the
+/// post and says why before the runner has to kill it.
+pub const POST_MAX_TIME: Duration = Duration::from_secs(600);
+/// What the runner waits past [`POST_MAX_TIME`].
+const POST_SLACK: Duration = Duration::from_secs(30);
 /// The mode of the analytics directories, as the history's.
 const DIR_MODE: u32 = 0o750;
 
@@ -229,10 +234,11 @@ pub fn answer_of(stdout: &[u8], key: &str) -> Answer {
 /// (`-H @-`); the file is read by curl itself.
 fn post_one<R: Runner>(runner: &R, post: &Post<'_>, project: &str, file: &Path) -> Answer {
     let url = format!("{}/v1/analytics/{}", post.url, safe(project));
+    let max_time = POST_MAX_TIME.as_secs().to_string();
     let args: Vec<String> = [
         "-sS",
         "--max-time",
-        POST_MAX_TIME,
+        &max_time,
         "-X",
         "POST",
         "-H",
@@ -248,7 +254,9 @@ fn post_one<R: Runner>(runner: &R, post: &Post<'_>, project: &str, file: &Path) 
     .map(str::to_owned)
     .to_vec();
     let header = format!("Authorization: Bearer {}\n", post.key);
-    match runner.input("curl", &args, header.as_bytes()) {
+    // Not `input`: a question is bounded to seconds, and a large copy over a
+    // slow link takes minutes.
+    match runner.input_within("curl", &args, header.as_bytes(), POST_MAX_TIME + POST_SLACK) {
         Ok(out) if out.ok() => answer_of(&out.stdout, post.key),
         Ok(out) => Answer::Down(format!(
             "curl: {}",
