@@ -216,29 +216,29 @@ async fn choices_beside_the_last_words_are_kept() {
 }
 
 #[tokio::test]
-async fn issues_are_read_with_foreman_s_token_once_it_gives_one() {
+async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let dir = common::tmp("turn-public-token");
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
-    let foreman = fake::start();
-    foreman.set("/wizard/token", 502, &json!({"error": "no token"}));
+    let workshop = fake::start();
+    workshop.set("/wizard/token", 502, &json!({"error": "no token"}));
     let (mut tools, _) = common::tools(&dir, &github.url);
-    let reach = wizard::foreman::Foreman::new(
-        &foreman.url,
+    let reach = wizard::workshop::Workshop::new(
+        &workshop.url,
         "http://industry.example.org",
         wizard::Secret::new("wizard-key"),
     )
     .unwrap();
-    tools.token = std::sync::Arc::new(wizard::Token::from_foreman(
+    tools.token = std::sync::Arc::new(wizard::Token::from_workshop(
         std::sync::Arc::new(reach),
         "acme",
     ));
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     let search = call("search_issues", json!({"words": "token panel"}));
-    // foreman gives none: read as a stranger, which nothing widens.
+    // The workshop gives none: read as a stranger, which nothing widens.
     wizard::tools::run(&tools, &store, draft, &search, NOW).await;
-    foreman.set(
+    workshop.set(
         "/wizard/token",
         200,
         &json!({"token": "read-token", "expires": 4_070_908_800_u64}),

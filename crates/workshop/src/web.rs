@@ -1,0 +1,2966 @@
+//! The HTTP side of industry-workshop: the pages, each factory's lines and
+//! queue, the stream that keeps every window in step, and who is at the
+//! controls.
+//!
+//! The site is chosen by the `Host` header's first label: `chat` for the
+//! chat, `industry` for the landing page and each factory's token page,
+//! anything else is not found. Every window of a factory sees the same lines
+//! and queue; only the window at the controls may send a message or move the
+//! queue, and the server, not the page, decides that.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin as StdPin;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use queue::{Move, View};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, broadcast, mpsc};
+
+use crate::achievements::{self, Kept as Achievements};
+use crate::activity;
+use crate::assistant::{self, Ask, Reads, Runs};
+use crate::auth::{self, Auth};
+use crate::github::Gh;
+use crate::line::{Kind, Line};
+use crate::milestones::{self, Press, Refused, Setup};
+use crate::pacer::Input;
+use crate::pages::{self, Known};
+use crate::presence::{Act, Presence};
+use crate::session::Session;
+use crate::store::{ChatKind, Store};
+use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
+use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::wizard_api;
+
+/// The largest request body taken: a message or a move is far smaller.
+pub const BODY_MAX: usize = 64 << 10;
+/// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
+/// "The route").
+pub const MESSAGE_MAX: usize = 8 << 10;
+/// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
+pub const MESSAGES_PER_HOUR: usize = 10;
+const MESSAGE_WINDOW: i64 = 3600;
+/// The most lines one answer or one read of the stream carries.
+const LINES_MAX: u32 = 500;
+/// The most lines a new page is sent from before now: the page keeps no more.
+pub const TAIL_MAX: u32 = 10_000;
+/// How often an open stream checks who has control and keeps itself open.
+const STREAM_TICK: Duration = Duration::from_secs(15);
+
+type Out = BoxBody<Bytes, Infallible>;
+
+/// What a factory's session is handed. A trait, so tests can stand in for
+/// pi.
+pub trait Sink: Send + Sync {
+    fn input(&self, i: Input);
+}
+
+impl Sink for Session {
+    fn input(&self, i: Input) {
+        Session::input(self, i);
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// A std mutex's guard, poison or not: every value behind one here is whole
+/// between statements.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The allowance `industry status --json` gives `factory`, when it has one.
+fn allowed_of(status: &Value, factory: &str) -> Option<u32> {
+    status["pools"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p["factories"].as_array())
+        .flatten()
+        .find(|f| f["name"].as_str() == Some(factory))?["cycles"]
+        .as_u64()
+        .and_then(|c| u32::try_from(c).ok())
+}
+
+/// What the last sync of a factory's queue saw.
+#[derive(Default)]
+struct Synced {
+    /// None until GitHub was first read.
+    view: Option<View>,
+    /// When `view` was read, in Unix seconds: a failed sync leaves it, so
+    /// the queue's age says how old what it shows is.
+    read_at: Option<i64>,
+    next: Vec<u64>,
+    /// Why the labels are left as they are, when the last sync failed.
+    paused: Option<String>,
+    /// What the line's record takes from the last sync: each open issue's
+    /// creation, and the cycles the factory said were running.
+    created: BTreeMap<u64, i64>,
+    running: u32,
+}
+
+struct Tab {
+    sink: Arc<dyn Sink>,
+    presence: Mutex<Presence>,
+    synced: Mutex<Synced>,
+    /// Held from reading the stored order to writing it, so two moves, or
+    /// a move and a sync, do not write over each other.
+    moves: tokio::sync::Mutex<()>,
+    sync: Arc<Notify>,
+}
+
+/// A change every open stream of the factory hears of.
+#[derive(Clone, Debug)]
+enum Change {
+    Queue(String),
+    Presence(String),
+    Waits(String),
+    /// A press on a ticket of a factory: every chat about it hears.
+    Ticket(String, u64),
+    /// A message in one person's chat about a ticket: only theirs hears.
+    Chat(String, u64, String),
+    /// A new answer of the gate's `usage --json`, which holds every
+    /// factory's tokens: every stream hears.
+    Usage,
+}
+
+/// How long an issue read for a ticket page is used again, in seconds. A
+/// press reads it afresh.
+const ISSUE_FRESH: i64 = 15;
+/// The most issues kept read for ticket pages.
+const ISSUES_KEPT: usize = 256;
+
+/// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
+/// to read and write a ticket, and the issues read lately.
+struct Tickets {
+    issues: Arc<dyn Issues>,
+    setups: BTreeMap<String, TicketSetup>,
+    read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
+}
+
+/// How many assistant turns run at once, across every chat.
+const ASSISTANT_PLACES: usize = 2;
+/// How many turns one person's chat about a ticket gets in a row, for
+/// messages sent while one ran. A message past them waits for the next.
+const ASSISTANT_TURNS: usize = 3;
+
+/// The assistant in the ticket chats: the model, each factory's status, and
+/// the chats it is answering now, by factory, ticket and person.
+struct Helper {
+    ask: Arc<dyn Ask>,
+    runs: BTreeMap<String, Arc<dyn Runs>>,
+    busy: Mutex<BTreeSet<(String, u64, String)>>,
+    places: tokio::sync::Semaphore,
+}
+
+/// What the assistant's tools reach for one page: its factory's tickets,
+/// read as the App reads them, its status, and its tokens. Reads only.
+struct PageReads<'a> {
+    app: &'a App,
+    t: &'a Tickets,
+    setup: &'a TicketSetup,
+    runs: Option<&'a Arc<dyn Runs>>,
+}
+
+impl Reads for PageReads<'_> {
+    fn ticket(&self, n: u64) -> Fut<'_, Option<Value>> {
+        Box::pin(self.app.read_issue(self.t, self.setup, n, false))
+    }
+
+    fn status(&self) -> Fut<'_, Value> {
+        match self.runs {
+            Some(r) => r.status(),
+            None => Box::pin(async { Err("no status for this factory".to_owned()) }),
+        }
+    }
+
+    fn tokens(&self, n: u64) -> Option<(u64, u64)> {
+        let usage = lock(&self.app.usage);
+        let (answer, _, _) = usage.last.as_ref()?;
+        let rows = answer.get("by_issue")?.get(&self.setup.factory)?;
+        let one = achievements::read_tokens(rows).ok()?;
+        one.get(&n).map(|t| (t.input, t.output))
+    }
+}
+
+/// The managed factories' milestones: each one's setup, the last view its
+/// pass read, and what wakes the pass after a press.
+struct Milestones {
+    /// None only in a test's server, which presses nothing.
+    gh: Option<Arc<Gh>>,
+    setups: BTreeMap<String, Setup>,
+    wake: BTreeMap<String, Arc<Notify>>,
+    read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
+}
+
+/// The token use the landing page shows.
+#[derive(Default)]
+struct KeptUsage {
+    /// The gate's answer as it came, as read, and when, by the server's clock.
+    last: Option<(Value, Usage, i64)>,
+    /// Whether the last time the gate was asked it gave no answer.
+    failed: bool,
+    book: Book,
+    /// The last line of the gate's `live --json`, and when it was read.
+    live: Option<(Live, i64)>,
+}
+
+/// The oldest line of seconds still drawn, by the server's clock. The gate
+/// sends one a second, so this is a stream that has stopped, not a slow one.
+const LIVE_MAX_AGE: i64 = 30;
+
+impl KeptUsage {
+    fn live(&self) -> Option<&Live> {
+        self.live
+            .as_ref()
+            .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
+            .map(|(l, _)| l)
+    }
+}
+
+pub struct App {
+    store: Arc<Store>,
+    notify: broadcast::Sender<(String, i64)>,
+    changes: broadcast::Sender<Change>,
+    tabs: BTreeMap<String, Tab>,
+    status: Mutex<Option<Value>>,
+    known: Mutex<Known>,
+    usage: Mutex<KeptUsage>,
+    /// Each new line of seconds, for the pages' live streams.
+    live: broadcast::Sender<()>,
+    activity: Mutex<activity::Kept>,
+    /// The achievements reads: the closed issues and the history lines of each
+    /// factory, each with the failure of its own.
+    achievements: Mutex<Achievements>,
+    /// The sign-in, once `serve` sets it. Without it the pages answer as
+    /// before, which only a test's server does: `serve` refuses to start
+    /// without the App's client secret.
+    auth: OnceLock<Arc<Auth>>,
+    /// The ticket wizard's access, once `serve` sets it. Without it there is
+    /// no frame page and every `/wizard/` route is 401.
+    wizard: OnceLock<auth::WizardAccess>,
+    /// What the wizard's calls keep between requests.
+    wizard_kept: wizard_api::Kept,
+    /// The ticket pages, once `serve` sets them.
+    tickets: OnceLock<Tickets>,
+    /// The assistant in their chats, once `serve` sets it. Without it the
+    /// chats keep messages and answer nothing.
+    assistant: OnceLock<Helper>,
+    /// The managed factories' milestones, once `serve` sets them.
+    milestones: OnceLock<Milestones>,
+    /// The senders, once `serve` sets them. Without them every message is
+    /// refused.
+    senders: OnceLock<Vec<Sender>>,
+    /// When each sender's messages to each factory were taken, by (sender,
+    /// factory), within the last `MESSAGE_WINDOW`.
+    sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
+}
+
+/// A program that may message sessions with a key of its own (spec
+/// `2026-11-01-chat-messages.md`, "Senders"). No `Debug`, as it holds the
+/// key.
+pub struct Sender {
+    pub name: String,
+    pub key: String,
+    /// The factories whose sessions it may reach.
+    pub factories: BTreeSet<String>,
+}
+
+/// Who asks: a window, by its id, or millwright through `industry-workshop
+/// queue` on this machine.
+#[derive(Debug, PartialEq, Eq)]
+enum Who {
+    Viewer(String),
+    Millwright,
+}
+
+/// Which site a `Host` header names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Chat,
+    Industry,
+}
+
+/// `host` without its port.
+fn host_name(host: &str) -> &str {
+    host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    })
+}
+
+fn site(host: &str) -> Option<Site> {
+    let first = host_name(host)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match first.as_str() {
+        settings::CHAT_NAME => Some(Site::Chat),
+        settings::INDUSTRY_NAME => Some(Site::Industry),
+        _ => None,
+    }
+}
+
+/// The domain the pages are served under, from the `Host` the request
+/// came with: `chat.example.org` is under `example.org`. The port is kept,
+/// so the links work wherever the pages are reached. None when the rest is
+/// not a plain host name, so no link is made from a header that is odd.
+fn domain_of(host: &str) -> Option<String> {
+    let (_, rest) = host.split_once('.')?;
+    let name = host_name(rest);
+    let port = &rest[name.len()..];
+    let plain = !name.is_empty()
+        && name
+            .split('.')
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    plain.then(|| format!("{}{port}", name.to_ascii_lowercase()))
+}
+
+/// A viewer id as the page makes it. Checked so it can go into a log line
+/// or an event without escaping.
+fn is_viewer(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The window an `X-Viewer` header names, or why it names none.
+fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
+    match header.map(|v| v.to_str()) {
+        Some(Ok(v)) if is_viewer(v) => Ok(v.to_owned()),
+        Some(_) => Err("X-Viewer is not a viewer id"),
+        None => Err("X-Viewer is missing"),
+    }
+}
+
+/// Who moves the queue: a window, or, with no `X-Viewer` and only from
+/// this machine, millwright through `industry-workshop queue`. Windows reach
+/// the server through the host's proxy, never from the loopback, so a
+/// missing header from anywhere else is refused, not taken as millwright.
+fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
+    if header.is_none() && peer.is_loopback() {
+        return Ok(Who::Millwright);
+    }
+    viewer_of(header).map(Who::Viewer)
+}
+
+/// The value of `name` in a query string. Values here are ids and numbers,
+/// so nothing is decoded.
+fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    let mut r = Response::new(Full::new(body.into()).boxed());
+    *r.status_mut() = status;
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    r
+}
+
+/// A page: no script, style, connection or form target but the site's own,
+/// and no frame. The sign-out button is a form that posts to the site.
+const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
+     font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+     form-action 'self'; frame-ancestors 'none'";
+
+fn page(body: String) -> Response<Out> {
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
+    r.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(POLICY),
+    );
+    r
+}
+
+/// `s` as a JavaScript string, with nothing that could end the script.
+fn js_string(s: &str) -> String {
+    Value::from(s)
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+/// The pop-up's page that hands the wizard's frame its code: one inline
+/// script, allowed by its hash alone, that posts the code to `origin` and
+/// nowhere else. Never framed and never kept, since the code is in it.
+fn frame_page(origin: &str, code: &str) -> Response<Out> {
+    use base64::Engine;
+    use sha2::Digest;
+    let script = format!(
+        "if(window.opener)window.opener.postMessage({{code:{}}},{});window.close();",
+        js_string(code),
+        js_string(origin)
+    );
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&script));
+    let body = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>Signing in · tehas industry</title>\n</head>\n<body>\n\
+         <p>Signed in. This window closes by itself.</p>\n<script>{script}</script>\n</body>\n</html>\n"
+    );
+    let policy = POLICY.replace("script-src 'self'", &format!("script-src 'sha256-{hash}'"));
+    let Ok(policy) = HeaderValue::from_str(&policy) else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the page's policy is not a header",
+        );
+    };
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
+    r.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, policy);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
+    full(status, "application/json", v.to_string())
+}
+
+fn error(status: StatusCode, why: &str) -> Response<Out> {
+    json_answer(status, &json!({ "error": why }))
+}
+
+/// `error`, boxed: what a helper returns when it refuses the request.
+fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
+    Box::new(error(status, why))
+}
+
+/// A 303 to `to`, with the cookies to set.
+fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
+    let mut r = full(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "");
+    if let Ok(v) = HeaderValue::from_str(to) {
+        r.headers_mut().insert(header::LOCATION, v);
+    }
+    for c in cookies.iter().filter_map(|c| HeaderValue::from_str(c).ok()) {
+        r.headers_mut().append(header::SET_COOKIE, c);
+    }
+    r
+}
+
+fn not_found() -> Response<Out> {
+    full(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        "Not found.\n",
+    )
+}
+
+/// The first letter in lower case, so a note from `queue::describe` reads
+/// after a name: "Viewer 1 moved #9 ...".
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// An SSE body fed from a channel: the stream's task writes, hyper reads.
+/// When the window goes, hyper drops this and the task sees the channel
+/// closed.
+struct Sse(mpsc::Receiver<Bytes>);
+
+impl Body for Sse {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: StdPin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
+    let id = id.map(|i| format!("id: {i}\n")).unwrap_or_default();
+    // serde_json writes no newline, so the data is one line.
+    Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
+}
+
+impl App {
+    /// The server for `tabs`, the factories of `[workshop]` with their
+    /// sessions. `notify` is the sessions' own: each new line's sequence
+    /// number, which the streams follow.
+    pub fn new(
+        store: Arc<Store>,
+        notify: broadcast::Sender<(String, i64)>,
+        tabs: Vec<(String, Arc<dyn Sink>)>,
+    ) -> Arc<App> {
+        let (changes, _) = broadcast::channel(256);
+        let tabs = tabs
+            .into_iter()
+            .map(|(name, sink)| {
+                (
+                    name,
+                    Tab {
+                        sink,
+                        presence: Mutex::new(Presence::new()),
+                        synced: Mutex::new(Synced::default()),
+                        moves: tokio::sync::Mutex::new(()),
+                        sync: Arc::new(Notify::new()),
+                    },
+                )
+            })
+            .collect();
+        // Colours that do not read cost a repaint, not the page.
+        let book = store.colours().unwrap_or_else(|e| {
+            eprintln!("industry-workshop: {e}");
+            Book::default()
+        });
+        Arc::new(App {
+            store,
+            notify,
+            changes,
+            tabs,
+            status: Mutex::new(None),
+            known: Mutex::new(Known::default()),
+            usage: Mutex::new(KeptUsage {
+                book,
+                ..KeptUsage::default()
+            }),
+            live: broadcast::channel(16).0,
+            activity: Mutex::new(activity::Kept::default()),
+            achievements: Mutex::new(Achievements::default()),
+            auth: OnceLock::new(),
+            wizard: OnceLock::new(),
+            wizard_kept: wizard_api::Kept::default(),
+            tickets: OnceLock::new(),
+            assistant: OnceLock::new(),
+            milestones: OnceLock::new(),
+            senders: OnceLock::new(),
+            sent: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// The factories whose ticket pages this serves, and GitHub to read and
+    /// write their tickets.
+    pub fn keep_tickets(&self, setups: Vec<TicketSetup>, issues: Arc<dyn Issues>) {
+        let _ = self.tickets.set(Tickets {
+            issues,
+            setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
+            read: Mutex::new(BTreeMap::new()),
+        });
+    }
+
+    /// The assistant in the ticket chats: the model, and each factory's
+    /// status through its MCP server.
+    pub fn keep_assistant(&self, ask: Arc<dyn Ask>, runs: BTreeMap<String, Arc<dyn Runs>>) {
+        let _ = self.assistant.set(Helper {
+            ask,
+            runs,
+            busy: Mutex::new(BTreeSet::new()),
+            places: tokio::sync::Semaphore::new(ASSISTANT_PLACES),
+        });
+    }
+
+    /// The managed factories whose Milestones view this serves, and GitHub
+    /// to write a press to.
+    pub fn keep_milestones(&self, setups: Vec<Setup>, gh: Option<Arc<Gh>>) {
+        let wake = setups
+            .iter()
+            .map(|s| (s.factory.clone(), Arc::new(Notify::new())))
+            .collect();
+        let _ = self.milestones.set(Milestones {
+            gh,
+            setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
+            wake,
+            read: Mutex::new(BTreeMap::new()),
+        });
+    }
+
+    /// What wakes `factory`'s milestones pass, when it has one.
+    pub fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.milestones.get()?.wake.get(factory).cloned()
+    }
+
+    /// What `factory`'s milestones pass read last.
+    pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
+        if let Some(m) = self.milestones.get() {
+            lock(&m.read).insert(factory.to_owned(), read);
+        }
+    }
+
+    fn milestone_setup(&self, factory: &str) -> Option<&Setup> {
+        self.milestones.get()?.setups.get(factory)
+    }
+
+    /// From now on nothing is served without a GitHub sign-in.
+    pub fn sign_in_with(&self, auth: Arc<Auth>) {
+        let _ = self.auth.set(auth);
+    }
+
+    /// From now on the ticket wizard's frame may sign in through the landing
+    /// site, and the wizard's service may call the `/wizard/` routes.
+    pub fn wizard_with(&self, wizard: auth::WizardAccess) {
+        let _ = self.wizard.set(wizard);
+    }
+
+    /// The landing site's `/auth/frame`: a one-use code for the wizard's
+    /// frame, posted to the wizard's origin alone. Anything but that origin
+    /// and a challenge is refused before a session is looked at.
+    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
+        let Some(w) = self.wizard.get() else {
+            return not_found();
+        };
+        let origin = param(query, "origin").and_then(auth::unform);
+        if origin.as_deref() != Some(w.origin.as_str()) {
+            return error(StatusCode::BAD_REQUEST, "the origin is not the wizard's");
+        }
+        let challenge = param(query, "challenge").unwrap_or("");
+        if !auth::is_challenge(challenge) {
+            return error(StatusCode::BAD_REQUEST, "the challenge is not one");
+        }
+        let at = now();
+        let Some(person) = auth.person(cookie, at) else {
+            let back = format!(
+                "/auth/frame?origin={}&challenge={challenge}",
+                auth::form(&w.origin)
+            );
+            return page(pages::signin(&format!(
+                "/auth/signin?back={}",
+                auth::form(&back)
+            )));
+        };
+        match auth.frame_code(&person, challenge, at) {
+            Ok(code) => frame_page(&w.origin, &code),
+            Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+        }
+    }
+
+    /// The routes the wizard's service calls. The key comes first: without
+    /// it nothing else of the request is read.
+    async fn wizard_route(
+        &self,
+        method: &Method,
+        path: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let unknown = || {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "the wizard's key is missing or wrong",
+            )
+        };
+        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+            return unknown();
+        };
+        let key = req
+            .headers()
+            .get("x-industry-wizard")
+            .and_then(|v| v.to_str().ok());
+        if !w.admits(key) {
+            return unknown();
+        }
+        if method == Method::POST && path == "/wizard/take" {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            };
+            let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+                return error(StatusCode::BAD_REQUEST, "the body is not JSON");
+            };
+            let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "the body needs a code and a verifier",
+                );
+            };
+            return match auth.frame_take(code, verifier, now()) {
+                Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+                None => error(
+                    StatusCode::UNAUTHORIZED,
+                    "the code is not one the workshop gave for this verifier, or it took too long",
+                ),
+            };
+        }
+        // The service's own read token: the key is all it needs.
+        if method == Method::POST && path == "/wizard/token" {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            };
+            let repos = lock(&self.known).repos.clone();
+            let env = wizard_api::Env {
+                kept: &self.wizard_kept,
+                gh: auth.gh(),
+                store: &self.store,
+                repos: &repos,
+                access: w,
+                now: now(),
+            };
+            let r = wizard_api::token(&env, &body).await;
+            let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return json_answer(status, &r.body);
+        }
+        let session = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok());
+        let Some(person) = session.and_then(|s| auth.frame_person(s, now())) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let query = req.uri().query().unwrap_or("").to_owned();
+        let body = if method == Method::POST {
+            match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            }
+        } else {
+            Bytes::new()
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.wizard_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: w,
+            now: now(),
+        };
+        match wizard_api::serve(&env, method, path, &query, &body, &person).await {
+            Some(r) => {
+                // Only GitHub refusing the person's token answers 401 here.
+                // Its sessions end, so the wizard asks for a sign-in and the
+                // sign-in mints a new token.
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                )
+            }
+            None => not_found(),
+        }
+    }
+
+    /// The programs that may post to `POST /api/<factory>/messages`.
+    pub fn senders_with(&self, senders: Vec<Sender>) {
+        let _ = self.senders.set(senders);
+    }
+
+    /// The sign-in's routes, and the gate before every other route: the
+    /// response when the request is the sign-in's or has no live session.
+    async fn gate(
+        &self,
+        site: Site,
+        method: &Method,
+        path: &str,
+        query: &str,
+        req: &Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Option<Response<Out>> {
+        let auth = self.auth.get()?;
+        // millwright on this machine moves the queue through
+        // `industry-workshop queue`, with no window and no sign-in, as
+        // `mover_of` takes it; windows never come from the loopback.
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        if site == Site::Chat
+            && matches!(parts.as_slice(), ["api", _, "queue"])
+            && matches!(
+                mover_of(req.headers().get("x-viewer"), peer.ip()),
+                Ok(Who::Millwright)
+            )
+        {
+            return None;
+        }
+        // A sender is a program with a key and no GitHub sign-in. The route
+        // checks that key itself (`post_message`), so it stands outside the
+        // sign-in on purpose, and it reaches nothing else.
+        if site == Site::Chat
+            && match parts.as_slice() {
+                ["api", _, "messages"] => method == Method::POST,
+                ["api", _, "messages", _] => method == Method::GET,
+                _ => false,
+            }
+        {
+            return None;
+        }
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        // Each site holds a cookie of its own; the chat's comes from the
+        // landing site's session (auth.rs).
+        let here = auth.oauth.site(site == Site::Chat);
+        match (method, path) {
+            (&Method::GET, "/auth/frame") if site == Site::Industry => {
+                return Some(self.frame(auth, query, cookie));
+            }
+            (&Method::GET, "/auth/pass") if site == Site::Industry => {
+                let state = param(query, "state").unwrap_or("");
+                return Some(match auth.pass(state, cookie, now()) {
+                    Ok(Some(to)) => redirect(&to, &[]),
+                    Ok(None) => {
+                        let back = format!("/auth/pass?state={}", auth::form(state));
+                        page(pages::signin(&format!(
+                            "/auth/signin?back={}",
+                            auth::form(&back)
+                        )))
+                    }
+                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
+                });
+            }
+            (&Method::GET, "/auth/take") if site == Site::Chat => {
+                let code = param(query, "code").unwrap_or("");
+                return Some(match auth.take(code, cookie, now()) {
+                    Ok((id, back)) => redirect(
+                        &format!("{here}{back}"),
+                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+                    ),
+                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
+                });
+            }
+            (&Method::GET, "/auth/signin") => {
+                let path = param(query, "back").and_then(auth::unform);
+                let back = auth::back_of(path.as_deref());
+                return Some(match auth.start(&here, &back, now()) {
+                    Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
+                    Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+                });
+            }
+            (&Method::GET, "/auth/callback") => {
+                let code = param(query, "code").unwrap_or("");
+                let state = param(query, "state").unwrap_or("");
+                return Some(match auth.finish(&here, code, state, cookie, now()).await {
+                    Ok((id, back)) => redirect(
+                        &format!("{here}{back}"),
+                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+                    ),
+                    Err(e) => {
+                        eprintln!("industry-workshop: sign-in: {e}");
+                        error(StatusCode::BAD_REQUEST, &e)
+                    }
+                });
+            }
+            (&Method::POST, "/auth/signout") => {
+                let from = req
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|o| o.to_str().ok());
+                if !auth::same_origin(from, &here) {
+                    return Some(error(
+                        StatusCode::FORBIDDEN,
+                        "sign out from the site itself",
+                    ));
+                }
+                auth.sign_out(cookie);
+                return Some(redirect(&format!("{here}/"), &[auth::clear_cookie(&here)]));
+            }
+            _ => {}
+        }
+        if auth.person(cookie, now()).is_some() {
+            return None;
+        }
+        if auth::wants_data(path) {
+            return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
+        }
+        if site == Site::Chat {
+            // Signed in on the landing site is signed in here.
+            return Some(match auth.ask(&auth::back_of(Some(path)), now()) {
+                Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
+                Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+            });
+        }
+        let href = format!("/auth/signin?back={}", auth::form(path));
+        Some(page(pages::signin(&href)))
+    }
+
+    /// Answers connections on `listener` for ever.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            let (stream, peer) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("industry-workshop: accept: {e}");
+                    continue;
+                }
+            };
+            let app = Arc::clone(&self);
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, peer));
+                // A window that went away is not the server's error.
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }
+
+    /// What the queue's keeper waits on: a move asks for a sync through it.
+    pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.tabs.get(factory).map(|t| Arc::clone(&t.sync))
+    }
+
+    /// A sync of `factory` went through: the order is put in step with
+    /// `view` and Priority loses what it no longer holds back, under the
+    /// lock a move takes, so a move made while GitHub was read is kept.
+    pub async fn synced(
+        &self,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+        notes: Vec<Line>,
+    ) -> Result<(), String> {
+        let tab = self
+            .tabs
+            .get(factory)
+            .ok_or_else(|| format!("{factory} is not a factory of [workshop]"))?;
+        {
+            let _moves = tab.moves.lock().await;
+            let order = self.store.order(factory)?;
+            let order = queue::settle(&queue::reconcile(&order, &view), &view);
+            self.store.set_order(factory, &order)?;
+            let mut s = lock(&tab.synced);
+            s.view = Some(view);
+            s.read_at = Some(now());
+            s.next = next;
+            s.paused = None;
+        }
+        for n in &notes {
+            self.append(factory, n);
+        }
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+        Ok(())
+    }
+
+    /// What the last sync of `factory` read beside its view, for the line's
+    /// record.
+    pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
+        if let Some(tab) = self.tabs.get(factory) {
+            let mut s = lock(&tab.synced);
+            s.created = created;
+            s.running = running;
+        }
+    }
+
+    /// The line's record of `factory` for a pass that settled at `at`, from
+    /// the last sync and the last status. `lanes` is its size's concurrency.
+    pub fn line_record(
+        &self,
+        factory: &str,
+        at: i64,
+        fresh_for: i64,
+        lanes: u32,
+        shift: Option<queue::line::Shift>,
+        feed: queue::line::Feed,
+    ) -> queue::line::Record {
+        let allowed = lock(&self.status)
+            .as_ref()
+            .and_then(|s| allowed_of(s, factory));
+        let synced = self.tabs.get(factory).map(|t| lock(&t.synced));
+        let empty = BTreeMap::new();
+        let read = synced.as_ref().and_then(|s| {
+            let view = s.view.as_ref()?;
+            let slots = queue::line::Slots {
+                lanes,
+                allowed,
+                busy: s.running,
+            };
+            Some((view, s.read_at?, slots))
+        });
+        queue::line::record(queue::line::Pass {
+            factory,
+            at,
+            fresh_for,
+            read,
+            created: synced.as_ref().map_or(&empty, |s| &s.created),
+            shift,
+            feed,
+        })
+    }
+
+    /// A sync of `factory` failed, so no label changed: the tab says why.
+    pub fn paused(&self, factory: &str, why: String) {
+        let Some(tab) = self.tabs.get(factory) else {
+            return;
+        };
+        lock(&tab.synced).paused = Some(why);
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+    }
+
+    /// What `industry status --json` printed last, for the landing page.
+    pub fn set_status(&self, status: Value) {
+        *lock(&self.status) = Some(status);
+    }
+
+    /// What the settings say of the factories: the repositories of the ones
+    /// the chat speaks to. Their tags come from the status, not from here.
+    pub fn set_known(&self, known: Known) {
+        *lock(&self.known) = known;
+    }
+
+    /// The factories the settings name, whose activity the page shows.
+    pub fn known_factories(&self) -> std::collections::BTreeSet<String> {
+        lock(&self.known).factories.clone()
+    }
+
+    /// What millwright's memory held of its actions, read just now.
+    pub fn set_activity(&self, acts: Vec<activity::Act>) {
+        *lock(&self.activity) = activity::Kept {
+            acts: Some(acts),
+            failed: None,
+        };
+    }
+
+    /// The memory did not read this time: the last read stays, with why.
+    pub fn activity_failed(&self, why: String) {
+        lock(&self.activity).failed = Some(why);
+    }
+
+    /// The closed issues `factory` has now, read at `at`: the last good read
+    /// of the achievements panel, replacing the failure of an earlier one.
+    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
+        lock(&self.achievements).set_closed(factory, closed, at);
+    }
+
+    /// The closed-issue read of `factory` failed: the cards it last gave stay,
+    /// with the failure and its time.
+    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).closed_failed(factory, why, at);
+    }
+
+    /// The history lines `factory` gave at `at`.
+    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
+        lock(&self.achievements).set_history(factory, lines, at);
+    }
+
+    /// The history read of `factory` failed: the lines it last gave stay, with
+    /// the failure and its time.
+    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).history_failed(factory, why, at);
+    }
+
+    /// What the page keeps of `factory`'s achievements: its closed issues and
+    /// history lines, each with its own failure, and when they were read.
+    /// None before the factory's first pass. This is the surface the page
+    /// draws from: one factory per tab, with no clone of the other factories.
+    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
+        lock(&self.achievements).factories.get(factory).cloned()
+    }
+
+    /// The achievements reads of every factory, for a view that walks them
+    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
+    /// is the surface a factory's own tab draws from, so a page that names
+    /// one factory does not copy the store of every other.
+    pub fn achievements_kept(&self) -> Achievements {
+        lock(&self.achievements).clone()
+    }
+
+    /// What `industry status --json` printed last, if it has been read.
+    pub fn status(&self) -> Option<Value> {
+        lock(&self.status).clone()
+    }
+
+    /// What the gate's `usage --json` printed, read at `at`. An answer that
+    /// does not read changes nothing and is the caller's failed read.
+    pub fn set_usage(&self, answer: Value, at: i64) -> Result<(), String> {
+        let read = Usage::read(&answer)?;
+        let mut k = lock(&self.usage);
+        let before = k.book.clone();
+        usage::keep_colours(&mut k.book, &read);
+        if k.book != before
+            && let Err(e) = self.store.set_colours(&k.book)
+        {
+            eprintln!("industry-workshop: {e}");
+        }
+        k.last = Some((answer, read, at));
+        k.failed = false;
+        drop(k);
+        let _ = self.changes.send(Change::Usage);
+        Ok(())
+    }
+
+    /// A line of the gate's `live --json`, read at `at`. A line that does
+    /// not read changes nothing and is the caller's to report.
+    pub fn set_live(&self, line: &Value, at: i64) -> Result<(), String> {
+        let live = Live::read(line)?;
+        lock(&self.usage).live = Some((live, at));
+        let _ = self.live.send(());
+        Ok(())
+    }
+
+    /// The gate gave no answer this time: the last one stays.
+    pub fn usage_failed(&self) {
+        lock(&self.usage).failed = true;
+    }
+
+    /// `then`, on the panel as it stands, with the kept answer and its age.
+    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Value, i64)>) -> T) -> T {
+        let k = lock(&self.usage);
+        match &k.last {
+            Some((answer, read, at)) => {
+                let age = now().saturating_sub(*at).max(0);
+                let view = Panel::Read {
+                    usage: read,
+                    book: &k.book,
+                    age,
+                    failed: k.failed,
+                    live: k.live(),
+                };
+                then(&view, Some((answer, age)))
+            }
+            None if k.failed => then(&Panel::Unavailable, None),
+            None => then(&Panel::Unread, None),
+        }
+    }
+
+    /// `then`, on the panel of `factory` alone: the kept answer narrowed,
+    /// with a copy of the colours, so a model looks as it does on the landing
+    /// page, a factory with few models never gets `other`, and nothing is
+    /// stored. If the narrowed answer does not read it is not available: the
+    /// whole answer is never the way out.
+    fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
+        let k = lock(&self.usage);
+        let Some((answer, _, at)) = &k.last else {
+            return then(if k.failed {
+                &Panel::Unavailable
+            } else {
+                &Panel::Unread
+            });
+        };
+        let Ok(read) = Usage::read(&usage::narrow(answer, factory)) else {
+            return then(&Panel::Unavailable);
+        };
+        let mut book = k.book.clone();
+        usage::keep_colours(&mut book, &read);
+        let live = k.live().map(|l| l.only(factory));
+        then(&Panel::Read {
+            usage: &read,
+            book: &book,
+            age: now().saturating_sub(*at).max(0),
+            failed: k.failed,
+            live: live.as_ref(),
+        })
+    }
+
+    /// The achievements panel, drawn from what the readers kept. The cards are
+    /// made here, from the closed issues, the history lines and the gate's
+    /// tokens, so the panel always says what the reads said just now.
+    fn achievements_panel<T>(
+        &self,
+        known: &Known,
+        factories: Vec<String>,
+        tabs: bool,
+        at: i64,
+        then: impl FnOnce(&achievements::Panel<'_>) -> T,
+    ) -> T {
+        // The gate's tokens come from the usage read, not the achievements
+        // reads. `by_issue` is keyed by factory, so each factory gets its own
+        // rows and no other's. A factory the gate gave no rows for has none;
+        // rows that are there and do not read are refused whole, and the note
+        // says so rather than drawing a factory that spent nothing.
+        let mut tokens = BTreeMap::new();
+        let mut tokens_failed = BTreeMap::new();
+        if let Some((answer, _, _)) = &lock(&self.usage).last {
+            for factory in &factories {
+                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
+                    continue;
+                };
+                match achievements::read_tokens(rows) {
+                    Ok(one) => {
+                        tokens.insert(factory.clone(), one);
+                    }
+                    Err(why) => {
+                        tokens_failed.insert(factory.clone(), why);
+                    }
+                }
+            }
+        }
+        let kept = lock(&self.achievements);
+        if !factories.iter().any(|f| kept.known(f)) {
+            return then(&achievements::Panel::Unread);
+        }
+        let lines: BTreeMap<String, achievements::History> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.history_lines()))
+            })
+            .collect();
+        let issues: BTreeMap<String, Vec<Value>> = factories
+            .iter()
+            .filter_map(|f| {
+                kept.factories
+                    .get(f)
+                    .map(|k| (f.clone(), k.closed_issues().to_vec()))
+            })
+            .collect();
+        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        then(&achievements::Panel::Read {
+            cards: &cards,
+            kept: &kept,
+            tokens_failed: &tokens_failed,
+            repos: &known.repos,
+            factories: &factories,
+            tabs,
+            now: at,
+        })
+    }
+
+    /// What `/usage.json` answers: the gate's answer, how long ago it was
+    /// read, and the panel drawn from them, which the page swaps in.
+    pub fn usage_json(&self) -> Value {
+        self.usage_view(|view, kept| {
+            let (mut out, age) = kept.map_or((json!({}), None), |(v, age)| (v.clone(), Some(age)));
+            if let Some(o) = out.as_object_mut() {
+                o.insert("age_seconds".to_owned(), json!(age));
+                o.insert("panel".to_owned(), json!(usage::body(view)));
+            }
+            out
+        })
+    }
+
+    /// A quiet note in `factory`'s chat.
+    pub fn note(&self, factory: &str, text: &str) {
+        self.append(
+            factory,
+            &Line {
+                kind: Kind::Note,
+                text: text.to_owned(),
+                links: Vec::new(),
+                at: now(),
+                from: None,
+            },
+        );
+    }
+
+    /// Keeps `line` and tells the windows. Its sequence number, unless the
+    /// store refused it.
+    fn append(&self, factory: &str, line: &Line) -> Option<i64> {
+        match self.store.append(factory, line) {
+            Ok(seq) => {
+                // No window listening is not an error.
+                let _ = self.notify.send((factory.to_owned(), seq));
+                Some(seq)
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {factory}: {e}");
+                None
+            }
+        }
+    }
+
+    /// What waits on `factory`'s administrator, as its reports said it. The
+    /// rows live in the store, which the session that reads the reports and
+    /// this server both reach, so there is one deck and not two. A row whose
+    /// report has gone quiet is not sent, so the deck cannot grow for ever.
+    fn waits_json(&self, f: &str) -> Option<Value> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let at = now();
+        let held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: {e}");
+                crate::ask::Waits::default()
+            }
+        };
+        Some(Value::Array(
+            held.kept(at)
+                .iter()
+                .map(|r| {
+                    json!({
+                        "issue": r.issue,
+                        "question": r.question,
+                        "options": r.options,
+                        "link": r.link,
+                        "waiting": at - r.at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// The administrator pressed a row's choice: it is no longer held. The
+    /// choice itself goes as their message by `say`, which is what settles
+    /// the ask; nothing here claims to have settled it, and the row returns
+    /// with the next report that names the wait again.
+    fn pressed(&self, f: &str, issue: u64) -> Option<bool> {
+        if !self.tabs.contains_key(f) {
+            return None;
+        }
+        let mut held = match self.store.waits(f) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: {e}");
+                return Some(false);
+            }
+        };
+        if !held.pressed(issue) {
+            return Some(false);
+        }
+        if let Err(e) = self.store.set_waits(f, &held) {
+            eprintln!("industry-workshop: {f}: {e}");
+            return Some(false);
+        }
+        let _ = self.changes.send(Change::Waits(f.to_owned()));
+        Some(true)
+    }
+
+    async fn handle(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Result<Response<Out>, Infallible> {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let Some(site) = site(host) else {
+            return Ok(not_found());
+        };
+        let path = req.uri().path().to_owned();
+        let query = req.uri().query().unwrap_or("").to_owned();
+        let method = req.method().clone();
+        if method == Method::GET && path == "/health" {
+            return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
+        }
+        // Both sites load the same theme and fonts.
+        if method == Method::GET
+            && let Some((kind, bytes)) = pages::asset(&path)
+        {
+            return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+        }
+        // The wizard's service has no cookie: its routes hold their own gate.
+        if site == Site::Industry && path.starts_with("/wizard/") {
+            return Ok(self.wizard_route(&method, &path, req).await);
+        }
+        if let Some(answer) = self.gate(site, &method, &path, &query, &req, peer).await {
+            return Ok(answer);
+        }
+        if site == Site::Industry {
+            let domain = domain_of(host);
+            return Ok(match (&method, path.as_str()) {
+                (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
+                (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
+                (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
+                (&Method::POST, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
+                    ["", "factory", name, "milestones"] => {
+                        let name = (*name).to_owned();
+                        self.press_milestone(&name, req).await
+                    }
+                    _ => not_found(),
+                },
+                (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
+                    ["", "factory", name] => self.factory_page(name),
+                    ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
+                        Some(_) => page(pages::milestones(name)),
+                        None => not_found(),
+                    },
+                    ["", "factory", name, "milestones.json"] => self.milestones_json(name),
+                    ["", "factory", name, "usage.json"] => self.factory_usage(name),
+                    ["", "factory", name, "live"] => {
+                        if !lock(&self.known).factories.contains(*name) {
+                            return Ok(not_found());
+                        }
+                        Arc::clone(&self).live_stream(Some((*name).to_owned()))
+                    }
+                    _ => not_found(),
+                },
+                _ => not_found(),
+            });
+        }
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        Ok(match (&method, parts.as_slice()) {
+            (&Method::GET, [""]) => self.chat_page(self.login(&req)),
+            (&Method::GET, ["api", "factories"]) => self.factories(),
+            (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
+            (&Method::GET, ["api", f, "ticket", n]) => {
+                let (f, n) = ((*f).to_owned(), (*n).to_owned());
+                self.ticket_json(&f, &n, &req).await
+            }
+            (_, ["api", f, "ticket", n, rest]) => {
+                let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
+                match (&method, rest) {
+                    (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
+                    (&Method::POST, "say") => Arc::clone(&self).ticket_say(&f, &n, req).await,
+                    (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
+                    _ => not_found(),
+                }
+            }
+            (&Method::POST, ["api", f, "messages"]) => {
+                let f = (*f).to_owned();
+                self.post_message(&f, req).await
+            }
+            (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
+            (_, ["api", f, rest]) => {
+                let Some(tab) = self.tabs.get(*f) else {
+                    return Ok(not_found());
+                };
+                let f = (*f).to_owned();
+                match (&method, *rest) {
+                    (&Method::GET, "lines") => self.lines(&f, &query),
+                    (&Method::GET, "events") => Arc::clone(&self).events(&f, &query, &req),
+                    (&Method::GET, "queue") => match self.queue_json(&f) {
+                        Ok(v) => json_answer(StatusCode::OK, &v),
+                        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+                    },
+                    (&Method::GET, "waits") => match self.waits_json(&f) {
+                        Some(v) => json_answer(StatusCode::OK, &v),
+                        None => not_found(),
+                    },
+                    (&Method::POST, "say") => self.say(&f, tab, req).await,
+                    (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
+                    (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
+                    (&Method::POST, "control") => self.control(&f, tab, &req),
+                    _ => not_found(),
+                }
+            }
+            _ => not_found(),
+        })
+    }
+
+    /// The GitHub login of who signed in with `req`'s cookie, when the site
+    /// has a sign-in.
+    fn login(&self, req: &Request<Incoming>) -> Option<String> {
+        self.person(req).map(|p| p.login)
+    }
+
+    /// Who signed in with `req`'s cookie, when the site has a sign-in.
+    fn person(&self, req: &Request<Incoming>) -> Option<auth::Person> {
+        let cookie = req.headers().get(header::COOKIE)?.to_str().ok();
+        self.auth.get()?.person(cookie, now())
+    }
+
+    /// Refuses a write to a ticket that does not come from the chat site
+    /// itself. The session cookie is SameSite=Lax, so a form on a sibling
+    /// site would carry it: only the Origin header tells the two apart.
+    fn check_chat_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
+        let from = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok());
+        let site = self.auth.get().map(|a| a.oauth.site(true));
+        if site.is_some_and(|s| auth::same_origin(from, &s)) {
+            Ok(())
+        } else {
+            Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
+        }
+    }
+
+    /// The ticket pages' setup of `f` and the issue `n` names, or the
+    /// answer: 404 for a factory with no ticket pages, 400 for a number
+    /// that is not an issue's.
+    fn ticket_of(
+        &self,
+        f: &str,
+        n: &str,
+    ) -> Result<(&Tickets, &TicketSetup, u64), Box<Response<Out>>> {
+        let t = self.tickets.get().ok_or_else(|| Box::new(not_found()))?;
+        let setup = t
+            .setups
+            .get(f)
+            .filter(|_| self.tabs.contains_key(f))
+            .ok_or_else(|| Box::new(not_found()))?;
+        let n = ticket_chat::issue_number(n).ok_or_else(|| {
+            refuse(
+                StatusCode::BAD_REQUEST,
+                "the issue number is not a number from 1 to 999999999",
+            )
+        })?;
+        Ok((t, setup, n))
+    }
+
+    /// Issue `n` of `setup`'s repository: the one read in the last
+    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now.
+    async fn read_issue(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        fresh: bool,
+    ) -> Result<Option<Value>, String> {
+        let key = (setup.factory.clone(), n);
+        let at = now();
+        if !fresh
+            && let Some((when, v)) = lock(&t.read).get(&key)
+            && at - when < ISSUE_FRESH
+        {
+            return Ok(Some(v.clone()));
+        }
+        let got = t.issues.issue(&setup.repo, n).await?;
+        let mut read = lock(&t.read);
+        match &got {
+            Some(v) => {
+                if read.len() >= ISSUES_KEPT
+                    && let Some(oldest) = read
+                        .iter()
+                        .min_by_key(|(_, (w, _))| *w)
+                        .map(|(k, _)| k.clone())
+                {
+                    read.remove(&oldest);
+                }
+                read.insert(key, (at, v.clone()));
+            }
+            None => {
+                read.remove(&key);
+            }
+        }
+        Ok(got)
+    }
+
+    /// What `n` waits on and where it sits in an epic, as the last sync saw.
+    fn waits_of(&self, f: &str, n: u64) -> (Vec<u64>, Option<(u64, usize)>) {
+        let Some(tab) = self.tabs.get(f) else {
+            return (Vec::new(), None);
+        };
+        let s = lock(&tab.synced);
+        match &s.view {
+            Some(v) => (ticket_chat::waits_of(v, n), ticket_chat::epic_of(v, n)),
+            None => (Vec::new(), None),
+        }
+    }
+
+    /// `login`'s view of ticket `n`: its state, what may be pressed, their
+    /// chat and the logbook. 404 when GitHub has no such issue.
+    async fn ticket_view(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        login: &str,
+    ) -> Result<Value, Box<Response<Out>>> {
+        let issue = match self.read_issue(t, setup, n, false).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return Err(Box::new(not_found())),
+            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+        };
+        let f = setup.factory.as_str();
+        let (waits, epic) = self.waits_of(f, n);
+        let managed = setup.managed();
+        let now_is = ticket_chat::state(&issue, managed, &waits);
+        let stored = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        let own = self.store.chat(f, n, login).map_err(stored)?;
+        let presses = self.store.presses(f, n).map_err(stored)?;
+        let history = if managed {
+            self.store
+                .ticket(f, n)
+                .map_err(stored)?
+                .map(|(_, h)| h)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(ticket_chat::view(&ticket_chat::Page {
+            factory: f,
+            number: n,
+            issue: &issue,
+            managed,
+            now: &now_is,
+            epic,
+            allowed: setup.markers.contains(login),
+            login,
+            own: &own,
+            presses: &presses,
+            history: &history,
+            assistant: self.assistant.get().is_some(),
+            thinking: self
+                .assistant
+                .get()
+                .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
+        }))
+    }
+
+    fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+        match self.ticket_of(f, n) {
+            Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
+            Err(r) => *r,
+        }
+    }
+
+    async fn ticket_json(&self, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        match self.ticket_view(t, setup, n, &person.login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// A message in the person's own chat about the ticket. It stays there
+    /// until they press "Add to logbook" on it.
+    async fn ticket_say(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        if let Err(r) = self.check_chat_origin(&req) {
+            return *r;
+        }
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["text"].as_str().map(|t| t.trim().to_owned()))
+            .unwrap_or_default();
+        if text.is_empty() {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        }
+        if text.chars().count() > ticket_chat::SAY_MAX {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
+            );
+        }
+        match self.read_issue(t, setup, n, false).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        }
+        if let Err(e) = self
+            .store
+            .chat_add(f, n, &person.login, now(), ChatKind::Say, &text)
+        {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+        self.wake_assistant(f, n, &person.login);
+        let _ = self
+            .changes
+            .send(Change::Chat(f.to_owned(), n, person.login.clone()));
+        match self.ticket_view(t, setup, n, &person.login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// Starts the assistant on `login`'s chat about `n`, unless it is
+    /// answering there already: then that run sees the new message when its
+    /// turn ends.
+    fn wake_assistant(self: &Arc<Self>, f: &str, n: u64, login: &str) {
+        let Some(h) = self.assistant.get() else {
+            return;
+        };
+        let key = (f.to_owned(), n, login.to_owned());
+        if !lock(&h.busy).insert(key.clone()) {
+            return;
+        }
+        let app = Arc::clone(self);
+        tokio::spawn(async move { app.assistant_turns(key).await });
+    }
+
+    /// The newest message `login` wrote in their chat about `n`.
+    fn newest_say(&self, f: &str, n: u64, login: &str) -> Option<i64> {
+        let rows = self.store.chat(f, n, login).ok()?;
+        rows.iter()
+            .filter(|r| r.kind == ChatKind::Say)
+            .map(|r| r.id)
+            .max()
+    }
+
+    /// The assistant's turns in one chat: one, and another for a message
+    /// sent while it ran, up to [`ASSISTANT_TURNS`]. The chat is let go
+    /// under the same lock a new message takes, so none is missed.
+    async fn assistant_turns(self: Arc<Self>, key: (String, u64, String)) {
+        let Some(h) = self.assistant.get() else {
+            return;
+        };
+        let (f, n, login) = (key.0.as_str(), key.1, key.2.as_str());
+        for _ in 0..ASSISTANT_TURNS {
+            let answered = self.newest_say(f, n, login);
+            self.assistant_turn(h, f, n, login).await;
+            let mut busy = lock(&h.busy);
+            if self.newest_say(f, n, login) == answered {
+                busy.remove(&key);
+                drop(busy);
+                let _ = self
+                    .changes
+                    .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+                return;
+            }
+            drop(busy);
+            let _ = self
+                .changes
+                .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+        }
+        lock(&h.busy).remove(&key);
+        let _ = self
+            .changes
+            .send(Change::Chat(key.0.clone(), n, key.2.clone()));
+    }
+
+    /// One turn of the assistant, kept as rows of the person's own chat:
+    /// its answer and the presses it proposed. Nothing else is written.
+    async fn assistant_turn(&self, h: &Helper, f: &str, n: u64, login: &str) {
+        let Ok(_place) = h.places.acquire().await else {
+            return;
+        };
+        let Some(t) = self.tickets.get() else {
+            return;
+        };
+        let Some(setup) = t.setups.get(f) else {
+            return;
+        };
+        let reply = match self.ticket_view(t, setup, n, login).await {
+            Ok(view) => {
+                let reads = PageReads {
+                    app: self,
+                    t,
+                    setup,
+                    runs: h.runs.get(f),
+                };
+                let scope = assistant::Scope {
+                    number: n,
+                    now: now(),
+                };
+                assistant::turn(&*h.ask, &reads, &scope, &view).await
+            }
+            Err(_) => Err("the ticket could not be read".to_owned()),
+        };
+        let reply = reply.unwrap_or_else(|e| {
+            eprintln!("industry-workshop: {f}: #{n}: assistant: {e}");
+            assistant::Reply {
+                text: assistant::NO_ANSWER.to_owned(),
+                proposals: Vec::new(),
+            }
+        });
+        let at = now();
+        let mut kept = Ok(0);
+        if !reply.text.is_empty() {
+            kept = self
+                .store
+                .chat_add(f, n, login, at, ChatKind::Assistant, &reply.text);
+        }
+        for a in &reply.proposals {
+            let Ok(json) = serde_json::to_string(a) else {
+                continue;
+            };
+            kept = kept.and_then(|_| {
+                self.store
+                    .chat_add(f, n, login, at, ChatKind::Propose, &json)
+            });
+        }
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: #{n}: assistant: {e}");
+        }
+    }
+
+    /// A press on the ticket page: written to GitHub as the person who
+    /// pressed, once the server has read the ticket afresh and found the
+    /// press may be made. A ticket that is worked on, waits, or changed since
+    /// the page was drawn is refused with the page's own words.
+    async fn ticket_act(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        if let Err(r) = self.check_chat_origin(&req) {
+            return *r;
+        }
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a press");
+        };
+        let login = person.login.as_str();
+        // "Add to logbook" names a message of the person's own chat; the
+        // text posted is the one kept, not one the page sends.
+        let mut logs = None;
+        let action = if asked["kind"] == "log" {
+            let Some(id) = asked["row"].as_i64() else {
+                return error(StatusCode::BAD_REQUEST, "the press names no message");
+            };
+            match self.store.chat_row(f, n, login, id) {
+                Ok(Some(r)) if r.kind == ChatKind::Say && r.logged.is_none() => {
+                    logs = Some(r.id);
+                    queue::ticket::Action::Log { text: r.text }
+                }
+                Ok(Some(_)) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "That message is in the logbook already.",
+                    );
+                }
+                Ok(None) => return not_found(),
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        } else {
+            match serde_json::from_value::<queue::ticket::Action>(asked) {
+                Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+                    return error(StatusCode::BAD_REQUEST, "the body is not a press");
+                }
+                Ok(a) => a,
+            }
+        };
+        if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
+            return error(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY);
+        }
+        let issue = match self.read_issue(t, setup, n, true).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        };
+        let (waits, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::state(&issue, setup.managed(), &waits);
+        if let Some(why) =
+            ticket_chat::refused(&now_is, &action, login, setup.markers.contains(login))
+        {
+            return error(StatusCode::CONFLICT, &why);
+        }
+        if let queue::ticket::Action::Answer { choice } = &action
+            && !ticket_chat::choices(&issue)
+                .iter()
+                .any(|c| c == choice.trim())
+        {
+            return error(StatusCode::CONFLICT, ticket_chat::NOT_A_CHOICE);
+        }
+        let step = match queue::ticket::act(&now_is, &action, login) {
+            Ok(s) => s,
+            Err(why) => return error(StatusCode::CONFLICT, &why),
+        };
+        if let queue::ticket::Action::Top = action
+            && let Err(r) = self.to_top(f, n).await
+        {
+            return *r;
+        }
+        let url = match t.issues.write(&setup.repo, n, &step, person.token()).await {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+                return error(StatusCode::BAD_GATEWAY, &e);
+            }
+        };
+        let at = now();
+        let words = ticket_chat::pressed(&action, login);
+        let kept = self
+            .store
+            .chat_add(f, n, login, at, ChatKind::Press, &words)
+            .and_then(|id| self.store.chat_logged(id, &url))
+            .and_then(|()| logs.map_or(Ok(()), |id| self.store.chat_logged(id, &url)));
+        if let Err(e) = kept {
+            // GitHub has the press; only the chat's copy of it is lost.
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        lock(&t.read).remove(&(f.to_owned(), n));
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
+        match self.ticket_view(t, setup, n, login).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// "To the top": `n` first in Priority, as a drag there would put it.
+    async fn to_top(&self, f: &str, n: u64) -> Result<(), Box<Response<Out>>> {
+        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        {
+            let _moves = tab.moves.lock().await;
+            let Some(view) = lock(&tab.synced).view.clone() else {
+                return Err(refuse(
+                    StatusCode::CONFLICT,
+                    "The queue has not been read from GitHub yet. Try again in a minute.",
+                ));
+            };
+            let pin = if view.epics.contains_key(&n) {
+                queue::Pin::Epic(n)
+            } else {
+                queue::Pin::Issue(n)
+            };
+            let order = self
+                .store
+                .order(f)
+                .map(|o| queue::reconcile(&o, &view))
+                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            let after = queue::apply(&order, &view, &Move::Pin { pin, at: 0 })
+                .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
+            self.store
+                .set_order(f, &after)
+                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        Ok(())
+    }
+
+    /// One person's stream of a ticket: their view of it now, and again
+    /// each time it may have changed: a press on this ticket, their own
+    /// message, a sync of the factory. Nothing of another ticket or another
+    /// person's chat is sent.
+    fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+        let n = match self.ticket_of(f, n) {
+            Ok((_, _, n)) => n,
+            Err(r) => return *r,
+        };
+        let Some(person) = self.person(req) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let mut changes = self.changes.subscribe();
+        let (tx, rx) = mpsc::channel(16);
+        let app = Arc::clone(&self);
+        let f = f.to_owned();
+        let login = person.login;
+        tokio::spawn(async move {
+            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, login: String| async move {
+                let Some(t) = app.tickets.get() else {
+                    return false;
+                };
+                let Some(setup) = t.setups.get(&f) else {
+                    return false;
+                };
+                match app.ticket_view(t, setup, n, &login).await {
+                    Ok(v) => tx.send(event("ticket", None, &v)).await.is_ok(),
+                    // A failed read keeps what the page has; the next change
+                    // tries again.
+                    Err(_) => !tx.is_closed(),
+                }
+            };
+            if !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+                return;
+            }
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
+            loop {
+                let again = tokio::select! {
+                    () = tx.closed() => return,
+                    r = changes.recv() => match r {
+                        Ok(Change::Ticket(g, m)) => g == f && m == n,
+                        Ok(Change::Chat(g, m, who)) => g == f && m == n && who == login,
+                        Ok(Change::Queue(g)) => g == f,
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    _ = tick.tick() => {
+                        if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
+                            return;
+                        }
+                        false
+                    }
+                };
+                if again && !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+                    return;
+                }
+            }
+        });
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
+    }
+
+    fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
+        let status = self.status();
+        let known = lock(&self.known).clone();
+        let chat: Vec<String> = self.tabs.keys().cloned().collect();
+        let at = now();
+        let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
+        let opts = pages::Landing {
+            now: at,
+            domain: domain.map(str::to_owned),
+            usage: self.usage_view(|view, _| usage::section(view)),
+            activity,
+            achievements: self.achievements_panel(
+                &known,
+                known.factories.iter().cloned().collect(),
+                true,
+                at,
+                achievements::section,
+            ),
+            login,
+        };
+        page(pages::landing(status.as_ref(), &known, &chat, &opts))
+    }
+
+    /// `name`'s page, when the settings have such a factory. A name that is
+    /// only in the usage rows gets no page.
+    fn factory_page(&self, name: &str) -> Response<Out> {
+        if !lock(&self.known).factories.contains(name) {
+            return not_found();
+        }
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The whole section, not its body: a factory's page holds the panel in
+        // its own template, which writes it out as it stands, and the poll's
+        // swap looks the block up by its id.
+        let panel = self.achievements_panel(
+            &known,
+            vec![name.to_owned()],
+            false,
+            at,
+            achievements::section,
+        );
+        page(pages::factory(
+            name,
+            &self.factory_view(name, usage::section),
+            &panel,
+            self.milestone_setup(name).is_some(),
+        ))
+    }
+
+    /// `name`'s Milestones view as its pass read it last.
+    fn milestones_json(&self, name: &str) -> Response<Out> {
+        let Some(m) = self
+            .milestones
+            .get()
+            .filter(|m| m.setups.contains_key(name))
+        else {
+            return not_found();
+        };
+        match lock(&m.read).get(name) {
+            Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": v })),
+            Some(Err(why)) => json_answer(StatusCode::OK, &json!({ "error": why })),
+            None => json_answer(
+                StatusCode::OK,
+                &json!({ "error": "GitHub has not been read yet" }),
+            ),
+        }
+    }
+
+    /// A press on `name`'s Milestones view, written to GitHub as the person
+    /// who signed in. The server decides what may be pressed, not the page.
+    async fn press_milestone(&self, name: &str, req: Request<Incoming>) -> Response<Out> {
+        let Some(m) = self.milestones.get() else {
+            return not_found();
+        };
+        let Some(setup) = m.setups.get(name) else {
+            return not_found();
+        };
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        let Some((auth, person)) = self
+            .auth
+            .get()
+            .and_then(|a| Some((a, a.person(cookie, now())?)))
+        else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let from = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok());
+        if !auth::same_origin(from, &auth.oauth.site(false)) {
+            return error(StatusCode::FORBIDDEN, "press from the site itself");
+        }
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(what) = serde_json::from_slice::<Press>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "not a press of this view");
+        };
+        let Some(gh) = &m.gh else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
+        };
+        let done = milestones::press(
+            &**gh,
+            setup,
+            &self.store,
+            &person.login,
+            person.token(),
+            &what,
+            now(),
+        )
+        .await;
+        if let Some(w) = m.wake.get(name) {
+            w.notify_one();
+        }
+        match done {
+            Ok(said) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": said })),
+            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            Err(Refused::Failed(why)) => {
+                eprintln!("industry-workshop: {name}: milestones: {why}");
+                error(StatusCode::BAD_GATEWAY, &why)
+            }
+        }
+    }
+
+    /// What `name`'s page polls: the panel, and no rows.
+    fn factory_usage(&self, name: &str) -> Response<Out> {
+        if !lock(&self.known).factories.contains(name) {
+            return not_found();
+        }
+        let panel = self.factory_view(name, usage::body);
+        let at = now();
+        let known = lock(&self.known).clone();
+        // The body alone: the page already holds the section, and the script
+        // swaps the block inside it rather than the section around it.
+        let achievements =
+            self.achievements_panel(&known, vec![name.to_owned()], false, at, achievements::body);
+        json_answer(
+            StatusCode::OK,
+            &json!({ "panel": panel, "achievements": achievements }),
+        )
+    }
+
+    /// The blocks that move each second, on the landing page or
+    /// `factory`'s: requests in flight and the graph.
+    fn second_block(&self, factory: Option<&str>) -> Option<(String, String)> {
+        match factory {
+            None => self.usage_view(|view, _| usage::live_parts(view)),
+            Some(f) => self.factory_view(f, usage::live_parts),
+        }
+    }
+
+    /// The page's live stream: the blocks of requests in flight and tokens
+    /// per second each time a live line comes, and a comment when none has for a while, so a
+    /// proxy does not close a quiet stream.
+    fn live_stream(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
+        let mut lines = self.live.subscribe();
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let send = |block: Option<(String, String)>| {
+                let tx = tx.clone();
+                async move {
+                    let b = match block {
+                        Some((flight, graph)) => {
+                            event("second", None, &json!({ "flight": flight, "html": graph }))
+                        }
+                        None => Bytes::from_static(b": keep\n\n"),
+                    };
+                    tx.send(b).await.is_ok()
+                }
+            };
+            if !send(self.second_block(factory.as_deref())).await {
+                return;
+            }
+            loop {
+                let block = tokio::select! {
+                    () = tx.closed() => return,
+                    r = tokio::time::timeout(STREAM_TICK, lines.recv()) => match r {
+                        Err(_) => None,
+                        Ok(Err(broadcast::error::RecvError::Closed)) => return,
+                        Ok(_) => self.second_block(factory.as_deref()),
+                    },
+                };
+                // A slow page skips a second rather than holding the rest.
+                if tx.capacity() == 0 {
+                    continue;
+                }
+                if !send(block).await {
+                    return;
+                }
+            }
+        });
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
+    }
+
+    fn chat_page(&self, login: Option<String>) -> Response<Out> {
+        page(pages::chat(login.as_deref()))
+    }
+
+    fn factories(&self) -> Response<Out> {
+        let mut out = Vec::new();
+        for f in self.tabs.keys() {
+            let waiting = match self.store.waits_for_admin(f) {
+                Ok(w) => w,
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let repo = lock(&self.known).repos.get(f).cloned();
+            out.push(json!({"name": f, "waiting": waiting, "repo": repo}));
+        }
+        json_answer(StatusCode::OK, &Value::Array(out))
+    }
+
+    fn lines(&self, f: &str, query: &str) -> Response<Out> {
+        let after = match param(query, "after").map(str::parse::<i64>) {
+            None => 0,
+            Some(Ok(n)) => n,
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
+        };
+        match self.store.since(f, after, LINES_MAX) {
+            Ok(lines) => json_answer(
+                StatusCode::OK,
+                &Value::Array(
+                    lines
+                        .into_iter()
+                        .map(|(seq, line)| json!({"seq": seq, "line": line}))
+                        .collect(),
+                ),
+            ),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// The queue as the page draws it: the stored order in step with the
+    /// last view, the view, what the rule marks, and why it is paused. With
+    /// them `generatedAt`, when the view was read from GitHub, and `age`, its
+    /// seconds at this answer, so a reader can tell a fresh queue from one
+    /// read minutes ago; both are null before the first read.
+    fn queue_json(&self, f: &str) -> Result<Value, String> {
+        let tab = self.tabs.get(f).ok_or("no such factory")?;
+        let stored = self.store.order(f)?;
+        let s = lock(&tab.synced);
+        let order = match &s.view {
+            Some(v) => queue::reconcile(&stored, v),
+            None => stored,
+        };
+        let generated = s.read_at.and_then(|t| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        });
+        Ok(json!({
+            "order": order,
+            "view": s.view,
+            "next": s.next,
+            "paused": s.paused,
+            "generatedAt": generated,
+            "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
+        }))
+    }
+
+    /// The tokens of each issue `f`'s queue shows as work going on, as the
+    /// gate's `by_issue` counts them from the gateway's records, keyed by
+    /// issue: `{"issues": {"31": {"input": 1200, "output": 300}, "32":
+    /// null}}`. Null is "not known": no answer of the gate yet, none for this
+    /// factory, rows that do not read, or no row for the issue yet. It is
+    /// never a 0, which would say a run that never reported is a stalled one.
+    /// Tokens of the factory only, so no page shows another's issues.
+    fn activity_json(&self, f: &str) -> Option<Value> {
+        let tab = self.tabs.get(f)?;
+        let working: Vec<u64> = {
+            let s = lock(&tab.synced);
+            let Some(v) = &s.view else {
+                return Some(json!({"issues": {}}));
+            };
+            v.epics
+                .values()
+                .flat_map(|e| &e.parts)
+                .chain(v.loose.values())
+                .filter(|i| matches!(i.state, queue::State::Running | queue::State::Planning))
+                .map(|i| i.issue)
+                .collect()
+        };
+        let tokens = {
+            let usage = lock(&self.usage);
+            usage
+                .last
+                .as_ref()
+                .and_then(|(answer, _, _)| answer.get("by_issue")?.get(f))
+                .and_then(|rows| achievements::read_tokens(rows).ok())
+        };
+        let issues: serde_json::Map<String, Value> = working
+            .into_iter()
+            .map(|n| {
+                let t = tokens.as_ref().and_then(|t| t.get(&n));
+                let v = t.map_or(
+                    Value::Null,
+                    |t| json!({"input": t.input, "output": t.output}),
+                );
+                (n.to_string(), v)
+            })
+            .collect();
+        Some(json!({"issues": issues}))
+    }
+
+    fn presence_json(&self, f: &str, you: &str) -> Value {
+        let Some(tab) = self.tabs.get(f) else {
+            return Value::Null;
+        };
+        let p = lock(&tab.presence);
+        let t = now();
+        json!({"here": p.here(t), "holder": p.holder(t), "you": you})
+    }
+
+    /// The window asking, from its `X-Viewer` header.
+    fn viewer(req: &Request<Incoming>) -> Result<String, Box<Response<Out>>> {
+        viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
+    }
+
+    fn mover(req: &Request<Incoming>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+        mover_of(req.headers().get("x-viewer"), peer.ip())
+            .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
+    }
+
+    /// The presence rule for an act of `viewer`: refused when someone else
+    /// has control, noted when it takes free control.
+    fn act(&self, f: &str, tab: &Tab, viewer: &str) -> Result<(), Box<Response<Out>>> {
+        let (act, name) = {
+            let mut p = lock(&tab.presence);
+            let act = p.act(viewer, now());
+            (act, p.name(viewer).unwrap_or_default())
+        };
+        match act {
+            Act::Locked { holder } => Err(Box::new(json_answer(
+                StatusCode::LOCKED,
+                &json!({
+                    "error": format!("{holder} has control of this chat."),
+                    "holder": holder,
+                }),
+            ))),
+            Act::Ok { took } => {
+                if took {
+                    self.note(f, &format!("{name} has control"));
+                    let _ = self.changes.send(Change::Presence(f.to_owned()));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn say(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["text"].as_str().map(str::to_owned),
+            Err(_) => None,
+        };
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        };
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        self.append(
+            f,
+            &Line {
+                kind: Kind::Admin,
+                text: text.clone(),
+                links: Vec::new(),
+                at: now(),
+                from: None,
+            },
+        );
+        tab.sink.input(Input::Admin(text));
+        json_answer(StatusCode::OK, &json!({"ok": true}))
+    }
+
+    /// A sender's message (spec `2026-11-01-chat-messages.md`, "The route").
+    /// The key comes first, so a caller without one learns nothing of the
+    /// factories. No `X-Viewer`: presence and control do not apply, and
+    /// whoever holds control keeps it.
+    async fn post_message(&self, f: &str, req: Request<Incoming>) -> Response<Out> {
+        let Some(sender) = self.sender_of(&req) else {
+            return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
+        };
+        if !sender.factories.contains(f) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "this sender may not message this factory",
+            );
+        }
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let text = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["text"].as_str().map(str::to_owned),
+            Err(_) => None,
+        };
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        };
+        if text.len() > MESSAGE_MAX {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &format!("a message is at most {MESSAGE_MAX} bytes"),
+            );
+        }
+        let at = now();
+        if !self.take_message(&sender.name, f, at) {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("at most {MESSAGES_PER_HOUR} messages an hour to one factory"),
+            );
+        }
+        let line = Line {
+            kind: Kind::Sender,
+            text: text.clone(),
+            links: Vec::new(),
+            at,
+            from: Some(sender.name.clone()),
+        };
+        let Some(id) = self.append(f, &line) else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the message could not be kept",
+            );
+        };
+        tab.sink.input(Input::Sender {
+            id,
+            name: sender.name.clone(),
+            text,
+        });
+        json_answer(StatusCode::ACCEPTED, &json!({"id": id}))
+    }
+
+    /// The answer to a sender's own message (spec
+    /// `2026-11-01-chat-messages.md`, "The answer"). Another sender's id, or
+    /// any line that is not a sender's message, is 404, as an id that is not
+    /// there: a sender learns nothing of what others sent.
+    fn message_answer(&self, f: &str, id: &str, req: &Request<Incoming>) -> Response<Out> {
+        let Some(sender) = self.sender_of(req) else {
+            return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
+        };
+        if !sender.factories.contains(f) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "this sender may not message this factory",
+            );
+        }
+        if !self.tabs.contains_key(f) {
+            return not_found();
+        }
+        let Ok(id) = id.parse::<i64>() else {
+            return not_found();
+        };
+        let line = match self.store.line(f, id) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: {e}");
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed");
+            }
+        };
+        let own = line.is_some_and(|l| {
+            l.kind == Kind::Sender && l.from.as_deref() == Some(sender.name.as_str())
+        });
+        if !own {
+            return not_found();
+        }
+        match self.store.answer(f, id) {
+            Ok(Some(answer)) => json_answer(
+                StatusCode::OK,
+                &json!({"state": "answered", "answer": answer}),
+            ),
+            Ok(None) => json_answer(StatusCode::OK, &json!({"state": "waiting"})),
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: {e}");
+                error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
+            }
+        }
+    }
+
+    /// The sender whose key `req` carries. Every key is compared, in
+    /// constant time, so the time taken says nothing of which one is near.
+    fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
+        let key = bearer(req.headers().get(header::AUTHORIZATION))?;
+        let mut found = None;
+        for s in self.senders.get()? {
+            if same_key(s.key.as_bytes(), key.as_bytes()) {
+                found.get_or_insert(s);
+            }
+        }
+        found
+    }
+
+    /// Counts a message of `sender` to `f` at `at`, unless it already sent
+    /// `MESSAGES_PER_HOUR` within the hour. A refused one is not counted.
+    fn take_message(&self, sender: &str, f: &str, at: i64) -> bool {
+        let mut sent = lock(&self.sent);
+        let times = sent.entry((sender.to_owned(), f.to_owned())).or_default();
+        while times.front().is_some_and(|&t| t <= at - MESSAGE_WINDOW) {
+            times.pop_front();
+        }
+        if times.len() >= MESSAGES_PER_HOUR {
+            return false;
+        }
+        times.push_back(at);
+        true
+    }
+
+    /// The administrator pressed a row's choice. The row is taken away, and
+    /// that is all this says: the choice itself goes by `say`, and the
+    /// millwright's own `ask answer` is what settles the ask. The row returns
+    /// with the next report that names the wait, so a press that was never
+    /// acted on is not lost, only shown again.
+    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(&req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let issue = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
+            Err(_) => None,
+        };
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "the wait has no issue");
+        };
+        // Pressing a row is an act on the factory, so it follows the same
+        // rule as sending a message: one person at the controls.
+        if let Err(r) = self.act(f, tab, &viewer) {
+            return *r;
+        }
+        match self.pressed(f, issue) {
+            Some(_) => json_answer(StatusCode::OK, &json!({"ok": true})),
+            None => not_found(),
+        }
+    }
+
+    async fn move_queue(
+        &self,
+        f: &str,
+        tab: &Tab,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<Out> {
+        let who = match Self::mover(&req, peer) {
+            Ok(w) => w,
+            Err(r) => return *r,
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(m) = serde_json::from_slice::<Move>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
+        };
+        let name = match &who {
+            Who::Viewer(v) => {
+                if let Err(r) = self.act(f, tab, v) {
+                    return *r;
+                }
+                lock(&tab.presence).name(v).unwrap_or_default()
+            }
+            Who::Millwright => "Millwright".to_owned(),
+        };
+        let note = {
+            let _moves = tab.moves.lock().await;
+            let Some(view) = lock(&tab.synced).view.clone() else {
+                return error(
+                    StatusCode::CONFLICT,
+                    "The queue has not been read from GitHub yet. Try again in a minute.",
+                );
+            };
+            let order = match self.store.order(f) {
+                Ok(o) => queue::reconcile(&o, &view),
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let after = match queue::apply(&order, &view, &m) {
+                Ok(a) => a,
+                Err(why) => return error(StatusCode::CONFLICT, &why),
+            };
+            if let Err(e) = self.store.set_order(f, &after) {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+            format!(
+                "{name} {}",
+                lower_first(&queue::describe(&m, &after, &view))
+            )
+        };
+        self.note(f, &note);
+        // Millwright made its own move; it need not hear of it.
+        if let Who::Viewer(_) = who {
+            tab.sink.input(Input::Moved(note));
+        }
+        tab.sync.notify_one();
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    fn control(&self, f: &str, tab: &Tab, req: &Request<Incoming>) -> Response<Out> {
+        let viewer = match Self::viewer(req) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let (lost, name) = {
+            let mut p = lock(&tab.presence);
+            let lost = p.take(&viewer, now());
+            (lost, p.name(&viewer).unwrap_or_default())
+        };
+        if lost.is_some() {
+            self.note(f, &format!("{name} took control"));
+        }
+        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        json_answer(StatusCode::OK, &json!({"holder": name}))
+    }
+
+    fn events(self: Arc<Self>, f: &str, query: &str, req: &Request<Incoming>) -> Response<Out> {
+        let Some(viewer) = param(query, "viewer").filter(|v| is_viewer(v)) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "viewer is missing or not a viewer id",
+            );
+        };
+        // A reconnecting EventSource says where it got to.
+        let after = req
+            .headers()
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| param(query, "after"))
+            .map(str::parse::<i64>);
+        let after = match after {
+            None => None,
+            Some(Ok(n)) => Some(n),
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
+        };
+        // A new page asks for the last `tail` lines, not the whole history.
+        let tail = match param(query, "tail").map(str::parse::<u32>) {
+            None => None,
+            Some(Ok(n)) => Some(n.min(TAIL_MAX)),
+            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "tail is not a number"),
+        };
+        let start = match (after, tail) {
+            (Some(n), _) => Ok(n),
+            (None, Some(n)) => self.store.before_last(f, n),
+            (None, None) => self.store.last_seq(f),
+        };
+        let start = match start {
+            Ok(n) => n,
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+        // Subscribed before anything is read, so nothing falls between.
+        let lines = self.notify.subscribe();
+        let changes = self.changes.subscribe();
+        let name = match self.tabs.get(f) {
+            Some(tab) => lock(&tab.presence).join(viewer, now()),
+            None => return not_found(),
+        };
+        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        let (tx, rx) = mpsc::channel(64);
+        let stream = Stream {
+            app: Arc::clone(&self),
+            factory: f.to_owned(),
+            viewer: viewer.to_owned(),
+            name,
+            last: start,
+            presence: Value::Null,
+            activity: Value::Null,
+            tx,
+        };
+        tokio::spawn(stream.run(lines, changes));
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
+    }
+}
+
+/// The body, or the answer when it is too big or cannot be read.
+/// The key of an `Authorization: Bearer <key>` header.
+fn bearer(header: Option<&HeaderValue>) -> Option<&str> {
+    let key = header?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
+    (!key.is_empty()).then_some(key)
+}
+
+/// Whether two keys are the same, in a time that depends on their lengths
+/// only and not on where they first differ.
+fn same_key(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = u8::from(a.len() != b.len());
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
+    let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    if declared.is_some_and(|n| n > BODY_MAX) {
+        return Err(too_big());
+    }
+    match Limited::new(req.into_body(), BODY_MAX).collect().await {
+        Ok(b) => Ok(b.to_bytes()),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(too_big()),
+        Err(_) => Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "the request could not be read",
+        )),
+    }
+}
+
+/// One window's stream of a factory: its lines as they come, the queue
+/// when it changes, and who is here and at the controls.
+struct Stream {
+    app: Arc<App>,
+    factory: String,
+    viewer: String,
+    name: String,
+    /// The last line sent.
+    last: i64,
+    /// The presence last sent, so an unchanged one is not sent again.
+    presence: Value,
+    /// The activity last sent, for the same reason.
+    activity: Value,
+    tx: mpsc::Sender<Bytes>,
+}
+
+impl Stream {
+    async fn run(
+        mut self,
+        mut lines: broadcast::Receiver<(String, i64)>,
+        mut changes: broadcast::Receiver<Change>,
+    ) {
+        let _ = self.go(&mut lines, &mut changes).await;
+        if let Some(tab) = self.app.tabs.get(&self.factory) {
+            lock(&tab.presence).leave(&self.viewer, now());
+        }
+        let _ = self
+            .app
+            .changes
+            .send(Change::Presence(self.factory.clone()));
+    }
+
+    /// Runs until the window goes; `Err` then.
+    async fn go(
+        &mut self,
+        lines: &mut broadcast::Receiver<(String, i64)>,
+        changes: &mut broadcast::Receiver<Change>,
+    ) -> Result<(), ()> {
+        self.presence().await?;
+        self.queue().await?;
+        self.activity().await?;
+        self.waits().await?;
+        self.lines().await?;
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
+        loop {
+            tokio::select! {
+                () = self.tx.closed() => return Err(()),
+                r = lines.recv() => match r {
+                    Ok((f, _)) if f == self.factory => self.lines().await?,
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => self.lines().await?,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                r = changes.recv() => match r {
+                    Ok(Change::Queue(f)) if f == self.factory => {
+                        self.queue().await?;
+                        self.activity().await?;
+                    }
+                    Ok(Change::Presence(f)) if f == self.factory => self.presence().await?,
+                    Ok(Change::Waits(f)) if f == self.factory => self.waits().await?,
+                    Ok(Change::Usage) => self.activity().await?,
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        self.queue().await?;
+                        self.activity().await?;
+                        self.presence().await?;
+                        self.waits().await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                _ = tick.tick() => {
+                    // A holder gone a minute frees control with no event
+                    // to say so; and a comment keeps proxies from closing
+                    // a quiet stream.
+                    self.presence().await?;
+                    self.send(Bytes::from_static(b": keep\n\n")).await?;
+                }
+            }
+        }
+    }
+
+    async fn send(&self, b: Bytes) -> Result<(), ()> {
+        self.tx.send(b).await.map_err(|_| ())
+    }
+
+    async fn presence(&mut self) -> Result<(), ()> {
+        let p = self.app.presence_json(&self.factory, &self.name);
+        if p == self.presence {
+            return Ok(());
+        }
+        self.presence = p.clone();
+        self.send(event("presence", None, &p)).await
+    }
+
+    async fn queue(&self) -> Result<(), ()> {
+        match self.app.queue_json(&self.factory) {
+            Ok(q) => self.send(event("queue", None, &q)).await,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.factory);
+                Ok(())
+            }
+        }
+    }
+
+    async fn activity(&mut self) -> Result<(), ()> {
+        let Some(a) = self.app.activity_json(&self.factory) else {
+            return Ok(());
+        };
+        if a == self.activity {
+            return Ok(());
+        }
+        self.activity = a.clone();
+        self.send(event("activity", None, &a)).await
+    }
+
+    async fn waits(&self) -> Result<(), ()> {
+        match self.app.waits_json(&self.factory) {
+            Some(w) => self.send(event("waits", None, &w)).await,
+            // A tab closed between the change and this read is no one's error.
+            None => Ok(()),
+        }
+    }
+
+    async fn lines(&mut self) -> Result<(), ()> {
+        loop {
+            let got = match self.app.store.since(&self.factory, self.last, LINES_MAX) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("industry-workshop: {}: {e}", self.factory);
+                    return Ok(());
+                }
+            };
+            if got.is_empty() {
+                return Ok(());
+            }
+            for (seq, line) in got {
+                self.last = seq;
+                self.send(event("line", Some(seq), &json!({"seq": seq, "line": line})))
+                    .await?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn a_key_is_the_same_only_when_every_byte_and_the_length_are() {
+        assert!(same_key(b"abc", b"abc"));
+        assert!(!same_key(b"abc", b"abd"));
+        assert!(!same_key(b"abc", b"abcd"));
+        assert!(!same_key(b"abc\0", b"abc"));
+        assert!(!same_key(b"", b"a"));
+    }
+
+    #[test]
+    fn a_bearer_key_is_read_from_its_header_only() {
+        let h = |v: &str| HeaderValue::from_str(v).unwrap();
+        assert_eq!(bearer(Some(&h("Bearer k-1"))), Some("k-1"));
+        assert_eq!(bearer(Some(&h("Bearer "))), None);
+        assert_eq!(bearer(Some(&h("Basic k-1"))), None);
+        assert_eq!(bearer(None), None);
+    }
+
+    #[test]
+    fn domain_is_the_host_after_its_first_label() {
+        assert_eq!(
+            domain_of("industry.example.org").as_deref(),
+            Some("example.org")
+        );
+        assert_eq!(
+            domain_of("chat.Example.org:8490").as_deref(),
+            Some("example.org:8490")
+        );
+        assert_eq!(domain_of("chat"), None);
+        assert_eq!(domain_of("chat."), None);
+        assert_eq!(domain_of("chat.a..b"), None);
+        assert_eq!(domain_of("chat.ex\"ample.org"), None);
+        assert_eq!(domain_of("chat.example.org:80x"), None);
+    }
+
+    #[test]
+    fn no_viewer_from_afar_is_refused() {
+        assert_eq!(mover_of(None, AFAR), Err("X-Viewer is missing"));
+        let v6 = "2001:db8::7".parse().unwrap();
+        assert_eq!(mover_of(None, v6), Err("X-Viewer is missing"));
+    }
+
+    #[test]
+    fn no_viewer_from_this_machine_is_millwright() {
+        assert_eq!(mover_of(None, HERE), Ok(Who::Millwright));
+        assert_eq!(
+            mover_of(None, IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)),
+            Ok(Who::Millwright)
+        );
+    }
+
+    #[test]
+    fn valid_viewer_is_that_window_from_anywhere() {
+        let h = HeaderValue::from_static("w1");
+        assert_eq!(mover_of(Some(&h), AFAR), Ok(Who::Viewer("w1".into())));
+        assert_eq!(mover_of(Some(&h), HERE), Ok(Who::Viewer("w1".into())));
+    }
+
+    #[test]
+    fn bad_viewer_is_refused_even_from_this_machine() {
+        let h = HeaderValue::from_static("not a viewer id");
+        assert_eq!(mover_of(Some(&h), HERE), Err("X-Viewer is not a viewer id"));
+        assert_eq!(mover_of(Some(&h), AFAR), Err("X-Viewer is not a viewer id"));
+        let empty = HeaderValue::from_static("");
+        assert_eq!(
+            mover_of(Some(&empty), HERE),
+            Err("X-Viewer is not a viewer id")
+        );
+    }
+}

@@ -234,7 +234,7 @@ const drive = {
     carry.click();
     await press("Review ticket");
     await until("the review", () => shows("This is exactly what would be filed. This will be public on GitHub. Change anything by telling me."));
-    check(shows("Shaped with the ticket wizard."), "the card does not show the first line foreman files");
+    check(shows("Shaped with the ticket wizard."), "the card does not show the first line workshop files");
     const bar = document.getElementById("filebar");
     check(!bar.hidden, "the file bar is hidden");
     check(!document.querySelector("#log .chips"), "chips are shown with the file button");

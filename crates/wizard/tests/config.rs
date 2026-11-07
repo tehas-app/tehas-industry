@@ -18,7 +18,7 @@ fn good() -> Value {
             }
         },
         "gateway_url": "http://127.0.0.1:8480",
-        "foreman": {"url": "http://127.0.0.1:8490", "landing": "http://industry.example.org"},
+        "workshop": {"url": "http://127.0.0.1:8490", "landing": "http://industry.example.org"},
         "factories": {
             "acme": {"repo": "acme/app", "project": "acme", "dashboard": "http://acme.example.org"},
             "beta": {"repo": "acme/beta", "project": "beta", "dashboard": null}
@@ -40,7 +40,7 @@ fn a_bad_config_is_refused_with_each_problem() {
     let mut v = good();
     v["factories"]["acme"]["dashboard"] = json!("http://wizard.example.org:8080");
     v["factories"]["beta"]["repo"] = json!("../etc");
-    v["foreman"]["landing"] = json!("industry.example.org");
+    v["workshop"]["landing"] = json!("industry.example.org");
     v["wizard"]["limits"]["drafts_per_person"] = json!(0);
     let p = problems(&read(&v));
     assert_eq!(p.len(), 4, "{p:?}");
@@ -53,7 +53,7 @@ fn a_bad_config_is_refused_with_each_problem() {
 
 #[test]
 fn the_wizard_takes_no_app() {
-    // foreman mints the read tokens; a config that names an App is refused.
+    // The workshop mints the read tokens; a config that names an App is refused.
     let mut v = good();
     v["app"] = json!({"id": 1, "installation": 2});
     assert!(serde_json::from_value::<Config>(v).is_err());

@@ -111,7 +111,7 @@ impl Tools {
         self
     }
 
-    /// The read token foreman mints for this factory, for every read,
+    /// The read token the workshop mints for this factory, for every read,
     /// public repositories included: GitHub gives a stranger far fewer reads
     /// an hour. Without one, a repository is read as a stranger.
     pub async fn token(&self) -> Option<Arc<Secret>> {

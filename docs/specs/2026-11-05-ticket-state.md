@@ -107,7 +107,7 @@ sign-out on either site ends both sessions.
   server and the model gateway are not behind the sign-in.
 - No page of foreman may be framed. The Tokens item in a factory's
   dashboard is dropped (owner, 2026-11-05): over http a session cannot be held
-  in a frame on another name, and tehas has no `panel` command. foreman
+  in a frame on another name, and tehas has no `panel` command. The workshop
   sends `frame-ancestors 'none'` on every page but one exception, which the
   ticket wizard needs (`docs/specs/2026-11-06-ticket-wizard.md`, "Sign-in
   inside a frame"). The ticket page shown in the wizard's dock (`?frame=1`,
@@ -289,7 +289,7 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   cycle, a planning turn or a refresh runs, or once a cycle has started or a
   pull request exists (AGENTS.md rule 3). The person can then hold the ticket
   or ask in the chat instead. It is shown to the person who filed the ticket
-  and to anyone GitHub lets close it: foreman asks GitHub before it shows the
+  and to anyone GitHub lets close it: the workshop asks GitHub before it shows the
   button, so it never shows one that will fail.
 - **"Change it".** The same people can change the filed issue's title or
   text from the chat. The chat proposes the new text, the person sees it, and

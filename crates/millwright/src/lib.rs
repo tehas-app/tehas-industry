@@ -6,6 +6,11 @@
 //! The rules are the script's, in pure functions with their own tests:
 //! [`facts::read`] says what millwright may decide on an issue, and
 //! [`check::check`] holds the model's answer to that.
+//!
+//! The crate also builds `industry-millwright`, the millwright skill's
+//! helper: the verbs that hold logic for the skill's scripts (`overlap`,
+//! `takeover`, `stuck`, `titles`, `stale`, `merges`). It starts no cycle;
+//! the factory's dispatcher does.
 
 pub mod approvals;
 pub mod bounded;

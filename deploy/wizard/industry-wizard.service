@@ -1,7 +1,7 @@
 # The ticket wizard, in its own container: a chat that shapes a person's idea
 # into a ticket for one factory. Its config and its secrets are root's, under
 # /etc, and it reads them through its group: industry wizard create writes
-# them, and the service cannot. The key foreman takes from it is in its
+# them, and the service cannot. The key the workshop takes from it is in its
 # environment, from a file only root reads, never on a command line. It
 # writes its store and its checkouts, its own /tmp and /var/tmp, and nothing
 # else. It stops with 78 on a missing or malformed setting and is started

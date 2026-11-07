@@ -6,17 +6,16 @@
 //! issues with the reading tools, and every one of them only reads. Its one
 //! other tool writes the draft to the wizard's own store. The checkout is
 //! the one place that runs `git`, and it never puts a token in an argument
-//! or in the repository's configuration. Filing goes to foreman, which
+//! or in the repository's configuration. Filing goes to the workshop, which
 //! writes it with the person's own token: the wizard never holds one. The
 //! wizard holds no App key either: its reads use a short-lived token that
-//! foreman mints for one factory's repository and that can only read.
+//! the workshop mints for one factory's repository and that can only read.
 
 use std::sync::Arc;
 
 pub mod checkout;
 pub mod config;
 pub mod decide;
-pub mod foreman;
 pub mod issues;
 pub mod memory;
 pub mod read;
@@ -24,10 +23,15 @@ pub mod store;
 pub mod tools;
 pub mod turn;
 pub mod web;
+pub mod workshop;
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given.
-pub const SECRET_ENV: [&str; 2] = [settings::WIZARD_KEY, settings::FOREMAN_APP_KEY];
+pub const SECRET_ENV: [&str; 3] = [
+    settings::WIZARD_KEY,
+    settings::WORKSHOP_APP_KEY,
+    settings::OLD_APP_KEY,
+];
 
 /// `cmd` without the wizard's secrets in its environment.
 pub fn scrubbed(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
@@ -101,25 +105,25 @@ pub fn valid_repo(repo: &str) -> bool {
 /// How long before it expires a token is asked again, in seconds.
 pub const RENEW_BEFORE: u64 = 5 * 60;
 
-/// One factory's read token, which foreman mints for that factory's
-/// repository alone ([`foreman::Foreman::token`]). Kept in memory only, and
-/// used until [`RENEW_BEFORE`] before it expires. With no foreman to ask,
-/// or a foreman that refuses or does not answer, there is none, and every
+/// One factory's read token, which the workshop mints for that factory's
+/// repository alone ([`workshop::Workshop::token`]). Kept in memory only, and
+/// used until [`RENEW_BEFORE`] before it expires. With no the workshop to ask,
+/// or a the workshop that refuses or does not answer, there is none, and every
 /// read is a stranger's: it fails on a private repository, and nothing
 /// widens.
 #[derive(Default)]
 pub struct Token {
-    source: Option<(Arc<foreman::Foreman>, String)>,
+    source: Option<(Arc<workshop::Workshop>, String)>,
     /// The token and when it expires, in seconds. Held across an ask, so two
     /// callers ask once.
     held: tokio::sync::Mutex<Option<(Arc<Secret>, u64)>>,
 }
 
 impl Token {
-    /// The token foreman mints for `factory`.
-    pub fn from_foreman(foreman: Arc<foreman::Foreman>, factory: &str) -> Token {
+    /// The token the workshop mints for `factory`.
+    pub fn from_workshop(workshop: Arc<workshop::Workshop>, factory: &str) -> Token {
         Token {
-            source: Some((foreman, factory.to_owned())),
+            source: Some((workshop, factory.to_owned())),
             held: tokio::sync::Mutex::new(None),
         }
     }
@@ -133,9 +137,9 @@ impl Token {
     }
 
     /// The token to use at `now`, in seconds: the one held while it has more
-    /// than [`RENEW_BEFORE`] left, else a new one from foreman.
+    /// than [`RENEW_BEFORE`] left, else a new one from the workshop.
     pub async fn get_at(&self, now: u64) -> Option<Arc<Secret>> {
-        let (foreman, factory) = self.source.as_ref()?;
+        let (workshop, factory) = self.source.as_ref()?;
         let mut held = self.held.lock().await;
         if let Some((t, expires)) = &*held
             && now.saturating_add(RENEW_BEFORE) < *expires
@@ -143,7 +147,7 @@ impl Token {
             return Some(Arc::clone(t));
         }
         *held = None;
-        let (t, expires) = foreman.token(factory).await.ok()?;
+        let (t, expires) = workshop.token(factory).await.ok()?;
         if now.saturating_add(RENEW_BEFORE) >= expires {
             return None;
         }

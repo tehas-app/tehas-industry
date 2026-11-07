@@ -197,12 +197,12 @@ fn run(dir: &Path, stdin: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    // The verb may exit before it reads stdin, as it does when it fails
+    // closed, so a broken pipe here is not the test's failure.
+    match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("stdin: {e}"),
+        _ => {}
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -255,7 +255,7 @@ fn the_verb_fails_closed() {
     assert_eq!(o.status.code(), Some(2));
     assert!(o.stdout.is_empty());
     assert!(!dir.join("mw/record").exists());
-    // The queue before the foreman's first read: exit 3.
+    // The queue before the workshop's first read: exit 3.
     let o = run(
         &dir,
         r#"{"order": {"priority": [], "epics": [], "loose": []}, "view": null}"#,

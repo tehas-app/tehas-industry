@@ -11,10 +11,10 @@
 //!    or whose tehas has no `panels`, is named and gets no panel; the others
 //!    go on.
 //! 2. With the wizard on for any factory: [`container_steps`], the container
-//!    at its fixed address on the bridge, which Caddy lets reach foreman's
+//!    at its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/wizard/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
-//!    names, which hold the wizard's site and its door into foreman.
+//!    names, which hold the wizard's site and its door into the workshop.
 //!    With the wizard on for no factory, a container that is there is
 //!    turned off.
 //! 3. [`panel_step`] for each factory, on every run: `tehas panel set` where
@@ -36,13 +36,13 @@ use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
 use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
-use crate::foreman::{
-    PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
-    put_in, strings, unless, word,
-};
 use crate::host::layout::Layout;
 use crate::host::settings_phase::{self, wizard_address};
 use crate::host::units::wizard_units;
+use crate::workshop::{
+    PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
+    put_in, strings, unless, word,
+};
 
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = settings::WIZARD_NAME;
@@ -320,8 +320,8 @@ fn repo_of(s: &Settings, factory: &str) -> Result<String, String> {
 
 /// `config.json`: what `industry-wizard serve` reads, for the factories the
 /// wizard is on for. No secret is in it. Each factory's dashboard is where
-/// foreman puts it ([`settings::dashboard_origin`]), the one origin that may
-/// frame its page. foreman is reached through Caddy on the bridge, as the
+/// the workshop puts it ([`settings::dashboard_origin`]), the one origin that may
+/// frame its page. The workshop is reached through Caddy on the bridge, as the
 /// landing site, and mints the wizard's read tokens: the config names no App.
 pub fn config_json(s: &Settings) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
@@ -330,12 +330,12 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         .as_ref()
         .ok_or_else(|| setting("industry.toml has no [wizard]"))?;
     let f = s
-        .foreman
+        .workshop
         .as_ref()
-        .ok_or_else(|| setting("industry.toml: [wizard] needs a [foreman]"))?;
+        .ok_or_else(|| setting("industry.toml: [wizard] needs a [workshop]"))?;
     let landing = f.url.as_deref().ok_or_else(|| {
         setting(
-            "industry.toml: [foreman] url is needed for the wizard: it is the landing site \
+            "industry.toml: [workshop] url is needed for the wizard: it is the landing site \
              the wizard signs people in through",
         )
     })?;
@@ -351,7 +351,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         let dashboard = settings::dashboard_origin(landing, name);
         if dashboard.is_none() {
             problems.push(format!(
-                "industry.toml: [foreman] url {landing:?} does not start with industry., so {name}'s dashboard cannot be told"
+                "industry.toml: [workshop] url {landing:?} does not start with industry., so {name}'s dashboard cannot be told"
             ));
         }
         let panel = PanelSet {
@@ -379,7 +379,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
     let v = json!({
         "wizard": w,
         "gateway_url": g.url,
-        "foreman": {"url": format!("http://{bridge}"), "landing": landing},
+        "workshop": {"url": format!("http://{bridge}"), "landing": landing},
         "factories": factories,
     });
     let mut text =
@@ -395,19 +395,19 @@ fn host_of(origin: &str) -> &str {
 }
 
 /// What is wrong with the names, on a host whose Caddy serves `suffix`: the
-/// wizard sends foreman's site the landing site's host, so `[foreman] url`
+/// wizard sends the workshop's site the landing site's host, so `[workshop] url`
 /// must be `industry.<suffix>`, the name Caddy's door is written for, and
 /// `[wizard] url` must be `wizard.<suffix>`, the name its site has.
 pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
     let mut out = Vec::new();
     let want = format!("{}.{suffix}", settings::INDUSTRY_NAME);
-    match s.foreman.as_ref().and_then(|f| f.url.as_deref()) {
+    match s.workshop.as_ref().and_then(|f| f.url.as_deref()) {
         Some(url) if host_of(url) == want => {}
         Some(url) => out.push(format!(
-            "industry.toml: [foreman] url {url:?} is not on {want}, the name Caddy gives \
-             foreman here: the wizard's calls would not reach it"
+            "industry.toml: [workshop] url {url:?} is not on {want}, the name Caddy gives \
+             the workshop here: the wizard's calls would not reach it"
         )),
-        None => out.push("industry.toml: [foreman] url is needed for the wizard".to_owned()),
+        None => out.push("industry.toml: [workshop] url is needed for the wizard".to_owned()),
     }
     let want = format!("{}.{suffix}", settings::WIZARD_NAME);
     if let Some(w) = &s.wizard
@@ -422,12 +422,12 @@ pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
     out
 }
 
-/// The shortest key foreman takes from the wizard.
+/// The shortest key the workshop takes from the wizard.
 pub const KEY_MIN: usize = 32;
 
 /// The secrets the service reads, and the key for its environment, checked.
 /// Every problem names the variable, never its value. The App's key is not
-/// one of them: foreman mints the wizard's read tokens and keeps the key.
+/// one of them: the workshop mints the wizard's read tokens and keeps the key.
 fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop> {
     let mut problems = Vec::new();
     let mut out = Vec::new();
@@ -516,7 +516,7 @@ pub fn digest(c: &WizardMachine<'_>) -> Result<String, String> {
 }
 
 /// Refused unless the container is at `address`: Caddy lets that one into
-/// foreman's `/wizard/*`.
+/// the workshop's `/wizard/*`.
 fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
     let has = asked(r, "incus", &exec_in(CONTAINER, &["hostname", "-I"]));
     let want = address.to_string();
@@ -707,7 +707,7 @@ pub fn create<R: Runner>(
             };
             run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
         }
-        crate::foreman::names_again(r, l, s, say)?;
+        crate::workshop::names_again(r, l, s, say)?;
     }
 
     let mut failed = Vec::new();

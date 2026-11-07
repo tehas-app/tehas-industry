@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-# Pack one architecture of a release: the programs and foreman's skills
+# Pack one architecture of a release: the programs and the workshop's skills
 # in a tarball, and its sha256 file named as the release has it.
 #
-#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY FOREMAN MCP MILLWRIGHT CONCIERGE WIZARD FLEET
+#   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT CONCIERGE WIZARD FLEET
 #
 # TAG is vX.Y.Z, DIST the directory the assets go to, ARCH x86_64 or
-# aarch64, INDUSTRY, GATEWAY, FOREMAN, MCP, MILLWRIGHT, CONCIERGE, WIZARD and
+# aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT, CONCIERGE, WIZARD and
 # FLEET the built programs. FLEET, industry-fleet, is the laptop's: a host does
-# not install it. FOREMAN goes in as industry-chat too, its name before
+# not install it. WORKSHOP goes in as industry-foreman too, its name before
 # the rename, for one release: a host's upgrade runs the program it has,
-# which puts the names it knows in place (docs/plans/2026-11-03-foreman-rename.md).
-# The skills are the ones crates/industry/src/foreman-skills lists, from
+# which puts the names it knows in place. industry-chat, the name before
+# that, is no longer carried (docs/plans/2026-11-07-workshop-rename.md).
+# The skills are the ones crates/industry/src/workshop-skills lists, from
 # skills/, under skills/ in the tarball. The signature is the release
 # workflow's.
 #
 # Exit: 0 packed, 64 a bad argument, 1 a failure.
 set -euo pipefail
 
-[ $# -eq 11 ] || { sed -n '2,17p' "$0" >&2; exit 64; }
+[ $# -eq 11 ] || { sed -n '2,18p' "$0" >&2; exit 64; }
 tag=$1 dist=$2 arch=$3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
@@ -27,15 +28,15 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 install -m 0755 "$4" "$stage/industry"
 install -m 0755 "$5" "$stage/industry-gateway"
+install -m 0755 "$6" "$stage/industry-workshop"
 install -m 0755 "$6" "$stage/industry-foreman"
-install -m 0755 "$6" "$stage/industry-chat"
 install -m 0755 "$7" "$stage/industry-mcp"
 install -m 0755 "$8" "$stage/industry-millwright"
 install -m 0755 "$9" "$stage/industry-concierge"
 install -m 0755 "${10}" "$stage/industry-wizard"
 install -m 0755 "${11}" "$stage/industry-fleet"
 mkdir "$stage/skills"
-grep -v '^#' "$root/crates/industry/src/foreman-skills" | grep . | while read -r s; do
+grep -v '^#' "$root/crates/industry/src/workshop-skills" | grep . | while read -r s; do
   [ -f "$root/skills/$s/SKILL.md" ] || { echo "skills/$s: no SKILL.md" >&2; exit 1; }
   cp -R "$root/skills/$s" "$stage/skills/"
 done
@@ -46,7 +47,7 @@ name=industry-$tag-linux-$arch.tar.gz
 # Owned by root and not writable by others whatever the checkout's umask,
 # as they land on the host.
 tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' --sort=name \
-  -czf "$dist/$name" -C "$stage" industry industry-gateway industry-foreman industry-chat industry-mcp \
+  -czf "$dist/$name" -C "$stage" industry industry-gateway industry-workshop industry-foreman industry-mcp \
   industry-millwright industry-concierge industry-wizard industry-fleet skills
 (cd "$dist" && sha256sum "$name" >"$name.sha256")
 echo "$dist/$name"
