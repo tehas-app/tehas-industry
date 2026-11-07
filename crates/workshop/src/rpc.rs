@@ -318,7 +318,10 @@ pub fn skill_read(raw: &str, skills: &Path) -> Option<String> {
 
 /// A tool call this record of pi's stream starts: its id, and the start of
 /// what it was asked, at most `HEAD_MAX` characters. A shell command's head
-/// is its first line, a read's its path, anything else its arguments.
+/// is its first line, with a leading `cd <dir> &&` left out, a read's its
+/// path, anything else its arguments. The session runs the skill's scripts
+/// from the skill's folder, so with the `cd` every head of a shift read the
+/// same and named nothing (#302).
 pub fn tool_call(raw: &str) -> Option<(String, String)> {
     if !raw.contains("tool_execution_start") {
         return None;
@@ -330,7 +333,7 @@ pub fn tool_call(raw: &str) -> Option<(String, String)> {
     let id = record["toolCallId"].as_str()?.to_string();
     let args = &record["args"];
     let head = match (args["command"].as_str(), args["path"].as_str()) {
-        (Some(c), _) => c.lines().next().unwrap_or_default().to_string(),
+        (Some(c), _) => without_cd(c.lines().next().unwrap_or_default()).to_string(),
         (None, Some(p)) => p.to_string(),
         (None, None) => args.to_string(),
     };
@@ -339,6 +342,27 @@ pub fn tool_call(raw: &str) -> Option<(String, String)> {
         None => head,
     };
     Some((id, head))
+}
+
+/// `line` with each leading `cd <dir> &&` or `cd <dir>;` taken off, as long
+/// as something is left after it.
+fn without_cd(line: &str) -> &str {
+    let mut rest = line;
+    loop {
+        let Some(dir) = rest.trim_start().strip_prefix("cd ") else {
+            return rest;
+        };
+        let dir = dir.trim_start();
+        let end = dir
+            .find(|c: char| c.is_whitespace() || c == ';')
+            .unwrap_or(dir.len());
+        let tail = dir[end..].trim_start();
+        let next = tail.strip_prefix("&&").or_else(|| tail.strip_prefix(';'));
+        match next.map(str::trim_start) {
+            Some(n) if end > 0 && !n.is_empty() => rest = n,
+            _ => return rest,
+        }
+    }
 }
 
 /// A tool call this record of pi's stream ends: its id, the tool's name, and

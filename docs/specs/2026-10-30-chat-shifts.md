@@ -341,7 +341,8 @@ got no first prompt. `start_size` less `first_size` is what the first pass read.
 `first_tools` names the largest tool results from the agent's start until its
 first pass settled (the whole shift if none did), largest first, at most five:
 pi's tool name, the start of the command or the path read (80 characters at
-most), and the bytes of text that reached the context. Together they say what
+most, a command's leading `cd <dir> &&` left out, as every script runs from the
+skill's folder), and the bytes of text that reached the context. Together they say what
 to cut from the first pass.
 
 This one file replaces a directory of handovers and a limit on it. The handover

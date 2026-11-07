@@ -511,15 +511,56 @@ fn a_failed_read_is_still_1() {
 #[test]
 fn status_prints_factory_status_or_the_page_after_a_refusal() {
     let fake = fake::start(sweep_script(status(json!({}))));
-    let out = stdout(&run(&fake, "status-ok", &["status"]));
+    let out = stdout(&run(&fake, "status-json", &["status", "--json"]));
     let got: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(got["status"], "warn");
     let page = health_page(30);
     let fake = fake::start(refused(401, Some((200, page.clone()))));
-    let out = stdout(&run(&fake, "status-refused", &["status"]));
+    let out = stdout(&run(&fake, "status-refused", &["status", "--json"]));
     let (first, rest) = out.split_once('\n').unwrap();
     assert_eq!(first, "source health-page (mcp refused: 401)");
     assert_eq!(serde_json::from_str::<Value>(rest.trim()).unwrap(), page);
+}
+
+/// Bare, status prints short lines, not the object (#302).
+#[test]
+fn status_prints_short_lines() {
+    let fake = fake::start(sweep_script(status(json!({}))));
+    let out = stdout(&run(&fake, "status-lines", &["status"]));
+    // A line of pairs follows the answer's key order, which serde_json keeps
+    // or sorts by the features the build has, so its words are compared as
+    // a set.
+    let lines: Vec<String> = out
+        .lines()
+        .map(|l| {
+            let mut words: Vec<&str> = l.split(' ').collect();
+            if l.starts_with("queue ") {
+                words[1..].sort_unstable();
+            }
+            words.join(" ")
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "health warn",
+            "output One cycle failed.",
+            "paused no",
+            "limit state=ok",
+            "queue building=1 inLine=0 review=0 stopped=1",
+            "cycle 9 running develop",
+            "demand waiting=1",
+        ]
+    );
+    let page = health_page(30);
+    let fake = fake::start(refused(401, Some((200, page))));
+    let out = stdout(&run(&fake, "status-lines-refused", &["status"]));
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("source health-page (mcp refused: 401)"));
+    assert!(lines.next().unwrap().starts_with("health "), "{out}");
+    assert!(!out.contains('{'), "{out}");
+    let out = run(&fake, "status-bad-flag", &["status", "--full"]);
+    assert_eq!(out.status.code(), Some(64), "{out:?}");
 }
 
 /// A key the server refuses names the URL dialed and the key file by its
@@ -782,4 +823,71 @@ fn chat_send_takes_a_name_text_and_a_bounded_wait() {
     let out = chat_send(Some(&chat.url), Some(&key), &["tehas"], &long);
     assert_eq!(out.status.code(), Some(64), "{out:?}");
     assert!(chat.seen.lock().unwrap().is_empty());
+}
+
+/// A busy answer stays short: each list stops at STATUS_ITEMS_MAX lines, a
+/// long line is cut, and keys it does not show are named, not printed.
+#[test]
+fn status_lines_are_bounded() {
+    use mcp::verbs::{STATUS_ITEMS_MAX, STATUS_LINE_MAX, status_lines};
+    let cycles: Vec<Value> = (1..=25)
+        .map(|n| {
+            json!({"issue": n, "running": true, "status": "running", "step": "develop",
+            "startedAt": "2026-11-08T10:00:00Z", "log": "x".repeat(5000)})
+        })
+        .collect();
+    let answer = status(json!({
+        "output": format!("{}\n\nsecond\n", "y".repeat(1000)),
+        "cycles": cycles,
+        "planning": [{"issue": 7, "turn": 2}, {"issue": 8}],
+        "platform": {"behind": false, "commit": "abc", "upstream": {"big": "z".repeat(9000)}},
+        "repo": "acme/tehas",
+        "generatedAt": "2026-11-08T10:01:00Z",
+        "prototypes": [{"issue": 1}],
+        "stale": true,
+    }));
+    let lines = status_lines(&answer).unwrap();
+    let text = lines.join("\n");
+    assert!(text.len() < 4000, "{} bytes:\n{text}", text.len());
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.chars().count() <= STATUS_LINE_MAX + 3),
+        "{text}"
+    );
+    assert_eq!(lines[0], "health warn stale");
+    assert_eq!(
+        lines[1],
+        format!("output {}...", "y".repeat(STATUS_LINE_MAX - 7))
+    );
+    assert_eq!(lines[2], "output second");
+    let shown: Vec<&String> = lines.iter().filter(|l| l.starts_with("cycle ")).collect();
+    assert_eq!(shown.len(), STATUS_ITEMS_MAX + 1, "{text}");
+    assert_eq!(
+        shown[0],
+        "cycle 1 running develop since 2026-11-08T10:00:00Z"
+    );
+    assert_eq!(
+        shown[STATUS_ITEMS_MAX].as_str(),
+        "cycle ... 15 more (status --json)"
+    );
+    assert!(lines.contains(&"planning 7 turn 2".to_owned()), "{text}");
+    assert!(lines.contains(&"planning 8".to_owned()), "{text}");
+    assert!(
+        lines.contains(&"platform behind=false commit=abc".to_owned()),
+        "{text}"
+    );
+    assert!(lines.contains(&"repo acme/tehas".to_owned()), "{text}");
+    assert!(
+        lines.contains(&"generated 2026-11-08T10:01:00Z".to_owned()),
+        "{text}"
+    );
+    assert_eq!(lines.last().unwrap(), "more prototypes (status --json)");
+    assert!(!text.contains("xxxx") && !text.contains("zzzz"), "{text}");
+}
+
+#[test]
+fn status_lines_need_a_status() {
+    let err = mcp::verbs::status_lines(&json!({"queue": {"inLine": 1}})).unwrap_err();
+    assert!(err.contains("no status"), "{err}");
 }

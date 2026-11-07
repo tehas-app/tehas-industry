@@ -19,7 +19,9 @@ any other session's, and answer it in your reply to that turn. A turn may
 carry several senders' messages: answer each in that one reply, by the
 sender's name, as each of them reads the whole reply.
 
-If you no longer hold the skill's steps, read the skill again before a pass.
+If you no longer hold the skill's steps, read the skill again before a pass:
+its `SKILL.md`, the core. Its `references/` files are read as its steps say, a
+step at a time, and a long file by its sections, never all ahead of a pass.
 A message that begins with a handover is from your predecessor, the agent
 before you on this factory.
 
