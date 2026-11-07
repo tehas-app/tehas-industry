@@ -1,0 +1,214 @@
+use wizard::decide::Kind;
+use wizard::store::{Stale, Store, Who};
+
+const DAY: i64 = 86_400;
+
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn store() -> (Dir, Store) {
+    // The counter keeps two tests of the same nanosecond apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "wizard-store-{}-{n}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = Store::open(&dir.join("wizard.db")).unwrap();
+    (Dir(dir), s)
+}
+
+#[test]
+fn bump_takes_only_the_version_seen() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "Ann", Kind::Feature, 100).unwrap();
+    assert_eq!(s.bump(id, 1), Ok(2));
+    assert_eq!(s.bump(id, 1), Err(Stale::Changed));
+    assert_eq!(s.bump(id, 2), Ok(3));
+}
+
+#[test]
+fn a_draft_is_found_only_by_its_owner() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "Ann", Kind::Bug, 100).unwrap();
+    assert!(s.owned(id, "acme", "ann").unwrap().is_some());
+    assert!(s.owned(id, "acme", "bob").unwrap().is_none());
+    assert!(s.owned(id, "other", "ann").unwrap().is_none());
+}
+
+#[test]
+fn supersede_keeps_the_lines_but_not_for_the_model() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    assert_eq!(s.say(id, "a panel", 101).unwrap(), 1);
+    s.append(id, Who::Wizard, "Which panel?", 102).unwrap();
+    assert_eq!(s.say(id, "the token panel", 103).unwrap(), 2);
+    s.append(id, Who::Wizard, "What should change?", 104)
+        .unwrap();
+    assert_eq!(s.supersede(id, 2).unwrap().lines, 2);
+    let all = s.lines(id, 0).unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(all.iter().filter(|l| l.superseded).count(), 2);
+    let live = s.live(id).unwrap();
+    assert_eq!(live.len(), 2);
+    // The next answer takes the step that was changed.
+    assert_eq!(s.say(id, "the activity panel", 105).unwrap(), 2);
+}
+
+#[test]
+fn discard_all_takes_only_the_persons_unfiled_drafts() {
+    let (_d, s) = store();
+    let a = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    let filed = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.mark_filed(filed, 7, "https://github.com/acme/app/issues/7")
+        .unwrap();
+    let bob = s.new_draft("acme", "bob", Kind::Bug, 100).unwrap();
+    assert_eq!(s.drafts("acme", "ann").unwrap().len(), 2);
+    assert_eq!(s.discard_all("acme", "ann").unwrap(), 2);
+    assert!(s.draft(a).unwrap().is_none());
+    assert!(s.draft(filed).unwrap().is_some());
+    assert!(s.draft(bob).unwrap().is_some());
+}
+
+#[test]
+fn the_counts_follow_what_was_used() {
+    let (_d, s) = store();
+    let now = 100 * DAY;
+    let id = s.new_draft("acme", "ann", Kind::Feature, now).unwrap();
+    s.say(id, "one", now).unwrap();
+    s.note_message("acme", "ann", now).unwrap();
+    s.add_tokens(id, 500, now).unwrap();
+    s.note_filed("acme", "ann", now).unwrap();
+    let c = s.count("acme", "ann", Some(id), now).unwrap();
+    assert_eq!(c.person_window, 1);
+    assert_eq!(c.person_drafts, 1);
+    assert_eq!(c.person_filed, 1);
+    assert_eq!(c.factory_tokens, 500);
+    assert_eq!(c.draft_messages, 1);
+    assert_eq!(c.draft_tokens, 500);
+    // Ten minutes on the window is empty, and the next day the day counts.
+    let later = s.count("acme", "ann", Some(id), now + 601).unwrap();
+    assert_eq!(later.person_window, 0);
+    let tomorrow = s.count("acme", "ann", Some(id), now + DAY).unwrap();
+    assert_eq!((tomorrow.person_filed, tomorrow.factory_tokens), (0, 0));
+    // A discarded draft takes nothing of the day's counts with it.
+    s.discard(id).unwrap();
+    let after = s.count("acme", "ann", None, now).unwrap();
+    assert_eq!((after.person_window, after.factory_tokens), (1, 500));
+}
+
+#[test]
+fn a_note_does_not_keep_a_draft_from_expiring() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.append(id, Who::Note, "That is a lot of messages.", 5000)
+        .unwrap();
+    assert_eq!(s.draft(id).unwrap().unwrap().touched, 100);
+    s.append(id, Who::Wizard, "What went wrong?", 6000).unwrap();
+    assert_eq!(s.draft(id).unwrap().unwrap().touched, 6000);
+}
+
+#[test]
+fn a_ticket_set_moves_the_version_and_a_filed_one_stays() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    assert_eq!(
+        s.set_ticket(id, Kind::Bug, "Panel", "T", "B", 101),
+        Ok(true)
+    );
+    assert_eq!(s.version(id).unwrap(), Some(2));
+    s.mark_filed(id, 4, "u").unwrap();
+    assert_eq!(
+        s.set_ticket(id, Kind::Bug, "Panel", "Other", "X", 102),
+        Ok(false)
+    );
+    let d = s.draft(id).unwrap().unwrap();
+    assert_eq!((d.title.as_deref(), d.version), (Some("T"), 2));
+}
+
+#[test]
+fn a_store_made_again_gives_the_same_id_another_key() {
+    let (d, s) = store();
+    let first = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    let k1 = s.filing_key(first).unwrap();
+    // The key stays the draft's own across opens.
+    drop(s);
+    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    assert_eq!(s.filing_key(first).unwrap(), k1);
+    drop(s);
+    for f in ["wizard.db", "wizard.db-wal", "wizard.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    let again = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    assert_eq!(again, first);
+    let k2 = s.filing_key(again).unwrap();
+    assert!(k1.starts_with(&format!("w{first}-")), "{k1}");
+    assert_ne!(k1, k2);
+}
+
+#[test]
+fn a_store_from_before_tokens_gains_them() {
+    let (d, _s) = store();
+    let path = d.0.join("old.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE drafts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+                login TEXT NOT NULL, kind TEXT NOT NULL, part TEXT, title TEXT, body TEXT,
+                touched INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+                filed_number INTEGER, filed_url TEXT, version INTEGER NOT NULL DEFAULT 1,
+                tokens INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO drafts (factory, login, kind, touched) VALUES ('acme', 'ann', 'bug', 1);",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let k = s.filing_key(1).unwrap();
+    drop(s);
+    // Opened again, nothing changes.
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.filing_key(1).unwrap(), k);
+}
+
+#[test]
+fn walking_back_past_the_card_clears_the_ticket() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    s.say(id, "a panel", 101).unwrap();
+    s.say(id, "the token panel", 102).unwrap();
+    s.set_ticket(id, Kind::Feature, "Token use", "T", "B", 103)
+        .unwrap();
+    let v = s.version(id).unwrap().unwrap();
+    s.say(id, "and per day", 104).unwrap();
+    // After the card: the ticket stands.
+    let w = s.supersede(id, 3).unwrap();
+    assert!(!w.card_cleared);
+    assert_eq!(w.version, v);
+    assert_eq!(s.draft(id).unwrap().unwrap().title.as_deref(), Some("T"));
+    // At the card's step: it goes, and the version moves on.
+    let w = s.supersede(id, 2).unwrap();
+    assert!(w.card_cleared);
+    assert_eq!(w.version, v + 1);
+    let d = s.draft(id).unwrap().unwrap();
+    assert_eq!((d.title, d.body, d.part), (None, None, None));
+    // A filed draft keeps its text.
+    let filed = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.say(filed, "x", 101).unwrap();
+    s.set_ticket(filed, Kind::Bug, "P", "T", "B", 102).unwrap();
+    s.mark_filed(filed, 3, "u").unwrap();
+    assert!(!s.supersede(filed, 1).unwrap().card_cleared);
+    assert_eq!(s.draft(filed).unwrap().unwrap().title.as_deref(), Some("T"));
+}

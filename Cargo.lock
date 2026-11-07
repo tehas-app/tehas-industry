@@ -371,6 +371,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "testing",
  "tokio",
 ]
@@ -1489,6 +1490,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "wizard"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "concierge",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "settings",
+ "tokio",
 ]
 
 [[package]]

@@ -1913,6 +1913,7 @@ fn foreman_loads() {
             pool: "main".to_owned(),
             url: None,
             tickets: settings::Tickets::Labels,
+            wizard: false,
             senders: Default::default(),
         })
     );
@@ -2616,6 +2617,29 @@ fn foreman_and_millwright_refuse_two_pools() {
         problems[0].contains("foreman pool \"slow\" is not millwright's pool \"main\""),
         "{problems:#?}"
     );
+}
+
+#[test]
+fn the_wizard_shares_millwrights_pool() {
+    // The wizard calls the gateway with millwright's key, as foreman does.
+    let repo = foreman_and_millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            WIZARD.replace("pool = \"main\"", "pool = \"slow\"")
+        ),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("wizard pool \"slow\" is not millwright's pool \"main\"")),
+        "{problems:#?}"
+    );
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    assert!(repo.load().unwrap().wizard.is_some());
 }
 
 // --- The concierge ----------------------------------------------------------
@@ -3964,6 +3988,58 @@ fn a_factory_foreman_table_takes_only_tickets() {
     refused(&repo, "factory.toml");
 }
 
+// --- Ticket wizard: `wizard` (spec 2026-11-06-ticket-wizard.md) --------------
+
+const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
+model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+
+/// `foreman_repo` with `[wizard]` and the wizard on for every factory.
+fn wizard_repo() -> Repo {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nwizard = true\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    repo
+}
+
+#[test]
+fn wizard_is_off_when_unset() {
+    let s = foreman_repo().load().unwrap();
+    assert!(!s.foreman.as_ref().unwrap().wizard);
+    assert!(!s.wizard("acme-web"));
+    assert_eq!(s.wizard, None);
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(!repo.load().unwrap().wizard("acme-web"));
+}
+
+#[test]
+fn wizard_loads_with_the_default_limits() {
+    let s = wizard_repo().load().unwrap();
+    assert!(s.wizard("acme-web"));
+    assert_eq!(
+        s.wizard,
+        Some(settings::Wizard {
+            listen: "0.0.0.0:8492".parse().unwrap(),
+            url: "http://wizard.tehas".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            limits: settings::WizardLimits {
+                messages_per_10_minutes: 20,
+                drafts_per_person: 10,
+                filed_per_person_per_day: 5,
+                tokens_per_factory_per_day: 2_000_000,
+                messages_per_draft: 80,
+                tokens_per_draft: 200_000,
+            },
+        })
+    );
+}
+
 // --- Milestones: `[release]` (spec 2026-11-05-ticket-state.md) ---------------
 
 #[test]
@@ -3987,6 +4063,149 @@ fn a_factory_names_its_release_files_and_pattern() {
             files: vec!["Cargo.toml".to_owned(), "web/package.json".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
         })
+    );
+}
+
+#[test]
+fn a_wizard_section_sets_its_limits() {
+    let repo = wizard_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[wizard.limits]\nmessages_per_draft = 40\ntokens_per_draft = 100000\n"),
+    );
+    let limits = repo.load().unwrap().wizard.unwrap().limits;
+    assert_eq!(limits.messages_per_draft, 40);
+    assert_eq!(limits.tokens_per_draft, 100_000);
+    assert_eq!(limits.drafts_per_person, 10);
+}
+
+#[test]
+fn a_wizard_value_of_yes_stops_loading() {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nwizard = \"yes\"\n",
+    );
+    refused(&repo, "expected a boolean");
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\nwizard = \"yes\"\n"),
+    );
+    refused(&repo, "expected a boolean");
+}
+
+#[test]
+fn a_factory_turns_its_wizard_off() {
+    let repo = wizard_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\nwizard = false\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(!s.wizard("acme-web"));
+    assert!(s.wizard("acme-api"));
+}
+
+#[test]
+fn a_factory_turns_its_wizard_on_alone() {
+    let repo = foreman_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\nwizard = true\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(s.wizard("acme-web"));
+    assert!(!s.wizard("acme-api"));
+}
+
+#[test]
+fn wizard_on_without_a_wizard_section_stops_loading() {
+    let repo = foreman_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nwizard = true\n",
+    );
+    refused(
+        &repo,
+        "wizard is on for acme-web, and industry.toml has no [wizard]",
+    );
+    let repo = foreman_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\nwizard = true\n"),
+    );
+    refused(
+        &repo,
+        "wizard is on for acme-web, and industry.toml has no [wizard]",
+    );
+}
+
+#[test]
+fn a_wizard_without_foreman_stops_loading() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write("models.json", FOREMAN_MODELS);
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    refused(&repo, "industry.toml: [wizard] needs a [foreman]");
+}
+
+#[test]
+fn a_bad_wizard_section_stops_loading() {
+    for (from, to, says) in [
+        (
+            "url = \"http://wizard.tehas\"",
+            "url = \"http://wizard.tehas/\"",
+            "industry.toml: wizard url \"http://wizard.tehas/\" is not an origin",
+        ),
+        (
+            "url = \"http://wizard.tehas\"",
+            "url = \"http://wizard.tehas:80\"",
+            "industry.toml: wizard url \"http://wizard.tehas:80\" names its scheme's default port",
+        ),
+        (
+            "url = \"http://wizard.tehas\"",
+            "url = \"https://wizard.tehas:443\"",
+            "industry.toml: wizard url \"https://wizard.tehas:443\" names its scheme's default port",
+        ),
+        (
+            "listen = \"0.0.0.0:8492\"",
+            "listen = \"wizard\"",
+            "industry.toml: wizard listen \"wizard\" is not an address and port",
+        ),
+    ] {
+        let repo = wizard_repo();
+        rewrite_industry(&repo, from, to);
+        refused(&repo, says);
+    }
+    let repo = wizard_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let at = text.rfind("model = \"qwen3.8-flash-next\"").unwrap();
+    let mut text = text;
+    text.replace_range(at.., "model = \"nope\"\npool = \"main\"\n");
+    repo.write("industry.toml", &text);
+    refused(
+        &repo,
+        "industry.toml: wizard model \"nope\" is not a model in models.json",
+    );
+    let repo = wizard_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[wizard.limits]\ndrafts_per_person = 0\n"),
+    );
+    refused(
+        &repo,
+        "industry.toml: wizard limit drafts_per_person 0 lets no one in",
     );
 }
 
@@ -4076,7 +4295,7 @@ fn feature_follows_its_field(mut s: Settings, name: &str, off: impl FnOnce(&mut 
 
 #[test]
 fn no_optional_section_lists_no_features() {
-    // Absent: none of the seven is in industry.toml. A section that is
+    // Absent: none of the eight is in industry.toml. A section that is
     // present and malformed gives no settings at all (the next case), so
     // an empty list never stands for a section the checks refused.
     let repo = Repo::new();
@@ -4135,6 +4354,13 @@ fn concierge_is_on_while_the_concierge_field_is_some() {
     feature_follows_its_field(concierge_repo().load().unwrap(), "concierge", |s| {
         s.concierge = None
     });
+}
+
+#[test]
+fn wizard_is_on_while_the_wizard_field_is_some() {
+    let s = wizard_repo().load().unwrap();
+    assert!(s.features().contains(&"foreman"), "{:?}", s.features());
+    feature_follows_its_field(s, "wizard", |s| s.wizard = None);
 }
 
 #[test]

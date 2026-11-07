@@ -7,10 +7,11 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{LimitState, Status};
+use factory_api::{LimitState, Panels, Status};
 
 const BUSY: &str = include_str!("fixtures/tehas/status.busy.json");
 const QUIET: &str = include_str!("fixtures/tehas/status.quiet.json");
+const PANELS: &str = include_str!("fixtures/tehas/panels.json");
 const SOURCE: &str = include_str!("fixtures/tehas/SOURCE");
 
 fn unix(rfc3339: &str) -> i64 {
@@ -94,4 +95,14 @@ fn a_quiet_factory() {
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);
     assert_eq!(s.room, None);
+}
+
+#[test]
+fn the_panels_sample_parses() {
+    let p = Panels::parse(PANELS).unwrap();
+    assert_eq!(p.panels.len(), 1);
+    assert_eq!(p.panels[0].id, "support");
+    assert_eq!(p.panels[0].label, "Ask us");
+    assert_eq!(p.panels[0].url, "https://support.example.org/f/acme");
+    assert!(SOURCE.contains("panels.json"), "{SOURCE}");
 }

@@ -107,6 +107,9 @@
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
 //!                                # "managed"; a factory's own wins
+//! wizard = true                  # optional, false by default: the ticket
+//!                                # wizard on each factory's dashboard; a
+//!                                # factory's own wins
 //!
 //! [foreman.senders.work-session] # optional, a program that may message
 //! factories = ["acme-web"]       # these sessions; each of [foreman]
@@ -116,11 +119,32 @@
 //! (`INDUSTRY_FOREMAN_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! A factory's `factory.toml` may hold `[foreman]` with `tickets` only, to
-//! set it for that factory (spec `2026-11-05-ticket-state.md`), and
+//! A factory's `factory.toml` may hold `[foreman]` with `tickets` and
+//! `wizard` only, to set them for that factory (specs
+//! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`), and
 //! `[release]`, the files that carry its version and the line in each that
 //! holds it (see [`Release`]). Without `[release]` foreman shows no release
 //! buttons.
+//!
+//! The ticket wizard's part is optional, and needed once the wizard is on for
+//! any factory. It needs `[foreman]`, which holds the sign-ins it uses, and
+//! foreman then needs `INDUSTRY_WIZARD_KEY` in industry's secrets.
+//!
+//! ```toml
+//! [wizard]
+//! listen = "0.0.0.0:8492"
+//! url = "http://wizard.tehas"    # an origin, not on any dashboard's host
+//! model = "qwen3.8-flash-next"   # a model of industry's models.json
+//! pool = "main"                  # the gateway pool of its model calls
+//!
+//! [wizard.limits]                # optional, each one; these are the defaults
+//! messages_per_10_minutes = 20   # per person
+//! drafts_per_person = 10
+//! filed_per_person_per_day = 5
+//! tokens_per_factory_per_day = 2000000
+//! messages_per_draft = 80
+//! tokens_per_draft = 200000
+//! ```
 //!
 //! No factory may be named `chat`, `industry`, `concierge` or `gateway`: those are the
 //! chat's, the landing page's, the concierge's and the gateway's names under the domain.
@@ -311,6 +335,8 @@ pub struct Settings {
     pub foreman: Option<Foreman>,
     /// The concierge, when industry runs it.
     pub concierge: Option<Concierge>,
+    /// The ticket wizard, when industry runs it.
+    pub wizard: Option<Wizard>,
     /// The industry MCP server, when industry runs it (docs/mcp.md).
     pub mcp: Option<McpOptions>,
     /// The people who call the gateway from their own machines, by name.
@@ -339,6 +365,12 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Whether `factory`'s dashboard shows the ticket wizard: its own
+    /// `[foreman] wizard`, else industry's, else not.
+    pub fn wizard(&self, factory: &str) -> bool {
+        wizard_on(self.factories.get(factory), self.foreman.as_ref())
+    }
+
     /// The optional parts industry runs, by section name, in the order the
     /// settings hold them: what the landing page and `industry status` list.
     /// A section is on when it is present, whatever it holds: a `[gateway]`
@@ -351,6 +383,7 @@ impl Settings {
             ("millwright", self.millwright.is_some()),
             ("foreman", self.foreman.is_some()),
             ("concierge", self.concierge.is_some()),
+            ("wizard", self.wizard.is_some()),
             ("mcp", self.mcp.is_some()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
@@ -359,6 +392,13 @@ impl Settings {
         .filter_map(|(name, on)| on.then_some(name))
         .collect()
     }
+}
+
+fn wizard_on(factory: Option<&Factory>, foreman: Option<&Foreman>) -> bool {
+    factory
+        .and_then(|f| f.wizard)
+        .or_else(|| foreman.map(|f| f.wizard))
+        .unwrap_or(false)
 }
 
 /// `[fleet]` in industry.toml: the industries industry-fleet drives, and the
@@ -496,6 +536,8 @@ pub struct Foreman {
     pub url: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
+    /// Whether every factory shows the ticket wizard unless it sets its own.
+    pub wizard: bool,
     /// The programs that may message a factory's session, by name.
     pub senders: BTreeMap<String, Sender>,
 }
@@ -739,6 +781,48 @@ impl Default for Limits {
         }
     }
 }
+
+/// The ticket wizard's settings (spec `2026-11-06-ticket-wizard.md`):
+/// `[wizard]` in industry.toml.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wizard {
+    pub listen: std::net::SocketAddr,
+    /// How people's browsers reach it: an origin, see [`is_origin`].
+    pub url: String,
+    pub model: String,
+    pub pool: String,
+    pub limits: WizardLimits,
+}
+
+/// What the wizard lets one person, one draft and one factory use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WizardLimits {
+    pub messages_per_10_minutes: u32,
+    pub drafts_per_person: u32,
+    pub filed_per_person_per_day: u32,
+    pub tokens_per_factory_per_day: u64,
+    pub messages_per_draft: u32,
+    pub tokens_per_draft: u64,
+}
+
+impl Default for WizardLimits {
+    fn default() -> WizardLimits {
+        WizardLimits {
+            messages_per_10_minutes: 20,
+            drafts_per_person: 10,
+            filed_per_person_per_day: 5,
+            tokens_per_factory_per_day: 2_000_000,
+            messages_per_draft: 80,
+            tokens_per_draft: 200_000,
+        }
+    }
+}
+
+/// The variable in industry's secrets that holds the key the wizard sends
+/// foreman with each request.
+pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 
 /// The concierge's name as the gateway's caller and under the domain. No
 /// project may take it.
@@ -1067,6 +1151,8 @@ pub struct Factory {
     pub budget: Budget,
     /// Its own `[foreman] tickets`, which wins over industry's.
     pub tickets: Option<Tickets>,
+    /// Its own `[foreman] wizard`, which wins over industry's.
+    pub wizard: Option<bool>,
     /// How its releases are made, when it says (spec
     /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
     pub release: Option<Release>,
@@ -1184,6 +1270,7 @@ struct IndustryFile {
     /// `[foreman]`'s name before the rename, read for one release.
     chat: Option<ForemanFile>,
     concierge: Option<ConciergeFile>,
+    wizard: Option<WizardFile>,
     mcp: Option<McpFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
@@ -1273,8 +1360,30 @@ struct ForemanFile {
     pool: String,
     url: Option<String>,
     tickets: Option<String>,
+    wizard: Option<bool>,
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WizardFile {
+    listen: String,
+    url: String,
+    model: String,
+    pool: String,
+    limits: Option<WizardLimitsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WizardLimitsFile {
+    messages_per_10_minutes: Option<u32>,
+    drafts_per_person: Option<u32>,
+    filed_per_person_per_day: Option<u32>,
+    tokens_per_factory_per_day: Option<u64>,
+    messages_per_draft: Option<u32>,
+    tokens_per_draft: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1395,6 +1504,7 @@ struct ReleaseFile {
 #[serde(deny_unknown_fields)]
 struct FactoryForemanFile {
     tickets: Option<String>,
+    wizard: Option<bool>,
 }
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
@@ -2476,6 +2586,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
+    let foreman_given = foreman_file.is_some();
     let foreman =
         foreman_file.and_then(|c| foreman(c, gateway.as_ref(), &factories, &mut problems));
     // One gateway key is one caller on one pool, so a foreman pool unlike
@@ -2491,6 +2602,28 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let concierge = file
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
+    let wizard = match file.wizard {
+        Some(w) => wizard(w, gateway.as_ref(), foreman_given, &mut problems),
+        None => {
+            for name in factories.keys() {
+                if wizard_on(factories.get(name), foreman.as_ref()) {
+                    problems.push(format!(
+                        "factories/{name}: foreman wizard is on for {name}, and industry.toml has no [wizard]"
+                    ));
+                }
+            }
+            None
+        }
+    };
+    // The wizard uses millwright's gateway key, as foreman does.
+    if let (Some(w), Some(m)) = (&wizard, &millwright)
+        && w.pool != m.pool
+    {
+        problems.push(format!(
+            "industry.toml: wizard pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            w.pool, m.pool
+        ));
+    }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let warehouse = file
@@ -2511,6 +2644,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             millwright,
             foreman,
             concierge,
+            wizard,
             mcp,
             archive,
             warehouse,
@@ -2874,6 +3008,7 @@ fn factory(
         machine: file.machine,
         budget,
         tickets,
+        wizard: file.foreman.as_ref().and_then(|f| f.wizard),
         release,
     })
 }
@@ -3388,6 +3523,7 @@ fn foreman(
         pool: c.pool,
         url: c.url,
         tickets,
+        wizard: c.wizard.unwrap_or(false),
         senders,
     })
 }
@@ -3767,6 +3903,18 @@ pub fn is_origin(s: &str) -> bool {
     origin_host(s).is_some_and(|h| h.len() <= 253 && h.split('.').all(is_name))
 }
 
+/// Whether origin `s` names its scheme's own port: `:80` on http, `:443`
+/// on https. An origin has no IPv6 literal and no leading zero in a port.
+fn has_default_port(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    matches!(
+        (scheme, rest.rsplit_once(':').map(|(_, p)| p)),
+        ("http", Some("80")) | ("https", Some("443"))
+    )
+}
+
 /// Where `factory`'s dashboard is if it is where `init` puts it: `url`, the
 /// `[foreman]` one, with its first label `industry` replaced by the factory's
 /// name. None when `url` has no such first label.
@@ -3831,6 +3979,118 @@ pub fn is_label(s: &str) -> bool {
         && !s.chars().any(char::is_control)
         && s.trim() == s
         && !s.starts_with('-')
+}
+
+fn wizard(
+    w: WizardFile,
+    gateway: Option<&Gateway>,
+    foreman: bool,
+    problems: &mut Vec<String>,
+) -> Option<Wizard> {
+    let start = problems.len();
+    if !foreman {
+        problems.push(
+            "industry.toml: [wizard] needs a [foreman]: foreman holds the sign-ins it uses"
+                .to_owned(),
+        );
+    }
+    let listen = w
+        .listen
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|a| a.port() != 0);
+    if listen.is_none() {
+        problems.push(format!(
+            "industry.toml: wizard listen {:?} is not an address and port",
+            w.listen
+        ));
+    }
+    if !is_origin(&w.url) {
+        problems.push(format!(
+            "industry.toml: wizard url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+            w.url
+        ));
+    } else if has_default_port(&w.url) {
+        // The browser leaves a default port out of `location.origin`, so
+        // the page's origin would not be the one written here.
+        problems.push(format!(
+            "industry.toml: wizard url {:?} names its scheme's default port: leave the port out",
+            w.url
+        ));
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [wizard] needs a [gateway]: its model calls go through it".to_owned(),
+        ),
+        Some(g) => {
+            if !g.has_servers(&w.pool) {
+                problems.push(format!(
+                    "industry.toml: wizard pool {:?} is not a pool with model servers",
+                    w.pool
+                ));
+            }
+            if g.catalog.as_ref().is_some_and(|m| !m.has(&w.model)) {
+                problems.push(format!(
+                    "industry.toml: wizard model {:?} is not a model in {MODELS}",
+                    w.model
+                ));
+            }
+        }
+    }
+    let limits = wizard_limits(w.limits, problems);
+    if problems.len() != start {
+        return None;
+    }
+    Some(Wizard {
+        listen: listen?,
+        url: w.url,
+        model: w.model,
+        pool: w.pool,
+        limits,
+    })
+}
+
+fn wizard_limits(l: Option<WizardLimitsFile>, problems: &mut Vec<String>) -> WizardLimits {
+    let d = WizardLimits::default();
+    let Some(l) = l else { return d };
+    let limits = WizardLimits {
+        messages_per_10_minutes: l
+            .messages_per_10_minutes
+            .unwrap_or(d.messages_per_10_minutes),
+        drafts_per_person: l.drafts_per_person.unwrap_or(d.drafts_per_person),
+        filed_per_person_per_day: l
+            .filed_per_person_per_day
+            .unwrap_or(d.filed_per_person_per_day),
+        tokens_per_factory_per_day: l
+            .tokens_per_factory_per_day
+            .unwrap_or(d.tokens_per_factory_per_day),
+        messages_per_draft: l.messages_per_draft.unwrap_or(d.messages_per_draft),
+        tokens_per_draft: l.tokens_per_draft.unwrap_or(d.tokens_per_draft),
+    };
+    for (name, zero) in [
+        (
+            "messages_per_10_minutes",
+            limits.messages_per_10_minutes == 0,
+        ),
+        ("drafts_per_person", limits.drafts_per_person == 0),
+        (
+            "filed_per_person_per_day",
+            limits.filed_per_person_per_day == 0,
+        ),
+        (
+            "tokens_per_factory_per_day",
+            limits.tokens_per_factory_per_day == 0,
+        ),
+        ("messages_per_draft", limits.messages_per_draft == 0),
+        ("tokens_per_draft", limits.tokens_per_draft == 0),
+    ] {
+        if zero {
+            problems.push(format!(
+                "industry.toml: wizard limit {name} 0 lets no one in; turn the wizard off instead"
+            ));
+        }
+    }
+    limits
 }
 
 fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits {
