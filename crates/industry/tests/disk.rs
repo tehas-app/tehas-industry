@@ -307,6 +307,53 @@ fn a_failed_docker_stats_says_it_could_not_read() {
     assert!(web.containers.iter().all(|c| c.written.is_none()));
 }
 
+/// A failed `docker ps` leaves no containers to count even when `docker
+/// stats` answers. That is not "nothing wrote" either: no writer is named and
+/// the finding says who writes is unknown.
+#[test]
+fn a_failed_docker_ps_with_stats_answering_says_who_writes_is_unknown() {
+    let h = at(50);
+    h.answer(&docker("acme-web", "ps"), 1, "");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.writer, None);
+    assert!(
+        said(
+            &f,
+            "who writes is unknown in acme-web: docker ps could not be read"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
+    assert!(!said(&f, "acme-docs: docker"), "{:#?}", f.lines);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with("acme-web: docker ps")),
+        "{:#?}",
+        f.unread
+    );
+    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+    assert!(!web.ps_read);
+    assert!(web.stats_read);
+    assert!(web.containers.is_empty());
+}
+
+/// When every container is known and none wrote, the finding says so.
+#[test]
+fn nothing_written_with_everything_read_says_no_container_wrote() {
+    let h = at(50);
+    h.answer(
+        &docker("acme-web", "stats"),
+        0,
+        "acme-web-issue-12\t1.2GB / 0B\nacme-web-docs\t3MB / 0B\n",
+    );
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.writer, None);
+    assert!(said(&f, "no container wrote"), "{:#?}", f.lines);
+    assert!(!said(&f, "who writes is unknown"), "{:#?}", f.lines);
+}
+
 /// The writer is the container that wrote most, since the last reading when
 /// it was in it.
 #[test]

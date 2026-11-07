@@ -23,7 +23,8 @@
 //!
 //! A reading that cannot be had is said as such and never read as room: the
 //! steps of an unread disk are `unknown`, not `off`, and a factory whose
-//! `docker stats` failed has no writer, not a writer that wrote nothing.
+//! `docker ps` or `docker stats` failed has no writer, not a writer that wrote
+//! nothing.
 
 use std::path::Path;
 
@@ -162,9 +163,25 @@ pub struct Factory {
     pub held: Option<u64>,
     pub containers: Vec<Container>,
     pub images: Vec<Image>,
+    /// Whether `docker ps` answered. Without it the containers are not
+    /// known, so neither is who writes, however `docker stats` answered.
+    pub ps_read: bool,
     /// Whether `docker stats` answered. Without it nothing is known of who
     /// writes, which is not the same as nobody writing.
     pub stats_read: bool,
+}
+
+impl Factory {
+    /// What could not be read of who writes in this factory, or None when
+    /// both `docker ps` and `docker stats` answered.
+    fn writers_unread(&self) -> Option<&'static str> {
+        match (self.ps_read, self.stats_read) {
+            (true, true) => None,
+            (false, true) => Some("docker ps"),
+            (true, false) => Some("docker stats"),
+            (false, false) => Some("docker ps and docker stats"),
+        }
+    }
 }
 
 /// The container that wrote most since the last reading.
@@ -456,11 +473,10 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
-    let blind: Vec<&str> = finding
+    let blind: Vec<(&str, &str)> = finding
         .factories
         .iter()
-        .filter(|f| !f.stats_read)
-        .map(|f| f.name.as_str())
+        .filter_map(|f| f.writers_unread().map(|what| (f.name.as_str(), what)))
         .collect();
     match &finding.writer {
         Some(w) => out.push(format!(
@@ -479,10 +495,9 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
         }
         None => {}
     }
-    if !blind.is_empty() {
+    for (name, what) in blind {
         out.push(format!(
-            "who writes is unknown in {}: docker stats could not be read",
-            blind.join(", ")
+            "who writes is unknown in {name}: {what} could not be read"
         ));
     }
     out.extend(
@@ -537,6 +552,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         cmd.extend_from_slice(args);
         ask(r, "incus", &incus.command_args(name, &cmd))
     };
+    let mut ps_read = true;
     let mut containers: Vec<Container> = match docker(&[
         "ps",
         "--size",
@@ -556,6 +572,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             .collect(),
         Err(e) => {
             unread.push(format!("{name}: docker ps: {e}"));
+            ps_read = false;
             Vec::new()
         }
     };
@@ -601,6 +618,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         held,
         containers,
         images,
+        ps_read,
         stats_read,
     }
 }
