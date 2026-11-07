@@ -8,11 +8,10 @@
 //! `[fleet]` and says what a rollout would do, changing nothing. Nothing
 //! here reads a clock: `now` is always a parameter.
 //!
-//! The rollout itself runs on the host as one transient unit per industry,
-//! started from the laptop and left running when the laptop goes away.
-//!
 //! Then the rollout's frame on the host: the lock one rollout of an
-//! industry holds for its whole run, and the steps it runs under it. And the
+//! industry holds for its whole run, and the steps it runs under it. The
+//! rollout runs on the host as one transient unit per industry, started
+//! from the laptop and left running when the laptop goes away. And the
 //! way out of it by hand: an unlock voids the ticket so a live rollout stops
 //! between steps, and clears what a run that died left, never killing one.
 //!
