@@ -109,7 +109,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
              held #<n> by=<login> <reason>
   exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
         there or a hold's time does not read, 64 bad argument
-  approvals  with the output of `industry-foreman queue <factory>` on
+  approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
            them, leaving out one closed or already labelled tehas:ready or
@@ -463,11 +463,11 @@ fn merges_verb(s: &Merges) -> ExitCode {
     }
 }
 
-/// The queue's order and view out of `industry-foreman queue`'s answer.
+/// The queue's order and view out of `industry-workshop queue`'s answer.
 fn queue_of(text: &str) -> Result<(queue::Order, queue::View), String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let order = serde_json::from_value(v["order"].clone()).map_err(|e| format!("order: {e}"))?;
-    // Null before the foreman's first read of GitHub: nothing is known yet,
+    // Null before the workshop's first read of GitHub: nothing is known yet,
     // which is not the same as nothing waiting.
     let view = serde_json::from_value(v["view"].clone()).map_err(|e| format!("view: {e}"))?;
     Ok((order, view))

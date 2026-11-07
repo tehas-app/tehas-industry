@@ -1,14 +1,14 @@
 //! `industry upgrade` (spec, "upgrade"): when a person runs it. The release
-//! is checked before anything changes, the programs and foreman's skills
+//! is checked before anything changes, the programs and the workshop's skills
 //! before it are kept as `.prev`, and a failed check puts them back. Then,
-//! when foreman's container is there, `foreman create` gives it the new
-//! programs and skills and restarts foreman. It never touches a factory.
+//! when the workshop's container is there, `workshop create` gives it the new
+//! programs and skills and restarts the workshop. It never touches a factory.
 
 use std::path::Path;
 
 use super::answers;
 use super::check;
-use super::cli::elevate_foreman;
+use super::cli::elevate_workshop;
 use super::creds;
 use super::layout::Layout;
 use super::release;
@@ -17,20 +17,50 @@ use crate::create::{Runner, Step, run_steps};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
-/// The programs a host from an earlier release may not have: foreman's,
+/// The programs a host from an earlier release may not have: the workshop's,
 /// and the skills beside them come from the same release, and the concierge's.
 const ADDED_PROGRAMS: [&str; 4] = [
-    crate::foreman::PROGRAMS[0],
-    crate::foreman::PROGRAMS[1],
-    crate::foreman::PROGRAMS[2],
+    crate::workshop::PROGRAMS[0],
+    crate::workshop::PROGRAMS[1],
+    crate::workshop::PROGRAMS[2],
     crate::concierge::PROGRAM,
 ];
+
+/// The workshop's program under its name before the rename, which a release
+/// from before it carries in its place.
+const OLD_WORKSHOP_PROGRAM: &str = "industry-foreman";
+
+/// What a move to an older release is told: that release's `create` knows
+/// the container only under its old name, and would make a new one.
+const ROLLBACK: &str = "after the workshop rename, roll back only by renaming the container back \
+     by hand (deploy/README.md, \"From foreman to the workshop\")";
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
 struct Kept {
     added: Vec<&'static str>,
     skills: bool,
+}
+
+/// Whether the release unpacked in `new` is from before the workshop rename:
+/// it carries the workshop's program as `industry-foreman` alone.
+fn before_rename(new: &Path) -> bool {
+    !new.join(crate::workshop::PROGRAMS[0]).exists() && new.join(OLD_WORKSHOP_PROGRAM).is_file()
+}
+
+/// The programs a release puts in place beside [`PROGRAMS`]: the workshop's
+/// under the name that release gives it.
+fn added_programs(before_rename: bool) -> Vec<&'static str> {
+    ADDED_PROGRAMS
+        .into_iter()
+        .map(|p| {
+            if before_rename && p == crate::workshop::PROGRAMS[0] {
+                OLD_WORKSHOP_PROGRAM
+            } else {
+                p
+            }
+        })
+        .collect()
 }
 
 /// The version as it sorts: a release candidate `-rc.N` comes before its
@@ -133,10 +163,18 @@ pub fn run<R: Runner>(
         )?,
     };
     let current = release::version();
+    let older = newer(&tag, current)?;
     if !newer(current, &tag)? && !force {
-        return Err(format!(
+        let mut e = format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
-        ));
+        );
+        if older {
+            e.push_str(&format!("\n{ROLLBACK}"));
+        }
+        return Err(e);
+    }
+    if older {
+        say(ROLLBACK);
     }
     let arch = release::arch(&output(r, "the architecture", "uname", &s(&["-m"]), &[])?)?;
 
@@ -202,37 +240,78 @@ pub fn run<R: Runner>(
         ));
     }
 
+    let s = settings_phase::load(&dir)?;
+    let before_rename = before_rename(&new);
+    if before_rename {
+        // That release's create knows the container only as foreman, and
+        // would make a fresh one beside this.
+        let workshop_here = r
+            .ask(
+                "incus",
+                &["info".to_owned(), crate::workshop::CONTAINER.to_owned()],
+            )
+            .is_ok_and(|o| o.ok());
+        if workshop_here {
+            return Err(format!(
+                "{tag} is from before the workshop rename and the {} container is here; \
+                 {ROLLBACK}; nothing was changed",
+                crate::workshop::CONTAINER
+            ));
+        }
+    } else {
+        // A host that workshop create or init would refuse is refused here,
+        // before the swap, rather than left half upgraded.
+        let here = match s.workshop {
+            Some(_) => crate::workshop::container_here(r)
+                .map_err(|e| format!("{e}; nothing was changed"))?,
+            None => None,
+        };
+        crate::workshop::chat_era_left(r, l, &tokens, here)
+            .map_err(|e| format!("{e}\nnothing was changed"))?;
+    }
+
+    let added = added_programs(before_rename);
     let kept = Kept {
         added: ADDED_PROGRAMS
             .into_iter()
+            .chain([OLD_WORKSHOP_PROGRAM])
             .filter(|p| bin.join(p).is_file())
             .collect(),
         skills: l.skills().is_dir(),
     };
-    let (keep, put) = swap(l, &new, &tag, &kept);
+    let (keep, put) = swap(l, &new, &tag, &kept, &added);
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
     if let Err(e) = run_steps(r, &put, say) {
         // Halfway is worse than either release: the old ones go back.
-        restore(r, l, &kept, say)?;
+        restore(r, l, &kept, &added, say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
-    let s = settings_phase::load(&dir)?;
     match settle(r, l, &s, say) {
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
-            foreman(r, l, &s, &dir, say).map_err(|e| {
+            if before_rename {
+                if s.workshop.is_some() {
+                    say(&format!(
+                        "{tag} is from before the workshop rename: its own \
+                         sudo industry foreman create brings the container up to date"
+                    ));
+                }
+                return Ok(());
+            }
+            workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
-                    "upgraded to {tag}, but foreman's container did not take it: {e}\n\
-                     foreman still runs the old release: sudo industry foreman create"
+                    "upgraded to {tag}, but the workshop's container did not take it: {e}\n\
+                     the workshop still runs the old release: sudo industry workshop create"
                 )
             })
         }
         Err(failed) => {
             say(&format!("{tag} failed its check; putting v{current} back"));
-            restore(r, l, &kept, say).map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
+            restore(r, l, &kept, &added, say)
+                .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             let _ = settle(r, l, &s, say);
             Err(failed)
         }
@@ -250,9 +329,16 @@ fn prev(p: &Path) -> std::path::PathBuf {
 }
 
 /// The steps that keep what is there as `.prev`, and those that put the
-/// release's programs and skills in place. The skills are replaced, not
-/// merged, so a skill or file the release dropped does not stay.
-fn swap(l: &Layout, new: &Path, tag: &str, kept: &Kept) -> (Vec<Step>, Vec<Step>) {
+/// release's programs, [`PROGRAMS`] and `added`, and its skills in place. The
+/// skills are replaced, not merged, so a skill or file the release dropped
+/// does not stay.
+fn swap(
+    l: &Layout,
+    new: &Path,
+    tag: &str,
+    kept: &Kept,
+    added: &[&'static str],
+) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
     let mut keep = Vec::new();
@@ -278,7 +364,7 @@ fn swap(l: &Layout, new: &Path, tag: &str, kept: &Kept) -> (Vec<Step>, Vec<Step>
         ]);
     }
     let mut put = Vec::new();
-    for p in PROGRAMS.iter().chain(&ADDED_PROGRAMS) {
+    for p in PROGRAMS.iter().chain(added) {
         put.push(Step::new(
             &format!("put {tag}'s {p} in place"),
             "install",
@@ -313,12 +399,13 @@ fn restore<R: Runner>(
     r: &R,
     l: &Layout,
     kept: &Kept,
+    added: &[&'static str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let bin = l.bin();
     let skills = l.skills();
     let mut back = Vec::new();
-    for p in PROGRAMS.iter().chain(&ADDED_PROGRAMS) {
+    for p in PROGRAMS.iter().chain(added) {
         let at = bin.join(p);
         back.push(if PROGRAMS.contains(p) || kept.added.contains(p) {
             Step::new(
@@ -349,29 +436,26 @@ fn restore<R: Runner>(
     run_steps(r, &back, say)
 }
 
-/// Foreman's container brought up to date by the program now in place,
-/// when the settings have foreman and its container is there: the host's
-/// copies of its programs and skills are new, but foreman runs the copies
-/// in the container until `foreman create` puts them there. That step is
-/// safe to repeat and restarts foreman only when what it installs changed.
-/// A container that is not there is left to a person's `foreman create`: an
+/// The workshop's container brought up to date by the program now in place,
+/// when the settings have the workshop and its container is there: the host's
+/// copies of its programs and skills are new, but the workshop runs the copies
+/// in the container until `workshop create` puts them there. That step is
+/// safe to repeat and restarts the workshop only when what it installs changed.
+/// A container that is not there is left to a person's `workshop create`: an
 /// upgrade makes nothing new.
-fn foreman<R: Runner>(
+fn workshop<R: Runner>(
     r: &R,
     l: &Layout,
     current: &settings::Settings,
     dir: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    if current.foreman.is_none() {
+    if current.workshop.is_none() {
         return Ok(());
     }
-    // Under either name: foreman create renames one made as millwright.
-    let there = [crate::foreman::CONTAINER, crate::foreman::OLD_CONTAINER]
-        .iter()
-        .any(|c| r.ask("incus", &s(&["info", c])).is_ok_and(|o| o.ok()));
-    if !there {
-        say("no foreman container here; foreman create makes it");
+    // Under either name: workshop create renames one made as foreman.
+    if crate::workshop::container_here(r)?.is_none() {
+        say("no workshop container here; workshop create makes it");
         return Ok(());
     }
     let layer = l
@@ -381,9 +465,9 @@ fn foreman<R: Runner>(
     run_steps(
         r,
         &[Step::new(
-            "bring foreman's container up to date",
+            "bring the workshop's container up to date",
             "systemd-run",
-            elevate_foreman(l, dir, layer),
+            elevate_workshop(l, dir, layer),
         )],
         say,
     )

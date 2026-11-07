@@ -103,7 +103,7 @@ impl Incus {
     }
 
     /// The arguments after `incus` for the read of the factory's disk. The
-    /// probe is a fixed text; nothing foreman wrote reaches the shell.
+    /// probe is a fixed text; nothing the workshop wrote reaches the shell.
     pub fn disk_args(&self, factory: &str, full: bool) -> Vec<String> {
         let mut out = self.as_user(factory);
         out.extend(

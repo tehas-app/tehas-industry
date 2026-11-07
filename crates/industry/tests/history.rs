@@ -622,7 +622,7 @@ async fn a_read_that_drops_one_line_and_adds_one_still_rewrites_the_file() {
 
 #[tokio::test]
 async fn a_zero_new_line_read_rewrites_nothing() {
-    // The steady state: foreman polls, tehas has nothing new, and the file is
+    // The steady state: workshop polls, tehas has nothing new, and the file is
     // left exactly as it was however many unreadable lines sit in it, so a
     // poll never rewrites and fsyncs a file it did not change.
     let d = dir();

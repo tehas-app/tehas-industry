@@ -6,7 +6,7 @@
 //! assignable check answers 404 for `tehas-app-bot[bot]`), and the owner
 //! chose to assign nobody (#430).
 //!
-//! Pure (AGENTS.md rule 4): the caller (foreman's `fields`) reads the issue,
+//! Pure (AGENTS.md rule 4): the caller (the workshop's `fields`) reads the issue,
 //! the organisation's issue types and the Priority field's options, and
 //! writes the changes as the App. Labels stay tehas's; nothing here changes
 //! one.

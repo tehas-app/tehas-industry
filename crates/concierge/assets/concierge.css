@@ -1,5 +1,5 @@
 /* The concierge's page, on the tokens of theme.css, which is the chat's. Its
-   base and its message rules follow crates/foreman/assets/chat.css, so the two
+   base and its message rules follow crates/workshop/assets/chat.css, so the two
    look of a piece. Made for a phone and a panel 420 px wide first. */
 
 * { box-sizing: border-box; }

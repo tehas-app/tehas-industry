@@ -548,7 +548,7 @@ fn a_refused_call_names_the_url_and_the_key_file() {
     assert!(!err.contains(&dir.display().to_string()), "{err}");
 }
 
-/// A fake chat (foreman) for `chat-send`: `POST /api/tehas/messages` with
+/// A fake chat (workshop) for `chat-send`: `POST /api/tehas/messages` with
 /// the sender's key gives the id 412, and `GET /api/tehas/messages/412` is
 /// waiting for the first `waits` reads, then answered with `answer`, or
 /// waiting for ever when `answer` is None.
@@ -745,10 +745,10 @@ fn chat_send_without_its_settings_exits_78_and_sends_nothing() {
 fn chat_send_with_a_key_the_chat_refuses_exits_77_without_the_key() {
     let chat = fake_chat(0, Some("x"));
     let dir = TestDir::new("industry-mcp-verbs-chat-refused");
-    std::fs::write(dir.join("INDUSTRY_FOREMAN_SENDER_OTHER"), "wrong-key\n").unwrap();
+    std::fs::write(dir.join("INDUSTRY_WORKSHOP_SENDER_OTHER"), "wrong-key\n").unwrap();
     let out = chat_send(
         Some(&chat.url),
-        Some(&dir.join("INDUSTRY_FOREMAN_SENDER_OTHER")),
+        Some(&dir.join("INDUSTRY_WORKSHOP_SENDER_OTHER")),
         &["tehas"],
         "hold #12",
     );
@@ -756,7 +756,7 @@ fn chat_send_with_a_key_the_chat_refuses_exits_77_without_the_key() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("refused the key: 401"), "{err}");
     assert!(
-        err.contains("MW_CHAT_KEY_FILE INDUSTRY_FOREMAN_SENDER_OTHER"),
+        err.contains("MW_CHAT_KEY_FILE INDUSTRY_WORKSHOP_SENDER_OTHER"),
         "{err}"
     );
     assert!(!err.contains("wrong-key"), "{err}");

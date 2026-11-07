@@ -1,11 +1,11 @@
 //! The liveness check (spec `docs/specs/2026-11-06-liveness.md`): each turn
-//! the loop asks whether foreman's service and relay are active, whether each
+//! the loop asks whether the workshop's service and relay are active, whether each
 //! factory's millwright finished a pass recently, and whether a message to
 //! its chat has waited too long for an answer. It runs in the loop, so it
-//! keeps running when foreman is down.
+//! keeps running when the workshop is down.
 //!
 //! A part goes failing once and comes back once: the loop logs each change,
-//! and keeps the last of them for foreman to show in the chat. Reading is
+//! and keeps the last of them for the workshop to show in the chat. Reading is
 //! [`gather`]; deciding, [`verdicts`] and [`step`], is pure.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::Settings;
 
 use crate::backend::Output;
-use crate::foreman::{CONTAINER, STATE};
+use crate::workshop::{CONTAINER, STATE};
 
 /// The check's file in the loop's state directory. It is apart from
 /// `memory.json` so that a part failing when the loop restarts is not
@@ -29,17 +29,17 @@ pub const LIVENESS: &str = "liveness.json";
 /// working chat answers well within it.
 pub const ANSWER_MAX: Seconds = 30 * 60;
 
-/// How many of the latest changes the snapshot carries for foreman.
+/// How many of the latest changes the snapshot carries for the workshop.
 pub const ALERTS_KEPT: usize = 50;
 
-/// The units in foreman's container, by the part they are shown as.
+/// The units in the workshop's container, by the part they are shown as.
 pub const SERVICES: [(&str, &str); 2] = [
-    ("foreman", "industry-foreman.service"),
-    ("relay", "industry-foreman-relay.service"),
+    ("workshop", "industry-workshop.service"),
+    ("relay", "industry-workshop-relay.service"),
 ];
 
-/// What foreman's session of one factory writes in
-/// `<foreman state>/liveness/<factory>.json`. Each time is in seconds since
+/// What the workshop's session of one factory writes in
+/// `<workshop state>/liveness/<factory>.json`. Each time is in seconds since
 /// the epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Beat {
@@ -51,7 +51,7 @@ pub struct Beat {
     pub waiting: Option<Seconds>,
 }
 
-/// Where foreman's session of `factory` keeps its [`Beat`], in its container.
+/// Where the workshop's session of `factory` keeps its [`Beat`], in its container.
 pub fn beat_path(factory: &str) -> String {
     format!("{STATE}/liveness/{factory}.json")
 }
@@ -189,7 +189,7 @@ pub struct State {
 /// Takes this turn's verdicts at `now` into `state`, and says what changed:
 /// a part that starts failing, once, and one that comes back, once. A part
 /// still failing for a new reason is not news. A part no longer checked,
-/// because its factory left `[foreman]`, comes back too.
+/// because its factory left `[workshop]`, comes back too.
 pub fn step(state: &mut State, verdicts: &[Verdict], now: Seconds) -> Vec<String> {
     let mut alerts = Vec::new();
     for v in verdicts {
@@ -274,22 +274,22 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
         .collect()
 }
 
-/// A command in foreman's container, as root.
+/// A command in the workshop's container, as root.
 pub trait Probe {
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
-/// `incus exec <foreman> -- <args>`.
+/// `incus exec <workshop> -- <args>`.
 pub fn exec_args(args: &[String]) -> Vec<String> {
     let mut out = vec!["exec".to_owned(), CONTAINER.to_owned(), "--".to_owned()];
     out.extend(args.iter().cloned());
     out
 }
 
-/// What the check reads this turn, of the factories of `[foreman]`. None
-/// without `[foreman]`: there is nothing to check.
+/// What the check reads this turn, of the factories of `[workshop]`. None
+/// without `[workshop]`: there is nothing to check.
 pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading> {
-    let foreman = settings.foreman.as_ref()?;
+    let workshop = settings.workshop.as_ref()?;
     let mut args = vec!["systemctl".to_owned(), "is-active".to_owned()];
     args.extend(SERVICES.iter().map(|(_, unit)| (*unit).to_owned()));
     // `is-active` prints a word a unit and exits other than 0 when any is
@@ -307,8 +307,8 @@ pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading>
         }
     };
     let mut factories = Vec::new();
-    for name in &foreman.factories {
-        let max_age = max_age(settings, name, foreman.pass_minutes);
+    for name in &workshop.factories {
+        let max_age = max_age(settings, name, workshop.pass_minutes);
         let cat = ["cat".to_owned(), beat_path(name)];
         let beat = match probe.exec(&cat).await {
             Ok(out) if out.ok() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
