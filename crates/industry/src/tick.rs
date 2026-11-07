@@ -78,6 +78,10 @@ pub struct Memory {
     /// `stuck_after`. Kept apart from `problem` for the same reason as
     /// `pool_held`.
     pub stuck: BTreeSet<String>,
+    /// What each factory said of itself on the turn the decision last read
+    /// it, so the snapshot can show what the decision saw. None for one that
+    /// did not answer or answered stale, which is what the decision saw too.
+    pub reported: BTreeMap<String, decision::Report>,
 }
 
 /// What survives a restart of the loop.
@@ -292,6 +296,10 @@ pub async fn tick<B: Backend + Sync>(
             .collect();
         for f in &factories {
             memory.saved.running.insert(f.name.clone(), f.running);
+            match &f.report {
+                Some(r) => memory.reported.insert(f.name.clone(), r.clone()),
+                None => memory.reported.remove(&f.name),
+            };
         }
         let previous = memory
             .saved
@@ -333,6 +341,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.allowed.retain(|n, _| known(n));
     memory.pool_held.retain(|n| known(n));
     memory.stuck.retain(|n| known(n));
+    memory.reported.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
