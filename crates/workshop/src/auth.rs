@@ -703,6 +703,12 @@ impl WizardAccess {
         self
     }
 
+    /// The factories the wizard is on for, as this run of the workshop read
+    /// them when it started.
+    pub fn served(&self) -> impl Iterator<Item = &str> {
+        self.on.iter().map(String::as_str)
+    }
+
     /// Whether the wizard is on for `factory`.
     pub fn serves(&self, factory: &str) -> bool {
         self.on.contains(factory)
