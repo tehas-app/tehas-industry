@@ -156,10 +156,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   images. Then say which of the three steps (prune, hold,
                   pause) each line of [disk] calls for, with the last
                   finding's for the undo lines, and write the finding to
-                  disk.json in --state. It acts on nothing. --once is the
-                  only mode. Malformed settings exit 78 before anything is
-                  read; anything that could not be read is said, its steps
-                  unknown rather than off, and exits 1
+                  disk.json in --state. When the prune step is on, and at
+                  most once an hour, prune each factory's build cache and
+                  keep its two newest sandbox images, as its user, each
+                  action bounded at 1500 s inside its machine; a factory
+                  whose prune failed keeps its images. No hold, no pause,
+                  no work directory removed. --once is the only mode.
+                  Malformed settings exit 78 before anything is read;
+                  anything that could not be read, or an action that
+                  failed, is said and exits 1; an unread step is unknown,
+                  not off, and takes no action
   workshop create  make the workshop's container, `workshop`, or bring it
                   up to date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -687,7 +693,8 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     Ok(s)
 }
 
-/// One turn of the disk guard: read, say, record. It acts on nothing.
+/// One turn of the disk guard: read, say, record, then take the safe
+/// actions when the prune step calls for them, and record again.
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -698,21 +705,33 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     // steps count as unknown rather than off.
     let last = industry::disk::load(state);
     let at = Utc::now().timestamp();
-    let finding = industry::disk::read_after(
+    let mut finding = industry::disk::read_after(
         &industry::create::System,
         &s,
         at,
         last.as_ref().map(Option::as_ref).map_err(String::as_str),
     );
     finding.lines.iter().for_each(|l| say(l));
-    if let Err(e) = industry::disk::save(state, &finding) {
-        say(&format!(
-            "the finding could not be written to {}: {e}",
-            state.join(industry::disk::FINDING).display()
-        ));
-        return ExitCode::from(1);
+    let save = |finding: &industry::disk::Finding| {
+        industry::disk::save(state, finding).map_err(|e| {
+            say(&format!(
+                "the finding could not be written to {}: {e}",
+                state.join(industry::disk::FINDING).display()
+            ));
+            ExitCode::from(1)
+        })
+    };
+    // The reading is written before the actions, which can take minutes.
+    if let Err(code) = save(&finding) {
+        return code;
     }
-    if finding.unread.is_empty() {
+    let said = finding.lines.len();
+    let acted = industry::disk::act(&industry::create::System, &s, &mut finding);
+    finding.lines.iter().skip(said).for_each(|l| say(l));
+    if let Err(code) = save(&finding) {
+        return code;
+    }
+    if finding.unread.is_empty() && acted {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

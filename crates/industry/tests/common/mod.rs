@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::time::Duration;
 
 use industry::backend::Output;
 use industry::create::Runner;
@@ -25,6 +26,8 @@ pub struct Host {
     pub envs: RefCell<Vec<WithEnv>>,
     /// Answers for any line that has the text, before the others.
     containing: RefCell<Vec<(String, i32, String)>>,
+    /// The bound each `ask_within` was given, by its line.
+    pub bounds: RefCell<Vec<(String, Duration)>>,
 }
 
 impl Host {
@@ -122,6 +125,13 @@ fn out(status: i32, stdout: &str) -> Output {
 
 impl Runner for Host {
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        Ok(self.call(program, args))
+    }
+
+    fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
+        self.bounds
+            .borrow_mut()
+            .push((format!("{program} {}", args.join(" ")), bound));
         Ok(self.call(program, args))
     }
 

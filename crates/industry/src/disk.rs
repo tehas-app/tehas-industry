@@ -1,7 +1,8 @@
-//! `industry disk guard --once`: read the host's disk and say what the guard
-//! would do, part 1 of the host disk guard (issue #449). It reads and acts on
-//! nothing: no prune, no hold, no pause, no limit. Later parts act on the
-//! finding this leaves.
+//! `industry disk guard --once`: read the host's disk, say what each line
+//! calls for, and take the first step when it is on (issue #449, parts 1 and
+//! 2). The first step is the two safe actions, [`act`]: prune each factory's
+//! build cache and keep its two newest sandbox images. The hold and the pause
+//! are not taken here, and no limit is set.
 //!
 //! One turn reads:
 //!
@@ -25,8 +26,19 @@
 //! steps of an unread disk are `unknown`, not `off`, and a factory whose
 //! `docker ps` or `docker stats` failed has no writer, not a writer that wrote
 //! nothing.
+//!
+//! An action runs only when the prune step is on, never when it is unknown.
+//! Each is bounded by [`STEP_TIMEOUT`] inside the factory's machine and by
+//! [`STEP_BOUND`] on the `incus` call that carries it, not by the bound on a
+//! question. An action that fails is said, and what came after it in that
+//! factory does not run. Work directories are not touched: removing those
+//! needs a tehas command (`tehas clean --closed`) that does not exist yet.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
+
+use chrono::DateTime;
 
 use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
@@ -40,6 +52,33 @@ pub const FINDING: &str = "disk.json";
 /// A finding older than this is stale: the timer runs every minute, so five
 /// missed turns is a guard that has stopped, not a quiet host.
 pub const STALE_AFTER: i64 = 300;
+
+/// What `timeout` gives one action inside a factory's machine. A prune of a
+/// build cache of tens of GiB, or the removal of an image of many layers, on
+/// a disk that is nearly full, takes minutes, not the seconds a question gets.
+pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
+
+/// How long `timeout` waits after [`STEP_TIMEOUT`] before it kills a command
+/// that ignored the TERM.
+pub const STEP_KILL_AFTER: Duration = Duration::from_secs(30);
+
+/// Industry's own bound on the `incus` call that carries one action: past
+/// [`STEP_TIMEOUT`] and [`STEP_KILL_AFTER`], with room for the transport, so
+/// the clock inside the machine ends the command first and says so. A wedged
+/// daemon that never answers is ended by this one.
+pub const STEP_BOUND: Duration = Duration::from_secs(1800);
+
+/// The actions run again no sooner than this while the prune step stays on.
+/// The timer runs every minute, and a disk another tenant fills stays over the
+/// line however often the factories prune.
+pub const ACT_AGAIN: i64 = 3600;
+
+/// The sandbox image's repository in a factory's Docker.
+pub const SANDBOX: &str = "tehas/pi-rukas";
+
+/// How many sandbox images a factory keeps: the current one and the one
+/// before, to go back to.
+pub const KEEP_IMAGES: usize = 2;
 
 /// The file system that holds the pool, as `df` read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +202,9 @@ pub struct Factory {
     pub held: Option<u64>,
     pub containers: Vec<Container>,
     pub images: Vec<Image>,
+    /// Whether `docker images` answered. Without it no image is removed.
+    #[serde(default)]
+    pub images_read: bool,
     /// Whether `docker ps` answered. Without it the containers are not
     /// known, so neither is who writes, however `docker stats` answered.
     pub ps_read: bool,
@@ -209,8 +251,51 @@ pub struct Finding {
     /// Everything that could not be read, one line each. Empty when the
     /// whole host answered.
     pub unread: Vec<String>,
+    /// What [`act`] did this turn, one entry per factory and action.
+    #[serde(default)]
+    pub actions: Vec<Action>,
+    /// Unix time of the last turn that acted, this one or one before it.
+    #[serde(default)]
+    pub acted: Option<i64>,
     /// The finding said, one line each.
     pub lines: Vec<String>,
+}
+
+/// The two safe actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Act {
+    /// `docker builder prune --all --force`: all the build cache no build is
+    /// using. Docker makes it again on the next build.
+    Prune,
+    /// Remove every sandbox image but the [`KEEP_IMAGES`] newest and those in
+    /// use, by tag.
+    Images,
+}
+
+/// How one action ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "state", content = "line")]
+pub enum Outcome {
+    Done(String),
+    Failed(String),
+    /// It did not run, because something before it failed or could not be
+    /// read.
+    NotRun(String),
+}
+
+/// One action on one factory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub factory: String,
+    pub act: Act,
+    pub outcome: Outcome,
+}
+
+impl Action {
+    pub fn ok(&self) -> bool {
+        matches!(self.outcome, Outcome::Done(_))
+    }
 }
 
 impl Finding {
@@ -506,6 +591,18 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             .iter()
             .map(|u| format!("could not read: {u}")),
     );
+    for a in &finding.actions {
+        let act = match a.act {
+            Act::Prune => "prune the build cache",
+            Act::Images => "keep two sandbox images",
+        };
+        let (word, line) = match &a.outcome {
+            Outcome::Done(l) => ("done", l),
+            Outcome::Failed(l) => ("failed", l),
+            Outcome::NotRun(l) => ("not run", l),
+        };
+        out.push(format!("{}: {act}: {word}: {line}", a.factory));
+    }
     out
 }
 
@@ -599,6 +696,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             false
         }
     };
+    let mut images_read = true;
     let images = match docker(&[
         "images",
         "--no-trunc",
@@ -610,6 +708,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         Ok(images) => images,
         Err(e) => {
             unread.push(format!("{name}: docker images: {e}"));
+            images_read = false;
             Vec::new()
         }
     };
@@ -618,6 +717,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
         held,
         containers,
         images,
+        images_read,
         ps_read,
         stats_read,
     }
@@ -676,10 +776,215 @@ pub fn read_after<R: Runner>(
         factories,
         writer,
         unread,
+        actions: Vec::new(),
+        acted: previous.and_then(|p| p.acted),
         lines: Vec::new(),
     };
     finding.lines = lines(&s.disk, &finding);
     finding
+}
+
+/// Whether this turn takes the actions: only when the prune step is on, and
+/// not again within [`ACT_AGAIN`] of the last turn that did. Pure.
+pub fn due(steps: &Steps, acted: Option<i64>, at: i64) -> bool {
+    steps.prune == State::On && acted.is_none_or(|t| at.saturating_sub(t) >= ACT_AGAIN)
+}
+
+/// Which sandbox tags to remove from one factory's `images`, given the ids
+/// its containers, running or stopped, were made from. Pure.
+///
+/// Each image id of [`SANDBOX`] counts once, however many tags it has. The
+/// [`KEEP_IMAGES`] newest stay, and so does any a container was made from or
+/// a `uid` tag names, since that tag is the one tehas runs. Every tag of the
+/// rest is given, by name, for `docker image rm` without force. An image whose
+/// time does not read stops the whole answer: which are the newest is then a
+/// guess.
+pub fn removals(images: &[Image], held: &[String]) -> Result<Vec<String>, String> {
+    let mut by_id: BTreeMap<&str, (i64, Vec<&str>)> = BTreeMap::new();
+    for i in images.iter().filter(|i| i.repository == SANDBOX) {
+        let created = created(&i.created).ok_or_else(|| {
+            format!(
+                "the time of {SANDBOX}:{} does not read: {:?}",
+                i.tag, i.created
+            )
+        })?;
+        let entry = by_id.entry(i.id.as_str()).or_insert((created, Vec::new()));
+        if i.tag != "<none>" {
+            entry.1.push(i.tag.as_str());
+        }
+    }
+    let mut ids: Vec<(&str, i64, Vec<&str>)> = by_id
+        .into_iter()
+        .map(|(id, (t, tags))| (id, t, tags))
+        .collect();
+    ids.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
+    let mut out = Vec::new();
+    for (n, (id, _, tags)) in ids.iter().enumerate() {
+        let kept = n < KEEP_IMAGES
+            || held.iter().any(|h| h == id)
+            || tags.iter().any(|t| t.starts_with("uid"));
+        if !kept {
+            out.extend(tags.iter().map(|t| format!("{SANDBOX}:{t}")));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Docker's `CreatedAt`, such as `2026-11-04 10:00:00 +0000 UTC`, in Unix
+/// time.
+fn created(text: &str) -> Option<i64> {
+    let words: Vec<&str> = text.split_whitespace().take(3).collect();
+    DateTime::parse_from_str(&words.join(" "), "%Y-%m-%d %H:%M:%S %z")
+        .ok()
+        .map(|t| t.timestamp())
+}
+
+/// The arguments after `incus` for one action as the factory's user, with
+/// `timeout` around it at [`STEP_TIMEOUT`].
+pub fn step_args(incus: &Incus, factory: &str, cmd: &[&str]) -> Vec<String> {
+    let kill = format!("--kill-after={}s", STEP_KILL_AFTER.as_secs());
+    let limit = STEP_TIMEOUT.as_secs().to_string();
+    let mut all = vec!["timeout", kill.as_str(), limit.as_str()];
+    all.extend_from_slice(cmd);
+    incus.command_args(factory, &all)
+}
+
+/// How `timeout` exits when it ended the command, by TERM or by KILL.
+const TIMED_OUT: [i32; 2] = [124, 137];
+
+/// One action's command, bounded by [`STEP_BOUND`]: its last line, or why
+/// it did not finish.
+fn run_step<R: Runner>(
+    r: &R,
+    incus: &Incus,
+    factory: &str,
+    cmd: &[&str],
+) -> Result<String, String> {
+    let shown = cmd.join(" ");
+    let out = r
+        .ask_within("incus", &step_args(incus, factory, cmd), STEP_BOUND)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    match out.status {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_owned()),
+        Some(c) if TIMED_OUT.contains(&c) => Err(format!(
+            "{shown}: did not finish in {} s",
+            STEP_TIMEOUT.as_secs()
+        )),
+        _ => Err(format!("{shown}: {}", out.failure())),
+    }
+}
+
+/// The image ids the factory's containers, running or stopped, were made
+/// from. Read at the bound on a question: it is a read.
+fn images_held<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Vec<String>, String> {
+    let ids = ask(
+        r,
+        "incus",
+        &incus.command_args(factory, &["docker", "ps", "-aq", "--no-trunc"]),
+    )
+    .map_err(|e| format!("docker ps -aq: {e}"))?;
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = vec!["docker", "inspect", "--format", "{{.Image}}"];
+    cmd.extend(ids.iter().copied());
+    let text = ask(r, "incus", &incus.command_args(factory, &cmd))
+        .map_err(|e| format!("docker inspect: {e}"))?;
+    let held: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    if held.len() != ids.len() {
+        return Err(format!(
+            "docker inspect named {} images for {} containers",
+            held.len(),
+            ids.len()
+        ));
+    }
+    Ok(held)
+}
+
+/// Keep the two newest sandbox images of one factory.
+fn keep_images<R: Runner>(r: &R, incus: &Incus, f: &Factory) -> Outcome {
+    if !f.images_read {
+        return Outcome::NotRun("docker images could not be read".to_owned());
+    }
+    let held = match images_held(r, incus, &f.name) {
+        Ok(h) => h,
+        Err(e) => return Outcome::Failed(format!("which images its containers use: {e}")),
+    };
+    let gone = match removals(&f.images, &held) {
+        Ok(g) => g,
+        Err(e) => return Outcome::Failed(e),
+    };
+    if gone.is_empty() {
+        return Outcome::Done("no sandbox image to remove".to_owned());
+    }
+    let mut removed = Vec::new();
+    for tag in &gone {
+        if let Err(e) = run_step(r, incus, &f.name, &["docker", "image", "rm", tag]) {
+            let before = if removed.is_empty() {
+                String::new()
+            } else {
+                format!(" after removing {}", removed.join(", "))
+            };
+            return Outcome::Failed(format!("{e}{before}; the rest were left"));
+        }
+        removed.push(tag.as_str());
+    }
+    Outcome::Done(format!("removed {}", removed.join(", ")))
+}
+
+/// The two safe actions on every factory, when [`due`]: prune its build
+/// cache, then keep its two newest sandbox images. A factory whose prune
+/// failed has its images left alone, and the next factory is still pruned:
+/// each has its own Docker. Nothing removes a work directory, a volume or a
+/// container. Each action is put in the finding, and the turn's time in
+/// `acted`. Gives whether every action that was due was done.
+pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
+    if !due(&finding.steps, finding.acted, finding.at) {
+        return true;
+    }
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let incus = Incus { user: user.clone() };
+    let mut actions = Vec::new();
+    for f in &finding.factories {
+        let prune = match run_step(
+            r,
+            &incus,
+            &f.name,
+            &["docker", "builder", "prune", "--all", "--force"],
+        ) {
+            Ok(line) if line.is_empty() => Outcome::Done("docker said nothing".to_owned()),
+            Ok(line) => Outcome::Done(line),
+            Err(e) => Outcome::Failed(e),
+        };
+        let pruned = matches!(prune, Outcome::Done(_));
+        actions.push(Action {
+            factory: f.name.clone(),
+            act: Act::Prune,
+            outcome: prune,
+        });
+        let images = if pruned {
+            keep_images(r, &incus, f)
+        } else {
+            Outcome::NotRun("the prune before it failed".to_owned())
+        };
+        actions.push(Action {
+            factory: f.name.clone(),
+            act: Act::Images,
+            outcome: images,
+        });
+    }
+    finding.acted = Some(finding.at);
+    finding.actions = actions;
+    finding.lines = lines(&s.disk, finding);
+    finding.actions.iter().all(Action::ok)
 }
 
 /// The last finding, or None when there is none.
