@@ -946,9 +946,9 @@ layer, makes the container `wizard`:
   its fixed address on the bridge, pinned and filtered;
 - git and its trusted roots, for the read-only checkouts of each factory's
   repository, under `/var/lib/industry-wizard`;
-- `industry-wizard` from `/usr/local/bin`, its `config.json` and its secrets
-  (`INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, `INDUSTRY_FOREMAN_APP_KEY`) as root's
-  files of mode 640 under `/etc/industry-wizard`, read through its group;
+- `industry-wizard` from `/usr/local/bin`, its `config.json` and its one
+  secret file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640
+  under `/etc/industry-wizard`, read through its group;
 - `INDUSTRY_WIZARD_KEY` in `/etc/industry-wizard/key.env`, which only root
   reads, for the unit's environment;
 - `industry-wizard.service`, under the same sandbox as the concierge's, which
@@ -964,6 +964,12 @@ container's unit is turned off and its record of what was applied is
 removed, so turning the wizard on again starts it. A container that is
 stopped or gone is left as it is. A factory made again or adopted has lost its panel: `wizard
 create` sets it again.
+
+The wizard never holds the App's key. It reads repositories with
+short-lived tokens that foreman mints for it, one factory's repository each,
+read only (`contents`, `issues`, `metadata`), kept in memory and asked again 5
+minutes before they expire. A key an earlier release put in the wizard's
+container is removed on the next `wizard create`.
 
 The wizard reads no `vipune` store yet: none is installed in its container,
 and its memory search is empty by design. It matches ideas with the code, the

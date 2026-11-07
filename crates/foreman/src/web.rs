@@ -706,6 +706,25 @@ impl App {
                 ),
             };
         }
+        // The service's own read token: the key is all it needs.
+        if method == Method::POST && path == "/wizard/token" {
+            let body = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return *r,
+            };
+            let repos = lock(&self.known).repos.clone();
+            let env = wizard_api::Env {
+                kept: &self.wizard_kept,
+                gh: auth.gh(),
+                store: &self.store,
+                repos: &repos,
+                access: w,
+                now: now(),
+            };
+            let r = wizard_api::token(&env, &body).await;
+            let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return json_answer(status, &r.body);
+        }
         let session = req
             .headers()
             .get("x-industry-session")

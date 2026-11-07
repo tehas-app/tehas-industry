@@ -12,10 +12,6 @@ use settings::Wizard;
 
 use crate::foreman::authority;
 
-/// The variable in the secrets that holds the App's private key, as the
-/// `.pem` file. The App is foreman's (the millwright's), so the key is
-/// foreman's too. Its tokens are asked read-only, see [`crate::app::READ_ONLY`].
-pub const APP_KEY: &str = settings::FOREMAN_APP_KEY;
 /// The gateway caller whose key the wizard uses: millwright's, as foreman
 /// does, so the wizard's pool must be millwright's.
 pub const CALLER: &str = settings::MILLWRIGHT;
@@ -26,10 +22,6 @@ pub struct Config {
     pub wizard: Wizard,
     pub gateway_url: String,
     pub foreman: ForemanReach,
-    /// Foreman's App, `[foreman] app_id` and `installation`, which the
-    /// wizard reads repositories as. None: every repository is read as a
-    /// stranger reads it.
-    pub app: Option<AppId>,
     pub factories: BTreeMap<String, Factory>,
 }
 
@@ -41,13 +33,6 @@ pub struct ForemanReach {
     /// The landing site's origin, `[foreman] url`: foreman serves the
     /// wizard's routes only to its host.
     pub landing: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppId {
-    pub id: u64,
-    pub installation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,12 +108,6 @@ pub fn problems(c: &Config) -> Vec<String> {
         settings::is_origin(&c.foreman.landing) && authority(&c.foreman.landing).is_some(),
         "foreman landing is not an origin".to_owned(),
     );
-    if let Some(app) = &c.app {
-        check(
-            app.id != 0 && app.installation != 0,
-            "app id and installation must be IDs".to_owned(),
-        );
-    }
     check(!c.factories.is_empty(), "no factory is named".to_owned());
     for (name, f) in &c.factories {
         let problem = |what: &str| format!("factory {name:?}: {what}");
