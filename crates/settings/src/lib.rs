@@ -63,6 +63,11 @@
 //! ssh_keys = ["ssh-ed25519 AAAA... name"] # may log in as the factory's user:
 //!                        # sshd, keys only, that user only. These public keys
 //!                        # are all of its authorized_keys
+//!
+//! [remanufacture]        # optional; how `industry remanufacture count`
+//! depth = 2              # splits the product into modules: a module is a
+//!                        # directory this many levels deep, 1 to 6, 2 by
+//!                        # default (crates/x, src)
 //! ```
 //!
 //! The front proxy's part of `industry.toml` is optional for every other
@@ -1338,6 +1343,26 @@ pub struct Factory {
     /// How its releases are made, when it says (spec
     /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
     pub release: Option<Release>,
+    /// How `industry remanufacture count` splits its product into modules.
+    pub remanufacture: Remanufacture,
+}
+
+/// A factory's `[remanufacture]` (issue #658, part 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remanufacture {
+    /// A module is a directory this many levels deep, or the directory of a
+    /// file that sits less deep.
+    pub depth: u8,
+}
+
+/// The deepest module directory a factory may set.
+pub const REMANUFACTURE_DEPTH_MAX: u8 = 6;
+
+impl Default for Remanufacture {
+    /// Two levels: `crates/x` in a workspace, `src` in a single crate.
+    fn default() -> Self {
+        Self { depth: 2 }
+    }
 }
 
 /// A factory's `[release]`: the files that carry the project's version, and
@@ -1692,6 +1717,14 @@ struct FactoryFile {
     /// `[workshop]`'s name before the rename, read for one release.
     foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
+    remanufacture: Option<RemanufactureFile>,
+}
+
+/// A factory's `[remanufacture]` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemanufactureFile {
+    depth: Option<u8>,
 }
 
 /// A factory's `[release]` as written; [`release_of`] checks it.
@@ -3254,6 +3287,16 @@ fn factory(
         &mut problems,
     );
     let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
+    let remanufacture = match file.remanufacture.and_then(|r| r.depth) {
+        None => Remanufacture::default(),
+        Some(depth) if (1..=REMANUFACTURE_DEPTH_MAX).contains(&depth) => Remanufacture { depth },
+        Some(depth) => {
+            problems.push(format!(
+                "{at}/factory.toml: remanufacture depth {depth} is not 1 to {REMANUFACTURE_DEPTH_MAX}"
+            ));
+            Remanufacture::default()
+        }
+    };
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -3269,6 +3312,7 @@ fn factory(
         tickets,
         wizard: own.as_ref().and_then(|f| f.wizard),
         release,
+        remanufacture,
     })
 }
 
