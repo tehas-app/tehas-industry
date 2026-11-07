@@ -6,7 +6,8 @@
 //! nothing and opens nothing.
 //!
 //! GAP: the kept workspace is the factory's files, not its API, which has no
-//! way to get this work out. tehas#1131 has the factory finish it instead.
+//! way to get this work out. A factory with the API feature `finish` opens
+//! the pull request itself when asked on the issue, which is the chat's path.
 //!
 //! The rules are pure functions here: [`choose`], [`test_files`],
 //! [`classify`] and [`render_pr`].
