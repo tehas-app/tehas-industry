@@ -149,14 +149,39 @@ fn the_unit_is_named_from_the_industry_alone() {
     );
 }
 
+/// The one removal the crate may hold: the push's private scratch
+/// directory under the system temporary directory, which never holds a
+/// lock. Each line must stay exactly as it is, so a removal of anything
+/// else, or of a path that is not the scratch's own, still fails here.
+const SCRATCH_REMOVALS: [&str; 2] = [
+    "let _ = std::fs::remove_dir_all(&path);",
+    "let _ = std::fs::remove_dir_all(&self.0);",
+];
+
 #[test]
 fn nothing_in_the_crate_clears_a_lock_file() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for entry in std::fs::read_dir(&src).unwrap() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
-        for word in ["remove_file", "remove_dir", "unlock("] {
-            assert!(!text.contains(word), "{} has {word}", path.display());
+        let scratch = path.file_name().is_some_and(|n| n == "push.rs");
+        for line in text.lines() {
+            for word in ["remove_file", "remove_dir", "unlock("] {
+                if !line.contains(word) {
+                    continue;
+                }
+                let allowed = scratch && SCRATCH_REMOVALS.contains(&line.trim());
+                assert!(allowed, "{} has {word}: {}", path.display(), line.trim());
+            }
+        }
+        if scratch {
+            // The scratch path those lines remove is the temporary
+            // directory's, never the fleet state directory.
+            assert!(
+                text.contains("std::env::temp_dir().join(format!(\"industry-fleet-push-"),
+                "{} no longer builds the scratch under the temporary directory",
+                path.display()
+            );
         }
     }
 }
