@@ -157,6 +157,83 @@ fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
     std::fs::remove_dir_all(r).unwrap();
 }
 
+/// A host from a release before the disk guard's timer: `init --units-only`
+/// writes its unit, and nothing has enabled or started it.
+fn without_disk_timer(h: &Host) {
+    let on = "systemctl enable --now industry-disk.timer";
+    h.until(
+        on,
+        "systemctl is-enabled --quiet industry-disk.timer",
+        1,
+        "",
+    );
+    h.until(on, "systemctl is-active --quiet industry-disk.timer", 3, "");
+}
+
+#[test]
+fn an_upgrade_enables_a_unit_the_release_adds() {
+    let (r, l, h) = host();
+    without_disk_timer(&h);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let bin = l.bin().display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    assert!(
+        at(&format!("{bin}/industry init --units-only"))
+            < at("systemctl enable --now industry-disk.timer")
+    );
+    assert!(!calls.contains(&"systemctl try-restart industry-disk.timer".to_owned()));
+    assert!(calls.contains(&"systemctl try-restart industry-loop.service".to_owned()));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("systemctl enable --now industry-loop")),
+        "an enabled unit is only restarted"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with(&format!("install -m 0755 {bin}/industry.prev"))),
+        "no rollback"
+    );
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_rollback_turns_off_the_unit_the_release_turned_on() {
+    let (r, l, h) = host();
+    without_disk_timer(&h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    let bin = l.bin().display().to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    let back = at(&format!(
+        "install -m 0755 {bin}/industry.prev {bin}/industry"
+    ));
+    let off = at("systemctl disable --now industry-disk.timer");
+    assert!(at("systemctl enable --now industry-disk.timer") < back);
+    assert!(back < off, "{calls:#?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("systemctl enable --now"))
+            .count(),
+        1,
+        "the rollback turns nothing on"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("systemctl disable --now industry-loop")),
+        "a unit that was enabled stays so"
+    );
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
 #[test]
 fn failed_check_rolls_back() {
     let (r, l, h) = host();
