@@ -7,10 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use workshop::line::{Kind, Line};
-use workshop::pacer::Input;
-use workshop::store::Store;
-use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, Sink, TAIL_MAX};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
@@ -19,6 +15,10 @@ use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::line::{Kind, Line};
+use workshop::pacer::Input;
+use workshop::store::Store;
+use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, Sink, TAIL_MAX};
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";

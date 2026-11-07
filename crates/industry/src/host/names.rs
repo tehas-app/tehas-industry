@@ -9,14 +9,14 @@
 //! the tailnet is the login. Caddy binds the bridge's address only.
 //!
 //! With `[workshop]` (spec `2026-10-29-millwright-chat.md`, "The name"),
-//! `chat.<suffix>` and `industry.<suffix>` go to workshop's container on
+//! `chat.<suffix>` and `industry.<suffix>` go to the workshop's container on
 //! `[workshop] listen`'s port, and each factory named in `[workshop]` gets a site of
 //! its own that sends `/mcp` to the factory's MCP server on 8082 (tehas
 //! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
 //! dashboard. Caddy takes an exact name over a wildcard, which is why the
 //! settings refuse a factory called `chat` or `industry`.
 //!
-//! With `[workshop]` workshop's site refuses a client on the bridge; the rule,
+//! With `[workshop]` the workshop's site refuses a client on the bridge; the rule,
 //! its one exception and its limits are written once in `deploy/README.md`,
 //! "The door".
 //!
@@ -50,9 +50,9 @@ use crate::workshop::CONTAINER;
 /// What the names need of `[workshop]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkshopNames {
-    /// The port of `[workshop] listen`, in workshop's container.
+    /// The port of `[workshop] listen`, in the workshop's container.
     pub port: u16,
-    /// The factories with a session, whose MCP server workshop reads.
+    /// The factories with a session, whose MCP server the workshop reads.
     pub factories: Vec<String>,
 }
 
@@ -124,8 +124,8 @@ const MCP_PORT: u16 = 8082;
 /// matches on it.
 pub const REFUSED: &str = "refused";
 
-/// Workshop's site refuses a client on the bridge's network, other than `ip`
-/// itself: a factory, a cycle's container or the millwright container are on
+/// The workshop's site refuses a client on the bridge's network, other than `ip`
+/// itself: a factory, a cycle's container or the workshop's container are on
 /// the bridge, and a tailnet client is not (spec
 /// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
 /// `deploy/README.md`).

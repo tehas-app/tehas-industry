@@ -457,7 +457,7 @@ pub fn tabs(body: &str) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the pools
-/// with their factories, then workshop's liveness and the line's record, then
+/// with their factories, then the workshop's liveness and the line's record, then
 /// the panels of `opts`,
 /// each drawn already: the
 /// tokens, millwright's activity and the achievements. The endpoints and the

@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use queue::milestone::{Closed, Version, history, next_name, title};
 use workshop::milestones::{
     As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused, Setup, Target,
     keep, press, view,
 };
 use workshop::store::Store;
-use queue::milestone::{Closed, Version, history, next_name, title};
 
 const APP: &str = "app";
 const PERSON: &str = "gho_person";

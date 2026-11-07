@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use workshop::achievements::{self, Cards, History, IssueTokens, Mark, Tokens};
 use serde_json::{Value, json};
+use workshop::achievements::{self, Cards, History, IssueTokens, Mark, Tokens};
 
 /// The fixture's window: 2026-11-03T12:00:00Z.
 fn at(text: &str) -> i64 {

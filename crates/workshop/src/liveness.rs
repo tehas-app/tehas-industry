@@ -1,8 +1,8 @@
 //! What the loop's liveness check found (spec
-//! `docs/specs/2026-11-06-liveness.md`), as workshop shows it: a panel on the
+//! `docs/specs/2026-11-06-liveness.md`), as the workshop shows it: a panel on the
 //! landing page with each part working or failing and for how long, and each
 //! change as a note in the chat of the factory it is about, at once and not
-//! in the hourly report. The loop decides; workshop only shows what
+//! in the hourly report. The loop decides; the workshop only shows what
 //! `industry status --json` says, so one change is one note.
 
 use std::fmt::Write;
@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::pages::escape;
 
-/// The file in workshop's state that holds the time of the last change put
-/// in the chat, so a restart of workshop does not say it again.
+/// The file in the workshop's state that holds the time of the last change put
+/// in the chat, so a restart of the workshop does not say it again.
 pub const NOTED: &str = "liveness-noted";
 
 fn duration(seconds: i64) -> String {
@@ -89,7 +89,7 @@ pub fn due(status: &Value, mark: i64, factories: &[String]) -> (Vec<(String, Str
     (out, latest)
 }
 
-/// Where the mark is kept under workshop's `state`.
+/// Where the mark is kept under the workshop's `state`.
 pub fn noted_path(state: &Path) -> PathBuf {
     state.join(NOTED)
 }

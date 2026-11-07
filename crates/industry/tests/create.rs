@@ -2076,7 +2076,7 @@ fn the_install_switches_the_mcp_server_on_last_when_asked() {
     assert!(!steps.iter().any(|s| s.what.contains("start the MCP")));
 }
 
-/// A factory that left `[chat]` and `[concierge]` has an env with no keys, and
+/// A factory that left `[workshop]` and `[concierge]` has an env with no keys, and
 /// tehas's server stays stopped on that, but only once something restarts it.
 #[test]
 fn an_install_with_no_mcp_ends_a_running_server_and_its_old_keys() {

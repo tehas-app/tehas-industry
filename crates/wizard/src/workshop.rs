@@ -1,10 +1,10 @@
-//! workshop, as the wizard asks it: trade a frame's code for a session, say
-//! who a session is, and file a ticket as that person. workshop holds the
+//! The workshop, as the wizard asks it: trade a frame's code for a session, say
+//! who a session is, and file a ticket as that person. The workshop holds the
 //! person's token and writes to GitHub; the wizard never does.
 //!
-//! workshop serves these routes only on the landing site, which it tells by
+//! The workshop serves these routes only on the landing site, which it tells by
 //! the `Host` header, so every call names the landing site's host while it
-//! goes to workshop's own address on this machine. Each carries the wizard's
+//! goes to the workshop's own address on this machine. Each carries the wizard's
 //! key, which no error, log line or URL holds.
 
 use std::time::Duration;
@@ -20,13 +20,13 @@ use serde_json::{Value, json};
 
 use crate::Secret;
 
-/// Filing waits on GitHub through workshop, so it gets more than a read.
+/// Filing waits on GitHub through the workshop, so it gets more than a read.
 const TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_MAX: usize = 1 << 20;
 pub const KEY_HEADER: &str = "x-industry-wizard";
 pub const SESSION_HEADER: &str = "x-industry-session";
 
-/// What workshop answered: its status and its JSON, or `{}`.
+/// What the workshop answered: its status and its JSON, or `{}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub status: u16,
@@ -34,7 +34,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// workshop's own sentence, when it gave one.
+    /// The workshop's own sentence, when it gave one.
     pub fn error(&self) -> Option<&str> {
         self.body["error"].as_str()
     }
@@ -57,7 +57,7 @@ pub fn authority(origin: &str) -> Option<&str> {
 }
 
 impl Workshop {
-    /// workshop at `base` (`http://127.0.0.1:8490`), as the landing site at
+    /// The workshop at `base` (`http://127.0.0.1:8490`), as the landing site at
     /// origin `landing` (`http://industry.example.org`), with the wizard's
     /// key.
     pub fn new(base: &str, landing: &str, key: Secret) -> Result<Workshop, String> {
@@ -134,7 +134,7 @@ impl Workshop {
         self.call(Method::GET, &path, Some(session), None).await
     }
 
-    /// Files the ticket as the session's person. workshop files one issue per
+    /// Files the ticket as the session's person. The workshop files one issue per
     /// person and draft, however often it is asked.
     pub async fn file(
         &self,

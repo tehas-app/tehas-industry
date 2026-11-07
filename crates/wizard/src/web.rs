@@ -2,10 +2,10 @@
 //! JSON API under `/api/<factory>/` the page calls.
 //!
 //! Every API call but `session` carries the frame's session in
-//! `X-Industry-Session`, and workshop says who it is (`/wizard/who`) before
+//! `X-Industry-Session`, and the workshop says who it is (`/wizard/who`) before
 //! anything else is read. Drafts are found by (factory, login): another
 //! person's draft is not there, so it is a 404 and not a 403. Nothing here
-//! writes to GitHub. Filing asks workshop, which files as the person.
+//! writes to GitHub. Filing asks the workshop, which files as the person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -26,10 +26,10 @@ use settings::WizardLimits;
 use tokio::sync::mpsc;
 
 use crate::decide::{self, DraftRow, Kind, Refusal, Visibility};
-use crate::workshop::{self, Workshop};
 use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;
 use crate::turn;
+use crate::workshop::{self, Workshop};
 
 pub type Out = BoxBody<Bytes, Infallible>;
 
@@ -38,7 +38,7 @@ const STREAM_POLL: Duration = Duration::from_millis(300);
 const STREAM_KEEP: Duration = Duration::from_secs(15);
 /// A stream ends after this, and the page opens another.
 const STREAM_LIFE: Duration = Duration::from_secs(600);
-/// How often a stream asks workshop again whether the session still stands.
+/// How often a stream asks the workshop again whether the session still stands.
 const STREAM_WHO: Duration = Duration::from_secs(60);
 
 pub const NO_READ: &str = "You can't see this project on GitHub.";
@@ -63,7 +63,7 @@ pub struct Site {
     pub dashboard: Option<String>,
 }
 
-/// Who workshop says the session is.
+/// Who the workshop says the session is.
 struct Person {
     login: String,
     can_file: bool,
@@ -537,7 +537,7 @@ impl<M: Model + 'static> App<M> {
         let Some(login) = b["login"].as_str().filter(|l| !l.is_empty()) else {
             return Err(Box::new(error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN)));
         };
-        // Fail closed: what workshop did not say is not allowed.
+        // Fail closed: what the workshop did not say is not allowed.
         if b["can_read"].as_bool() != Some(true) {
             return Err(Box::new(error(StatusCode::FORBIDDEN, NO_READ)));
         }
@@ -649,7 +649,7 @@ impl<M: Model + 'static> App<M> {
     /// The lines after `after` as they come, one JSON object a line, and
     /// `{"version": n}` when the draft moves to a new version. A blank line
     /// now and then keeps the connection open. It ends when the draft is
-    /// gone, after ten minutes, or when workshop, asked again each minute, no
+    /// gone, after ten minutes, or when the workshop, asked again each minute, no
     /// longer lets the session read the project.
     fn stream(
         self: Arc<Self>,
@@ -847,7 +847,7 @@ impl<M: Model + 'static> App<M> {
 
     /// Files the draft. The work runs in a task of its own, which the
     /// request only waits for: a page that goes away cannot cut it between
-    /// workshop's answer and marking the draft filed.
+    /// the workshop's answer and marking the draft filed.
     async fn file(
         self: Arc<Self>,
         c: &Call<'_>,
@@ -967,7 +967,7 @@ impl<M: Model + 'static> App<M> {
                 StatusCode::UNAUTHORIZED,
                 &json!({"error": SIGN_IN, "sign_in": true, "version": version}),
             ),
-            // workshop's words as they are: a 409 says an earlier press may
+            // The workshop's words as they are: a 409 says an earlier press may
             // have filed, and the person checks GitHub before filing again.
             (status, _) => {
                 let status = StatusCode::from_u16(status)

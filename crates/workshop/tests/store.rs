@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use queue::ticket::{Hold, Source, Ticket};
+use queue::{Order, Pin};
 use workshop::line::{Kind, Line};
 use workshop::shift::{ShiftEnd, Why};
 use workshop::store::{HistoryRow, Store};
-use queue::ticket::{Hold, Source, Ticket};
-use queue::{Order, Pin};
 
 struct Dir(PathBuf);
 

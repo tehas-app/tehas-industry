@@ -1,5 +1,5 @@
 //! `industry concierge create` and `status` against a fake runner, as
-//! `tests/chat.rs` runs `chat create`: what is refused before anything runs,
+//! `tests/workshop.rs` runs `workshop create`: what is refused before anything runs,
 //! which commands run, what a second run leaves alone, and that no secret is
 //! on a command line.
 
@@ -14,8 +14,8 @@ use base64::Engine;
 use industry::backend::Output;
 use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
 use industry::create::Runner;
-use industry::workshop::Stop;
 use industry::host::layout::Layout;
+use industry::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
@@ -755,13 +755,20 @@ fn only_its_own_container_is_touched() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let chats = f
+    let workshops = f
         .every_line()
         .into_iter()
         .chain(f.inputs.borrow().iter().map(|(l, _)| l.clone()))
-        .filter(|l| l.contains("millwright") || l.contains("industry-chat"))
+        .filter(|l| {
+            ["millwright", "foreman", "workshop", "industry-chat"]
+                .iter()
+                .any(|n| l.contains(n))
+        })
         .collect::<Vec<_>>();
-    assert!(chats.is_empty(), "the chat's container: {chats:#?}");
+    assert!(
+        workshops.is_empty(),
+        "the workshop's container: {workshops:#?}"
+    );
     for l in f.ran().iter().filter(|l| l.starts_with("incus")) {
         assert!(
             l.contains("concierge") || l.contains("exec acme-web"),

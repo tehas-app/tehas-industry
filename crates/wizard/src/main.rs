@@ -14,11 +14,11 @@ use concierge::model::Gateway;
 use wizard::app::App as GithubApp;
 use wizard::checkout::Checkout;
 use wizard::config::{self, Config};
-use wizard::workshop::Workshop;
 use wizard::issues::Issues;
 use wizard::store::Store;
 use wizard::tools::Tools;
 use wizard::web::App;
+use wizard::workshop::Workshop;
 use wizard::{Secret, Token};
 
 const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --secrets DIR
@@ -26,9 +26,9 @@ const USAGE: &str = "usage: industry-wizard serve --config FILE --state DIR --se
           --config   its config.json
           --state    where it keeps its drafts and each factory's checkout
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: millwright's gateway key, and workshop's
+                     variable: millwright's gateway key, and the workshop's
                      INDUSTRY_WORKSHOP_APP_KEY when the config names an app
-  The key workshop takes from the wizard is INDUSTRY_WIZARD_KEY in the
+  The key the workshop takes from the wizard is INDUSTRY_WIZARD_KEY in the
   environment.
 exit: 0 done, 1 failed, 64 bad argument, 78 a setting or secret missing or wrong";
 
@@ -89,7 +89,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let gateway_key = config::secret(&s.secrets.join(settings::gateway_key_env(config::CALLER)))
         .map_err(|e| problems.push(e))
         .unwrap_or_default();
-    // In the environment, as workshop reads its own: never on a command line.
+    // In the environment, as the workshop reads its own: never on a command line.
     let workshop_key = std::env::var(settings::WIZARD_KEY)
         .ok()
         .map(|k| k.trim().to_owned())

@@ -38,7 +38,7 @@ industry's models until its pool has a server, so fill them in first:
    only when it starts.
 4. `sudo industry factory create <project>`.
 
-Workshop, millwright and the concierge are refused by the settings while their
+The workshop, millwright and the concierge are refused by the settings while their
 pool has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
@@ -52,7 +52,7 @@ machine's, not `init`'s.
 With `[workshop]`, Caddy's site for `chat.<suffix>` and `industry.<suffix>`
 answers 403 to a client whose address Caddy sees on the bridge, other than
 the bridge's own address (spec `2026-11-01-chat-messages.md`, "The door"):
-no factory, cycle or workshop's container reaches the chat site or the
+no factory, cycle or the workshop's container reaches the chat site or the
 landing page. The refused range is the bridge's own `/24`, from `[gateway]
 listen`. A tailnet client arrives through the subnet route as its own
 address, so it is not on that range and is answered as before. The rule
@@ -101,10 +101,10 @@ decided on its last turn.
 | Path | What |
 | --- | --- |
 | `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
-| `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in workshop's container, from the release; `skills.prev` beside it after an upgrade |
+| `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release; `skills.prev` beside it after an upgrade |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
-| `/var/lib/industry-gate` | The home of `industry-gate`, workshop's gate user, with only the gate's key in `.ssh/`; root's |
+| `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
 | `/var/lib/industry/state/fleet` | `industry-fleet`'s rollout lock, `fleet.lock`, held by the one rollout unit running, the plan file a person is asked about, and `plan.void`, the plan an unlock voided. `industry fleet unlock|status` reads and writes here, as industry, and nowhere else |
@@ -436,13 +436,13 @@ repository.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
-that refuses the current settings, keeps the programs and workshop's skills
+that refuses the current settings, keeps the programs and the workshop's skills
 as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. A program or the
 skills the host did not have before are taken away again. It never touches a
-factory. When workshop's container is there, under its new name or its old
-one, it then runs `workshop create`, which gives workshop the new programs and
-skills; when that fails, run `sudo industry workshop create` by hand.
+factory. When the workshop's container is there, under its new name or its
+old one, it then runs `workshop create`, which gives the workshop the new
+programs and skills; when that fails, run `sudo industry workshop create` by hand.
 
 After a host upgrade `industry status` may refuse for about 30 seconds. It
 only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
@@ -547,11 +547,13 @@ into the tickets index; later runs read only what changed.
 
 A millwright per factory, always on, as a chat beside its queue, and the
 landing page (spec `docs/specs/2026-10-29-millwright-chat.md`; the name is
-`docs/plans/2026-11-03-foreman-rename.md`). It runs in one Incus system
+`docs/plans/2026-11-07-workshop-rename.md`). The workshop is where the
+millwrights work: it keeps a session on each factory and serves the chat and
+the landing page. It runs in one Incus system
 container, `workshop`, beside the factories. Off until `industry.toml` has
 `[workshop]` (see `crates/settings`). The chat itself stays at `chat.<suffix>`.
 
-1. Make workshop's GitHub App and install it on each factory's repository
+1. Make the workshop's GitHub App and install it on each factory's repository
    and on the settings repository (permissions in the spec, "First
    deployment"). The container clones the settings with the App's token.
 2. In a pull request to the settings: `[workshop]`, and for each of its
@@ -560,26 +562,26 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
    refuses them there. Optional, on tehas v0.18.0 or later:
    `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
-   an issue a person wrote. Workshop reads it from its clone of the settings
+   an issue a person wrote. The workshop reads it from its clone of the settings
    when `industry-workshop` starts and tells the session as `MW_FEED`. So a
    change takes a restart once the container's clone has pulled it, up to
    five minutes after the merge: `incus exec workshop -- systemctl restart
    industry-workshop`, after the `factory create` that puts it on the factory.
-   Workshop reads every factory's settings this way, only when it
+   The workshop reads every factory's settings this way, only when it
    starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
-   clone has pulled it. `industry workshop create` does not restart workshop for
-   a settings merge. The tag on the landing page needs no restart: it comes
+   clone has pulled it. `industry workshop create` does not restart the workshop
+   for a settings merge. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
 3. After the merge, `sudo industry init` asks for the App's key, and
    generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
-   millwright's gateway key, which workshop shares. Or set the App's key
+   millwright's gateway key, which the workshop shares. Or set the App's key
    yourself:
 
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_WORKSHOP_APP_KEY
    ```
 
-   Nothing of workshop is served without a GitHub sign-in. In the App's
+   Nothing of the workshop is served without a GitHub sign-in. In the App's
    settings on GitHub, add two callback URLs: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
@@ -597,20 +599,20 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
 
    Any GitHub account may sign in. What a person can change is still the
    factory's rule (its allowed labellers), applied to their own account. A
-   restart of workshop signs everyone out.
-4. Workshop's programs and skills come with the release: `install`,
+   restart of the workshop signs everyone out.
+4. The workshop's programs and skills come with the release: `install`,
    `bootstrap` and `upgrade` put `industry-workshop`, `industry-mcp` and
    `industry-millwright` in `/usr/local/bin` and the skills in
    `/usr/local/share/industry/skills`. On a host installed from an older
    release, `sudo industry upgrade` runs that release's program, which puts
    only the programs it knew in place: `industry` and `industry-gateway`
-   before workshop, and not `industry-millwright` before the release that
+   before the workshop, and not `industry-millwright` before the release that
    ships it. Run it a
    second time, now with the new program, to bring the rest: `sudo
    industry upgrade --force --version <the same tag>`. Or run
    `deploy/install` again. `workshop create` stops with 1, before it touches
    anything, while one of them is missing.
-5. `sudo industry init` again on a host set up before workshop: it makes
+5. `sudo industry init` again on a host set up before the workshop: it makes
    the user `industry-gate`, which the gate's key logs in as. sshd runs a
    forced command through the user's login shell, and `industry` is in
    `incus-admin`, which is root on the host, so `industry` keeps `nologin`
@@ -645,11 +647,11 @@ container gets a new industry release or a changed secret:
   `/usr/local/bin`, each pushed beside the one in the container and
   renamed over it, and the skills from `/usr/local/share/industry/skills`
   (or `--skills DIR`), all but release, which stays in the owner's own
-  sessions; improve's review runs on workshop's schedule;
+  sessions; improve's review runs on the workshop's schedule;
 - the secrets as files of mode 600 in `/var/lib/industry-workshop/secrets`,
   each given on standard input, never on a command line, all but the gateway
   key, which goes to `/var/lib/industry-workshop-relay`, readable only by the
-  relay's user `workshop-relay`. A key an earlier release left in workshop's
+  relay's user `workshop-relay`. A key an earlier release left in the workshop's
   secrets is deleted;
 - a read-only clone of the settings, pulled every five minutes by
   `industry-workshop-pull.timer` in the container;
@@ -681,7 +683,7 @@ On an install that ran an older release, an agent may have printed the
 gateway key, and it then stays in the old transcripts in
 `/var/lib/industry-workshop/transcripts`. Rotate it after the upgrade.
 
-`incus exec workshop -- journalctl -u industry-workshop` shows workshop, and
+`incus exec workshop -- journalctl -u industry-workshop` shows the workshop, and
 `journalctl _COMM=sshd` on the host the gate's logins.
 
 **Who drained a factory.** Each request through the gate leaves one line in
@@ -704,7 +706,7 @@ for a restart. `industry factory undrain <project>` clears it.
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is
 answered. The sites of the factories answer as they always did, since
-workshop reads each factory's MCP server over the bridge.
+the workshop reads each factory's MCP server over the bridge.
 
 ### Senders
 
@@ -762,15 +764,15 @@ To add one:
    first, at most 32. A factory outside `[workshop] factories` is refused.
 3. After the merge, once the container's clone has pulled it (up to five
    minutes), `sudo industry workshop create`. It puts the key in
-   `/var/lib/industry-workshop/secrets` with mode 600 and restarts workshop,
+   `/var/lib/industry-workshop/secrets` with mode 600 and restarts the workshop,
    which then knows the sender.
 
-Workshop refuses to start while a sender it lists has no key file, or one
+The workshop refuses to start while a sender it lists has no key file, or one
 anyone but its owner can read, and `workshop create` stops with 78 while
 industry's secrets lack it. Nothing it prints holds a key.
 
 To revoke one, take its section out of the settings in a pull request, and
-after the merge remove its file and restart workshop:
+after the merge remove its file and restart the workshop:
 
 ```
 incus exec workshop -- rm /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_SENDER_WORK_SESSION
@@ -780,9 +782,102 @@ incus exec workshop -- systemctl restart industry-workshop
 The old value stays in industry's secrets but goes nowhere while no sender of
 that name is listed. Set a new key there before listing the name again.
 
-### From the chat to workshop
+### From foreman to the workshop
 
-Up to industry 0.7.x, workshop was called the chat: the program `industry-chat`, the
+Up to industry 0.13.x, the workshop was called foreman: the program
+`industry-foreman`, the command `industry foreman create`, the section
+`[foreman]`, the container `foreman`, the state in `/var/lib/industry-foreman`
+and `/var/lib/industry-foreman-relay`, the relay's user `foreman-relay`, the
+units `industry-foreman*.service` and `industry-foreman-pull.timer`, and the
+secrets `INDUSTRY_FOREMAN_*` (plan `docs/plans/2026-11-07-workshop-rename.md`).
+This release reads both names, so a host upgrades first and its settings
+change after.
+
+This release no longer reads the chat names. A host still under them is
+refused. Any of these marks one:
+
+- `[chat]` in its settings;
+- a container `millwright` and no `foreman` or `workshop`;
+- a secret named `INDUSTRY_CHAT_*` in industry's secrets, which v0.13.1's
+  `init` moves;
+- a line ending in `industry-chat-gate` in industry's
+  `~/.ssh/authorized_keys`;
+- in the container, `/var/lib/industry-chat`, `/var/lib/industry-chat-relay`,
+  `/usr/local/bin/industry-chat` or the user `chat-relay`.
+
+Upgrade such a host to v0.13.1 first and finish its foreman migration, as
+"From the chat to foreman" below says, `sudo industry init` included. Then
+come back here. Check for these before the first `sudo industry upgrade`:
+that run is v0.13.1's program, which only asks this release whether it takes
+the settings. It swaps the programs, and this release's `workshop create`
+then refuses the host. From there `sudo industry upgrade --force --version
+v0.13.1` puts v0.13.1 back. From the second run on, this release refuses
+such a host before anything is touched.
+
+A factory may not be called `workshop` or `foreman` while the settings have
+the workshop: a factory's machine is the Incus container of its name.
+
+1. `sudo industry upgrade`, then once more with the new program:
+   `sudo industry upgrade --force --version <the same tag>`. The first run is
+   the old release's program; it puts only the names it knows in place, and
+   the release carries the program as `industry-foreman` as well for it. The
+   second run puts `industry-workshop` in place and runs `workshop create`,
+   which renames the container. In the `foreman` container, started for it
+   if it is stopped, it checks that nothing of the chat era is left. Then it
+   stops foreman's units, stops the container and renames it `workshop`.
+   Caddy's names are written again on this run and every later one. Inside
+   the container it takes out the old units first, so nothing runs from
+   what moves. Then it moves `/var/lib/industry-foreman` and
+   `/var/lib/industry-foreman-relay`, renames the relay's user to
+   `workshop-relay`, renames the gate's key to `INDUSTRY_WORKSHOP_GATE_KEY`,
+   takes out `/usr/local/bin/industry-foreman` and deletes the container's
+   secret files named `INDUSTRY_FOREMAN_*`. Last it writes the new units and
+   starts the workshop. Each step is skipped when it is done. The sessions
+   stop mid-pass, as on any restart, and pick up from GitHub. No factory is
+   touched.
+2. `sudo industry init`, which moves `INDUSTRY_FOREMAN_APP_KEY`,
+   `INDUSTRY_FOREMAN_CLIENT_ID` and `INDUSTRY_FOREMAN_CLIENT_SECRET` in the
+   secrets to their `INDUSTRY_WORKSHOP_*` names. Every other
+   `INDUSTRY_FOREMAN_*` secret, a sender's key among them, is still read under
+   its old name, with a warning, until it is set under its
+   `INDUSTRY_WORKSHOP_*` name with `industry secrets set`. Both names set to
+   different values is refused.
+3. A pull request on the settings that renames `[foreman]` to `[workshop]`,
+   and `[foreman.senders.<name>]` to `[workshop.senders.<name>]`. `industry
+   settings check` says so while the old name is there. Both at once is
+   refused, whatever they hold.
+
+`workshop create` stops when a host has two of the `millwright`, `foreman`
+and `workshop` containers, or a new state directory beside an old one: a
+person says which is real.
+
+To go back to the release before, undo by hand what the steps above did,
+before `sudo industry upgrade --force --version <that tag>`. The old
+program knows only the foreman names, and its `foreman create` would make a
+new `foreman` container beside `workshop`, so the upgrade refuses while a
+`workshop` container is here.
+
+- The container: `incus stop workshop && incus rename workshop foreman`.
+  In it, move `/var/lib/industry-workshop` and
+  `/var/lib/industry-workshop-relay` back, rename the user `workshop-relay`
+  back to `foreman-relay`, and rename the gate's key files in the secrets
+  back to `INDUSTRY_FOREMAN_GATE_KEY` and `INDUSTRY_FOREMAN_GATE_KEY.pub`. The
+  other secret files under `INDUSTRY_FOREMAN_*` names are gone; the old
+  release's `foreman create` writes them again from the host's secrets.
+- After step 2, the host's secrets: set `INDUSTRY_FOREMAN_APP_KEY`,
+  `INDUSTRY_FOREMAN_CLIENT_ID` and `INDUSTRY_FOREMAN_CLIENT_SECRET` again
+  with `industry secrets set`, from their `INDUSTRY_WORKSHOP_*` values, and
+  any other secret you moved to an `INDUSTRY_WORKSHOP_*` name.
+- After step 3, the settings: a pull request that renames `[workshop]` back
+  to `[foreman]`.
+
+The upgrade then puts the old release's `industry-foreman` in place, and
+its `sudo industry foreman create` brings the container up to date. The
+next release reads only the workshop names.
+
+### From the chat to foreman
+
+Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the
 command `industry chat create`, the section `[chat]`, the container
 `millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. This release reads both
 names, so a host upgrades first and its settings change after:
@@ -791,22 +886,22 @@ names, so a host upgrades first and its settings change after:
    `sudo industry upgrade --force --version <the same tag>`. The first run is
    the old release's program; it puts only the names it knows in place, and
    the release carries `industry-chat` as well for it. The second run puts
-   `industry-workshop` in place and runs `workshop create`, which renames the
-   container: it stops the chat, stops the container, renames it `workshop`,
+   `industry-foreman` in place and runs `foreman create`, which renames the
+   container: it stops the chat, stops the container, renames it `foreman`,
    then moves `/var/lib/industry-chat` and `/var/lib/industry-chat-relay`,
    the relay's user, the gate's key and the units to the new names, writes
-   Caddy's names again, and starts workshop. The sessions stop mid-pass, as
+   Caddy's names again, and starts foreman. The sessions stop mid-pass, as
    on any restart, and pick up from GitHub. No factory is touched.
 2. `sudo industry init`, which moves `INDUSTRY_CHAT_APP_KEY` in the secrets
-   to `INDUSTRY_WORKSHOP_APP_KEY`. Until then workshop reads the old name.
-3. A pull request on the settings that renames `[chat]` to `[workshop]`.
+   to `INDUSTRY_FOREMAN_APP_KEY`. Until then foreman reads the old name.
+3. A pull request on the settings that renames `[chat]` to `[foreman]`.
    `industry settings check` says so while the old name is there. Both at
    once is refused.
 
-`workshop create` stops when a host has both a `millwright` and a `workshop`
+`foreman create` stops when a host has both a `millwright` and a `foreman`
 container, or a new state directory beside an old one: a person says which
 is real. To go back to the release before, rename the container back by
-hand first (`incus stop workshop && incus rename workshop millwright`) and
+hand first (`incus stop foreman && incus rename foreman millwright`) and
 move its state back: the old program's `chat create` knows only the old
 names, and would make a new container. The next release reads only the new
 names.
@@ -820,7 +915,7 @@ and graphs, and nothing of any other factory (spec
 page links to it. It shows what goes through the gateway, so a factory with its
 own `models.json` that points straight at a server has no rows.
 
-The page is for the tailnet only, and like every page of workshop it needs a
+The page is for the tailnet only, and like every page of the workshop it needs a
 GitHub sign-in. No page of the site may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
@@ -838,17 +933,17 @@ url = "http://industry.tehas"
 ```
 
 It is an origin, and its first label must be `industry`. `workshop create`
-restarts workshop when it changes, after pulling the settings into its clone.
+restarts the workshop when it changes, after pulling the settings into its clone.
 
 ### Milestones
 
 A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
 a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
-page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). Workshop keeps
+page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). The workshop keeps
 a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
 and puts closed bugs and chores in the current one. A person pulls epics in,
 makes the next one a major, and presses for a release, which opens a
-version-bump pull request as them. Once a person merges it, workshop tags the
+version-bump pull request as them. Once a person merges it, the workshop tags the
 merge commit as the App.
 
 The release buttons need a `[release]` in the factory's `factory.toml`: the
@@ -861,7 +956,7 @@ pattern = 'version = "{version}"'
 ```
 
 Each file must have exactly one line that is the pattern with a version in
-place of `{version}`, or the press is refused and nothing is opened. workshop's
+place of `{version}`, or the press is refused and nothing is opened. The workshop's
 App needs "Issues: write", "Pull requests: write" and "Contents: write" on the
 repository: the bump's branch is made as the person, through the App, and the
 tag as the App.

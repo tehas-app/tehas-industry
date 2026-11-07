@@ -1,8 +1,8 @@
 //! The token panel, drawn from answers of the shape `usage --json` prints:
 //! every state of the design's table, what is never shown, and colours.
 
-use workshop::usage::{self, Book, Live, Panel, Usage};
 use serde_json::{Value, json};
+use workshop::usage::{self, Book, Live, Panel, Usage};
 
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");

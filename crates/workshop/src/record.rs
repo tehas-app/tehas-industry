@@ -1,4 +1,4 @@
-//! The line's record (`queue::line`), as workshop keeps and shows it. Each
+//! The line's record (`queue::line`), as the workshop keeps and shows it. Each
 //! pass that settles writes its factory's record whole to
 //! `<state>/line/<factory>.json`, which the loop reads into
 //! `industry status`, and adds it as one line to `<state>/line/<factory>.jsonl`.
@@ -19,7 +19,7 @@ use crate::pages::escape;
 use crate::session::Passed;
 use crate::web::App;
 
-/// What workshop knows of one factory for its record, from the settings.
+/// What the workshop knows of one factory for its record, from the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
     /// Its pass max age, in seconds: a record older than this is stale.
@@ -30,7 +30,7 @@ pub struct Setup {
     pub feed: Feed,
 }
 
-/// The directory under workshop's `state` the records are kept in.
+/// The directory under the workshop's `state` the records are kept in.
 pub fn dir(state: &Path) -> PathBuf {
     state.join("line")
 }

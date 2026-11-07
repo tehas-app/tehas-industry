@@ -147,8 +147,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   One read per project: a second one exits 75.
                   Anything else exits 77, and settings without [workshop] exit 78,
                   as does usage --json <project> when it cannot read the totals
-  workshop create  make workshop's container, workshop, or bring it up to
-                  date: the container, pi and pi-rukas at the pinned
+  workshop create  make the workshop's container, `workshop`, or bring it
+                  up to date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
                   /usr/local/share/industry/skills), industry-workshop,
                   industry-mcp and industry-millwright from
@@ -163,9 +163,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   missing program or skill exits 1. Safe to run again.
                   With [workshop] url, ends by setting each factory's Tokens
                   panel; a panel that fails is said and changes no exit.
-                  A container made under the old name, millwright, is
-                  renamed workshop first. chat create is its old name and
-                  does the same, for one release
+                  A container made under the old name, foreman, is
+                  renamed workshop first. foreman create is its old name
+                  and does the same, for one release. A host still under
+                  the chat era's names (the millwright container, chat
+                  create) is refused: upgrade to v0.13.1 first
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its
@@ -331,8 +333,9 @@ fn args() -> Option<Args> {
             }
             return Some(Args::Gate { repo: repo?, state });
         }
-        // `chat` is workshop's name before the rename, for one release.
-        "workshop" | "chat" if it.next().as_deref() == Some("create") => {
+        // `foreman` is the workshop's name before the rename, for one
+        // release. `chat`, the name before that, is refused in host::cli.
+        "workshop" | "foreman" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -984,12 +987,12 @@ fn concierge_status() -> ExitCode {
     }
 }
 
-/// Workshop's request, run when the gate allows it. Each request leaves one
+/// The workshop's request, run when the gate allows it. Each request leaves one
 /// line on stderr and the same line in the host's journal (`journalctl -t
 /// industry-millwright-gate`): the request and its outcome, never the
 /// environment. A drain, an undrain and live leave a `started` line first,
 /// since they wait. What a drain says while it waits, a read of the disk and
-/// what the cleaner removed go to stdout, for workshop to read.
+/// what the cleaner removed go to stdout, for the workshop to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
@@ -1147,7 +1150,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
 
 /// The gate's `factory history <p>`: one factory's finished cycles, read into
 /// the archive and printed as `{"api":1,"lines":[...]}`. The line is all
-/// workshop reads; what went wrong is the one line on stderr, and a history
+/// the workshop reads; what went wrong is the one line on stderr, and a history
 /// that cannot be read prints `lines: null` and exits 1 rather than an empty
 /// list, which the panel would read as a factory that did nothing.
 async fn gate_history<B: industry::backend::Backend>(
@@ -1216,7 +1219,7 @@ async fn gate_history<B: industry::backend::Backend>(
     }
 }
 
-/// What a command on the machine printed, for workshop, and its exit status,
+/// What a command on the machine printed, for the workshop, and its exit status,
 /// which the cleaner's 3 (another run holds its lock) makes worth keeping.
 fn pass_through(
     out: std::io::Result<industry::backend::Output>,
@@ -1270,7 +1273,7 @@ fn live_path(gateway: Option<&settings::Gateway>, state: Option<&Path>) -> Resul
 
 /// A line of `live --json` a second, read from `live`, until the reader goes
 /// or `run_for` has passed; then why it ended. Each line is flushed, so
-/// workshop sees it as it comes.
+/// the workshop sees it as it comes.
 async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     use std::io::Write;
     let until = tokio::time::Instant::now() + run_for;

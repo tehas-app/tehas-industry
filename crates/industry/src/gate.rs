@@ -1,6 +1,6 @@
-//! `industry millwright-gate`: the one command workshop's SSH key may run on
+//! `industry millwright-gate`: the one command the workshop's SSH key may run on
 //! the host (spec `2026-10-29-millwright-chat.md`, "Changing: industry").
-//! What workshop asked for arrives as `SSH_ORIGINAL_COMMAND`, text workshop
+//! What the workshop asked for arrives as `SSH_ORIGINAL_COMMAND`, text the workshop
 //! wrote, so it is matched whole against the few forms allowed and never
 //! handed to a shell.
 
@@ -16,7 +16,7 @@ pub enum Gated {
     /// print a factory the caller was not asking about.
     Usage(String),
     /// The gateway's tokens of the last seconds, a line a second for as long
-    /// as workshop reads, at most `LIVE_FOR`.
+    /// as the workshop reads, at most `LIVE_FOR`.
     Live,
     Drain(String),
     Undrain(String),
@@ -43,7 +43,7 @@ pub enum Gated {
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
-/// so workshop can tell a request the gate will never allow from one that
+/// so the workshop can tell a request the gate will never allow from one that
 /// failed.
 pub const REFUSED: u8 = 77;
 
@@ -58,7 +58,7 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
 /// `factory history <p>` — which takes no options, tehas choosing the range
 /// from the cursor this command keeps — words split
-/// on single spaces, with `<p>` one of workshop's factories. Anything else is
+/// on single spaces, with `<p>` one of the workshop's factories. Anything else is
 /// refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> {
     let words: Vec<&str> = command.split(' ').collect();

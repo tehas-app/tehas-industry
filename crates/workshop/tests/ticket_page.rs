@@ -10,13 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, Oauth, Person};
-use workshop::github::Gh;
-use workshop::pacer::Input;
-use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
-use workshop::ticket_chat::{self, Fut, Issues, Setup};
-use workshop::web::{App, Sink};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -26,6 +19,13 @@ use queue::{Epic, Item, Pin, State, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assistant::{self, Answer, Ask, Call, Runs};
+use workshop::auth::{Auth, COOKIE, Oauth, Person};
+use workshop::github::Gh;
+use workshop::pacer::Input;
+use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
+use workshop::ticket_chat::{self, Fut, Issues, Setup};
+use workshop::web::{App, Sink};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";

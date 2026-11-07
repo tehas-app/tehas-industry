@@ -346,7 +346,7 @@ impl Config {
     }
 
     /// The address and port to bind, as `[mcp] listen` gives it. A server of
-    /// the family binds the loopback: workshop runs its address through
+    /// the family binds the loopback: the workshop runs its address through
     /// `workshop::config::loopback` at the bind, and whoever wires this one to a
     /// `TcpListener` does the same, or the section refuses what is not
     /// loopback.

@@ -1,7 +1,7 @@
-# The skills `industry workshop create` installs in workshop's container, one a
-# line: every skills/ directory but millwright-release, which stays in the
-# owner's own sessions. Workshop runs millwright-improve's review on its
-# own clock. crates/industry/src/chat.rs reads this list, and
+# The skills `industry workshop create` installs in the workshop's container,
+# one a line: every skills/ directory but millwright-release, which stays in
+# the owner's own sessions. The workshop runs millwright-improve's review on
+# its own clock. crates/industry/src/workshop.rs reads this list, and
 # scripts/pack-release.sh packs these skills in the release.
 millwright
 millwright-audit

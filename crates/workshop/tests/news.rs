@@ -1,5 +1,5 @@
-use workshop::news::{News, REPEAT_WINDOW};
 use serde_json::{Value, json};
+use workshop::news::{News, REPEAT_WINDOW};
 
 const HELD: &str = "skip #1190: parked, its body unchanged";
 

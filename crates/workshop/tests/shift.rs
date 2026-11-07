@@ -1,9 +1,9 @@
+use serde_json::Value;
 use workshop::session::SYSTEM;
 use workshop::shift::{
     FIRST_TOOLS, HANDOVER_MAX, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright, record,
     skills_commit,
 };
-use serde_json::Value;
 
 fn end() -> ShiftEnd {
     ShiftEnd {

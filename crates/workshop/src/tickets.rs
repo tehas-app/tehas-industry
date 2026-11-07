@@ -1,4 +1,4 @@
-//! A managed factory's ticket state as workshop keeps it (spec
+//! A managed factory's ticket state as the workshop keeps it (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "How state changes", "The
 //! history" and "Storage"): what a sync read of each ticket, the history
 //! rows that follow from it, and the `tehas:next` a person set by hand.
@@ -84,7 +84,7 @@ fn state(labels: &BTreeSet<String>, waits: &[u64], hold: Option<&Hold>) -> Ticke
 
 /// The history rows a sync adds for `read`, given the state kept for it
 /// (`stored`) and the time of the newest label event already recorded
-/// (`seen`). `app` is workshop's App login, `now` the time of the sync.
+/// (`seen`). `app` is the workshop's App login, `now` the time of the sync.
 ///
 /// Each label event from `seen` on is one row. The labels before an event are
 /// worked out from the labels now, undoing the events after it, so each row
@@ -196,7 +196,7 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
 }
 
 /// Whether the `tehas:next` an issue carries was set by a person: its newest
-/// event adding it is by someone other than workshop's App. A label whose
+/// event adding it is by someone other than the workshop's App. A label whose
 /// event is older than the timeline GitHub gives is taken as the queue's, as
 /// all of them were before tickets were managed.
 pub fn next_by_hand(events: &[LabelEvent], app: &str) -> bool {

@@ -1,7 +1,7 @@
 //! Signing in with GitHub (spec `docs/specs/2026-11-05-ticket-state.md`,
-//! "Sign-in"): nothing of workshop is served without it.
+//! "Sign-in"): nothing of the workshop is served without it.
 //!
-//! workshop's App signs a person in with GitHub's web flow and keeps their
+//! The workshop's App signs a person in with GitHub's web flow and keeps their
 //! user token in memory only, under a random session id that their browser
 //! holds as a cookie (AGENTS.md rule 5). A restart signs everyone out.
 //!
@@ -677,7 +677,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
         == 0
 }
 
-/// What lets the wizard's service call workshop's `/wizard/` routes, and the
+/// What lets the wizard's service call the workshop's `/wizard/` routes, and the
 /// one origin the frame's code may be posted to.
 pub struct WizardAccess {
     /// `[wizard] url`.

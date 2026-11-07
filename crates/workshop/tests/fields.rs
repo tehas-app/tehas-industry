@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use workshop::fields::{self, Org};
-use workshop::github::Gh;
 use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
+use workshop::fields::{self, Org};
+use workshop::github::Gh;
 
 mod fake_github;
 

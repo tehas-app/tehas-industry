@@ -27,6 +27,19 @@ the factory API, the same commands a person types (`tehas status --json`,
 home standing alone as in an industry. tehas still runs on its own with
 `install.sh`.
 
+## Who is who
+
+- **Factory**: one per project, turns issues into pull requests.
+- **Millwright**: the agent session that keeps one factory moving
+  (`skills/millwright/SKILL.md`).
+- **Workshop**: the long-running process the millwrights run in. It keeps a
+  session on each factory and runs what they share: the watch, the pacer,
+  shifts, the queue's sync, the App's token, the relay, the chat and the
+  landing page.
+
+The workshop is a place, not a boss. It directs nothing; the millwrights do
+the work (`docs/plans/2026-11-07-workshop-rename.md`).
+
 Status: design. See `docs/specs/2026-10-17-industry.md`.
 
 ## License

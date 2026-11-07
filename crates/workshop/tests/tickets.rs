@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use workshop::tickets::{LabelEvent, Read, history, next_by_hand};
 use queue::ticket::{Hold, Source, Ticket};
+use workshop::tickets::{LabelEvent, Read, history, next_by_hand};
 
 const APP: &str = "acme-workshop[bot]";
 

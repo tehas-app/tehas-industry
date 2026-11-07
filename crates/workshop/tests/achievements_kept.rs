@@ -3,8 +3,8 @@
 //! means. Drawing the cards is the Achievements epic's own work; this is what
 //! those readers bring back and hold.
 
-use workshop::achievements::{self, Closed, Kept, Lines};
 use serde_json::{Value, json};
+use workshop::achievements::{self, Closed, Kept, Lines};
 
 fn history_fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");

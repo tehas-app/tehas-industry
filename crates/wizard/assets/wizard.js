@@ -1,7 +1,7 @@
 // The ticket wizard's page: a chat with buttons in a frame on one factory's
 // dashboard. It holds the frame's session in memory only and sends it as a
 // header. Nothing here writes to GitHub: the one call that files is made by
-// the page's file button, in its own bar, and the service and workshop do the rest.
+// the page's file button, in its own bar, and the service and the workshop do the rest.
 "use strict";
 
 (function () {
@@ -23,7 +23,7 @@
   const box = document.getElementById("text");
 
   const GENERIC = "Something went wrong. Your draft is kept.";
-  // The line workshop puts first in every body it files.
+  // The line the workshop puts first in every body it files.
   const SHAPED = "Shaped with the ticket wizard.";
   const CANNOT_FILE = "You can't open issues on this project, so a ticket can't be filed from here.";
   const NOT_THIS = "No, something new";

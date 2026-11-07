@@ -4,6 +4,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use queue::ticket::{Source, Ticket};
+use serde_json::{Value, json};
+use settings::Tickets;
+use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::github::Gh;
 use workshop::line::Kind;
@@ -12,10 +16,6 @@ use workshop::scrub::Scrub;
 use workshop::store::Store;
 use workshop::watch::{self, Gate, NO_WATCH, Watched};
 use workshop::web::{App, Sink};
-use queue::ticket::{Source, Ticket};
-use serde_json::{Value, json};
-use settings::Tickets;
-use tokio::sync::broadcast;
 
 #[path = "fake_github/mod.rs"]
 mod fake_github;

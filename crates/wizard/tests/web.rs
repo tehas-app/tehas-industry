@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use wizard::Secret;
 use wizard::decide::Kind;
-use wizard::workshop::Workshop;
 use wizard::web::{self, App};
+use wizard::workshop::Workshop;
 
 const NOW: i64 = 1_800_000_000;
 const DAY: i64 = 86_400;

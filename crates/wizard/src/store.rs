@@ -275,7 +275,7 @@ impl Store {
         row.map(with_kind).transpose()
     }
 
-    /// The key workshop files draft `id` under: its id and its token, so a
+    /// The key the workshop files draft `id` under: its id and its token, so a
     /// store made again does not reuse a key an earlier draft filed with.
     pub fn filing_key(&self, id: i64) -> Result<String, String> {
         let token: Option<String> = self

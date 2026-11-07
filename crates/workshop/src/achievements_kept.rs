@@ -1,5 +1,5 @@
 //! What the factories finished, for the landing page: the issues GitHub says
-//! were closed in the window and the factory's history lines, as workshop's
+//! were closed in the window and the factory's history lines, as the workshop's
 //! readers bring them back.
 //!
 //! A read is one factory's closed issues and one factory's history lines, kept
@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-/// How often both reads run for each of workshop's factories. Closed issues
+/// How often both reads run for each of the workshop's factories. Closed issues
 /// change slowly, and each read is a GraphQL query and a gate call a factory.
 pub const ACHIEVEMENTS_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
 /// The window the spec's cards cover, in days: one less than the window the
@@ -33,7 +33,7 @@ pub const CARDS_DAYS: i64 = super::DAYS;
 /// behind it, so a card's pulls and history lines are in hand before the
 /// window's edge. [`factory_api::ACHIEVEMENTS_DAYS`] is where the number
 /// lives, which `industry`'s `history::KEEP` names too: the gate prints lines
-/// of one window and workshop asks GitHub for another, so a card would claim a
+/// of one window and the workshop asks GitHub for another, so a card would claim a
 /// day neither read.
 pub const KEEP_DAYS: i64 = super::READ_DAYS;
 
@@ -279,7 +279,7 @@ impl Kept {
 /// finished nothing.
 pub const GATE_HISTORY_API: u64 = factory_api::API;
 
-/// The gate's `factory history <p>` answer, as workshop reads it. The gate
+/// The gate's `factory history <p>` answer, as the workshop reads it. The gate
 /// prints these two keys and nothing else, so the shape is asked for by name:
 /// a body whose `api` is not this crate's version, or whose `lines` is
 /// neither a list nor absent, is not this answer.
