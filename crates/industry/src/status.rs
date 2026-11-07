@@ -135,6 +135,10 @@ pub struct Factory {
     /// none. Default, so a snapshot written before this existed still reads.
     #[serde(default)]
     pub versions: Option<factory_api::Versions>,
+    /// The alerts that hold, newest first (tehas-industry#470). Default, so
+    /// a snapshot of an older loop still reads.
+    #[serde(default)]
+    pub alerts: Vec<crate::alerts::Alert>,
 }
 
 fn priority_word(p: Priority) -> &'static str {
@@ -181,6 +185,12 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         hold: None,
                         analytics: None,
                         versions: memory.versions.get(&f.name).cloned(),
+                        alerts: memory
+                            .saved
+                            .alerts
+                            .get(&f.name)
+                            .map(|w| w.alerts.clone())
+                            .unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -389,6 +399,15 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 for b in &f.blockers {
                     out.push(format!("  {:width$}  {b}", ""));
                 }
+            }
+            for a in &f.alerts {
+                out.push(format!(
+                    "  {:width$}  alert {} since {}: {}",
+                    "",
+                    a.kind.word(),
+                    crate::alerts::stamp(a.since),
+                    a.text
+                ));
             }
         }
     }

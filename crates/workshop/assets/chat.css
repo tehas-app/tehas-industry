@@ -219,6 +219,13 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing .problem { display: block; color: var(--stage-stop); margin-top: 3px; overflow-wrap: anywhere; }
 .landing .blockers { margin: 3px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }
 .landing .quiet { color: var(--text-faint); }
+/* Industry's alerts: a banner per factory, in the stop colour the problems
+   use, above the pools. */
+.landing .alerts { border-color: var(--stage-stop); background: var(--stage-stop-soft); }
+.landing .alerts .panel-head { background: transparent; }
+.landing .alerts ul { margin: 0; padding: 12px 20px 14px 38px; display: grid; gap: 6px; font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
+.landing .alerts .alert-kind { color: var(--stage-stop); }
+.landing .alerts a { color: var(--text-cool); white-space: nowrap; }
 .landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }
 .landing .table-wrap { overflow-x: auto; }
 .factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }
