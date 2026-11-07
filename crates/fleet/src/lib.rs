@@ -8,8 +8,10 @@
 //! `[fleet]` and says what a rollout would do, changing nothing. Nothing
 //! here reads a clock: `now` is always a parameter.
 //!
-//! The rollout itself runs on the host as one transient unit per industry,
-//! started from the laptop and left running when the laptop goes away.
+//! Then the rollout's frame on the host: the lock one rollout of an
+//! industry holds for its whole run, and the steps it runs under it. The
+//! rollout runs on the host as one transient unit per industry, started
+//! from the laptop and left running when the laptop goes away.
 //!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
@@ -19,9 +21,11 @@ pub mod approval;
 pub mod hex;
 pub mod keys;
 pub mod layout;
+pub mod lock;
 pub mod plan;
 pub mod releases;
 pub mod report;
+pub mod rollout;
 pub mod run;
 pub mod ticket;
 pub mod unit;
