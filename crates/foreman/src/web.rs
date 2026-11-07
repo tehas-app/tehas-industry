@@ -289,6 +289,16 @@ enum Who {
     Millwright,
 }
 
+/// Who asks about a ticket, and through which form of its page: the frame
+/// form, signed in by the wizard frame's session header, or the page as
+/// people open it, by its cookie.
+struct Asker {
+    person: auth::Person,
+    /// The frame's session, in the frame form.
+    session: Option<String>,
+    framed: bool,
+}
+
 /// Which site a `Host` header names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Site {
@@ -372,6 +382,34 @@ fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
         .filter_map(|kv| kv.split_once('='))
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v)
+}
+
+/// Whether a request is for the ticket page as the wizard's frame shows
+/// it: `frame=1` in the query.
+fn framed(query: &str) -> bool {
+    param(query, "frame") == Some("1")
+}
+
+/// Whether a request is to the frame form of a ticket's page or its routes,
+/// and to nothing else: `/api/<f>/<route>` of a factory named `ticket` is
+/// not a ticket's page, and keeps the cookie's gate.
+fn is_frame_form(parts: &[&str], query: &str) -> bool {
+    framed(query)
+        && match parts {
+            ["api", _, "ticket", _] | ["api", _, "ticket", _, _] => true,
+            [f, "ticket", _] => *f != "api",
+            _ => false,
+        }
+}
+
+/// The policy of the ticket page in the wizard's frame: [`POLICY`], framed
+/// by the wizard's page and by the dashboard that holds it. A browser checks
+/// every ancestor, so both are named, exactly, and nothing else.
+fn frame_policy(dashboard: &str, wizard: &str) -> String {
+    POLICY.replace(
+        "frame-ancestors 'none'",
+        &format!("frame-ancestors {dashboard} {wizard}"),
+    )
 }
 
 fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
@@ -788,6 +826,12 @@ impl App {
                 _ => false,
             }
         {
+            return None;
+        }
+        // The ticket page in the wizard's frame is signed in by the frame's
+        // session header, never by a cookie, and its routes check that
+        // header themselves (`asker`). The page itself holds no data.
+        if site == Site::Chat && is_frame_form(&parts, query) {
             return None;
         }
         let cookie = req
@@ -1383,6 +1427,7 @@ impl App {
         Ok(match (&method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
+            (&Method::GET, [f, "ticket", n]) if framed(&query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
             (&Method::GET, ["api", f, "ticket", n]) => {
                 let (f, n) = ((*f).to_owned(), (*n).to_owned());
@@ -1394,6 +1439,14 @@ impl App {
                     (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
                     (&Method::POST, "say") => Arc::clone(&self).ticket_say(&f, &n, req).await,
                     (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
+                    (&Method::POST, "withdraw" | "change") if framed(&query) => {
+                        let what = if rest == "withdraw" {
+                            "/wizard/withdraw"
+                        } else {
+                            "/wizard/change"
+                        };
+                        Arc::clone(&self).ticket_walk(&f, &n, what, req).await
+                    }
                     _ => not_found(),
                 }
             }
@@ -1580,6 +1633,30 @@ impl App {
         }))
     }
 
+    /// The ticket page as the wizard's frame shows it in the dock: framed
+    /// by the factory's dashboard through the wizard's page alone, and told
+    /// the wizard's origin, the one its session may come from. It holds no
+    /// data: its routes take the frame's session header.
+    fn ticket_frame_page(&self, f: &str, n: &str) -> Response<Out> {
+        let Some((dashboard, wizard)) = self.frame_parents(f) else {
+            return not_found();
+        };
+        let (_, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Ok(policy) = HeaderValue::from_str(&frame_policy(&dashboard, wizard)) else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the page's policy is not a header",
+            );
+        };
+        let mut r = page(pages::ticket_frame(&setup.factory, n, wizard));
+        r.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, policy);
+        r
+    }
+
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
@@ -1592,10 +1669,178 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(person) = self.person(req) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        let a = match self.asker(f, req) {
+            Ok(a) => a,
+            Err(r) => return *r,
         };
-        match self.ticket_view(t, setup, n, &person.login).await {
+        match self.view_for(t, setup, n, &a).await {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// The two origins the frame form of `f`'s ticket page may be framed by:
+    /// its dashboard's, and the wizard's, whose page holds it. None when the
+    /// wizard is not on for `f`, and then there is no frame form.
+    fn frame_parents(&self, f: &str) -> Option<(String, &str)> {
+        let (auth, w) = (self.auth.get()?, self.wizard.get()?);
+        if !w.serves(f) {
+            return None;
+        }
+        let dashboard = settings::dashboard_origin(&auth.oauth.site(false), f)?;
+        Some((dashboard, w.origin.as_str()))
+    }
+
+    /// Who asks about a ticket of `f`. The frame form takes the frame's
+    /// session header alone, and a cookie is nothing there; the page as
+    /// people open it takes its cookie alone.
+    fn asker(&self, f: &str, req: &Request<Incoming>) -> Result<Asker, Box<Response<Out>>> {
+        let unknown = || refuse(StatusCode::UNAUTHORIZED, "sign in first");
+        if !framed(req.uri().query().unwrap_or("")) {
+            let person = self.person(req).ok_or_else(unknown)?;
+            return Ok(Asker {
+                person,
+                session: None,
+                framed: false,
+            });
+        }
+        if self.frame_parents(f).is_none() {
+            return Err(Box::new(not_found()));
+        }
+        let auth = self.auth.get().ok_or_else(unknown)?;
+        let session = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(unknown)?;
+        let person = auth.frame_person(session, now()).ok_or_else(unknown)?;
+        Ok(Asker {
+            person,
+            session: Some(session.to_owned()),
+            framed: true,
+        })
+    }
+
+    /// The ticket page's JSON for `a`. The frame form's also says whether
+    /// Withdraw and "Change it" are offered, as foreman's `who` would, and
+    /// never while a cycle, a planning turn or a refresh runs.
+    async fn view_for(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        a: &Asker,
+    ) -> Result<Value, Box<Response<Out>>> {
+        let mut v = self.ticket_view(t, setup, n, &a.person.login).await?;
+        if a.framed {
+            let free = v["lock"].is_null();
+            let (withdraw, change) = self.may_walk_back(&a.person, &setup.factory, n).await;
+            let body = match self.read_issue(t, setup, n, false).await {
+                Ok(Some(i)) => i["body"].as_str().unwrap_or("").to_owned(),
+                _ => String::new(),
+            };
+            let body = body
+                .strip_prefix(wizard_api::SHAPED)
+                .unwrap_or(&body)
+                .trim_start();
+            v["walk"] = json!({
+                "may_withdraw": withdraw && free,
+                "may_change": change && free,
+                "body": body,
+            });
+        }
+        Ok(v)
+    }
+
+    /// Whether `person` may withdraw ticket `n` of `f`, and change it, as
+    /// foreman's `who` says it to the wizard. Fail closed: what GitHub could
+    /// not tell is not offered.
+    async fn may_walk_back(&self, person: &auth::Person, f: &str, n: u64) -> (bool, bool) {
+        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+            return (false, false);
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.wizard_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: w,
+            now: now(),
+        };
+        wizard_api::may(&env, person, f, n)
+            .await
+            .unwrap_or((false, false))
+    }
+
+    /// Withdraw or "Change it" from the frame form of the ticket page: the
+    /// wizard's own route `what`, `/wizard/withdraw` or `/wizard/change`,
+    /// with the same checks, written with the person's token. The answer is
+    /// the page's view, read afresh.
+    async fn ticket_walk(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        what: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let a = match self.asker(f, &req) {
+            Ok(a) => a,
+            Err(r) => return *r,
+        };
+        if let Err(r) = self.check_chat_origin(&req) {
+            return *r;
+        }
+        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+            return not_found();
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Some(mut asked) = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .filter(Value::is_object)
+        else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
+        };
+        // The factory and the number are the page's, never the body's.
+        asked["factory"] = json!(setup.factory);
+        asked["number"] = json!(n);
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.wizard_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: w,
+            now: now(),
+        };
+        let asked = asked.to_string();
+        let Some(r) =
+            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), &a.person).await
+        else {
+            return not_found();
+        };
+        if r.status != 200 {
+            // As on the wizard's routes: GitHub refusing the token ends the
+            // person's sessions, so the frame asks for a sign-in.
+            if r.status == 401 {
+                auth.end_login(&a.person.login);
+            }
+            return json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            );
+        }
+        // GitHub changed: the page and every stream of it read it afresh.
+        let _ = self.read_issue(t, setup, n, true).await;
+        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
+        match self.view_for(t, setup, n, &a).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
         }
@@ -1613,9 +1858,11 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(person) = self.person(&req) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        let a = match self.asker(f, &req) {
+            Ok(a) => a,
+            Err(r) => return *r,
         };
+        let person = &a.person;
         if let Err(r) = self.check_chat_origin(&req) {
             return *r;
         }
@@ -1651,7 +1898,7 @@ impl App {
         let _ = self
             .changes
             .send(Change::Chat(f.to_owned(), n, person.login.clone()));
-        match self.ticket_view(t, setup, n, &person.login).await {
+        match self.view_for(t, setup, n, &a).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
         }
@@ -1777,9 +2024,11 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(person) = self.person(&req) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        let a = match self.asker(f, &req) {
+            Ok(a) => a,
+            Err(r) => return *r,
         };
+        let person = &a.person;
         if let Err(r) = self.check_chat_origin(&req) {
             return *r;
         }
@@ -1874,7 +2123,7 @@ impl App {
             tab.sync.notify_one();
         }
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
-        match self.ticket_view(t, setup, n, login).await {
+        match self.view_for(t, setup, n, &a).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
         }
@@ -1920,30 +2169,41 @@ impl App {
             Ok((_, _, n)) => n,
             Err(r) => return *r,
         };
-        let Some(person) = self.person(req) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        let a = match self.asker(f, req) {
+            Ok(a) => a,
+            Err(r) => return *r,
         };
         let mut changes = self.changes.subscribe();
         let (tx, rx) = mpsc::channel(16);
         let app = Arc::clone(&self);
         let f = f.to_owned();
-        let login = person.login;
+        let login = a.person.login.clone();
+        let a = Arc::new(a);
         tokio::spawn(async move {
-            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, login: String| async move {
+            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, a: Arc<Asker>| async move {
                 let Some(t) = app.tickets.get() else {
                     return false;
                 };
                 let Some(setup) = t.setups.get(&f) else {
                     return false;
                 };
-                match app.ticket_view(t, setup, n, &login).await {
+                // A frame's session that ended, by a sign-out on the landing
+                // site, ends its stream: the page asks for a sign-in.
+                if let (Some(s), Some(auth)) = (&a.session, app.auth.get())
+                    && !auth.frame_alive(s, now())
+                {
+                    let why = json!({ "error": "sign in first" });
+                    let _ = tx.send(event("signed_out", None, &why)).await;
+                    return false;
+                }
+                match app.view_for(t, setup, n, &a).await {
                     Ok(v) => tx.send(event("ticket", None, &v)).await.is_ok(),
                     // A failed read keeps what the page has; the next change
                     // tries again.
                     Err(_) => !tx.is_closed(),
                 }
             };
-            if !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+            if !send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
                 return;
             }
             let mut tick =
@@ -1966,7 +2226,7 @@ impl App {
                         false
                     }
                 };
-                if again && !send(Arc::clone(&app), tx.clone(), f.clone(), login.clone()).await {
+                if again && !send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
                     return;
                 }
             }
@@ -2908,6 +3168,45 @@ mod tests {
         assert_eq!(domain_of("chat.a..b"), None);
         assert_eq!(domain_of("chat.ex\"ample.org"), None);
         assert_eq!(domain_of("chat.example.org:80x"), None);
+    }
+
+    #[test]
+    fn only_a_tickets_page_and_routes_have_a_frame_form() {
+        let form = |path: &str, query: &str| {
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            is_frame_form(&parts, query)
+        };
+        for path in [
+            "/acme/ticket/398",
+            "/api/acme/ticket/398",
+            "/api/acme/ticket/398/events",
+            "/api/acme/ticket/398/withdraw",
+        ] {
+            assert!(form(path, "frame=1"), "{path}");
+            assert!(!form(path, ""), "{path}");
+            assert!(!form(path, "frame=0"), "{path}");
+            assert!(!form(path, "frame=yes"), "{path}");
+        }
+        // A factory named `ticket` has routes of its own, which keep the
+        // cookie's gate.
+        for path in [
+            "/api/ticket/lines",
+            "/api/ticket/queue",
+            "/",
+            "/api/acme/lines",
+            "/acme/ticket",
+            "/api/acme/ticket/398/events/more",
+        ] {
+            assert!(!form(path, "frame=1"), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_frame_policy_names_the_dashboard_and_the_wizard_alone() {
+        let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
+        assert!(p.ends_with("; frame-ancestors http://acme.tehas http://wizard.tehas"));
+        assert_eq!(p.matches("frame-ancestors").count(), 1);
+        assert!(p.starts_with("default-src 'self'; script-src 'self';"));
     }
 
     #[test]
