@@ -1,15 +1,18 @@
-//! `industry disk guard --once` against a fake host (issue #449, part 1):
-//! what it reads, what it says for each line, what it records, and that it
-//! acts on nothing. Every answer comes from a string.
+//! `industry disk guard --once` against a fake host (issue #449, parts 1 and
+//! 2): what it reads, what it says for each line, what it records, the two
+//! safe actions it takes when the prune step is on, and their bounds. Every
+//! answer comes from a string.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use common::Host;
-use industry::disk::{self, Finding, Fs, State, Steps};
+use industry::create::Runner;
+use industry::disk::{self, Act, Finding, Fs, Image, Outcome, State, Steps};
 use settings::{Disk, Settings};
 
 const SOURCE: &str = "/srv/pool";
@@ -18,8 +21,8 @@ const T: i64 = 1_763_000_000;
 
 const PS: &str = "acme-web-issue-12\t2.1GB (virtual 13.6GB)\nacme-web-docs\t12MB (virtual 300MB)\n";
 const STATS: &str = "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 120MB\n";
-const IMAGES: &str = "tehas/sandbox\tv0.24.6\tsha256:aaa\t2026-11-04 10:00:00 +0000 UTC\t11.5GB\n\
-tehas/sandbox\tv0.24.5\tsha256:bbb\t2026-11-03 10:00:00 +0000 UTC\t11.5GB\n";
+const IMAGES: &str = "tehas/pi-rukas\trelease-v0.24.6\tsha256:aaa\t2026-11-04 10:00:00 +0000 UTC\t11.5GB\n\
+tehas/pi-rukas\trelease-v0.24.5\tsha256:bbb\t2026-11-03 10:00:00 +0000 UTC\t11.5GB\n";
 
 fn settings() -> Settings {
     let factory = |name: &str| {
@@ -103,11 +106,21 @@ fn host(total: u64, free: u64, held: u64) -> Host {
             ("", "", "")
         };
         h.answer(&docker(f, "ps"), 0, ps);
+        h.answer(&docker(f, "ps -aq"), 0, "");
         h.answer(&docker(f, "stats"), 0, stats);
         h.answer(&docker(f, "images"), 0, images);
     }
     h
 }
+
+/// The line of one action, as the guard runs it in `factory`'s machine.
+fn action(factory: &str, cmd: &str) -> String {
+    format!(
+        "incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- timeout --kill-after=30s 1500 docker {cmd}"
+    )
+}
+
+const PRUNE: &str = "builder prune --all --force";
 
 /// A disk of 1000 GiB at `percent` in use: big enough that no floor fires.
 fn at(percent: u64) -> Host {
@@ -434,13 +447,18 @@ fn the_finding_says_when_others_hold_most_of_the_disk() {
     );
 }
 
-/// No action of any kind: every call the turn made is a read. A later part
-/// that adds one has to change this list on purpose.
+/// The reading acts on nothing: every call it makes is a read, whatever the
+/// lines call for. The actions are [`disk::act`]'s, and below the prune line
+/// it takes none either.
 #[test]
 fn nothing_is_acted_on() {
     let h = at(95);
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(f.steps, steps(On, On, On));
+    let h2 = at(60);
+    let mut quiet = disk::read(&h2, &settings(), T, None);
+    assert!(disk::act(&h2, &settings(), &mut quiet));
+    assert!(quiet.actions.is_empty());
     let reads = [
         "incus storage get default source",
         &format!("df -Pk -- {SOURCE}"),
@@ -452,7 +470,7 @@ fn nothing_is_acted_on() {
         &docker("acme-docs", "stats --no-stream"),
         &docker("acme-docs", "images --no-trunc"),
     ];
-    for call in h.calls.borrow().iter() {
+    for call in h.calls.borrow().iter().chain(h2.calls.borrow().iter()) {
         assert!(
             reads.iter().any(|r| call.starts_with(r)),
             "not a read: {call}"
@@ -537,7 +555,7 @@ fn docker_lines_parse_or_are_refused() {
     assert!(disk::parse_stats("acme-web-issue-12\tlots\n").is_err());
     let images = disk::parse_images(IMAGES).unwrap();
     assert_eq!(images.len(), 2);
-    assert_eq!(images[0].tag, "v0.24.6");
+    assert_eq!(images[0].tag, "release-v0.24.6");
     assert_eq!(images[0].bytes, 11_500_000_000);
     assert!(disk::parse_images("tehas/sandbox\tv1\n").is_err());
     assert_eq!(disk::parse_ps("").unwrap(), vec![]);
@@ -603,4 +621,380 @@ fn the_command_takes_once_and_fails_closed() {
     );
     assert!(!dir.join(disk::FINDING).exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Each action's bound is the documented one, 1500 s inside the machine and
+/// 1800 s on the `incus` call, never the 25 s a question gets: a prune of a
+/// large build cache must not be killed at 25 seconds.
+#[test]
+fn each_action_is_bounded_by_its_documented_constant() {
+    assert_eq!(disk::STEP_TIMEOUT, Duration::from_secs(1500));
+    assert_eq!(disk::STEP_BOUND, Duration::from_secs(1800));
+    assert!(disk::STEP_BOUND > disk::STEP_TIMEOUT + disk::STEP_KILL_AFTER);
+
+    let h = at(80);
+    h.answer(
+        &docker("acme-web", "images"),
+        0,
+        &format!(
+            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
+        ),
+    );
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    let bounds = h.bounds.borrow();
+    let acts: Vec<&(String, Duration)> = bounds.iter().collect();
+    // Two prunes and one removal, each at the step bound.
+    assert_eq!(acts.len(), 3, "{acts:#?}");
+    for (line, bound) in acts {
+        assert_eq!(*bound, disk::STEP_BOUND, "{line}");
+        assert_ne!(*bound, Duration::from_secs(25), "{line}");
+        assert!(
+            line.contains(" timeout --kill-after=30s 1500 docker "),
+            "{line}"
+        );
+    }
+    assert!(h.ran(&action("acme-web", PRUNE)));
+    assert!(h.ran(&action("acme-docs", PRUNE)));
+    assert!(h.ran(&action(
+        "acme-web",
+        "image rm tehas/pi-rukas:release-v0.24.4"
+    )));
+}
+
+/// The bound given reaches the child: a command past it is ended at it, not
+/// at the bound on a question, and one within it answers.
+#[test]
+fn the_system_runner_keeps_the_bound_it_is_given() {
+    let r = industry::create::System;
+    let e = r
+        .ask_within("sleep", &["5".to_owned()], Duration::from_millis(100))
+        .unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::TimedOut, "{e}");
+    let out = r
+        .ask_within(
+            "sh",
+            &["-c".to_owned(), "sleep 0.1; echo done".to_owned()],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(out.stdout, b"done\n");
+}
+
+/// With the prune step on, each factory's build cache is pruned and its
+/// sandbox images are kept to the two newest, and the finding says so.
+#[test]
+fn the_prune_step_prunes_and_keeps_two_images() {
+    let h = at(80);
+    h.answer(
+        &action("acme-web", PRUNE),
+        0,
+        "ID\tRECLAIMABLE\nabc\ttrue\nTotal:\t6.4GB\n",
+    );
+    h.answer(
+        &docker("acme-web", "images"),
+        0,
+        &format!(
+            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n\
+tehas/pi-rukas\trelease-v0.24.3\tsha256:ddd\t2026-11-01 10:00:00 +0000 UTC\t11.5GB\n\
+node\t22\tsha256:eee\t2026-10-01 10:00:00 +0000 UTC\t1GB\n"
+        ),
+    );
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert_eq!(f.steps, steps(On, Off, Off));
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    assert_eq!(f.acted, Some(T));
+    let web: Vec<_> = f
+        .actions
+        .iter()
+        .filter(|a| a.factory == "acme-web")
+        .collect();
+    assert_eq!(web[0].act, Act::Prune);
+    assert_eq!(web[0].outcome, Outcome::Done("Total:\t6.4GB".to_owned()));
+    assert_eq!(web[1].act, Act::Images);
+    assert_eq!(
+        web[1].outcome,
+        Outcome::Done(
+            "removed tehas/pi-rukas:release-v0.24.3, tehas/pi-rukas:release-v0.24.4".to_owned()
+        )
+    );
+    assert!(
+        said(&f, "acme-web: prune the build cache: done"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        said(
+            &f,
+            "acme-docs: keep two sandbox images: done: no sandbox image to remove"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    for kept in ["release-v0.24.6", "release-v0.24.5", "node"] {
+        assert!(
+            !h.calls
+                .borrow()
+                .iter()
+                .any(|c| c.contains("image rm") && c.contains(kept)),
+            "{kept}"
+        );
+    }
+    // No work directory, volume, container, hold or pause.
+    for call in h.calls.borrow().iter() {
+        for word in [
+            "volume", "clean", "pause", "limit", "drain", "stop", "kill", "rmi",
+        ] {
+            assert!(
+                !call.split_whitespace().any(|w| w == word),
+                "{word} in {call}"
+            );
+        }
+        assert!(!call.contains("--force") || call.contains(PRUNE), "{call}");
+    }
+}
+
+/// A prune that fails is said, the images of that factory are left alone,
+/// and the other factory, with its own Docker, is still pruned.
+#[test]
+fn a_failed_prune_stops_that_factory_s_next_step() {
+    let h = at(80);
+    h.answer(&action("acme-web", PRUNE), 1, "");
+    h.answer(
+        &docker("acme-web", "images"),
+        0,
+        &format!(
+            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
+        ),
+    );
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(!disk::act(&h, &s, &mut f));
+    let web: Vec<_> = f
+        .actions
+        .iter()
+        .filter(|a| a.factory == "acme-web")
+        .collect();
+    assert!(
+        matches!(&web[0].outcome, Outcome::Failed(l) if l.contains("exit 1")),
+        "{web:?}"
+    );
+    assert!(matches!(&web[1].outcome, Outcome::NotRun(_)), "{web:?}");
+    assert!(!h.ran(&docker("acme-web", "ps -aq")));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
+    assert!(h.ran(&action("acme-docs", PRUNE)));
+    assert!(
+        said(&f, "acme-web: prune the build cache: failed"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        said(
+            &f,
+            "acme-web: keep two sandbox images: not run: the prune before it failed"
+        ),
+        "{:#?}",
+        f.lines
+    );
+}
+
+/// A prune `timeout` ended says it did not finish in its bound.
+#[test]
+fn a_prune_that_outlives_its_bound_says_so() {
+    for code in [124, 137] {
+        let h = at(80);
+        h.answer(&action("acme-web", PRUNE), code, "");
+        let s = settings();
+        let mut f = disk::read(&h, &s, T, None);
+        assert!(!disk::act(&h, &s, &mut f));
+        assert!(said(&f, "did not finish in 1500 s"), "{:#?}", f.lines);
+    }
+}
+
+/// A removal that fails stops the rest of that factory's removals.
+#[test]
+fn a_failed_removal_leaves_the_rest() {
+    let h = at(80);
+    h.answer(
+        &docker("acme-web", "images"),
+        0,
+        &format!(
+            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n\
+tehas/pi-rukas\trelease-v0.24.3\tsha256:ddd\t2026-11-01 10:00:00 +0000 UTC\t11.5GB\n"
+        ),
+    );
+    h.answer(
+        &action("acme-web", "image rm tehas/pi-rukas:release-v0.24.3"),
+        1,
+        "",
+    );
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(!disk::act(&h, &s, &mut f));
+    assert!(!h.ran(&action(
+        "acme-web",
+        "image rm tehas/pi-rukas:release-v0.24.4"
+    )));
+    assert!(said(&f, "the rest were left"), "{:#?}", f.lines);
+}
+
+/// What could not be read is not guessed at: images unread, or the
+/// containers' images unread, remove nothing; the prune still runs.
+#[test]
+fn an_unread_listing_removes_no_image() {
+    let s = settings();
+    let h = at(80);
+    h.answer(&docker("acme-web", "images"), 1, "");
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(!disk::act(&h, &s, &mut f));
+    assert!(h.ran(&action("acme-web", PRUNE)));
+    assert!(
+        said(
+            &f,
+            "acme-web: keep two sandbox images: not run: docker images could not be read"
+        ),
+        "{:#?}",
+        f.lines
+    );
+
+    let old = format!(
+        "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
+    );
+    let h = at(80);
+    h.answer(&docker("acme-web", "images"), 0, &old);
+    h.answer(&docker("acme-web", "ps -aq"), 1, "");
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(!disk::act(&h, &s, &mut f));
+    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
+    assert!(
+        said(&f, "which images its containers use"),
+        "{:#?}",
+        f.lines
+    );
+
+    // A container made from the old image keeps it.
+    let h = at(80);
+    h.answer(&docker("acme-web", "images"), 0, &old);
+    h.answer(&docker("acme-web", "ps -aq"), 0, "c1\n");
+    h.answer(&docker("acme-web", "inspect"), 0, "sha256:ccc\n");
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
+}
+
+/// No action on a step that is off or unknown, and none again within the
+/// hour while it stays on.
+#[test]
+fn the_actions_wait_for_the_step_and_the_hour() {
+    assert!(!disk::due(&steps(Off, Off, Off), None, T));
+    assert!(!disk::due(&steps(Unknown, Unknown, Unknown), None, T));
+    assert!(disk::due(&steps(On, Off, Off), None, T));
+    assert!(!disk::due(&steps(On, Off, Off), Some(T - 60), T));
+    assert!(disk::due(
+        &steps(On, Off, Off),
+        Some(T - disk::ACT_AGAIN),
+        T
+    ));
+
+    let s = settings();
+    let h = at(50);
+    h.answer("incus storage get default source", 1, "");
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(disk::act(&h, &s, &mut f));
+    assert!(f.actions.is_empty());
+    assert!(h.bounds.borrow().is_empty());
+
+    let h = at(80);
+    let mut first = disk::read(&h, &s, T, None);
+    assert!(disk::act(&h, &s, &mut first));
+    let h = at(80);
+    let mut next = disk::read(&h, &s, T + 60, Some(&first));
+    assert_eq!(next.acted, Some(T));
+    assert!(disk::act(&h, &s, &mut next));
+    assert!(next.actions.is_empty());
+    assert!(!h.ran(&action("acme-web", PRUNE)));
+}
+
+fn image(tag: &str, id: &str, created: &str) -> Image {
+    Image {
+        repository: disk::SANDBOX.to_owned(),
+        tag: tag.to_owned(),
+        id: id.to_owned(),
+        created: created.to_owned(),
+        bytes: GIB,
+    }
+}
+
+/// Which tags go: the two newest images stay, and so do one a `uid` tag
+/// names and one a container was made from. An image with two tags counts
+/// once, and another repository is never named.
+#[test]
+fn the_two_newest_sandbox_images_and_those_in_use_stay() {
+    let day = |d: u32| format!("2026-11-0{d} 10:00:00 +0000 UTC");
+    let images = vec![
+        image("release-v0.24.6", "sha256:6", &day(6)),
+        image("uid1000", "sha256:6", &day(6)),
+        image("release-v0.24.5", "sha256:5", &day(5)),
+        image("release-v0.24.4", "sha256:4", &day(4)),
+        image("release-v0.24.3", "sha256:3", &day(3)),
+        image("release-v0.24.2", "sha256:2", &day(2)),
+        image("<none>", "sha256:1", &day(1)),
+        Image {
+            repository: "node".to_owned(),
+            ..image("22", "sha256:0", &day(1))
+        },
+    ];
+    assert_eq!(
+        disk::removals(&images, &[]).unwrap(),
+        [
+            "tehas/pi-rukas:release-v0.24.2",
+            "tehas/pi-rukas:release-v0.24.3",
+            "tehas/pi-rukas:release-v0.24.4",
+        ]
+    );
+    assert_eq!(
+        disk::removals(&images, &["sha256:3".to_owned()]).unwrap(),
+        [
+            "tehas/pi-rukas:release-v0.24.2",
+            "tehas/pi-rukas:release-v0.24.4"
+        ]
+    );
+    let mut uid_old = images.clone();
+    uid_old[1] = image("uid1000", "sha256:2", &day(2));
+    assert_eq!(
+        disk::removals(&uid_old, &[]).unwrap(),
+        [
+            "tehas/pi-rukas:release-v0.24.3",
+            "tehas/pi-rukas:release-v0.24.4"
+        ]
+    );
+    assert!(disk::removals(&images[..3], &[]).unwrap().is_empty());
+
+    let mut bad = images.clone();
+    bad[3].created = "yesterday".to_owned();
+    assert!(disk::removals(&bad, &[]).is_err());
+}
+
+/// The actions are kept in the finding and read back; a finding written
+/// before there were actions still reads.
+#[test]
+fn the_actions_are_recorded() {
+    let h = at(80);
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert!(disk::act(&h, &s, &mut f));
+    let text = serde_json::to_string(&f).unwrap();
+    assert!(text.contains(r#""act":"prune""#), "{text}");
+    let back: Finding = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, f);
+
+    let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let o = old.as_object_mut().unwrap();
+    o.remove("actions");
+    o.remove("acted");
+    let back: Finding = serde_json::from_value(old).unwrap();
+    assert!(back.actions.is_empty());
+    assert_eq!(back.acted, None);
 }
