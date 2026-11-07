@@ -171,6 +171,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             tickets: None,
             wizard: None,
             release: None,
+            remanufacture: settings::Remanufacture::default(),
         }
     };
     let web = factory("acme-web");
