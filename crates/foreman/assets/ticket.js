@@ -59,6 +59,9 @@ const Ticket = (() => {
   const ASK_PLAN = "Ask for a plan";
   const CHANGE = "Change it";
   const WITHDRAW = "Withdraw";
+  // What a refused call throws once the frame's session ended: the page
+  // says so already, and nothing draws over it.
+  const SIGNED_OUT = new Error("Signed out. Sign in again in the wizard.");
 
   function start(deps) {
     const root = deps.root;
@@ -68,13 +71,13 @@ const Ticket = (() => {
     const frame = root.dataset.frame === "1";
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
-    const state = { view: null, show: "chat", holding: false, walking: null, said: "", draft: "", session: null, filed: false, stream: null };
+    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null };
 
     async function call(path, body) {
       const headers = body === undefined ? {} : { "content-type": "application/json" };
       const init = { method: body === undefined ? "GET" : "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) };
       if (frame) {
-        if (!state.session) throw new Error("Sign in again in the wizard.");
+        if (!state.session) throw SIGNED_OUT;
         headers["X-Industry-Session"] = state.session;
         init.credentials = "omit";
         init.cache = "no-store";
@@ -86,12 +89,17 @@ const Ticket = (() => {
       } catch (_) {
         v = null;
       }
-      if (frame && r.status === 401) signedOut();
+      if (frame && r.status === 401) {
+        signedOut();
+        throw SIGNED_OUT;
+      }
       if (!r.ok) throw new Error((v && v.error) || "The server answered " + r.status + ".");
       return v;
     }
 
     function take(v) {
+      // Once signed out in the frame, nothing more is drawn over that.
+      if (frame && !state.session) return;
       if (v && typeof v === "object" && v.issue !== undefined) {
         state.view = v;
         state.said = "";
@@ -105,26 +113,41 @@ const Ticket = (() => {
         state.holding = false;
         draw();
       } catch (e) {
+        if (e === SIGNED_OUT) return;
         state.said = e.message;
         draw();
       }
     }
 
-    // Withdraw or "Change it": the server checks again, writes with the
-    // person's own token, and answers with the page as it is now.
+    // Withdraw, or saving a change the assistant proposed: the server
+    // checks again, writes with the person's own token, and answers with the
+    // page as it is now.
     async function walk(path, body) {
       try {
         take(await call(path, body));
         state.walking = null;
+        state.changing = false;
         draw();
       } catch (e) {
+        if (e === SIGNED_OUT) return;
         state.said = e.message;
         draw();
       }
     }
 
     function offered(v, what) {
-      return frame && v.walk && v.walk[what] === true;
+      return Boolean(v.walk && v.walk[what] === true);
+    }
+
+    // "Change it" asks in the chat: the person says what to change, and the
+    // assistant shows the whole new title and text to save.
+    function startChange() {
+      state.changing = true;
+      state.walking = null;
+      state.holding = false;
+      draw();
+      const box = root.querySelector(".tk-row textarea");
+      if (box) box.focus();
     }
 
     async function say(text) {
@@ -132,6 +155,7 @@ const Ticket = (() => {
         state.draft = "";
         take(await call("/say", { text }));
       } catch (e) {
+        if (e === SIGNED_OUT) return;
         state.draft = text;
         state.said = e.message;
         draw();
@@ -209,9 +233,39 @@ const Ticket = (() => {
       if (plan) {
         buttons.append(el("button", { class: "tk-choice", type: "button", disabled: !plan.enabled, title: plan.why || null, text: ASK_PLAN, on: { click: () => press({ kind: "plan" }) } }));
       }
-      if (offered(v, "may_change")) buttons.append(el("button", { class: "tk-choice", type: "button", text: CHANGE, on: { click: () => { state.walking = "change"; draw(); } } }));
+      if (offered(v, "may_change")) buttons.append(el("button", { class: "tk-choice", type: "button", text: CHANGE, on: { click: startChange } }));
       if (offered(v, "may_withdraw")) buttons.append(el("button", { class: "tk-choice", type: "button", text: WITHDRAW, on: { click: () => { state.walking = "withdraw"; draw(); } } }));
       return el("div", { class: "tk-msg them tk-opening" }, el("p", { text: FILED(v.issue) }), buttons.childElementCount ? buttons : null);
+    }
+
+    // A new title and text the assistant proposed, shown whole. Only the
+    // press on "Save to GitHub" saves it, and the server saves this row's
+    // text, never text the page sends.
+    function edited(row, v) {
+      const may = offered(v, "may_change");
+      const card = el(
+        "div",
+        { class: "tk-msg them tk-edit" },
+        el("div", { class: "tk-who", text: "Proposed change" }),
+        el("p", { class: "tk-edit-title" }, el("b", { text: row.title })),
+        el("p", { class: "tk-edit-body", text: row.body || "(no text)" }),
+      );
+      if (row.saved) {
+        card.append(el("div", { class: "tk-note", text: "Saved to GitHub." }));
+        return card;
+      }
+      card.append(
+        el("button", {
+          type: "button",
+          class: "tk-choice",
+          disabled: !may,
+          title: may ? null : "It cannot be changed now.",
+          text: "Save to GitHub",
+          on: { click: () => walk("/change", { row: row.id }) },
+        }),
+        el("div", { class: "tk-note", text: may ? "Pressing saves this title and text to #" + v.issue + " as you." : "It cannot be changed now." }),
+      );
+      return card;
     }
 
     function thread(v) {
@@ -228,6 +282,8 @@ const Ticket = (() => {
           box.append(reply(row));
         } else if (row.kind === "propose") {
           box.append(proposed(row));
+        } else if (row.kind === "edit") {
+          box.append(edited(row, v));
         } else {
           box.append(bubble(row, v));
         }
@@ -247,36 +303,32 @@ const Ticket = (() => {
       return box;
     }
 
-    // Withdraw asks why first; "Change it" shows the text as it is, to
-    // change before it is saved. Each is shown only while foreman offers it.
+    // Withdraw asks why first, and is shown only while foreman offers it.
     function walking(v) {
-      if (state.walking === "withdraw" && offered(v, "may_withdraw")) {
-        const reason = el("input", { type: "text", maxlength: 300, placeholder: "Why withdraw it?", "aria-label": "Why withdraw it?" });
-        return el(
-          "form",
-          { class: "tk-reason tk-walk", on: { submit: (e) => { e.preventDefault(); walk("/withdraw", { reason: reason.value }); } } },
-          el("p", { class: "tk-note", text: "This closes #" + v.issue + " as not planned, with your reason as a comment from you." }),
-          reason,
-          el("button", { type: "submit", text: WITHDRAW }),
-          el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.walking = null; draw(); } } }),
-        );
-      }
-      if (state.walking === "change" && offered(v, "may_change")) {
-        const title = el("input", { type: "text", maxlength: 256, "aria-label": "Title" });
-        title.value = v.title;
-        const text = el("textarea", { rows: 6, "aria-label": "Text" });
-        text.value = v.walk.body || "";
-        return el(
-          "form",
-          { class: "tk-reason tk-walk tk-change", on: { submit: (e) => { e.preventDefault(); walk("/change", { title: title.value, body: text.value }); } } },
-          el("p", { class: "tk-note", text: "Change the title or the text, then save it to #" + v.issue + " as you." }),
-          title,
-          text,
-          el("button", { type: "submit", text: "Save to GitHub" }),
-          el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.walking = null; draw(); } } }),
-        );
-      }
-      return null;
+      if (state.walking !== "withdraw" || !offered(v, "may_withdraw")) return null;
+      const reason = el("input", { type: "text", maxlength: 300, required: true, placeholder: "Why withdraw it?", "aria-label": "Why withdraw it?" });
+      return el(
+        "form",
+        {
+          class: "tk-reason tk-walk",
+          on: {
+            submit: (e) => {
+              e.preventDefault();
+              const why = reason.value.trim();
+              if (!why) {
+                state.said = "Say why you withdraw it.";
+                draw();
+                return;
+              }
+              walk("/withdraw", { reason: why });
+            },
+          },
+        },
+        el("p", { class: "tk-note", text: "This closes #" + v.issue + " as not planned, with your reason as a comment from you." }),
+        reason,
+        el("button", { type: "submit", text: WITHDRAW }),
+        el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.walking = null; draw(); } } }),
+      );
     }
 
     function compose(v) {
@@ -287,7 +339,8 @@ const Ticket = (() => {
       if (v.actions.length || walks.length) {
         const quick = el("div", { class: "tk-quick", role: "toolbar", "aria-label": "Actions on #" + v.issue });
         for (const [kind, text] of walks) {
-          quick.append(el("button", { type: "button", "data-kind": kind, text, on: { click: () => { state.walking = kind; state.holding = false; draw(); } } }));
+          const click = kind === "change" ? startChange : () => { state.walking = kind; state.holding = false; state.changing = false; draw(); };
+          quick.append(el("button", { type: "button", "data-kind": kind, text, on: { click } }));
         }
         for (const a of v.actions) {
           quick.append(
@@ -313,6 +366,16 @@ const Ticket = (() => {
       }
       const w = walking(v);
       if (w) box.append(w);
+      if (state.changing && offered(v, "may_change")) {
+        box.append(
+          el(
+            "div",
+            { class: "tk-changing", role: "status" },
+            el("span", { text: "Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\"." }),
+            el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.changing = false; draw(); } } }),
+          ),
+        );
+      }
       if (state.holding) {
         const reason = el("input", { type: "text", maxlength: 300, placeholder: "Why is it held?", "aria-label": "Why is it held?" });
         const form = el(
@@ -332,7 +395,8 @@ const Ticket = (() => {
         );
         box.append(form);
       }
-      const text = el("textarea", { rows: 1, placeholder: "Message about #" + v.issue, "aria-label": "Message about #" + v.issue });
+      const asks = state.changing && offered(v, "may_change") ? "What should change in #" + v.issue + "?" : "Message about #" + v.issue;
+      const text = el("textarea", { rows: 1, placeholder: asks, "aria-label": asks });
       text.value = state.draft;
       text.addEventListener("input", () => {
         state.draft = text.value;
@@ -426,7 +490,9 @@ const Ticket = (() => {
     function begin() {
       call("")
         .then(take)
-        .catch((e) => fail(e.message));
+        .catch((e) => {
+          if (e !== SIGNED_OUT) fail(e.message);
+        });
     }
 
     if (!frame) {
@@ -451,7 +517,7 @@ const Ticket = (() => {
       if (state.stream) state.stream.abort();
       state.stream = null;
       deps.parent.postMessage({ signed_out: true }, parent);
-      fail("Signed out. Sign in again in the wizard.");
+      fail(SIGNED_OUT.message);
     }
 
     // Reads the ticket's stream with the header, and opens it again when it

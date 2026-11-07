@@ -378,7 +378,7 @@ pub fn thread(
                 "kind": "assistant",
                 "text": r.text,
             }),
-            // A row that does not read as a press is no button.
+            // A row that does not read as a press or a change is no button.
             ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
                 Ok(a) if proposable(&a) => json!({
                     "id": r.id,
@@ -387,7 +387,21 @@ pub fn thread(
                     "press": a,
                     "text": proposal(&a),
                 }),
-                _ => continue,
+                Ok(_) => continue,
+                Err(_) => match serde_json::from_str::<crate::assistant::KeptEdit>(&r.text) {
+                    // A new title and text, shown whole, saved only by the
+                    // person's own press.
+                    Ok(k) => json!({
+                        "id": r.id,
+                        "at": r.at,
+                        "kind": "edit",
+                        "text": "A new title and text",
+                        "title": k.edit.title,
+                        "body": k.edit.body,
+                        "saved": r.logged.is_some(),
+                    }),
+                    Err(_) => continue,
+                },
             },
         };
         out.push((r.at, r.id, row));
