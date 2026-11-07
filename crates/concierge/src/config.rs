@@ -15,6 +15,11 @@ use settings::{Concierge, ConciergeApp, ConciergeFactory, Limits};
 pub struct Config {
     pub concierge: Concierge,
     pub gateway_url: String,
+    /// The ticket wizard's page of each factory that has one, by factory:
+    /// where the card `offer_wizard` shows links to. Written by `concierge
+    /// create` from the settings, never by the model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wizard: BTreeMap<String, String>,
 }
 
 /// The config at `path`, or every problem it has.
@@ -68,6 +73,17 @@ fn problems(c: &Config) -> Vec<String> {
         app_problems(app, &mut check);
     }
     factory_problems(s, &s.factories, &mut check);
+    for (name, link) in &c.wizard {
+        let problem = |what: &str| format!("wizard {name:?}: {what}");
+        check(
+            s.factories.contains_key(name),
+            &problem("not a factory of [concierge]"),
+        );
+        check(
+            settings::is_server_url(link) && link.ends_with(&format!("/f/{name}")),
+            &problem("not an http(s) URL that ends in /f/<factory>"),
+        );
+    }
     out
 }
 
