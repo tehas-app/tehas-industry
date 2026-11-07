@@ -1,0 +1,134 @@
+use std::collections::BTreeSet;
+
+use workshop::tickets::{LabelEvent, Read, history, next_by_hand};
+use queue::ticket::{Hold, Source, Ticket};
+
+const APP: &str = "acme-workshop[bot]";
+
+fn labels(l: &[&str]) -> BTreeSet<String> {
+    l.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn event(at: i64, label: &str, added: bool, actor: &str) -> LabelEvent {
+    LabelEvent {
+        at,
+        label: label.into(),
+        added,
+        actor: Some(actor.into()),
+    }
+}
+
+fn hold() -> Hold {
+    Hold {
+        by: "acme-owner".into(),
+        reason: "waits for the design review".into(),
+        waited_on: Vec::new(),
+    }
+}
+
+#[test]
+fn each_event_has_the_state_before_and_after_it() {
+    let read = Read::new(
+        2,
+        labels(&["tehas:running"]),
+        vec![
+            event(10, "tehas:ready", true, "acme-owner"),
+            event(20, "tehas:running", true, "acme-factory"),
+            event(20, "tehas:ready", false, "acme-factory"),
+        ],
+        Vec::new(),
+        None,
+    );
+    let rows = history(&read, None, None, APP, 30);
+    let said: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|r| (r.before.as_str(), r.after.as_str(), r.what.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            (
+                "Not assigned",
+                "Assigned to be worked on",
+                "acme-owner assigned this to be worked on"
+            ),
+            (
+                "Assigned to be worked on",
+                "Being worked on",
+                "the factory started work"
+            ),
+            (
+                "Being worked on",
+                "Being worked on",
+                "acme-factory took this off the line"
+            ),
+        ]
+    );
+    assert_eq!(rows[1].source, Source::Factory);
+    // The factory took its own tehas:ready off: a label a person writes, so
+    // the row names who did it.
+    assert_eq!(rows[2].source, Source::Person("acme-factory".into()));
+}
+
+#[test]
+fn events_before_seen_are_not_rows_again() {
+    let read = Read::new(
+        2,
+        labels(&["tehas:ready", "tehas:urgent"]),
+        vec![
+            event(10, "tehas:ready", true, "acme-owner"),
+            event(20, "tehas:urgent", true, "acme-owner"),
+        ],
+        Vec::new(),
+        None,
+    );
+    let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].what, "acme-owner made this urgent");
+}
+
+#[test]
+fn a_change_without_an_event_is_one_row_now() {
+    // It waited on #3, which closed: no label changed.
+    let read = Read::new(4, labels(&["tehas:ready"]), Vec::new(), Vec::new(), None);
+    let rows = history(&read, Some(&Ticket::Waits(vec![3])), Some(20), APP, 30);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].at, 30);
+    assert_eq!(rows[0].what, "what it waited on closed");
+    assert_eq!(rows[0].after, "Assigned to be worked on");
+    // Nothing changed, nothing to say.
+    assert!(history(&read, Some(&Ticket::Queued), Some(20), APP, 30).is_empty());
+}
+
+#[test]
+fn a_hold_reads_from_its_comment_on() {
+    let read = Read::new(
+        7,
+        labels(&[]),
+        vec![
+            event(10, "tehas:ready", true, "acme-owner"),
+            event(100, "tehas:ready", false, "acme-owner"),
+        ],
+        Vec::new(),
+        Some((hold(), 101)),
+    );
+    let rows = history(&read, None, None, APP, 200);
+    assert_eq!(rows[0].before, "Not assigned", "not held before the hold");
+    assert_eq!(rows[1].what, "acme-owner held this");
+    assert_eq!(rows[1].after, "Held: waits for the design review");
+    assert_eq!(rows[1].source, Source::Person("acme-owner".into()));
+}
+
+#[test]
+fn a_next_by_hand_is_a_person_s_newest_add() {
+    let by_app = vec![event(10, "tehas:next", true, "acme-workshop")];
+    assert!(!next_by_hand(&by_app, APP));
+    let by_person = vec![
+        event(10, "tehas:next", true, "acme-workshop"),
+        event(11, "tehas:next", false, "acme-workshop"),
+        event(12, "tehas:next", true, "acme-owner"),
+    ];
+    assert!(next_by_hand(&by_person, APP));
+    // No event read: the queue's, as before tickets were managed.
+    assert!(!next_by_hand(&[], APP));
+}

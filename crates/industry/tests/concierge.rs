@@ -14,7 +14,7 @@ use base64::Engine;
 use industry::backend::Output;
 use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
 use industry::create::Runner;
-use industry::foreman::Stop;
+use industry::workshop::Stop;
 use industry::host::layout::Layout;
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");

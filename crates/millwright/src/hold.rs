@@ -4,7 +4,7 @@
 //! after it. The millwright reads it here, not in industry's store, so a hold
 //! stands without industry too.
 //!
-//! The rule is `queue::ticket::hold_live`, the one foreman reads holds with;
+//! The rule is `queue::ticket::hold_live`, the one workshop reads holds with;
 //! this only turns millwright's [`Issue`] into its inputs.
 
 use chrono::DateTime;
@@ -19,7 +19,7 @@ pub fn live(issue: &Issue) -> Result<Option<Hold>, String> {
     let mut comments = Vec::new();
     for c in &issue.comments {
         // A hold edited by someone else is not the person's word any more,
-        // as foreman reads it.
+        // as workshop reads it.
         if c.editor.as_ref().is_some_and(|e| *e != c.author) {
             continue;
         }

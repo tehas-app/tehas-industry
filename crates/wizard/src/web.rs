@@ -2,10 +2,10 @@
 //! JSON API under `/api/<factory>/` the page calls.
 //!
 //! Every API call but `session` carries the frame's session in
-//! `X-Industry-Session`, and foreman says who it is (`/wizard/who`) before
+//! `X-Industry-Session`, and workshop says who it is (`/wizard/who`) before
 //! anything else is read. Drafts are found by (factory, login): another
 //! person's draft is not there, so it is a 404 and not a 403. Nothing here
-//! writes to GitHub. Filing asks foreman, which files as the person.
+//! writes to GitHub. Filing asks workshop, which files as the person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -26,7 +26,7 @@ use settings::WizardLimits;
 use tokio::sync::mpsc;
 
 use crate::decide::{self, DraftRow, Kind, Refusal, Visibility};
-use crate::foreman::{self, Foreman};
+use crate::workshop::{self, Workshop};
 use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;
 use crate::turn;
@@ -38,7 +38,7 @@ const STREAM_POLL: Duration = Duration::from_millis(300);
 const STREAM_KEEP: Duration = Duration::from_secs(15);
 /// A stream ends after this, and the page opens another.
 const STREAM_LIFE: Duration = Duration::from_secs(600);
-/// How often a stream asks foreman again whether the session still stands.
+/// How often a stream asks workshop again whether the session still stands.
 const STREAM_WHO: Duration = Duration::from_secs(60);
 
 pub const NO_READ: &str = "You can't see this project on GitHub.";
@@ -50,7 +50,7 @@ pub const BUSY_FILE: &str = "Wait for the reply, then review the ticket again.";
 pub const FILED: &str = "This ticket was filed. It carries on on its page.";
 pub const NOTHING_TO_FILE: &str = "There is no ticket to file yet.";
 pub const COUNT_CHANGED: &str = "The number of drafts changed. Look at the list again.";
-pub const FOREMAN_DOWN: &str = "The wizard cannot reach the sign-in just now. Try again soon.";
+pub const WORKSHOP_DOWN: &str = "The wizard cannot reach the sign-in just now. Try again soon.";
 
 fn cannot_file(repo: &str) -> String {
     format!("You can't open issues on {repo}, so a ticket can't be filed from here.")
@@ -63,7 +63,7 @@ pub struct Site {
     pub dashboard: Option<String>,
 }
 
-/// Who foreman says the session is.
+/// Who workshop says the session is.
 struct Person {
     login: String,
     can_file: bool,
@@ -73,7 +73,7 @@ struct Person {
 pub struct App<M> {
     model: M,
     store: Store,
-    foreman: Foreman,
+    workshop: Workshop,
     sites: BTreeMap<String, Site>,
     limits: WizardLimits,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -260,11 +260,11 @@ fn version_of(v: &Value) -> Option<u32> {
 }
 
 impl<M: Model + 'static> App<M> {
-    pub fn new(model: M, store: Store, foreman: Foreman, limits: WizardLimits) -> App<M> {
+    pub fn new(model: M, store: Store, workshop: Workshop, limits: WizardLimits) -> App<M> {
         App {
             model,
             store,
-            foreman,
+            workshop,
             sites: BTreeMap::new(),
             limits,
             clock: Box::new(now),
@@ -388,7 +388,7 @@ impl<M: Model + 'static> App<M> {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
-                Some(site) => page(factory, site.dashboard.as_deref(), self.foreman.landing()),
+                Some(site) => page(factory, site.dashboard.as_deref(), self.workshop.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
             ["assets", "wizard.js"] if method == Method::GET => {
@@ -404,7 +404,7 @@ impl<M: Model + 'static> App<M> {
                 let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
                 let session = req
                     .headers()
-                    .get(foreman::SESSION_HEADER)
+                    .get(workshop::SESSION_HEADER)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
                 let body = if method == Method::POST {
@@ -502,16 +502,16 @@ impl<M: Model + 'static> App<M> {
                 "the body needs a code and a verifier",
             );
         };
-        match self.foreman.take(code, verifier).await {
+        match self.workshop.take(code, verifier).await {
             Ok(a) if a.status == 200 => match a.body["session"].as_str() {
                 Some(s) => answer(StatusCode::OK, &json!({"session": s})),
-                None => error(StatusCode::BAD_GATEWAY, FOREMAN_DOWN),
+                None => error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN),
             },
             Ok(a) if a.status == 401 => answer(
                 StatusCode::UNAUTHORIZED,
                 &json!({"error": "That sign-in did not work. Sign in again.", "sign_in": true}),
             ),
-            _ => error(StatusCode::BAD_GATEWAY, FOREMAN_DOWN),
+            _ => error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN),
         }
     }
 
@@ -519,10 +519,10 @@ impl<M: Model + 'static> App<M> {
     /// signed out, or not allowed to read the repository.
     async fn who(&self, session: &str, factory: &str) -> Result<Person, Box<Response<Out>>> {
         let a = self
-            .foreman
+            .workshop
             .who(session, factory)
             .await
-            .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, FOREMAN_DOWN)))?;
+            .map_err(|_| Box::new(error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN)))?;
         match a.status {
             200 => {}
             401 => {
@@ -531,13 +531,13 @@ impl<M: Model + 'static> App<M> {
                     &json!({"error": SIGN_IN, "sign_in": true}),
                 )));
             }
-            _ => return Err(Box::new(error(StatusCode::BAD_GATEWAY, FOREMAN_DOWN))),
+            _ => return Err(Box::new(error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN))),
         }
         let b = &a.body;
         let Some(login) = b["login"].as_str().filter(|l| !l.is_empty()) else {
-            return Err(Box::new(error(StatusCode::BAD_GATEWAY, FOREMAN_DOWN)));
+            return Err(Box::new(error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN)));
         };
-        // Fail closed: what foreman did not say is not allowed.
+        // Fail closed: what workshop did not say is not allowed.
         if b["can_read"].as_bool() != Some(true) {
             return Err(Box::new(error(StatusCode::FORBIDDEN, NO_READ)));
         }
@@ -649,7 +649,7 @@ impl<M: Model + 'static> App<M> {
     /// The lines after `after` as they come, one JSON object a line, and
     /// `{"version": n}` when the draft moves to a new version. A blank line
     /// now and then keeps the connection open. It ends when the draft is
-    /// gone, after ten minutes, or when foreman, asked again each minute, no
+    /// gone, after ten minutes, or when workshop, asked again each minute, no
     /// longer lets the session read the project.
     fn stream(
         self: Arc<Self>,
@@ -685,7 +685,7 @@ impl<M: Model + 'static> App<M> {
                         } else if status == 403 {
                             NO_READ
                         } else {
-                            FOREMAN_DOWN
+                            WORKSHOP_DOWN
                         };
                         let _ = send(json!({"error": why, "sign_in": status == 401})).await;
                         return;
@@ -847,7 +847,7 @@ impl<M: Model + 'static> App<M> {
 
     /// Files the draft. The work runs in a task of its own, which the
     /// request only waits for: a page that goes away cannot cut it between
-    /// foreman's answer and marking the draft filed.
+    /// workshop's answer and marking the draft filed.
     async fn file(
         self: Arc<Self>,
         c: &Call<'_>,
@@ -938,7 +938,7 @@ impl<M: Model + 'static> App<M> {
             Err(stale) => return stale_answer(&stale, row.version),
         };
         let a = match self
-            .foreman
+            .workshop
             .file(session, &press.factory, &key, title, body)
             .await
         {
@@ -946,7 +946,7 @@ impl<M: Model + 'static> App<M> {
             Err(_) => {
                 return answer(
                     StatusCode::BAD_GATEWAY,
-                    &json!({"error": FOREMAN_DOWN, "version": version}),
+                    &json!({"error": WORKSHOP_DOWN, "version": version}),
                 );
             }
         };
@@ -967,14 +967,14 @@ impl<M: Model + 'static> App<M> {
                 StatusCode::UNAUTHORIZED,
                 &json!({"error": SIGN_IN, "sign_in": true, "version": version}),
             ),
-            // foreman's words as they are: a 409 says an earlier press may
+            // workshop's words as they are: a 409 says an earlier press may
             // have filed, and the person checks GitHub before filing again.
             (status, _) => {
                 let status = StatusCode::from_u16(status)
                     .ok()
                     .filter(|s| s.is_client_error())
                     .unwrap_or(StatusCode::BAD_GATEWAY);
-                let why = a.error().unwrap_or(FOREMAN_DOWN);
+                let why = a.error().unwrap_or(WORKSHOP_DOWN);
                 answer(status, &json!({"error": why, "version": version}))
             }
         }

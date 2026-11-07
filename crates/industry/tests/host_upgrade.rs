@@ -253,7 +253,7 @@ fn neither_an_app_nor_a_token_stops_the_upgrade() {
 }
 
 const CHAT: [&str; 4] = [
-    "industry-foreman",
+    "industry-workshop",
     "industry-mcp",
     "industry-millwright",
     "industry-concierge",
@@ -285,7 +285,7 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
     for p in [
         "industry",
         "industry-gateway",
-        "industry-foreman",
+        "industry-workshop",
         "industry-mcp",
         "industry-millwright",
         "industry-concierge",
@@ -311,7 +311,7 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
     );
     assert!(copied < at(&format!("{bin}/industry init --units-only")));
     // Nothing of the chat was there to keep.
-    assert!(!calls.iter().any(|c| c.contains("industry-foreman.prev")));
+    assert!(!calls.iter().any(|c| c.contains("industry-workshop.prev")));
     assert!(!calls.iter().any(|c| c.contains("skills.prev")));
     drop(calls);
     std::fs::remove_dir_all(r).unwrap();
@@ -399,7 +399,7 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
     for p in [
         "industry",
         "industry-gateway",
-        "industry-foreman",
+        "industry-workshop",
         "industry-mcp",
         "industry-millwright",
         "industry-concierge",
@@ -460,19 +460,19 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     std::fs::remove_dir_all(r).unwrap();
 }
 
-/// The settings with a `[foreman]` for acme-web.
+/// The settings with a `[workshop]` for acme-web.
 fn with_chat_settings(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    // `[foreman]` needs its pool to have a model server; the example's has none.
+    // `[workshop]` needs its pool to have a model server; the example's has none.
     assert!(text.contains("\nservers = []\n"));
     let mut text = text.replace(
         "\nservers = []\n",
         "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
     );
     text.push_str(
-        "\n[foreman]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
@@ -485,12 +485,12 @@ fn with_chat_settings(l: &Layout) {
     std::fs::write(&env, text).unwrap();
 }
 
-/// The `foreman create` an upgrade runs, as `systemd-run` is called for it.
+/// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
 fn chat_create_line(h: &Host) -> Option<String> {
     h.calls
         .borrow()
         .iter()
-        .find(|c| c.starts_with("systemd-run") && c.contains(" foreman create --repo "))
+        .find(|c| c.starts_with("systemd-run") && c.contains(" workshop create --repo "))
         .cloned()
 }
 
@@ -508,7 +508,7 @@ fn an_upgrade_brings_the_chats_container_up_to_date_after_the_check() {
     // The new program, as root, with the settings the host uses.
     assert!(line.contains("--uid=root"), "{line}");
     assert!(
-        line.contains(&format!("-- {bin}/industry foreman create --repo ")),
+        line.contains(&format!("-- {bin}/industry workshop create --repo ")),
         "{line}"
     );
     let calls = h.calls.borrow();
@@ -517,7 +517,7 @@ fn an_upgrade_brings_the_chats_container_up_to_date_after_the_check() {
         at("systemctl is-active") < at("systemd-run"),
         "the host's check passes first: {calls:#?}"
     );
-    assert!(at("incus info foreman") < at("systemd-run"));
+    assert!(at("incus info workshop") < at("systemd-run"));
     drop(calls);
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
     std::fs::remove_dir_all(r).unwrap();
@@ -527,7 +527,7 @@ fn an_upgrade_brings_the_chats_container_up_to_date_after_the_check() {
 fn without_a_chat_in_the_settings_the_upgrade_leaves_incus_alone() {
     let (r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    for c in ["incus info foreman", "incus info millwright"] {
+    for c in ["incus info workshop", "incus info millwright"] {
         assert!(!h.ran(c), "{:#?}", h.calls.borrow());
     }
     assert!(chat_create_line(&h).is_none());
@@ -539,7 +539,7 @@ fn a_chat_whose_container_is_not_there_is_not_made_by_an_upgrade() {
     let (r, l, h) = host();
     with_chat_settings(&l);
     h.answer("incus info millwright", 1, "");
-    h.answer("incus info foreman", 1, "");
+    h.answer("incus info workshop", 1, "");
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(chat_create_line(&h).is_none(), "{:#?}", h.calls.borrow());
     std::fs::remove_dir_all(r).unwrap();
@@ -547,10 +547,10 @@ fn a_chat_whose_container_is_not_there_is_not_made_by_an_upgrade() {
 
 #[test]
 fn a_container_under_the_old_name_is_brought_up_to_date_too() {
-    // foreman create renames it; the upgrade only has to find it.
+    // workshop create renames it; the upgrade only has to find it.
     let (r, l, h) = host();
     with_chat_settings(&l);
-    h.answer("incus info foreman", 1, "");
+    h.answer("incus info workshop", 1, "");
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(chat_create_line(&h).is_some(), "{:#?}", h.calls.borrow());
     std::fs::remove_dir_all(r).unwrap();
@@ -573,7 +573,7 @@ fn a_chat_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded() {
     h.answer("systemd-run", 1, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("upgraded to v9.0.0"), "{e}");
-    assert!(e.contains("sudo industry foreman create"), "{e}");
+    assert!(e.contains("sudo industry workshop create"), "{e}");
     let bin = l.bin().display().to_string();
     assert!(
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),

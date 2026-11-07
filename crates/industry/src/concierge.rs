@@ -4,12 +4,12 @@
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings and secrets, a managed factory's tehas without the features this
-//! needs, a repository a stranger cannot see. Then, as the steps of `foreman
+//! needs, a repository a stranger cannot see. Then, as the steps of `workshop
 //! create` are:
 //!
 //! 1. [`container_steps`]: the container, one CPU and 512 MiB, port isolated,
 //!    no nesting, at its fixed address on the bridge, which Caddy shuts
-//!    foreman and the dashboards to, no setuid file left in it, its user and
+//!    workshop and the dashboards to, no setuid file left in it, its user and
 //!    directories. No
 //!    package goes in: the program is static and holds SQLite and its trusted
 //!    roots itself.
@@ -35,7 +35,7 @@ use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
 use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
-use crate::foreman::{
+use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
@@ -565,7 +565,7 @@ fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
     }
 }
 
-/// Refused unless the container is at `address`: Caddy shuts foreman and the
+/// Refused unless the container is at `address`: Caddy shuts workshop and the
 /// dashboards to that one, so anywhere else they would be open to it.
 fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
     let has = asked(r, "incus", &exec_in(CONTAINER, &["hostname", "-I"]));

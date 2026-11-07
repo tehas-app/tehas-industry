@@ -968,7 +968,7 @@ impl Dirs {
             )]),
             gateway: None,
             millwright: None,
-            foreman: None,
+            workshop: None,
             notes: Vec::new(),
             concierge: None,
             wizard: None,
@@ -1941,12 +1941,12 @@ fn a_mint_that_fails_touches_no_machine() {
     );
 }
 
-// --- The MCP server of a factory in [foreman] -----------------------------------
+// --- The MCP server of a factory in [workshop] -----------------------------------
 
 const MCP_KEY: &str = "mcpkey0123456789abcdefghijklmnopqrstuv";
 
-fn chat_of(factories: &[&str]) -> settings::Foreman {
-    settings::Foreman {
+fn chat_of(factories: &[&str]) -> settings::Workshop {
+    settings::Workshop {
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
         pass_minutes: 10,
@@ -2108,7 +2108,7 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     let d = Dirs::new();
     d.mcp_key(MCP_KEY);
     let mut s = d.release();
-    s.foreman = Some(chat_of(&["acme-web"]));
+    s.workshop = Some(chat_of(&["acme-web"]));
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
     let calls = fake.calls();
@@ -2145,7 +2145,7 @@ fn a_chat_factory_without_a_good_mcp_key_touches_nothing() {
             d.mcp_key(k);
         }
         let mut s = d.release();
-        s.foreman = Some(chat_of(&["acme-web"]));
+        s.workshop = Some(chat_of(&["acme-web"]));
         let fake = fresh_release_machine();
         let e = run_create(&fake, &d, &s).unwrap_err();
         assert!(e.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{e}");
@@ -2327,7 +2327,7 @@ fn a_factory_outside_the_chat_is_left_as_its_tokens_say() {
     let d = Dirs::new();
     d.mcp_key(MCP_KEY);
     let mut s = d.release();
-    s.foreman = Some(chat_of(&["acme-api"]));
+    s.workshop = Some(chat_of(&["acme-api"]));
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
     let env = fake.pushed.borrow()[ENV_AT].clone();

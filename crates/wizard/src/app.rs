@@ -1,7 +1,7 @@
 //! The GitHub App the wizard reads private repositories as, the way the
 //! concierge holds its own: an ID, an installation and a private key in
 //! Secrets. Its installation token lasts an hour and is minted again well
-//! before, off any turn's path. It reads; filing is foreman's.
+//! before, off any turn's path. It reads; filing is workshop's.
 
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use crate::Secret;
 const API: &str = "https://api.github.com";
 const AGENT: &str = "industry-wizard";
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// What the wizard asks its tokens for. The App is foreman's, which may
+/// What the wizard asks its tokens for. The App is workshop's, which may
 /// write; a token asked with this body can only read, whatever the App may.
 pub const READ_ONLY: &[u8] =
     br#"{"permissions":{"contents":"read","issues":"read","metadata":"read"}}"#;

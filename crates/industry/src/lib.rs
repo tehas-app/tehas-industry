@@ -8,7 +8,7 @@ pub mod backend;
 pub mod concierge;
 pub mod create;
 pub mod edit;
-pub mod foreman;
+pub mod workshop;
 pub mod gate;
 pub mod github_app;
 pub mod history;

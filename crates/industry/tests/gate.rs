@@ -15,8 +15,8 @@ use industry::gate::{Gated, parse};
 use industry::host::layout::Layout;
 use industry::host::units::units;
 
-fn chat() -> settings::Foreman {
-    settings::Foreman {
+fn chat() -> settings::Workshop {
+    settings::Workshop {
         listen: "0.0.0.0:8490".parse().unwrap(),
         factories: vec!["acme-web".to_owned()],
         pass_minutes: 10,
@@ -49,7 +49,7 @@ fn gate_allows_three_commands() {
 }
 
 #[test]
-fn gate_allows_the_hold_note_of_a_factory_of_foreman_only() {
+fn gate_allows_the_hold_note_of_a_factory_of_workshop_only() {
     let c = chat();
     assert_eq!(
         parse("factory hold acme-web", &c),
@@ -333,7 +333,7 @@ fn append(path: &Path, text: &str) {
     std::fs::write(path, format!("{old}{text}")).unwrap();
 }
 
-/// The example's pool, which ships with no servers, with one: `[foreman]` needs it.
+/// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
 fn with_a_server(toml: &Path) {
     let text = std::fs::read_to_string(toml).unwrap();
     assert!(text.contains("\nservers = []\n"));
@@ -344,7 +344,7 @@ fn with_a_server(toml: &Path) {
     std::fs::write(toml, text).unwrap();
 }
 
-/// The example settings, in `d/repo`, with `[foreman]` for acme-web when
+/// The example settings, in `d/repo`, with `[workshop]` for acme-web when
 /// `with_chat`.
 fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
@@ -354,7 +354,7 @@ fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
         with_a_server(&repo.join("industry.toml"));
         append(
             &repo.join("industry.toml"),
-            "\n[foreman]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+            "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
              app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
         );
@@ -558,7 +558,7 @@ fn gate_exits_78_without_chat() {
     let (code, out, err) = gate(Some("status --json"), &[Path::new("--repo"), &repo]);
     assert_eq!(code, 78, "{err}");
     assert!(out.is_empty(), "{out}");
-    assert!(err.contains("[foreman]"), "{err}");
+    assert!(err.contains("[workshop]"), "{err}");
 }
 
 #[test]
@@ -817,8 +817,8 @@ fn gate_usage_without_a_gateway_exits_78() {
         h.repo.join("factories/acme-web/models.json"),
     )
     .unwrap();
-    // The settings refuse this before the gate looks: `[foreman]` needs a gateway.
-    assert_stopped(h.usage(), "[foreman] needs a [gateway]");
+    // The settings refuse this before the gate looks: `[workshop]` needs a gateway.
+    assert_stopped(h.usage(), "[workshop] needs a [gateway]");
 }
 
 #[test]
@@ -866,7 +866,7 @@ fn gate_usage_exits_78_without_chat() {
     let repo = settings_repo(&d, false);
     assert_stopped(
         gate(Some("usage --json acme-web"), &[Path::new("--repo"), &repo]),
-        "[foreman]",
+        "[workshop]",
     );
 }
 
@@ -943,7 +943,7 @@ fn history_of(repo: &Path) -> (i32, String, String) {
     )
 }
 
-/// Settings with `[foreman]` and an `[archive]` dir that exists, as the gate
+/// Settings with `[workshop]` and an `[archive]` dir that exists, as the gate
 /// finds it on a host that set the archive up.
 fn archive_repo(d: &Dir) -> (PathBuf, PathBuf) {
     let repo = settings_repo(d, true);

@@ -56,7 +56,7 @@
 #                                           options is the choices separated by
 #                                           ' | ' - as few as a person can answer
 #                                           and each a thing the pass can then do,
-#                                           so the foreman offers them as buttons
+#                                           so the workshop offers them as buttons
 #   ask open                                this factory's unanswered asks, one
 #                                           a line: id, time, issue, question
 #                                           and options, separated by a tab

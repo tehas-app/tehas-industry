@@ -313,11 +313,11 @@ fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The shared layer with foreman's App key under its new name: one kept
+/// The shared layer with workshop's App key under its new name: one kept
 /// under the old name only is moved, and one under both names is left to a
 /// person when the two differ, since either could be the real one.
 fn renamed_app_key(text: &str, say: &mut impl FnMut(&str)) -> Result<String, String> {
-    let (new, old) = (settings::FOREMAN_APP_KEY, settings::OLD_APP_KEY);
+    let (new, old) = (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY);
     match (envfile::value_of(text, new), envfile::value_of(text, old)) {
         (_, None) => Ok(text.to_owned()),
         (Some(n), Some(o)) if n != o => Err(format!(
@@ -370,15 +370,15 @@ fn secrets<R: Runner, P: Prompt>(
     if s.millwright.is_some() {
         asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
     }
-    // Foreman's App key is the base64 of its .pem file, as industry's own
+    // Workshop's App key is the base64 of its .pem file, as industry's own
     // app key is kept. Each factory's MCP key is industry's: factory create
-    // gives it to the factory's server, and foreman reads with it.
-    if let Some(foreman) = &s.foreman {
+    // gives it to the factory's server, and workshop reads with it.
+    if let Some(workshop) = &s.workshop {
         text = renamed_app_key(&text, say)?;
-        asked.push(settings::FOREMAN_APP_KEY.to_owned());
-        asked.push(settings::FOREMAN_CLIENT_ID.to_owned());
-        asked.push(settings::FOREMAN_CLIENT_SECRET.to_owned());
-        generated.extend(foreman.factories.iter().map(|f| settings::mcp_key_env(f)));
+        asked.push(settings::WORKSHOP_APP_KEY.to_owned());
+        asked.push(settings::WORKSHOP_CLIENT_ID.to_owned());
+        asked.push(settings::WORKSHOP_CLIENT_SECRET.to_owned());
+        generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each
     // factory its dashboard key. Filing is optional, and with it a person
@@ -395,8 +395,8 @@ fn secrets<R: Runner, P: Prompt>(
             asked.push(settings::CONCIERGE_APP_KEY.to_owned());
         }
     }
-    // Foreman calls the gateway with millwright's key.
-    if s.millwright.is_some() || s.foreman.is_some() {
+    // Workshop calls the gateway with millwright's key.
+    if s.millwright.is_some() || s.workshop.is_some() {
         generated.push(settings::gateway_key_env(settings::MILLWRIGHT));
     }
     let mut missing = Vec::new();

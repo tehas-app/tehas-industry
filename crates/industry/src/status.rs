@@ -25,12 +25,12 @@ pub struct Snapshot {
     /// The turn's clock.
     pub at: Seconds,
     pub pools: Vec<Pool>,
-    /// Foreman's parts as the liveness check found them this turn; empty
-    /// without `[foreman]`. Default, so a snapshot written before this
+    /// Workshop's parts as the liveness check found them this turn; empty
+    /// without `[workshop]`. Default, so a snapshot written before this
     /// existed still reads.
     #[serde(default)]
     pub liveness: Vec<liveness::Part>,
-    /// The check's latest changes, oldest first, which foreman puts in the
+    /// The check's latest changes, oldest first, which workshop puts in the
     /// chat.
     #[serde(default)]
     pub alerts: Vec<liveness::Alert>,
@@ -40,7 +40,7 @@ pub struct Snapshot {
     /// everything is off.
     #[serde(default)]
     pub features: Vec<String>,
-    /// Each factory of `[foreman]` with the line's record its last pass
+    /// Each factory of `[workshop]` with the line's record its last pass
     /// left. Default, so a snapshot written before this existed still reads.
     #[serde(default)]
     pub lines: Vec<line::Line>,
@@ -345,7 +345,7 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
             .filter(|p| p.failing_since.is_some())
             .collect();
         if failing.is_empty() {
-            out.push(format!("foreman: all {} parts working", s.liveness.len()));
+            out.push(format!("workshop: all {} parts working", s.liveness.len()));
         }
         for p in failing {
             let since = p.failing_since.unwrap_or(s.at);

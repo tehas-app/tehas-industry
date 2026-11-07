@@ -1,5 +1,5 @@
 //! The factories' names on the tailnet: Caddy on the bridge address picks
-//! the factory by the name's second label from the right, and with `[foreman]`
+//! the factory by the name's second label from the right, and with `[workshop]`
 //! sends the chat's names to its container and each chat factory's `/mcp`
 //! to that factory's MCP server. The chat's site refuses the bridge, other
 //! than the bridge's own address (spec `2026-11-01-chat-messages.md`,
@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
-use industry::foreman::CONTAINER;
+use industry::workshop::CONTAINER;
 use industry::host::layout::Layout;
-use industry::host::names::{ConciergeNames, ForemanNames, REFUSED, Sites, apply, caddyfile};
+use industry::host::names::{ConciergeNames, WorkshopNames, REFUSED, Sites, apply, caddyfile};
 use industry::host::settings_phase::{PREFIX, concierge_address};
 
 fn root() -> PathBuf {
@@ -43,7 +43,7 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
         "{c}"
     );
     assert!(!c.contains("/mcp") && !c.contains("8082"), "{c}");
-    // The refusal is the chat's site alone, so without [foreman] there is none.
+    // The refusal is the chat's site alone, so without [workshop] there is none.
     assert!(!refuses(&c), "{c}");
 }
 
@@ -52,7 +52,7 @@ fn with_chat_its_names_go_to_the_container() {
     let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
     let s = site(&c, CHAT_SITE);
     assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
-    assert_eq!(CONTAINER, "foreman");
+    assert_eq!(CONTAINER, "workshop");
     assert!(
         s.contains("port 8490") && s.contains("resolvers 192.0.2.1:53"),
         "{s}"
@@ -88,8 +88,8 @@ fn on(a: Ipv4Addr, net: Ipv4Addr, prefix: u8) -> bool {
     u32::from(a) & mask == u32::from(net) & mask
 }
 
-fn chat() -> ForemanNames {
-    ForemanNames {
+fn chat() -> WorkshopNames {
+    WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
     }
@@ -197,7 +197,7 @@ fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
         assert!(rest.contains(&format!("name {f}.incus")) && rest.contains("port 8080"));
         assert!(!rest.contains("8082"), "{rest}");
     }
-    // A factory not in [foreman] keeps only the wildcard: no /mcp for it.
+    // A factory not in [workshop] keeps only the wildcard: no /mcp for it.
     assert_eq!(c.matches("handle /mcp {").count(), 2, "{c}");
 }
 
@@ -230,7 +230,7 @@ fn concierge_has_its_name() {
 
 #[test]
 fn managed_factory_gets_mcp_once() {
-    let chat = ForemanNames {
+    let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
     };
@@ -388,7 +388,7 @@ fn the_concierge_cannot_reach_a_dashboard_or_a_preview() {
 
 #[test]
 fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
-    let chat = ForemanNames {
+    let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".to_owned(), "only-chat".to_owned()],
     };
@@ -497,7 +497,7 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     );
     assert!(!h.ran("systemctl restart caddy") && !h.ran("apt-get") && !h.ran("systemctl enable"));
 
-    // [foreman] added: the file changes and Caddy is restarted for it.
+    // [workshop] added: the file changes and Caddy is restarted for it.
     let h = Host::default();
     assert!(
         apply(
