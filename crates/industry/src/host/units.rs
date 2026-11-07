@@ -7,13 +7,14 @@ use std::path::Path;
 use super::layout::Layout;
 
 /// The units `init` enables on every host.
-pub const ENABLE: [&str; 3] = [
+pub const ENABLE: [&str; 4] = [
     "industry-gateway.service",
     "industry-loop.service",
     "industry-pull.timer",
+    "industry-disk.timer",
 ];
 
-const ALWAYS: [(&str, &str); 4] = [
+const ALWAYS: [(&str, &str); 6] = [
     (
         "industry-gateway.service",
         include_str!("../../../../deploy/system/industry-gateway.service"),
@@ -21,6 +22,14 @@ const ALWAYS: [(&str, &str); 4] = [
     (
         "industry-loop.service",
         include_str!("../../../../deploy/system/industry-loop.service"),
+    ),
+    (
+        "industry-disk.service",
+        include_str!("../../../../deploy/system/industry-disk.service"),
+    ),
+    (
+        "industry-disk.timer",
+        include_str!("../../../../deploy/system/industry-disk.timer"),
     ),
     (
         "industry-pull.service",

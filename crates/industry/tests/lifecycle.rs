@@ -977,6 +977,7 @@ impl Dirs {
             archive: None,
             warehouse: None,
             fleet: None,
+            disk: Default::default(),
             developers: Default::default(),
             apps: Default::default(),
         };
