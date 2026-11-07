@@ -1,0 +1,514 @@
+//! `industry disk guard --once` against a fake host (issue #449, part 1):
+//! what it reads, what it says for each line, what it records, and that it
+//! acts on nothing. Every answer comes from a string.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use common::Host;
+use industry::disk::{self, Finding, Fs, State, Steps};
+use settings::{Disk, Settings};
+
+const SOURCE: &str = "/srv/pool";
+const GIB: u64 = 1024 * 1024 * 1024;
+const T: i64 = 1_763_000_000;
+
+const PS: &str = "acme-web-issue-12\t2.1GB (virtual 13.6GB)\nacme-web-docs\t12MB (virtual 300MB)\n";
+const STATS: &str = "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 120MB\n";
+const IMAGES: &str = "tehas/sandbox\tv0.24.6\tsha256:aaa\t2026-11-04 10:00:00 +0000 UTC\t11.5GB\n\
+tehas/sandbox\tv0.24.5\tsha256:bbb\t2026-11-03 10:00:00 +0000 UTC\t11.5GB\n";
+
+fn settings() -> Settings {
+    let factory = |name: &str| {
+        (
+            name.to_owned(),
+            settings::Factory {
+                name: name.to_owned(),
+                dir: PathBuf::from(format!("factories/{name}")),
+                tag: "v0.8.0".to_owned(),
+                pool: "main".to_owned(),
+                size: "small".to_owned(),
+                priority: decision::Priority::Normal,
+                machine: settings::FactoryMachine::default(),
+                budget: settings::Budget::default(),
+                tickets: None,
+                wizard: None,
+                release: None,
+            },
+        )
+    };
+    Settings {
+        backend: settings::Backend::Incus {
+            user: "tehas".to_owned(),
+            image: settings::IMAGE_DEFAULT.to_owned(),
+            source: settings::Source::Checkout {
+                platform: "/srv/tehas".to_owned(),
+            },
+        },
+        pools: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+        factories: BTreeMap::from([factory("acme-web"), factory("acme-docs")]),
+        gateway: None,
+        millwright: None,
+        workshop: None,
+        notes: Vec::new(),
+        concierge: None,
+        wizard: None,
+        mcp: None,
+        archive: None,
+        warehouse: None,
+        fleet: None,
+        disk: Disk::default(),
+        developers: Default::default(),
+        apps: Default::default(),
+    }
+}
+
+fn docker(factory: &str, cmd: &str) -> String {
+    format!("incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- docker {cmd}")
+}
+
+/// `df -Pk` of a file system of `total` bytes with `free` free.
+fn df(total: u64, free: u64) -> String {
+    format!(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme1n1 {} {} {} 50% /mnt/pool\n",
+        total / 1024,
+        (total - free) / 1024,
+        free / 1024
+    )
+}
+
+/// A host of `total` bytes with `free` free, both factories answering, each
+/// holding `held` bytes of the pool.
+fn host(total: u64, free: u64, held: u64) -> Host {
+    let h = Host::default();
+    h.answer(
+        "incus storage get default source",
+        0,
+        &format!("{SOURCE}\n"),
+    );
+    h.answer(&format!("df -Pk -- {SOURCE}"), 0, &df(total, free));
+    for f in ["acme-web", "acme-docs"] {
+        h.answer(
+            &format!("incus query /1.0/instances/{f}/state"),
+            0,
+            &format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{held},"total":0}}}}}}"#),
+        );
+        let (ps, stats, images) = if f == "acme-web" {
+            (PS, STATS, IMAGES)
+        } else {
+            ("", "", "")
+        };
+        h.answer(&docker(f, "ps"), 0, ps);
+        h.answer(&docker(f, "stats"), 0, stats);
+        h.answer(&docker(f, "images"), 0, images);
+    }
+    h
+}
+
+/// A disk of 1000 GiB at `percent` in use: big enough that no floor fires.
+fn at(percent: u64) -> Host {
+    let total = 1000 * GIB;
+    host(total, total * (100 - percent) / 100, 100 * GIB)
+}
+
+fn said(f: &Finding, text: &str) -> bool {
+    f.lines.iter().any(|l| l.contains(text))
+}
+
+fn steps(prune: State, hold: State, pause: State) -> Steps {
+    Steps { prune, hold, pause }
+}
+
+use State::{Off, On, Unknown};
+
+/// Each line, crossed on a fake host, gives a finding that says so.
+#[test]
+fn each_line_crossed_is_said() {
+    let s = settings();
+    for (percent, want, line) in [
+        (60, steps(Off, Off, Off), "prune: off"),
+        (76, steps(On, Off, Off), "prune: on"),
+        (86, steps(On, On, Off), "hold: on"),
+        (93, steps(On, On, On), "pause: on"),
+    ] {
+        let f = disk::read(&at(percent), &s, T, None);
+        assert_eq!(f.steps, want, "{percent}%: {:#?}", f.lines);
+        assert!(said(&f, line), "{percent}%: {:#?}", f.lines);
+        assert!(said(&f, &format!("{percent}% in use")), "{:#?}", f.lines);
+        assert!(f.unread.is_empty(), "{:#?}", f.unread);
+    }
+}
+
+/// A free-bytes floor fires beside the percentage, whichever comes first: a
+/// small disk at 70% has under 32 GiB free.
+#[test]
+fn a_floor_fires_before_the_percentage() {
+    let total = 100 * GIB;
+    let f = disk::read(&host(total, 30 * GIB, 10 * GIB), &settings(), T, None);
+    assert_eq!(f.steps, steps(On, Off, Off), "{:#?}", f.lines);
+    let f = disk::read(&host(total, 7 * GIB, 10 * GIB), &settings(), T, None);
+    assert_eq!(f.steps, steps(On, On, On), "{:#?}", f.lines);
+}
+
+/// The reading is of the file system that holds the pool, never of `/`.
+#[test]
+fn the_pool_s_file_system_is_read_not_root() {
+    let h = at(50);
+    let f = disk::read(&h, &settings(), T, None);
+    assert!(h.ran("incus storage get default source"));
+    assert!(h.ran(&format!("df -Pk -- {SOURCE}")));
+    let dfs: Vec<String> = h
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("df "))
+        .cloned()
+        .collect();
+    assert_eq!(dfs, vec![format!("df -Pk -- {SOURCE}")]);
+    let fs = f.fs.expect("read");
+    assert_eq!(fs.source, SOURCE);
+    assert_eq!(fs.mount, "/mnt/pool");
+}
+
+/// A step that is on stays on between its undo line and its fire line, and
+/// goes off at its undo line once the floor has its margin again.
+#[test]
+fn a_step_on_stays_on_until_its_undo_line() {
+    let s = settings();
+    let on = Finding {
+        steps: steps(On, On, Off),
+        ..disk::read(&at(86), &s, T - 60, None)
+    };
+    let f = disk::read(&at(82), &s, T, Some(&on));
+    assert_eq!(f.steps.hold, On, "82% is above hold's undo line of 80%");
+    let f = disk::read(&at(80), &s, T, Some(&on));
+    assert_eq!(f.steps.hold, Off, "{:#?}", f.lines);
+    // The same 82% with the step off before stays off: no line was crossed.
+    let off = Finding {
+        steps: steps(On, Off, Off),
+        ..on.clone()
+    };
+    assert_eq!(disk::read(&at(82), &s, T, Some(&off)).steps.hold, Off);
+}
+
+/// The hysteresis of a floor: the step stays on until the free bytes are
+/// back over the floor by the undo line's points of the disk.
+#[test]
+fn a_floor_has_its_margin_too() {
+    let line = Disk::default().hold;
+    let fs = |free| Fs {
+        source: SOURCE.to_owned(),
+        mount: "/mnt/pool".to_owned(),
+        total: 100 * GIB,
+        free,
+    };
+    // At the 80% undo line, but only 4 GiB over the 16 GiB floor: held on.
+    assert_eq!(disk::step(&line, &fs(20 * GIB), On), On);
+    // 5% of 100 GiB over the floor: off.
+    assert_eq!(disk::step(&line, &fs(21 * GIB + 5 * GIB), On), Off);
+    assert_eq!(disk::step(&line, &fs(17 * GIB), Off), Off);
+    assert_eq!(disk::step(&line, &fs(15 * GIB), Off), On);
+}
+
+/// A disk that cannot be read is no room: every step is unknown, and the
+/// finding says it could not read.
+#[test]
+fn a_pool_that_cannot_be_read_is_unknown_not_off() {
+    let h = at(50);
+    h.answer("incus storage get default source", 1, "");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.steps, steps(Unknown, Unknown, Unknown));
+    assert!(f.fs.is_none());
+    assert!(said(&f, "the disk could not be read"), "{:#?}", f.lines);
+    assert!(said(&f, "could not read: pool default"), "{:#?}", f.lines);
+    assert!(!said(&f, ": off"), "{:#?}", f.lines);
+
+    let h = at(50);
+    h.answer(&format!("df -Pk -- {SOURCE}"), 0, "Filesystem\n");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.steps, steps(Unknown, Unknown, Unknown));
+}
+
+/// A failed `docker stats` is a failure in the finding, never "nothing
+/// wrote": no writer is named and the finding says who writes is unknown.
+#[test]
+fn a_failed_docker_stats_says_it_could_not_read() {
+    let h = at(50);
+    h.answer(&docker("acme-web", "stats"), 1, "");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.writer, None);
+    assert!(
+        said(
+            &f,
+            "who writes is unknown in acme-web: docker stats could not be read"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with("acme-web: docker stats")),
+        "{:#?}",
+        f.unread
+    );
+    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+    assert!(!web.stats_read);
+    assert!(web.containers.iter().all(|c| c.written.is_none()));
+}
+
+/// The writer is the container that wrote most, since the last reading when
+/// it was in it.
+#[test]
+fn the_writer_is_the_container_that_wrote_most() {
+    let s = settings();
+    let f = disk::read(&at(50), &s, T - 60, None);
+    let w = f.writer.clone().expect("a writer");
+    assert_eq!(
+        (w.factory.as_str(), w.container.as_str()),
+        ("acme-web", "acme-web-issue-12")
+    );
+    assert_eq!(w.written, 34_700_000_000);
+    assert_eq!(w.since, None);
+    assert!(
+        said(&f, "writing most: acme-web's acme-web-issue-12"),
+        "{:#?}",
+        f.lines
+    );
+
+    // A minute later the docs server wrote 1 GB more, the cycle nothing.
+    let h = at(50);
+    h.answer(
+        &docker("acme-web", "stats"),
+        0,
+        "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 1.12GB\n",
+    );
+    let next = disk::read(&h, &s, T, Some(&f));
+    let w = next.writer.expect("a writer");
+    assert_eq!(w.container, "acme-web-docs");
+    assert_eq!(w.written, 1_000_000_000);
+    assert_eq!(w.since, Some(T - 60));
+}
+
+/// When every factory's share is known and is under half of what is in use,
+/// the finding says most of the disk belongs to others.
+#[test]
+fn the_finding_says_when_others_hold_most_of_the_disk() {
+    let total = 1000 * GIB;
+    let f = disk::read(&host(total, total / 2, 50 * GIB), &settings(), T, None);
+    assert!(
+        said(&f, "the factories hold 100.0 GiB of the 500.0 GiB in use"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        said(&f, "is held by tenants industry does not manage"),
+        "{:#?}",
+        f.lines
+    );
+
+    let f = disk::read(&host(total, total / 2, 200 * GIB), &settings(), T, None);
+    assert!(
+        !said(&f, "tenants industry does not manage"),
+        "{:#?}",
+        f.lines
+    );
+
+    // A pool that does not report usage leaves the share unknown, not zero.
+    let h = host(total, total / 2, 50 * GIB);
+    h.answer(
+        "incus query /1.0/instances/acme-docs/state",
+        0,
+        r#"{"disk":{}}"#,
+    );
+    let f = disk::read(&h, &settings(), T, None);
+    assert!(
+        said(
+            &f,
+            "how much of the disk the factories hold is unknown: no usage for acme-docs"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        !said(&f, "tenants industry does not manage"),
+        "{:#?}",
+        f.lines
+    );
+}
+
+/// No action of any kind: every call the turn made is a read. A later part
+/// that adds one has to change this list on purpose.
+#[test]
+fn nothing_is_acted_on() {
+    let h = at(95);
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.steps, steps(On, On, On));
+    let reads = [
+        "incus storage get default source",
+        &format!("df -Pk -- {SOURCE}"),
+        "incus query /1.0/instances/",
+        &docker("acme-web", "ps --size"),
+        &docker("acme-web", "stats --no-stream"),
+        &docker("acme-web", "images --no-trunc"),
+        &docker("acme-docs", "ps --size"),
+        &docker("acme-docs", "stats --no-stream"),
+        &docker("acme-docs", "images --no-trunc"),
+    ];
+    for call in h.calls.borrow().iter() {
+        assert!(
+            reads.iter().any(|r| call.starts_with(r)),
+            "not a read: {call}"
+        );
+        for word in [
+            "prune", "pause", "rm", "kill", "stop", "limit", "drain", "clean", "set",
+        ] {
+            assert!(
+                !call.split_whitespace().any(|w| w == word),
+                "{word} in {call}"
+            );
+        }
+    }
+}
+
+/// The finding is written whole and read back the same, and its time tells
+/// a stale one from a quiet host.
+#[test]
+fn the_finding_is_recorded_and_ages() {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "industry-disk-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(disk::load(&dir).unwrap(), None);
+    let f = disk::read(&at(60), &settings(), T, None);
+    disk::save(&dir, &f).unwrap();
+    let back = disk::load(&dir).unwrap().expect("written");
+    assert_eq!(back, f);
+    assert!(!dir.join(format!("{}.tmp", disk::FINDING)).exists());
+    let text = std::fs::read_to_string(dir.join(disk::FINDING)).unwrap();
+    assert!(text.contains(r#""prune": "off""#), "{text}");
+
+    assert!(back.fresh(T + disk::STALE_AFTER));
+    assert!(!back.fresh(T + disk::STALE_AFTER + 1));
+
+    std::fs::write(dir.join(disk::FINDING), "{").unwrap();
+    assert!(disk::load(&dir).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn docker_sizes_read_in_bytes() {
+    for (text, want) in [
+        ("0B", Some(0)),
+        ("512B", Some(512)),
+        ("1.2kB", Some(1200)),
+        ("11.5GB", Some(11_500_000_000)),
+        ("34.7GB", Some(34_700_000_000)),
+        ("2TB", Some(2_000_000_000_000)),
+        ("512MiB", Some(512 * 1024 * 1024)),
+        ("1.5GiB", Some(1_610_612_736)),
+        ("12", None),
+        ("GB", None),
+        ("-1GB", None),
+        ("1.2 bananas", None),
+        ("", None),
+    ] {
+        assert_eq!(disk::bytes(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn docker_lines_parse_or_are_refused() {
+    assert_eq!(
+        disk::parse_ps(PS).unwrap(),
+        vec![
+            ("acme-web-issue-12".to_owned(), 2_100_000_000),
+            ("acme-web-docs".to_owned(), 12_000_000),
+        ]
+    );
+    assert!(disk::parse_ps("acme-web-docs 12MB\n").is_err());
+    assert_eq!(
+        disk::parse_stats("acme-web-issue-12\t1.2GB / 34.7GB\nstarting\t-- / --\n").unwrap(),
+        vec![
+            ("acme-web-issue-12".to_owned(), Some(34_700_000_000)),
+            ("starting".to_owned(), None),
+        ]
+    );
+    assert!(disk::parse_stats("acme-web-issue-12\tlots\n").is_err());
+    let images = disk::parse_images(IMAGES).unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].tag, "v0.24.6");
+    assert_eq!(images[0].bytes, 11_500_000_000);
+    assert!(disk::parse_images("tehas/sandbox\tv1\n").is_err());
+    assert_eq!(disk::parse_ps("").unwrap(), vec![]);
+}
+
+/// A docker line that does not parse makes that read a failure, not a
+/// shorter list.
+#[test]
+fn a_docker_answer_that_does_not_parse_is_unread() {
+    let h = at(50);
+    h.answer(&docker("acme-docs", "ps"), 0, "garbage\n");
+    let f = disk::read(&h, &settings(), T, None);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with("acme-docs: docker ps")),
+        "{:#?}",
+        f.unread
+    );
+}
+
+#[test]
+fn df_reads_the_pool_s_line() {
+    let fs = disk::parse_df(SOURCE, &df(100 * GIB, 25 * GIB)).unwrap();
+    assert_eq!(fs.total, 100 * GIB);
+    assert_eq!(fs.free, 25 * GIB);
+    assert_eq!(fs.percent(), 75);
+    assert!(disk::parse_df(SOURCE, "Filesystem\n").is_err());
+    assert!(disk::parse_df(SOURCE, "h\n/dev/x a b c d /m\n").is_err());
+    // A file system that says it has no size reads as full.
+    let empty = Fs {
+        total: 0,
+        free: 0,
+        ..fs
+    };
+    assert_eq!(empty.percent(), 100);
+}
+
+/// The binary takes only `--once`, and refuses malformed settings with 78
+/// before it reads anything.
+#[test]
+fn the_command_takes_once_and_fails_closed() {
+    let bin = env!("CARGO_BIN_EXE_industry");
+    let dir = std::env::temp_dir().join(format!("industry-disk-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = dir.display().to_string();
+    let run = |args: &[&str]| {
+        std::process::Command::new(bin)
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(
+        run(&["disk", "guard", "--repo", &d, "--state", &d]),
+        Some(64)
+    );
+    assert_eq!(
+        run(&["disk", "guard", "--once", "--repo", &d, "--state", &d]),
+        Some(78)
+    );
+    assert!(!dir.join(disk::FINDING).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

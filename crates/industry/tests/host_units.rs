@@ -101,3 +101,31 @@ fn a_pull_rewrites_the_units_as_root() {
         "{pull}"
     );
 }
+
+/// The disk guard's unit is one turn, started by its timer every minute, and
+/// asks for nothing but a read: no secret, its own state directory.
+#[test]
+fn the_disk_guard_is_a_oneshot_turn_on_a_timer() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let units = units(&l, &l.settings(), None);
+    let find = |name: &str| {
+        units
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| panic!("{name} is not written"))
+    };
+    let service = find("industry-disk.service");
+    assert!(service.contains("\nType=oneshot\n"), "{service}");
+    assert!(
+        service.contains(
+            "\nExecStart=/tmp/x/usr/local/bin/industry disk guard --once --repo /tmp/x/var/lib/industry/settings --state /tmp/x/var/lib/industry/state/disk\n"
+        ),
+        "{service}"
+    );
+    assert!(service.contains("\nStateDirectory=industry/state/disk\n"));
+    assert!(!service.contains("LoadCredential"), "{service}");
+    let timer = find("industry-disk.timer");
+    assert!(timer.contains("\nOnUnitActiveSec=1min\n"), "{timer}");
+    assert!(ENABLE.contains(&"industry-disk.timer"));
+}
