@@ -112,6 +112,13 @@ pub struct Factory {
     /// existed still reads.
     #[serde(default)]
     pub analytics: Option<String>,
+    /// tehas's release and the pi-rukas version its cycles run, each with
+    /// the newest one and whether it is behind, from this turn's fresh
+    /// status read. None when the factory did not answer, answered stale or
+    /// runs a tehas that does not say; a value it does not know stays
+    /// none. Default, so a snapshot written before this existed still reads.
+    #[serde(default)]
+    pub versions: Option<factory_api::Versions>,
 }
 
 fn priority_word(p: Priority) -> &'static str {
@@ -157,6 +164,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         limit_at: memory.sent.get(&f.name).map(|s| s.at),
                         hold: None,
                         analytics: None,
+                        versions: memory.versions.get(&f.name).cloned(),
                     }
                 })
                 .collect();
@@ -256,6 +264,32 @@ impl Snapshot {
     }
 }
 
+/// A factory's versions in one line: what it runs, then the newest and
+/// whether it is behind. What the factory does not know reads as unknown.
+pub fn versions_line(v: &factory_api::Versions) -> String {
+    fn one(name: &str, runs: Option<&str>, latest: Option<&str>, behind: Option<bool>) -> String {
+        let runs = runs.unwrap_or("unknown");
+        let latest = latest.unwrap_or("unknown");
+        match behind {
+            Some(true) => format!("{name} {runs}, behind {latest}"),
+            Some(false) => format!("{name} {runs}, the latest"),
+            None => format!("{name} {runs}, latest {latest}, behind unknown"),
+        }
+    }
+    let p = &v.platform;
+    let r = &v.rukas;
+    format!(
+        "{}; {}",
+        one("tehas", p.release.as_deref(), p.latest.as_deref(), p.behind),
+        one(
+            "pi-rukas",
+            r.version.as_deref(),
+            r.latest.as_deref(),
+            r.behind
+        )
+    )
+}
+
 /// The snapshot for a person, read at `now`. With `usage`, the token totals
 /// are added below the pools in a block of their own, laid out by
 /// `usage::render`; the snapshot's own view does not depend on them.
@@ -313,6 +347,9 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                     "", f.tag, f.name
                 ));
             }
+            if let Some(v) = &f.versions {
+                out.push(format!("  {:width$}  {}", "", versions_line(v)));
+            }
             if let Some(h) = &f.hold {
                 out.push(format!("  {:width$}  held: {}", "", h.line()));
             }
@@ -356,6 +393,19 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 p.why.as_deref().unwrap_or("")
             ));
         }
+    }
+    let behind: Vec<&str> = s
+        .pools
+        .iter()
+        .flat_map(|p| &p.factories)
+        .filter(|f| f.versions.as_ref().and_then(|v| v.rukas.behind) == Some(true))
+        .map(|f| f.name.as_str())
+        .collect();
+    if !behind.is_empty() {
+        out.push(format!(
+            "behind pi-rukas, its image did not follow it: {}",
+            behind.join(", ")
+        ));
     }
     if !s.features.is_empty() {
         out.push(format!("features: {}", s.features.join(", ")));

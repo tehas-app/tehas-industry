@@ -509,6 +509,7 @@ fn factory(name: &str) -> industry::status::Factory {
         limit_at: Some(T),
         hold: None,
         analytics: None,
+        versions: None,
     }
 }
 
