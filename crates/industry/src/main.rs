@@ -947,7 +947,7 @@ async fn factory(
                             say("no ssh_keys in [machine] of factory.toml: a login that reached the source does not reach this machine");
                         }
                         say(&format!(
-                            "adopted; the timers and paths are stopped. The product's clone is as the source left it: if create stops at the gates, fast-forward it (tehas#1184). Next: sudo industry factory create {name}"
+                            "adopted; the timers and paths are stopped. The product's clone is as the source left it: create fast-forwards it through tehas setup from a tehas v0.25.0 or later release; on an older release or a tehas checkout, if create stops at the gates, fast-forward it as the factory's user. Next: sudo industry factory create {name}"
                         ));
                         if let Some(note) = industry::create::panel_note(&s, name) {
                             say(&note);
