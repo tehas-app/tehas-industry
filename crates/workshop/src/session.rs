@@ -9,7 +9,7 @@
 //! The session also carries out a shift change, once the pacer asks for one:
 //! the handover turn gives no lines, and the next pi starts from it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
@@ -232,6 +232,7 @@ impl Session {
             turn: Turn::default(),
             shift_id: None,
             skills_commit: None,
+            skill_repos: BTreeMap::new(),
             calls: HashMap::new(),
             transcript: None,
             pi_tx,
@@ -315,6 +316,9 @@ struct Keeper {
     shift_id: Option<i64>,
     /// The skills this pi started with, if the commit is known.
     skills_commit: Option<String>,
+    /// The commit of each other repository whose skills this pi started
+    /// with, by repository.
+    skill_repos: BTreeMap<String, String>,
     /// The head of each tool call this pi started and has not ended, by id.
     calls: HashMap<String, String>,
     /// Counts the processes started, so a record of an earlier one is not
@@ -570,6 +574,9 @@ impl Keeper {
         let commit = std::fs::read_to_string(self.spec.skills.join("COMMIT"))
             .ok()
             .and_then(|t| shift::skills_commit(&t));
+        let repos = std::fs::read_to_string(self.spec.skills.join(settings::SKILL_REPOS_FILE))
+            .map(|t| shift::skill_repos(&t))
+            .unwrap_or_default();
         let mark = leftovers::mark(&self.spec.factory);
         let mut command = Command::new(&self.spec.program);
         command
@@ -614,10 +621,11 @@ impl Keeper {
         self.turn = Turn::default();
         self.shift_id = self
             .store
-            .open_shift(&self.spec.factory, now(), commit.as_deref())
+            .open_shift(&self.spec.factory, now(), commit.as_deref(), &repos)
             .inspect_err(|e| eprintln!("industry-workshop: {}: {e}", self.spec.factory))
             .ok();
         self.skills_commit = commit;
+        self.skill_repos = repos;
         self.first_out = None;
         self.steers.clear();
         self.queue.clear();
@@ -821,7 +829,13 @@ impl Keeper {
                 .append(true)
                 .mode(0o600)
                 .open(dir.join(format!("{}.jsonl", self.spec.factory)))?;
-            let record = shift::record(end, now(), handover, self.skills_commit.as_deref());
+            let record = shift::record(
+                end,
+                now(),
+                handover,
+                self.skills_commit.as_deref(),
+                &self.skill_repos,
+            );
             writeln!(f, "{}", self.spec.scrub.clean(&record))
         });
         if let Err(e) = written {

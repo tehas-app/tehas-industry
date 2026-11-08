@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -272,8 +273,12 @@ fn before_last_is_where_the_last_lines_start() {
 fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
     let d = dir();
     let store = Store::open(&d.db()).unwrap();
-    let first = store.open_shift("alpha", 100, Some("abc")).unwrap();
-    let second = store.open_shift("alpha", 200, None).unwrap();
+    let first = store
+        .open_shift("alpha", 100, Some("abc"), &BTreeMap::new())
+        .unwrap();
+    let second = store
+        .open_shift("alpha", 200, None, &BTreeMap::new())
+        .unwrap();
     assert_ne!(first, second);
     store.add_skill_read(first, "millwright/SKILL.md").unwrap();
     store.add_skill_read(first, "millwright/SKILL.md").unwrap();
@@ -318,6 +323,50 @@ fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
 }
 
 #[test]
+fn a_shift_keeps_the_commit_of_each_skills_repository() {
+    let d = dir();
+    let store = Store::open(&d.db()).unwrap();
+    let repos = BTreeMap::from([
+        (
+            "acme/skills".to_owned(),
+            "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b".to_owned(),
+        ),
+        (
+            "other/more".to_owned(),
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        ),
+    ]);
+    let with = store.open_shift("alpha", 100, Some("abc"), &repos).unwrap();
+    let without = store
+        .open_shift("alpha", 200, Some("abc"), &BTreeMap::new())
+        .unwrap();
+    assert_eq!(store.shift_skill_repos(with).unwrap(), repos);
+    assert!(store.shift_skill_repos(without).unwrap().is_empty());
+}
+
+#[test]
+fn a_store_from_before_skills_repositories_opens_and_records_them() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.db()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE shifts (id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+             started INTEGER NOT NULL, ended INTEGER, why TEXT, minutes INTEGER, peak INTEGER,
+             skills TEXT);
+         INSERT INTO shifts (factory, started, skills) VALUES ('alpha', 1, 'abc');",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.db()).unwrap();
+    let repos = BTreeMap::from([(
+        "acme/skills".to_owned(),
+        "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b".to_owned(),
+    )]);
+    let id = store.open_shift("alpha", 2, None, &repos).unwrap();
+    assert_eq!(store.shift_skill_repos(id).unwrap(), repos);
+    assert!(store.shift_skill_repos(1).unwrap().is_empty());
+}
+
+#[test]
 fn a_store_from_before_shifts_keeps_its_lines() {
     let d = dir();
     let old = rusqlite::Connection::open(d.db()).unwrap();
@@ -329,7 +378,7 @@ fn a_store_from_before_shifts_keeps_its_lines() {
     .unwrap();
     drop(old);
     let store = Store::open(&d.db()).unwrap();
-    assert!(store.open_shift("alpha", 1, None).is_ok());
+    assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
     let db = rusqlite::Connection::open(d.db()).unwrap();
     let kept: i64 = db
         .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))

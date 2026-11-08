@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 use workshop::session::SYSTEM;
 use workshop::shift::{
     FIRST_TOOLS, HANDOVER_MAX, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright, record,
-    skills_commit,
+    skill_repos, skills_commit,
 };
 
 fn end() -> ShiftEnd {
@@ -56,7 +58,13 @@ fn cut_never_splits_a_character() {
 
 #[test]
 fn a_record_is_one_line_of_json() {
-    let line = record(&end(), 1_793_281_522, Some("line one\nline two"), None);
+    let line = record(
+        &end(),
+        1_793_281_522,
+        Some("line one\nline two"),
+        None,
+        &BTreeMap::new(),
+    );
     assert!(!line.contains('\n'), "{line}");
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["ended"], 1_793_281_522);
@@ -69,7 +77,7 @@ fn a_record_is_one_line_of_json() {
 
 #[test]
 fn a_record_names_what_filled_the_context_before_the_first_pass_ended() {
-    let v: Value = serde_json::from_str(&record(&end(), 1, None, None)).unwrap();
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, None, &BTreeMap::new())).unwrap();
     assert_eq!(v["first_size"], 15200);
     assert_eq!(
         v["first_tools"],
@@ -109,7 +117,8 @@ fn a_record_without_a_handover_says_null() {
         first_tools: Vec::new(),
         ..end()
     };
-    let v: Value = serde_json::from_str(&record(&shift_end, 1, None, None)).unwrap();
+    let v: Value =
+        serde_json::from_str(&record(&shift_end, 1, None, None, &BTreeMap::new())).unwrap();
     assert_eq!(v["why"], "context");
     assert_eq!(v["start_size"], Value::Null);
     assert_eq!(v["first_size"], Value::Null);
@@ -182,9 +191,10 @@ fn system_says_how_to_regain_the_skill() {
 #[test]
 fn a_record_names_the_skills_of_its_shift() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
-    let v: Value = serde_json::from_str(&record(&end(), 1, None, Some(commit))).unwrap();
+    let v: Value =
+        serde_json::from_str(&record(&end(), 1, None, Some(commit), &BTreeMap::new())).unwrap();
     assert_eq!(v["skills"], commit);
-    let v: Value = serde_json::from_str(&record(&end(), 1, None, None)).unwrap();
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, None, &BTreeMap::new())).unwrap();
     assert_eq!(v["skills"], Value::Null);
 }
 
@@ -199,4 +209,32 @@ fn only_a_full_commit_counts_as_the_skills_commit() {
     assert_eq!(skills_commit("0123456"), None);
     assert_eq!(skills_commit(&commit.to_uppercase()), None);
     assert_eq!(skills_commit(&format!("x{commit}")), None);
+}
+
+#[test]
+fn a_record_names_the_commit_of_each_skills_repository_beside_the_releases() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let theirs = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+    let repos = BTreeMap::from([("acme/skills".to_owned(), theirs.to_owned())]);
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, Some(commit), &repos)).unwrap();
+    assert_eq!(v["skills"], commit);
+    assert_eq!(v["skill_repos"]["acme/skills"], theirs);
+    let v: Value = serde_json::from_str(&record(&end(), 1, None, None, &BTreeMap::new())).unwrap();
+    assert_eq!(v["skill_repos"], serde_json::json!({}));
+}
+
+#[test]
+fn only_a_full_commit_counts_for_a_skills_repository() {
+    let theirs = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+    let text = format!(
+        "# record\nacme/skills {theirs} v1.0.0 deploy\n\
+         other/short 3f2a9c1 v1.0.0 tidy\n\
+         other/upper {} v1.0.0 tidy\n",
+        theirs.to_uppercase()
+    );
+    assert_eq!(
+        skill_repos(&text),
+        BTreeMap::from([("acme/skills".to_owned(), theirs.to_owned())])
+    );
+    assert!(skill_repos("").is_empty());
 }

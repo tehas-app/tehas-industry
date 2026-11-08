@@ -169,6 +169,18 @@ pub trait Runner {
         let _ = bound;
         self.ask(program, args)
     }
+    /// `ask_env`, waiting up to `bound`: for a download whose output is
+    /// needed, such as a repository's tarball. A fake keeps `ask_env`.
+    fn ask_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let _ = bound;
+        self.ask_env(program, args, env)
+    }
     /// Let `time` pass between two questions. A fake lets none pass.
     fn pause(&self, time: Duration) {
         let _ = time;
@@ -223,6 +235,20 @@ impl Runner for System {
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
+        bounded(program, command, None, bound)
+    }
+
+    fn ask_env_within(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        bound: Duration,
+    ) -> io::Result<Output> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         bounded(program, command, None, bound)
     }
 
