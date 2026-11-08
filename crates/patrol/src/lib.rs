@@ -24,6 +24,7 @@ pub mod provenance;
 pub mod record;
 pub mod sandbox;
 pub mod scan;
+pub mod severity;
 pub mod targets;
 
 use std::io::Read;
@@ -150,6 +151,9 @@ pub struct Candidate {
     /// call analysis.
     pub reach: Reach,
     pub severity_inputs: SeverityInputs,
+    /// The backlog's level, from [`severity::of`]: what the finding is
+    /// filed with.
+    pub severity: severity::Severity,
 }
 
 /// Whether a target's code reaches an advisory (spec, "What a finding
@@ -183,7 +187,7 @@ impl Reach {
     }
 }
 
-/// What the severity is worked out from, later (spec, "Severity").
+/// What the severity is worked out from (spec, "Severity").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SeverityInputs {
     /// The scanner's highest CVSS base score for the advisory, as it wrote
