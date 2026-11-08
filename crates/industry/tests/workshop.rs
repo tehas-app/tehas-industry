@@ -2111,3 +2111,60 @@ fn chat_create_is_refused_with_the_way_on() {
     assert!(err.contains("upgrade to v0.13.1 first"), "{err}");
     assert!(err.contains("From the chat to foreman"), "{err}");
 }
+
+#[test]
+fn the_patrol_scan_user_and_its_one_sudo_rule() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let user = position(
+        &ran,
+        "useradd --system --user-group --no-create-home --home-dir /var/lib/patrol-scan \
+         --shell /usr/sbin/nologin patrol-scan",
+    );
+    let home = position(
+        &ran,
+        "install -d -m 0700 -o patrol-scan -g patrol-scan /var/lib/patrol-scan",
+    );
+    // The patrol's folder is not in the workshop's state, which the scan
+    // user cannot enter, and the scan user reads it through its group.
+    let dir = position(
+        &ran,
+        "install -d -m 2750 -o millwright -g patrol-scan /var/lib/industry-patrol",
+    );
+    assert!(user < home && home < dir, "{ran:#?}");
+
+    let new = "/etc/sudoers.d/.industry-patrol.new";
+    let put = position(&ran, &format!("put {new} root:root 0440"));
+    let check = position(&ran, &format!("visudo -cf {new}"));
+    let mv = position(&ran, &format!("mv -f {new} /etc/sudoers.d/industry-patrol"));
+    assert!(put < check && check < mv, "{ran:#?}");
+    let rule = f.input_of(&format!("put {new}")).unwrap();
+    assert!(
+        rule.contains(
+            "\nmillwright ALL = (root) NOPASSWD: /usr/local/bin/industry-patrol sandbox *\n"
+        ),
+        "{rule}"
+    );
+}
+
+#[test]
+fn a_patrol_rule_visudo_refuses_is_never_put_in_place() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.fails
+        .borrow_mut()
+        .push("incus exec workshop -- visudo".to_owned());
+    assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("/etc/sudoers.d/industry-patrol") && l.contains("mv -f")),
+        "{ran:#?}"
+    );
+}

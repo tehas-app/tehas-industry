@@ -16,6 +16,8 @@ factory-api = { path = "../factory-api" }
 # fleet does not depend back on this crate.
 fleet = { path = "../fleet" }
 gateway = { path = "../gateway" }
+# The patrol's scan user and sudoers rule, which `workshop create` makes.
+patrol = { path = "../patrol" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
