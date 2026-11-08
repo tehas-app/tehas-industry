@@ -50,7 +50,11 @@ A factory's settings come from two places. Run every script with
    - `MW_PASS_MAX_AGE`, optional: the seconds after which the industry
      loop reports this factory's millwright stopped, with no pass finished
      (three pass intervals when unset, from one interval to 86400). The
-     scripts do not read it either.
+     scripts do not read it either. In the workshop a run open longer than
+     this is ended.
+   - `MW_COMMAND_TIMEOUT`, optional: the seconds one shell command of the
+     workshop's session may run before it is killed with all it started
+     (600 when unset, from 10 to 3600). The workshop's own shell reads it.
 
    Beside it, `millwright.md` holds notes about this factory only, in prose:
    who decides what, what is held and why, quirks of its product. Every pass

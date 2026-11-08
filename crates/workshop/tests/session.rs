@@ -202,6 +202,8 @@ fn start_telling(
         skills,
         scrub,
         passed,
+        shell: None,
+        pass_max_age: None,
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(spec, store.clone(), Schedule::default(), shift, notify);
@@ -270,6 +272,8 @@ async fn new_lines_are_announced() {
         skills: dir.0.join("skills"),
         scrub: Scrub::default(),
         passed: None,
+        shell: None,
+        pass_max_age: None,
     };
     let (notify, mut heard) = broadcast::channel(64);
     let session = Session::start(
@@ -840,6 +844,8 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             skills: d.0.join("skills"),
             scrub: Scrub::default(),
             passed: None,
+            shell: None,
+            pass_max_age: None,
         };
         sessions.push((
             log,
@@ -1930,6 +1936,8 @@ fn start_fed(settings: &str, started: &str) -> (Running, PathBuf) {
         skills: dir.0.join("skills"),
         scrub: Scrub::default(),
         passed: None,
+        shell: None,
+        pass_max_age: None,
     };
     let (notify, _) = broadcast::channel(64);
     let session = Session::start(
