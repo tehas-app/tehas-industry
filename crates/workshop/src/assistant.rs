@@ -523,6 +523,10 @@ pub fn messages(view: &Value) -> Vec<Value> {
                 Some("say" | "assistant" | "propose" | "edit")
             )
         })
+        // A turn that failed is kept in the chat as NO_ANSWER for the person
+        // to read. It is not the assistant's own words: sent back as such,
+        // the model learns from it to answer that it cannot answer.
+        .filter(|r| !(r["kind"] == "assistant" && r["text"] == NO_ANSWER))
         .collect();
     let skip = rows.len().saturating_sub(DIALOG_MAX);
     for r in rows.into_iter().skip(skip) {
