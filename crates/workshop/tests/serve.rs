@@ -497,7 +497,35 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web"}])
+        json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web",
+                "origin": "http://acme-web.example.org"}])
+    );
+
+    // The factory's own site answers the host bridge, with its ticket pages.
+    let (status, headers, body) = s
+        .request(
+            "GET",
+            "acme-web.example.org",
+            "/host/bridge.json",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers["cache-control"], "no-store");
+    let bridge: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(bridge["ticketLink"], "/host/ticket/{n}", "{body}");
+    // Its page hands off to the landing site, as the chat's does.
+    let (status, headers, _) = s
+        .request("GET", "acme-web.example.org", "/host/ticket/9", None, None)
+        .await;
+    assert_eq!(status, 303);
+    assert!(
+        headers["location"]
+            .to_str()
+            .unwrap()
+            .starts_with("http://industry.example.org/auth/pass?state="),
+        "{headers:?}"
     );
 
     // The queue is read from GitHub, and the rule marks #9.

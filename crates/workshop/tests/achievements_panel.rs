@@ -127,7 +127,7 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
         kept,
         tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
-            chat: None,
+            landing: None,
             repos: &repos,
         },
         factories: &[WEB.to_owned(), API.to_owned()],
@@ -143,7 +143,7 @@ fn factory_page(cards: &Cards, kept: &Kept, name: &str) -> String {
         kept,
         tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
-            chat: None,
+            landing: None,
             repos: &BTreeMap::new(),
         },
         factories: &[name.to_owned()],
@@ -407,7 +407,7 @@ fn a_factory_the_page_has_never_read_says_so() {
         kept: &kept,
         tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
-            chat: None,
+            landing: None,
             repos: &repos,
         },
         factories: &["stranger".to_owned()],
@@ -1475,7 +1475,7 @@ fn landed_with_repo(repo: &str) -> String {
         kept: &Kept::default(),
         tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
-            chat: None,
+            landing: None,
             repos: &repos,
         },
         factories: &[WEB.to_owned()],
@@ -1516,7 +1516,7 @@ fn run(n: u64, s: i64) -> Value {
 }
 
 #[test]
-fn with_the_chat_site_known_the_title_links_to_the_ticket_page() {
+fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let cards = cards_of(vec![card(1, WEB)]);
     let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
     let html = achievements::section(&Panel::Read {
@@ -1524,14 +1524,15 @@ fn with_the_chat_site_known_the_title_links_to_the_ticket_page() {
         kept: &Kept::default(),
         tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
-            chat: Some("https://chat.example.org/"),
+            landing: Some("https://industry.example.org/"),
             repos: &repos,
         },
         factories: &[WEB.to_owned()],
         tabs: false,
         now: now(),
     });
-    let page = format!("href=\"https://chat.example.org/{WEB}/ticket/1\"");
+    // On the factory's own site, under the host bridge.
+    let page = format!("href=\"https://{WEB}.example.org/host/ticket/1\"");
     assert!(html.contains(&page), "{html}");
     assert!(!html.contains("github.com"), "{html}");
 }

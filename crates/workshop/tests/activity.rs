@@ -148,7 +148,7 @@ fn actions_in_one_second_keep_the_order_they_were_logged() {
 fn no_links() -> TicketLinks<'static> {
     static NONE: BTreeMap<String, String> = BTreeMap::new();
     TicketLinks {
-        chat: None,
+        landing: None,
         repos: &NONE,
     }
 }
@@ -161,7 +161,7 @@ fn drawn(acts: Vec<Act>) -> String {
         },
         &names(&["api", "web"]),
         &TicketLinks {
-            chat: Some("https://chat.example.org"),
+            landing: Some("https://industry.example.org"),
             repos: &BTreeMap::from([("web".to_owned(), "acme/web".to_owned())]),
         },
         1_000_000,
@@ -198,7 +198,7 @@ fn a_ticket_links_to_its_ticket_page_when_its_factory_has_one() {
         a(3, 3, "api", 0, "limit", "cleared the limit"),
     ]);
     assert!(
-        html.contains("href=\"https://chat.example.org/web/ticket/12\""),
+        html.contains("href=\"https://web.example.org/host/ticket/12\""),
         "{html}"
     );
     assert!(

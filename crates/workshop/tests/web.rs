@@ -995,7 +995,7 @@ async fn factories_lists_tabs_and_who_waits() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": false, "repo": null}])
+        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null}])
     );
     s.store
         .append(
@@ -1012,7 +1012,7 @@ async fn factories_lists_tabs_and_who_waits() {
     let (_, body) = s.ask("GET", "/api/factories", None, None).await;
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": true, "repo": null}])
+        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null}])
     );
 }
 
@@ -1174,15 +1174,18 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
     let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
-    let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
-            origin: format!("http://{LANDING}"),
-        },
-        gh,
-    ));
+    let auth = Arc::new(
+        Auth::new(
+            Oauth {
+                client_id: "Iv1.abc".into(),
+                client_secret: "never-shown".into(),
+                web: "https://github.com".into(),
+                origin: format!("http://{LANDING}"),
+            },
+            gh,
+        )
+        .with_factories([FACTORY.to_owned()]),
+    );
     s.app.sign_in_with(Arc::clone(&auth));
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()));
@@ -1594,6 +1597,8 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
         .await;
     assert_eq!(status, 200);
     assert!(page.contains("/milestones.js"), "{page}");
+    // Without a sign-in it knows no factory site, so issues link to GitHub.
+    assert!(page.contains("data-origin=\"\""), "{page}");
     let (status, _) = s.industry("GET", "/milestones.js", None).await;
     assert_eq!(status, 200);
     for other in [
@@ -2764,4 +2769,31 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
         )
         .await;
     assert_eq!(status, 401);
+}
+
+// --- Ticket links go to the factory's own site (spec 2026-11-08-host-bridge.md)
+
+#[tokio::test]
+async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
+    let (s, _, cookie) = signed_server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    let (status, _, page) = raw(
+        &s,
+        "GET",
+        "/factory/acme-web/milestones",
+        &[("cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(
+        page.contains("data-origin=\"http://acme-web.example.org\""),
+        "{page}"
+    );
+    let js = include_str!("../assets/milestones.js");
+    assert!(js.contains("origin + \"/host/ticket/\" + n"), "{js}");
+    let js = include_str!("../assets/chat.js");
+    assert!(js.contains("f.origin + \"/host/ticket/\" + n"));
+    // Pull requests stay on GitHub.
+    assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
