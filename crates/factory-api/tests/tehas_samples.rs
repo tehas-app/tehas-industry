@@ -7,11 +7,12 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{LimitState, Panels, Status};
+use factory_api::{Freeze, LimitState, Panels, Status};
 
 const BUSY: &str = include_str!("fixtures/tehas/status.busy.json");
 const QUIET: &str = include_str!("fixtures/tehas/status.quiet.json");
 const PANELS: &str = include_str!("fixtures/tehas/panels.json");
+const FREEZE: &str = include_str!("fixtures/tehas/freeze.json");
 const SOURCE: &str = include_str!("fixtures/tehas/SOURCE");
 
 fn unix(rfc3339: &str) -> i64 {
@@ -115,4 +116,16 @@ fn the_panels_sample_parses() {
     assert_eq!(p.panels[0].label, "Ask us");
     assert_eq!(p.panels[0].url, "https://support.example.org/f/acme");
     assert!(SOURCE.contains("panels.json"), "{SOURCE}");
+}
+
+/// The example answer of `tehas freeze --json`, which `tehas thaw --json`
+/// shares: every field the disk guard reads has its value.
+#[test]
+fn the_freeze_sample_parses() {
+    let f = Freeze::parse(FREEZE).unwrap();
+    assert_eq!(f.issue, 12);
+    assert!(f.running);
+    assert!(f.asked);
+    assert!(f.frozen);
+    assert!(SOURCE.contains("freeze.json"), "{SOURCE}");
 }

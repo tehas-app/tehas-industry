@@ -9,3 +9,10 @@ commit: 9d4ffb87dd67d778a3906338802f22fe8d69fa09
 panels.json is the example of `tehas panel --json` in host/docs/api.md at tag
 v0.25.0 (section "tehas panel"), copied as it stands. tehas ships no api/
 sample for panels yet; copy that one when it does.
+
+freeze.json is the example of `tehas freeze --json` in host/docs/api.md at
+the tag below (section "tehas freeze and tehas thaw"), copied as it stands.
+tehas ships no api/ sample for freeze yet; copy that one when it does.
+
+tag:    v0.25.4
+commit: 38a61a73916436e59f4b3e41d0177c88e83926f6
