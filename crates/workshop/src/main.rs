@@ -753,6 +753,13 @@ async fn serve(s: Serve) -> ExitCode {
             .collect(),
         Arc::clone(&gh) as Arc<dyn workshop::ticket_chat::Issues>,
     );
+    app.keep_floor(Arc::new(watch::GateFloor {
+        gate: gate.clone(),
+        projects: watched
+            .iter()
+            .map(|(w, _)| (w.name.clone(), w.project.clone()))
+            .collect(),
+    }));
     if let Some(relay) = &s.relay {
         let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
         app.keep_assistant(

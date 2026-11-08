@@ -59,6 +59,173 @@ const Ticket = (() => {
     return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
   }
 
+  // ---- the progress line ----
+  //
+  // The stages and the box come whole from the server (spec
+  // 2026-11-05-ticket-state.md, "The progress line"); the page only draws
+  // them, and says each time against its own clock, so "this step 18 min"
+  // keeps counting between answers.
+  const STAGE_KEYS = ["proto", "line", "plan", "prod", "review", "ship"];
+  const MARKS = ["todo", "done", "now", "stop", "wait", "skip", "end"];
+  const TONES = STAGE_KEYS.concat(["stop", "idle"]);
+  const LINK = /^https?:\/\/[^\s"'<>]+$/;
+
+  // A length of time, in words: 18 min, 2 h 26 min, 3 d 4 h.
+  function took(seconds) {
+    const m = Math.floor(Math.max(0, seconds) / 60);
+    if (m < 1) return "under a minute";
+    if (m < 60) return m + " min";
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
+    const d = Math.floor(h / 24);
+    return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
+  }
+
+  // How long ago, roughly: 5 min ago, 2 h ago, 3 d ago.
+  function ago(at, now) {
+    const m = Math.floor(Math.max(0, now - at) / 60);
+    if (m < 1) return "just now";
+    if (m < 60) return m + " min ago";
+    if (m < 60 * 24) return Math.floor(m / 60) + " h ago";
+    return Math.floor(m / 60 / 24) + " d ago";
+  }
+
+  // A number of tokens: 950, 12.4 k, 1.8 M.
+  function tokens(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + " M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + " k";
+    return String(n);
+  }
+
+  // A time that keeps counting: its text is set now and again on each tick.
+  function live(kind, at, now, tag) {
+    const b = el(tag || "b", { class: "tk-live", "data-kind": kind, "data-at": at });
+    b.textContent = kind === "ago" ? ago(at, now) : took(now - at);
+    return b;
+  }
+
+  function fact(f, now) {
+    const out = [];
+    if (!f) return out;
+    if (f.text) out.push(f.text);
+    if (typeof f.ago === "number") {
+      if (f.text) out.push(", ");
+      out.push(live("ago", f.ago, now, "span"));
+    }
+    if (typeof f.at === "number") out.push(when(f.at));
+    return out;
+  }
+
+  // One part of a row of the box. Text is set as text, and a link goes out
+  // only to an address of the web.
+  function part(p, ask, tickets, now) {
+    const pre = (x) => (x ? document.createTextNode(x) : null);
+    switch (p.kind) {
+      case "what":
+        return ask ? el("b", { text: p.text }) : el("span", { class: "tk-what", text: p.text });
+      case "text":
+        return el("span", { class: "tk-q", text: p.text });
+      case "value":
+        return el("span", { class: "tk-q" }, pre(p.pre), el("b", { text: p.value }), pre(p.post));
+      case "link": {
+        const a = LINK.test(p.href || "") ? el("a", { href: p.href, rel: "noreferrer", text: p.text }) : el("span", { text: p.text });
+        return el("span", { class: "tk-q" }, pre(p.pre), a, pre(p.post));
+      }
+      case "issues": {
+        const out = el("span", { class: "tk-q" }, pre(p.pre));
+        (p.issues || []).forEach((n, i) => {
+          if (i) out.append(", ");
+          out.append(el("a", { href: tickets + n, text: "#" + n }));
+        });
+        if (p.more > 0) out.append(" and " + p.more + " more");
+        return out;
+      }
+      case "since":
+        return el("span", { class: "tk-q" }, pre(p.pre), live("since", p.at, now));
+      case "ago":
+        return el("span", { class: "tk-q" }, pre(p.pre), live("ago", p.at, now));
+      case "took":
+        return el("span", { class: "tk-q" }, pre(p.pre), el("b", { text: took(p.seconds) }));
+      case "tokens":
+        return el("span", { class: "tk-q" }, "tokens ", el("b", { text: tokens(p.count) }));
+      case "round": {
+        const known = typeof p.limit === "number";
+        const out = el("span", { class: "tk-q" }, "round ", el("b", { text: p.at + (known ? " of " + p.limit : "") }));
+        // One segment per round, only when the limit is known.
+        if (known) {
+          const segs = el("span", { class: "tk-rounds", "aria-hidden": "true" });
+          for (let i = 1; i <= p.limit; i++) segs.append(el("i", { class: i < p.at ? "d" : i === p.at ? (p.stopped ? "x" : "n") : null }));
+          out.append(segs);
+        }
+        return out;
+      }
+      default:
+        return null;
+    }
+  }
+
+  function box(d, tickets, now) {
+    const tone = TONES.includes(d.tone) ? d.tone : "idle";
+    const out = el("div", { class: "tk-detail tk-c-" + tone + (typeof d.at === "number" ? "" : " tk-free") });
+    for (const row of d.rows || []) {
+      out.append(el("div", { class: d.ask ? "tk-ask" : "tk-dl" }, row.map((p) => part(p, d.ask, tickets, now))));
+    }
+    const t = d.ticks;
+    if (t && t.total > 0 && t.at >= 1 && t.at <= t.total) {
+      const ticks = el("div", { class: "tk-ticks", "aria-hidden": "true" });
+      for (let i = 1; i <= t.total; i++) ticks.append(el("i", { class: i < t.at ? "d" : i === t.at ? "n" : null }));
+      out.append(ticks, el("div", { class: "tk-usl", text: "step " + t.at + " of " + t.total }));
+    }
+    return out;
+  }
+
+  // The line at the top of the page: each stage a dot with its name and one
+  // fact, and the box under the current stage, pointing at its dot.
+  function progressLine(p, tickets, now) {
+    if (!p || !Array.isArray(p.stages) || p.stages.length !== STAGE_KEYS.length || !p.detail) return null;
+    const at = p.detail.at;
+    const stages = el("ol", { class: "tk-st" });
+    p.stages.forEach((s, i) => {
+      const mark = MARKS.includes(s.mark) ? s.mark : "todo";
+      const glyph = mark === "done" ? "✓" : mark === "stop" ? "!" : "";
+      stages.append(
+        el(
+          "li",
+          { class: "tk-sn tk-m-" + mark + " tk-c-" + STAGE_KEYS[i], "aria-current": i === at ? "step" : null },
+          el("span", { class: "tk-dot", "aria-hidden": "true", text: glyph }),
+          el("b", { text: s.name }),
+          el("small", {}, fact(s.fact, now).length ? fact(s.fact, now) : "\u00a0"),
+        ),
+      );
+    });
+    return el("section", { class: "tk-progress", "aria-label": "Where the ticket is in the factory" }, stages, box(p.detail, tickets, now));
+  }
+
+  // Puts the box under its stage's dot, inside the card, its pointer on the
+  // dot. On a phone it is the card's width.
+  function placeBox(root, narrow) {
+    const card = root.querySelector(".tk-progress");
+    if (!card) return;
+    const d = card.querySelector(".tk-detail");
+    const cur = card.querySelector('.tk-sn[aria-current="step"] .tk-dot');
+    if (!d || !cur) return;
+    const cr = card.querySelector(".tk-st").getBoundingClientRect();
+    const dr = cur.getBoundingClientRect();
+    const cx = dr.left + dr.width / 2 - cr.left;
+    const w = d.offsetWidth;
+    const x = narrow ? 0 : Math.max(0, Math.min(cx - w / 2, cr.width - w));
+    d.style.setProperty("--x", x + "px");
+    d.style.setProperty("--px", cx - x + "px");
+  }
+
+  // Each counting time again, against the clock now.
+  function retime(root, now) {
+    for (const b of root.querySelectorAll(".tk-live")) {
+      const at = Number(b.dataset.at);
+      b.textContent = b.dataset.kind === "ago" ? ago(at, now) : took(now - at);
+    }
+  }
+
   // The words the dock's chat opens with after filing, and its buttons.
   const FILED = (n) => "Filed as #" + n + ". Nothing is being worked on yet.";
   const ASK_PLAN = "Ask for a plan";
@@ -78,6 +245,13 @@ const Ticket = (() => {
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
     const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null };
+    // The page's clock, in seconds; a test may stand in for it.
+    const clock = deps.now || (() => Math.floor(Date.now() / 1000));
+    const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", () => placeBox(root, narrow()));
+      setInterval(() => retime(root, clock()), 30000);
+    }
 
     async function call(path, body) {
       const headers = body === undefined ? {} : { "content-type": "application/json" };
@@ -479,7 +653,9 @@ const Ticket = (() => {
           }),
         ),
       );
-      root.replaceChildren(head(v), switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
+      const line = progressLine(v.progress, tickets, clock());
+      root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
+      placeBox(root, narrow());
       const now = root.querySelector(".tk-thread");
       if (now && atEnd) now.scrollTop = now.scrollHeight;
       // A link followed inside the frame would leave its session behind, and

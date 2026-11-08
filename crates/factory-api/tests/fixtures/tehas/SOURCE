@@ -10,6 +10,14 @@ panels.json is the example of `tehas panel --json` in host/docs/api.md at tag
 v0.25.0 (section "tehas panel"), copied as it stands. tehas ships no api/
 sample for panels yet; copy that one when it does.
 
+The two status samples are the same, byte for byte, at tag v0.25.5
+(commit 9d6b6e65a2c801cc2651409192d157d8697e2210), the release the
+ticket page's progress line is built against.
+
+history.json is the example of `tehas history --json` in host/docs/api.md at
+tag v0.25.5 (section "tehas history"), copied as it stands. tehas ships no
+api/ sample for history yet; copy that one when it does.
+
 freeze.json is the example of `tehas freeze --json` in host/docs/api.md at
 the tag below (section "tehas freeze and tehas thaw"), copied as it stands.
 tehas ships no api/ sample for freeze yet; copy that one when it does.

@@ -27,6 +27,7 @@ use workshop::github::Gh;
 use workshop::pacer::Input;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
+use workshop::watch::Floor;
 use workshop::web::{App, Sink};
 
 const MANAGED: &str = "acme-web";
@@ -123,6 +124,51 @@ impl Fake {
         let mut issues = self.issues.lock().unwrap();
         let i = issues.get_mut(&n).unwrap();
         i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
+    }
+}
+
+/// The factory as the gate reads it for the progress line: a cycle on #400
+/// at step 9 of 11, and one planning turn before it. The labels factory
+/// does not answer.
+struct Floors;
+
+impl Floor for Floors {
+    fn status<'a>(&'a self, factory: &'a str) -> Fut<'a, factory_api::Status> {
+        Box::pin(async move {
+            if factory != MANAGED {
+                return Err("the gate did not answer in time".to_owned());
+            }
+            let since = chrono::DateTime::from_timestamp(seconds(), 0)
+                .unwrap()
+                .to_rfc3339();
+            factory_api::Status::parse(
+                &json!({
+                    "api": 1, "time": since, "age": 1, "stale": false, "state": "pass",
+                    "reasons": [], "paused": {"local": false, "label": false},
+                    "limit": {"state": "none"},
+                    "running": [{"issue": 400, "since": since, "step": "lens-review",
+                        "stepNumber": 9, "stepTotal": 11, "round": 2, "roundLimit": 3,
+                        "stepSince": since}],
+                    "planning": [], "prototypes": [{"issue": 398}],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
+        Box::pin(async move {
+            factory_api::History::parse(
+                &json!({"api": 1, "cycles": [
+                    {"kind": "plan", "issue": n, "turn": 1,
+                     "started": "2026-11-04T09:00:00Z", "ended": "2026-11-04T09:10:00Z"},
+                    {"kind": "plan", "issue": n + 1, "turn": 1}
+                ]})
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
     }
 }
 
@@ -286,6 +332,7 @@ async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
     }
+    app.keep_floor(Arc::new(Floors));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.clone().serve(listener));
@@ -738,6 +785,52 @@ async fn the_logbook_has_no_box_and_no_buttons() {
     for control in ["\"button\"", "\"textarea\"", "\"input\"", "\"form\""] {
         assert!(!logbook.contains(control), "the logbook draws a {control}");
     }
+}
+
+#[tokio::test]
+async fn the_page_has_its_progress_line_from_the_factory() {
+    let s = server().await;
+    let running = s.view(&s.janit, MANAGED, 400).await;
+    let p = &running["progress"];
+    let marks: Vec<&str> = p["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["mark"].as_str().unwrap())
+        .collect();
+    assert_eq!(marks, ["skip", "done", "done", "now", "todo", "todo"]);
+    assert_eq!(
+        p["stages"][2]["fact"]["text"], "1 turn",
+        "only #400's lines"
+    );
+    assert_eq!(p["stages"][3]["fact"]["text"], "step 9 of 11");
+    assert_eq!(
+        p["detail"]["rows"][0][0]["text"],
+        "Reviewing through lenses"
+    );
+    assert_eq!(p["detail"]["ticks"], json!({"at": 9, "total": 11}));
+    assert!(!p.to_string().contains("lens-review"), "{p}");
+
+    // #398 is first in line: the queue rule keeps a lane for the first
+    // loose ticket, and nothing is ahead of it.
+    let queued = s.view(&s.janit, MANAGED, 398).await;
+    let p = &queued["progress"];
+    assert_eq!(p["detail"]["at"], 1);
+    assert_eq!(p["stages"][0]["mark"], "done", "it has a prototype");
+    assert_eq!(
+        p["detail"]["rows"],
+        json!([[{"kind": "what", "text": "1st in line"}]])
+    );
+
+    // A factory whose gate does not answer still has its line, from the
+    // state alone.
+    s.fake
+        .put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
+    let labels = s.view(&s.janit, LABELS, 400).await;
+    let p = &labels["progress"];
+    assert_eq!(p["stages"][3]["mark"], "now");
+    assert_eq!(p["detail"]["rows"][0][0]["text"], "At work");
+    assert_eq!(p["detail"]["ticks"], Value::Null);
 }
 
 #[tokio::test]
