@@ -2,7 +2,8 @@
 //! across its time and its queue. A factory that takes no new work for longer
 //! than `pause_after` is `paused`; one where work waits and nothing has moved
 //! for `freeze_after` is `frozen`; one that a single ticket holds is
-//! `held-by-one`.
+//! `held-by-one`. A part the liveness check finds failing is `liveness`, on
+//! each factory it affects ([`crate::liveness::factory_alerts`]).
 //!
 //! The loop reads each factory's status every turn and hands it to
 //! [`observe`], which is pure: the clock comes in, and what to keep comes back
@@ -39,6 +40,7 @@ pub enum Kind {
     Paused,
     Frozen,
     HeldByOne,
+    Liveness,
 }
 
 impl Kind {
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Paused => "paused",
             Kind::Frozen => "frozen",
             Kind::HeldByOne => "held-by-one",
+            Kind::Liveness => "liveness",
         }
     }
 }
@@ -434,11 +437,13 @@ pub trait Writer {
 }
 
 /// Write every factory that answered this turn its alerts, an empty list
-/// when there are none. Returns the lines to log: a factory whose file cannot
-/// be written is said once, and again when it can.
+/// when there are none: its own, then those of `liveness`, by factory.
+/// Returns the lines to log: a factory whose file cannot be written is said
+/// once, and again when it can.
 pub async fn write_all<W: Writer + Sync>(
     writer: &W,
     memory: &mut Memory,
+    liveness: &BTreeMap<String, Vec<Alert>>,
     now: Seconds,
 ) -> Vec<String> {
     let mut log = Vec::new();
@@ -446,12 +451,14 @@ pub async fn write_all<W: Writer + Sync>(
         .answered
         .iter()
         .map(|name| {
-            let alerts = memory
+            let mut alerts = memory
                 .saved
                 .alerts
                 .get(name)
-                .map_or(&[][..], |w| w.alerts.as_slice());
-            (name.clone(), file(alerts, now))
+                .map(|w| w.alerts.clone())
+                .unwrap_or_default();
+            alerts.extend(liveness.get(name).into_iter().flatten().cloned());
+            (name.clone(), file(&alerts, now))
         })
         .collect();
     let results = join_all(

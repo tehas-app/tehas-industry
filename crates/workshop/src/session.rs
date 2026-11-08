@@ -29,6 +29,7 @@ use crate::feed;
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, PASS_PROMPT, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
+use crate::scratch;
 use crate::scrub::Scrub;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use crate::store::Store;
@@ -43,8 +44,10 @@ pub const RECENT: u32 = 30;
 const TICK: Duration = Duration::from_secs(30);
 
 /// What of industry-workshop's own environment pi gets. Nothing else: whatever
-/// the service was started with is not pi's to read.
-const KEPT_ENV: [&str; 5] = ["PATH", "HOME", "USER", "LANG", "TMPDIR"];
+/// the service was started with is not pi's to read. `TMPDIR` is not the
+/// service's either: pi gets its scratch on disk (`scratch::dir`), as the
+/// container's `/tmp` is memory.
+const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
 
 /// How the note on a message not sent again begins. The summary leaves the
 /// note out, as it does the message: it names the message.
@@ -73,7 +76,7 @@ pub struct Spec {
     /// pi's tools read both.
     pub env: Vec<(String, String)>,
     /// The state directory: `system.md`, `transcripts/` and `shifts/` are
-    /// written here.
+    /// written here, and pi's scratch is `tmp/<factory>` in it.
     pub state: PathBuf,
     /// Where pi's skills are, with the `COMMIT` file that says which they are.
     pub skills: PathBuf,
@@ -472,9 +475,14 @@ impl Keeper {
         }
     }
 
-    /// The system prompt and the transcript, before any pi starts: a
-    /// session that cannot keep its transcript does not run.
+    /// The system prompt, the transcript and the scratch, before any pi
+    /// starts: a session that cannot keep its transcript, or has no scratch
+    /// on disk, does not run. What scratch an earlier service left is
+    /// removed: no pi of this session is running yet.
     fn prepare(&mut self) -> Result<(), String> {
+        let scratch = scratch::dir(&self.spec.state, &self.spec.factory);
+        scratch::make(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        self.empty_scratch("left by an earlier start");
         let state = &self.spec.state;
         let dir = state.join("transcripts");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -536,6 +544,7 @@ impl Keeper {
                     .filter_map(|k| std::env::var(k).ok().map(|v| (*k, v))),
             )
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
+            .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -660,6 +669,8 @@ impl Keeper {
         // in these lines.
         let summary = self.summary();
         self.stop().await;
+        // The next agent starts from the handover, not from the files.
+        let scratch_bytes = self.empty_scratch("at the shift's end");
         // A turn the hold cut short may still have said something. A reply
         // that settled is worth more than one that did not.
         let mut said = self.handover.take();
@@ -678,9 +689,11 @@ impl Keeper {
         {
             eprintln!("industry-workshop: {}: {e}", self.spec.factory);
         }
-        self.record(
-            &serde_json::json!({ "industry-workshop": "shift ended", "why": end.why.as_str() }),
-        );
+        self.record(&serde_json::json!({
+            "industry-workshop": "shift ended",
+            "why": end.why.as_str(),
+            "scratch_bytes": scratch_bytes,
+        }));
         self.first_refused = false;
         self.first = Some(match (&said, kept) {
             (None, _) => self.first_prompt.to_string(),
@@ -703,6 +716,32 @@ impl Keeper {
             _ => inputs.push(next),
         }
         inputs
+    }
+
+    /// Empties pi's scratch, which no pi may be using, and says how much it
+    /// held. What it cannot remove is logged and left: the next empty tries
+    /// again, and the disk guard watches the disk.
+    fn empty_scratch(&self, when: &str) -> u64 {
+        let dir = scratch::dir(&self.spec.state, &self.spec.factory);
+        match scratch::empty(&dir) {
+            Ok(0) => 0,
+            Ok(n) => {
+                eprintln!(
+                    "industry-workshop: {}: removed {} of scratch {when}",
+                    self.spec.factory,
+                    scratch::human(n)
+                );
+                n
+            }
+            Err(e) => {
+                eprintln!(
+                    "industry-workshop: {}: {}: {e}",
+                    self.spec.factory,
+                    dir.display()
+                );
+                0
+            }
+        }
     }
 
     /// For watching which skills get used, so a failure changes nothing else.
