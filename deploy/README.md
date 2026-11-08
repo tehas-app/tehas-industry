@@ -300,16 +300,21 @@ brings its drain, so the factory arrives held until `industry factory undrain
 `industry status --state /var/lib/industry/state/loop` then shows it among the
 loop's factories.
 
-One step is still by hand. The product's clone comes as the source left it,
-and `tehas setup` runs the gates on it. When `create` stops at the gates on a
-clone that is behind, run this as the factory's user and `create` again:
+The product's clone comes as the source left it. On a factory that runs tehas
+v0.25.0 or later from a release, `create` fast-forwards it through `tehas
+setup`, which runs the gates after. A clone `tehas setup` cannot fast-forward
+(local changes, its own commits, a detached HEAD, a fetch that fails) is left
+as it is, and `tehas setup` prints a line that names it and goes on to the
+gates.
+
+On an older release, or a factory built from a tehas checkout, the step is
+still by hand. When `create` stops at the gates on a clone that is behind, run
+this as the factory's user and `create` again:
 
 ```
 git -C ~/tehas/repos/<name> fetch origin
 git -C ~/tehas/repos/<name> merge --ff-only origin/main
 ```
-
-That belongs to `tehas setup`, and tehas#1184 asks for it there.
 
 `--rehearse` passes `--rehearse` to both `pack` and `unpack`, which refuses a
 rehearsal archive without it. It reports the machine's store and does none of
