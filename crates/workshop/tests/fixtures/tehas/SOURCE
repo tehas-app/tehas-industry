@@ -1,0 +1,6 @@
+tehas docs/specs/2026-11-08-host-bridge.md @ 722be00c
+
+Written by hand from that spec's example answer and its rules, as tehas had
+no samples yet. To be replaced by tehas's own api/host-bridge.full.json and
+api/host-bridge.bare.json once they are merged, with this file naming the
+tehas tag or commit they are copied from.

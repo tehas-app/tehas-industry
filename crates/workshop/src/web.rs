@@ -3,8 +3,10 @@
 //! controls.
 //!
 //! The site is chosen by the `Host` header's first label: `chat` for the
-//! chat, `industry` for the landing page and each factory's token page,
-//! anything else is not found. Every window of a factory sees the same lines
+//! chat, `industry` for the landing page and each factory's token page, a
+//! factory of `[workshop]` for that factory's site, where only `/host/` is
+//! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
+//! answer and the ticket page, the page's home. Anything else is not found. Every window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
 
@@ -299,10 +301,12 @@ struct Asker {
 }
 
 /// Which site a `Host` header names.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Site {
     Chat,
     Industry,
+    /// A factory of `[workshop]`, by its name: `/host/` of its own name.
+    Factory(String),
 }
 
 /// `host` without its port.
@@ -316,7 +320,9 @@ fn host_name(host: &str) -> &str {
     })
 }
 
-fn site(host: &str) -> Option<Site> {
+/// The site `host` names. `factory` says whether a name is a factory of
+/// `[workshop]`; the settings refuse a factory called `chat` or `industry`.
+fn site(host: &str, factory: impl Fn(&str) -> bool) -> Option<Site> {
     let first = host_name(host)
         .split('.')
         .next()
@@ -325,8 +331,28 @@ fn site(host: &str) -> Option<Site> {
     match first.as_str() {
         settings::CHAT_NAME => Some(Site::Chat),
         settings::INDUSTRY_NAME => Some(Site::Industry),
+        f if factory(f) => Some(Site::Factory(f.to_owned())),
         _ => None,
     }
+}
+
+/// What a factory's tickets link to under the host bridge: the ticket page
+/// on the factory's own site.
+pub const TICKET_LINK: &str = "/host/ticket/{n}";
+
+/// The host bridge's answer for a factory (tehas
+/// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
+/// `ticketLink` when the factory has ticket pages. Nothing in it is private,
+/// so anyone may have it.
+pub fn bridge_answer(tickets: bool, now: i64) -> Value {
+    let time = chrono::DateTime::from_timestamp(now, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
+    let mut v = json!({"bridge": 1, "host": "industry", "time": time});
+    if tickets {
+        v["ticketLink"] = json!(TICKET_LINK);
+    }
+    v
 }
 
 /// The domain the pages are served under, from the `Host` the request
@@ -829,7 +855,7 @@ impl App {
     /// response when the request is the sign-in's or has no live session.
     async fn gate(
         &self,
-        site: Site,
+        site: &Site,
         method: &Method,
         path: &str,
         query: &str,
@@ -841,7 +867,7 @@ impl App {
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback.
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        if site == Site::Chat
+        if *site == Site::Chat
             && matches!(parts.as_slice(), ["api", _, "queue"])
             && matches!(
                 mover_of(req.headers().get("x-viewer"), peer.ip()),
@@ -853,7 +879,7 @@ impl App {
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
         // sign-in on purpose, and it reaches nothing else.
-        if site == Site::Chat
+        if *site == Site::Chat
             && match parts.as_slice() {
                 ["api", _, "messages"] => method == Method::POST,
                 ["api", _, "messages", _] => method == Method::GET,
@@ -865,21 +891,58 @@ impl App {
         // The ticket page in the wizard's frame is signed in by the frame's
         // session header, never by a cookie, and its routes check that
         // header themselves (`asker`). The page itself holds no data.
-        if site == Site::Chat && is_frame_form(&parts, query) {
+        if *site == Site::Chat && is_frame_form(&parts, query) {
             return None;
         }
         let cookie = req
             .headers()
             .get(header::COOKIE)
             .and_then(|c| c.to_str().ok());
-        // Each site holds a cookie of its own; the chat's comes from the
-        // landing site's session (auth.rs).
-        let here = auth.oauth.site(site == Site::Chat);
+        // Each site holds a cookie of its own; the chat's and each factory
+        // site's come from the landing site's session (auth.rs).
+        let here = match site {
+            Site::Factory(f) => match auth.factory_site(f) {
+                Some(h) => h,
+                None => return Some(not_found()),
+            },
+            _ => auth.oauth.site(*site == Site::Chat),
+        };
+        let factory = matches!(site, Site::Factory(_));
         match (method, path) {
-            (&Method::GET, "/auth/frame") if site == Site::Industry => {
+            (&Method::GET, "/host/auth/take") if factory => {
+                let code = param(query, "code").unwrap_or("");
+                return Some(match auth.take(&here, code, cookie, now()) {
+                    Ok((id, back)) => redirect(
+                        &format!("{here}{back}"),
+                        &[auth::host_cookie(&here, &id), auth::clear_host_nonce(&here)],
+                    ),
+                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
+                });
+            }
+            (&Method::POST, "/host/auth/signout") if factory => {
+                let from = req
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|o| o.to_str().ok());
+                if !auth::same_origin(from, &here) {
+                    return Some(error(
+                        StatusCode::FORBIDDEN,
+                        "sign out from the site itself",
+                    ));
+                }
+                auth.sign_out(cookie);
+                // The factory's own front page, which is not ours.
+                return Some(redirect(
+                    &format!("{here}/"),
+                    &[auth::clear_host_cookie(&here)],
+                ));
+            }
+            // A factory site has only its own paths under /host/.
+            _ if factory => {}
+            (&Method::GET, "/auth/frame") if *site == Site::Industry => {
                 return Some(self.frame(auth, query, cookie));
             }
-            (&Method::GET, "/auth/pass") if site == Site::Industry => {
+            (&Method::GET, "/auth/pass") if *site == Site::Industry => {
                 let state = param(query, "state").unwrap_or("");
                 return Some(match auth.pass(state, cookie, now()) {
                     Ok(Some(to)) => redirect(&to, &[]),
@@ -893,9 +956,9 @@ impl App {
                     Err(e) => error(StatusCode::BAD_REQUEST, &e),
                 });
             }
-            (&Method::GET, "/auth/take") if site == Site::Chat => {
+            (&Method::GET, "/auth/take") if *site == Site::Chat => {
                 let code = param(query, "code").unwrap_or("");
-                return Some(match auth.take(code, cookie, now()) {
+                return Some(match auth.take(&here, code, cookie, now()) {
                     Ok((id, back)) => redirect(
                         &format!("{here}{back}"),
                         &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
@@ -947,9 +1010,10 @@ impl App {
         if auth::wants_data(path) {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
-        if site == Site::Chat {
+        if *site == Site::Chat || factory {
             // Signed in on the landing site is signed in here.
-            return Some(match auth.ask(&auth::back_of(Some(path)), now()) {
+            return Some(match auth.ask(&here, &auth::back_of(Some(path)), now()) {
+                Ok(s) if factory => redirect(&s.url, &[auth::host_nonce_cookie(&here, &s.nonce)]),
                 Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
                 Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
             });
@@ -1421,7 +1485,7 @@ impl App {
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
-        let Some(site) = site(host) else {
+        let Some(site) = site(host, |f| self.tabs.contains_key(f)) else {
             return Ok(not_found());
         };
         let path = req.uri().path().to_owned();
@@ -1436,6 +1500,11 @@ impl App {
         }
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
+        if let Site::Factory(f) = &site {
+            return Ok(self
+                .factory_site(&site, f, &method, &path, &query, req, peer)
+                .await);
+        }
         if method == Method::GET && path == "/health" {
             return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
         }
@@ -1449,7 +1518,7 @@ impl App {
         if site == Site::Industry && path.starts_with("/wizard/") {
             return Ok(self.wizard_route(&method, &path, req).await);
         }
-        if let Some(answer) = self.gate(site, &method, &path, &query, &req, peer).await {
+        if let Some(answer) = self.gate(&site, &method, &path, &query, &req, peer).await {
             return Ok(answer);
         }
         if site == Site::Industry {
@@ -1496,20 +1565,9 @@ impl App {
             }
             (_, ["api", f, "ticket", n, rest]) => {
                 let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
-                match (&method, rest) {
-                    (&Method::GET, "events") => Arc::clone(&self).ticket_events(&f, &n, &req),
-                    (&Method::POST, "say") => Arc::clone(&self).ticket_say(&f, &n, req).await,
-                    (&Method::POST, "act") => self.ticket_act(&f, &n, req).await,
-                    (&Method::POST, "withdraw" | "change") => {
-                        let what = if rest == "withdraw" {
-                            "/wizard/withdraw"
-                        } else {
-                            "/wizard/change"
-                        };
-                        Arc::clone(&self).ticket_walk(&f, &n, what, req).await
-                    }
-                    _ => not_found(),
-                }
+                Arc::clone(&self)
+                    .ticket_route(&f, &n, rest, &method, req)
+                    .await
             }
             (&Method::POST, ["api", f, "messages"]) => {
                 let f = (*f).to_owned();
@@ -1543,6 +1601,84 @@ impl App {
         })
     }
 
+    /// A factory site, `site`, of the factory `f`: only `/host/` is the
+    /// workshop's there. The bridge's answer and the ticket page's files
+    /// need no session; the rest passes the gate, as on the chat site. The
+    /// ticket page's routes are the chat site's, with `f` from the site and
+    /// never in the path, and no frame form.
+    #[allow(clippy::too_many_arguments)]
+    async fn factory_site(
+        self: Arc<Self>,
+        site: &Site,
+        f: &str,
+        method: &Method,
+        path: &str,
+        query: &str,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<Out> {
+        let Some(rest) = path.strip_prefix("/host/") else {
+            return not_found();
+        };
+        if *method == Method::GET && rest == "bridge.json" {
+            let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
+            let mut r = json_answer(StatusCode::OK, &bridge_answer(tickets, now()));
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return r;
+        }
+        if *method == Method::GET
+            && let Some((kind, bytes)) = pages::host_asset(path)
+        {
+            return full(StatusCode::OK, kind, bytes);
+        }
+        if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
+            return answer;
+        }
+        if framed(query) {
+            return not_found();
+        }
+        let parts: Vec<&str> = rest.split('/').collect();
+        match (method, parts.as_slice()) {
+            (&Method::GET, ["ticket", n]) => {
+                let login = self.login(&req);
+                self.host_ticket_page(f, n, login)
+            }
+            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, &req).await,
+            (_, ["api", "ticket", n, rest]) => {
+                let (n, rest) = ((*n).to_owned(), *rest);
+                self.ticket_route(f, &n, rest, method, req).await
+            }
+            _ => not_found(),
+        }
+    }
+
+    /// A ticket's events and presses, `/api/<f>/ticket/<n>/<rest>` on the
+    /// chat site and `/host/api/ticket/<n>/<rest>` on `f`'s own.
+    async fn ticket_route(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        rest: &str,
+        method: &Method,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        match (method, rest) {
+            (&Method::GET, "events") => self.ticket_events(f, n, &req),
+            (&Method::POST, "say") => self.ticket_say(f, n, req).await,
+            (&Method::POST, "act") => self.ticket_act(f, n, req).await,
+            (&Method::POST, "withdraw" | "change") => {
+                let what = if rest == "withdraw" {
+                    "/wizard/withdraw"
+                } else {
+                    "/wizard/change"
+                };
+                self.ticket_walk(f, n, what, req).await
+            }
+            _ => not_found(),
+        }
+    }
+
     /// The GitHub login of who signed in with `req`'s cookie, when the site
     /// has a sign-in.
     fn login(&self, req: &Request<Incoming>) -> Option<String> {
@@ -1555,15 +1691,28 @@ impl App {
         self.auth.get()?.person(cookie, now())
     }
 
-    /// Refuses a write to a ticket that does not come from the chat site
-    /// itself. The session cookie is SameSite=Lax, so a form on a sibling
-    /// site would carry it: only the Origin header tells the two apart.
-    fn check_chat_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
+    /// Refuses a write to a ticket that does not come from the site it was
+    /// sent to, the chat site or a factory site, itself. The session cookie
+    /// is SameSite=Lax, so a form on a sibling site would carry it: only the
+    /// Origin header tells the two apart.
+    fn check_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
         let from = req
             .headers()
             .get(header::ORIGIN)
             .and_then(|o| o.to_str().ok());
-        let site = self.auth.get().map(|a| a.oauth.site(true));
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let site = self
+            .auth
+            .get()
+            .and_then(|a| match site(host, |f| self.tabs.contains_key(f))? {
+                Site::Chat => Some(a.oauth.site(true)),
+                Site::Factory(f) => a.factory_site(&f),
+                Site::Industry => None,
+            });
         if site.is_some_and(|s| auth::same_origin(from, &s)) {
             Ok(())
         } else {
@@ -1731,6 +1880,20 @@ impl App {
         }
     }
 
+    /// The ticket page on `f`'s own site, the page's home under the host
+    /// bridge.
+    fn host_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+        match self.ticket_of(f, n) {
+            Ok((_, setup, n)) => page(pages::ticket_at(
+                pages::TicketHome::Factory,
+                &setup.factory,
+                n,
+                login.as_deref(),
+            )),
+            Err(r) => *r,
+        }
+    }
+
     async fn ticket_json(&self, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
@@ -1853,7 +2016,7 @@ impl App {
             Ok(a) => a,
             Err(r) => return *r,
         };
-        if let Err(r) = self.check_chat_origin(&req) {
+        if let Err(r) = self.check_origin(&req) {
             return *r;
         }
         let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
@@ -1953,7 +2116,7 @@ impl App {
             Err(r) => return *r,
         };
         let person = &a.person;
-        if let Err(r) = self.check_chat_origin(&req) {
+        if let Err(r) = self.check_origin(&req) {
             return *r;
         }
         let body = match read_body(req).await {
@@ -2132,7 +2295,7 @@ impl App {
             Err(r) => return *r,
         };
         let person = &a.person;
-        if let Err(r) = self.check_chat_origin(&req) {
+        if let Err(r) = self.check_origin(&req) {
             return *r;
         }
         let body = match read_body(req).await {

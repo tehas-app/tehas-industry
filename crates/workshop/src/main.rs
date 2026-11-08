@@ -701,8 +701,12 @@ async fn serve(s: Serve) -> ExitCode {
             session,
         ));
     }
+    // Each factory of [workshop] has a site of its own for its ticket pages.
+    let sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
-    app.sign_in_with(Arc::new(auth::Auth::new(r.oauth, Arc::clone(&gh))));
+    app.sign_in_with(Arc::new(
+        auth::Auth::new(r.oauth, Arc::clone(&gh)).with_factories(sites),
+    ));
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
