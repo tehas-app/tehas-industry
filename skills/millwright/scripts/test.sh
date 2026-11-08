@@ -328,6 +328,9 @@ case "$1 $2" in
   "issue list") cat "$GH_OPEN" 2>/dev/null ;;
   "api graphql") cat "$GH_GRAPHQL" 2>/dev/null ;;
   "issue create") cat >"$GH_BODY"; echo "https://example.test/o/backlog/issues/1" ;;
+  "api repos/"*)
+    [ -r "$GH_REPO" ] || exit 1
+    jq -r "${4:-.}" "$GH_REPO" ;;
 esac
 SH
 chmod +x "$tmp/bin/gh"
@@ -385,6 +388,30 @@ check "comment posts one comment to the backlog" "issue comment 42 --repo o/back
 f search some words >/dev/null
 check "search reads the backlog and each component with a repository" "o/a o/backlog" \
   "$(grep -o -- '-R [^ ]*' "$GH_LOG" | cut -c4- | sort | tr '\n' ' ' | sed 's/ $//')"
+# Visibility, for triage's routing of a private component's security fix.
+# Only a plain boolean true is private; whatever cannot be read is public.
+export GH_REPO=$tmp/repo.json
+: >"$GH_LOG"
+echo '{"private": true}' >"$GH_REPO"
+check "a private repository reads private" private "$(f visibility comp-a)"
+check "visibility asks GitHub for the component's repository" 1 "$(grep -c '^api repos/o/a ' "$GH_LOG")"
+echo '{"private": false}' >"$GH_REPO"
+check "a public repository reads public" public "$(f visibility comp-a 2>/dev/null)"
+check "a public repository is not reported as unread" "" "$(f visibility comp-a 2>&1 >/dev/null)"
+rm -f "$GH_REPO"
+check "an unreadable repository reads public" public "$(f visibility comp-a 2>/dev/null)"
+check "and says it could not read it" 1 "$(f visibility comp-a 2>&1 >/dev/null | grep -c 'cannot read the visibility of o/a')"
+for answer in '{"private": "true"}' '{"private": null}' '{}' 'not json'; do
+  echo "$answer" >"$GH_REPO"
+  check "an answer of $answer reads public" public "$(f visibility comp-a 2>/dev/null)"
+done
+: >"$GH_LOG"
+check "a component with no repository reads public" public "$(f visibility comp-b 2>/dev/null)"
+check "and asks GitHub nothing" 0 "$(grep -c '^api' "$GH_LOG")"
+f visibility comp-x >/dev/null 2>&1
+check "visibility of an unknown component exits 64" 64 $?
+f visibility >/dev/null 2>&1
+check "visibility without a component exits 64" 64 $?
 
 # Settings from the industry's settings repository, then the local file.
 mkdir -p "$tmp/other" "$tmp/settings/s1"

@@ -28,6 +28,7 @@ use workshop::relay::{self, Relay};
 use workshop::scratch;
 use workshop::scrub::Scrub;
 use workshop::session::{self, Passed, Reach, Session, Spec};
+use workshop::shell::{self as pi_shell, PiShell};
 use workshop::shift::{self, Shift};
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
@@ -38,6 +39,7 @@ const USAGE: &str =
                               [--relay URL] [--github-api URL] [--github-web URL]
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
+       industry-workshop -c COMMAND
   serve   run a millwright per factory of [workshop], and the web server
           of the chat and the landing page
           --repo     the settings repository
@@ -67,6 +69,11 @@ const USAGE: &str =
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
           --key-file  the gateway key, a file of mode 600
+  -c      run COMMAND with bash for at most MW_COMMAND_TIMEOUT seconds (600
+          when unset), then kill it with all it started: the shell serve
+          names in pi's settings. It exits as the command does, 137 when
+          killed, and 2 without running it when the bound does not read or
+          it does not lead a process group of its own
 exit: 0 done, 1 failed or refused, 64 bad argument, 78 a setting or secret
       missing or wrong";
 
@@ -110,10 +117,13 @@ enum Command {
         factory: String,
         m: Option<queue::Move>,
     },
+    Shell(String),
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
     match args {
+        // As pi calls its shell: `-c` and the command, one argument.
+        [flag, command] if flag == "-c" => Ok(Command::Shell(command.clone())),
         [verb, rest @ ..] if verb == "serve" => {
             let mut flags: BTreeMap<&str, &str> = BTreeMap::new();
             let mut it = rest.iter();
@@ -227,6 +237,7 @@ async fn main() -> ExitCode {
         Command::Queue { factory, m } => queue_command(&factory, m).await,
         Command::Serve(s) => serve(s).await,
         Command::Relay(r) => relay_command(r).await,
+        Command::Shell(c) => ExitCode::from(workshop::shell::run(&c)),
     }
 }
 
@@ -467,6 +478,18 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut milestones = Vec::new();
     let mut lines = BTreeMap::new();
     let (passed_tx, passed) = mpsc::unbounded_channel();
+    // pi runs each command through this program's `-c`, which bounds it. A
+    // workshop that cannot name itself runs no pi without that bound.
+    let shell = match std::env::current_exe() {
+        Ok(program) => Some(PiShell {
+            settings: session::pi_settings(),
+            program,
+        }),
+        Err(e) => {
+            problems.push(format!("this program's own path, for pi's shell: {e}"));
+            None
+        }
+    };
     for name in &workshop.factories {
         let Some(f) = settings.factories.get(name) else {
             problems.push(format!("factories/{name}: missing"));
@@ -493,6 +516,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 settings::Schedule::default()
             });
         let fresh_for = settings::pass_max_age(name, &millwright, &schedule).unwrap_or_else(|p| {
+            problems.push(p);
+            0
+        });
+        let command_timeout = settings::command_timeout(name, &millwright).unwrap_or_else(|p| {
             problems.push(p);
             0
         });
@@ -535,6 +562,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             "MW_CHAT_DB".to_owned(),
             s.state.join("chat.db").display().to_string(),
         ));
+        env.push((pi_shell::BOUND_ENV.to_owned(), command_timeout.to_string()));
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
@@ -545,6 +573,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             skills: session::skills_dir(),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
+            shell: shell.clone(),
+            pass_max_age: Some(fresh_for),
         };
         factories.push(ReadyFactory {
             c,

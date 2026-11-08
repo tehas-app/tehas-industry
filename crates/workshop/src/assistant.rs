@@ -500,20 +500,19 @@ fn ticket_context(view: &Value) -> Value {
     })
 }
 
-/// The messages of a turn: the rules, the ticket as the page shows it, and
-/// the newest rows of this person's chat, theirs as the user's and the
-/// assistant's as its own.
+/// The messages of a turn: the rules and the ticket as the page shows it,
+/// then the newest rows of this person's chat, theirs as the user's and the
+/// assistant's as its own. The rules and the ticket are one system message:
+/// a model's chat template may refuse a system message anywhere but first
+/// (Qwen's answers 400, "System message must be at the beginning.").
 pub fn messages(view: &Value) -> Vec<Value> {
-    let mut out = vec![
-        json!({"role": "system", "content": SYSTEM}),
-        json!({
-            "role": "system",
-            "content": format!(
-                "The ticket, as the page shows it to this person now:\n{}",
-                ticket_context(view)
-            ),
-        }),
-    ];
+    let mut out = vec![json!({
+        "role": "system",
+        "content": format!(
+            "{SYSTEM}\n\nThe ticket, as the page shows it to this person now:\n{}",
+            ticket_context(view)
+        ),
+    })];
     let rows: Vec<&Value> = view["chat"]
         .as_array()
         .into_iter()

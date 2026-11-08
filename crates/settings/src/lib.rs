@@ -102,6 +102,8 @@
 //! `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS` (each 1 to 168), and
 //! `MW_PASS_MAX_AGE`, the seconds after which the loop reports its
 //! millwright stopped (from one pass interval to 86400; three intervals when
+//! unset), and `MW_COMMAND_TIMEOUT`, the seconds one shell command of its
+//! session may run before the workshop kills it (10 to 3600; 600 when
 //! unset). Any other value is refused.
 //!
 //! ```toml
@@ -932,6 +934,40 @@ pub fn pass_max_age(name: &str, millwright_env: &str, schedule: &Schedule) -> Re
                 "factories/{name}/millwright.env: MW_PASS_MAX_AGE {v:?} is not a whole number of seconds from {interval}, the pass interval, to {PASS_MAX_AGE_MAX}"
             )
         })
+}
+
+/// The seconds one shell command of a millwright session may run, when
+/// `MW_COMMAND_TIMEOUT` is not set.
+pub const COMMAND_TIMEOUT_DEFAULT: u32 = 600;
+/// The least and the most `MW_COMMAND_TIMEOUT` may be, in seconds.
+pub const COMMAND_TIMEOUT_MIN: u32 = 10;
+pub const COMMAND_TIMEOUT_MAX: u32 = 3600;
+
+/// `MW_COMMAND_TIMEOUT` as written, or `None` when it is not a whole number
+/// of seconds from [`COMMAND_TIMEOUT_MIN`] to [`COMMAND_TIMEOUT_MAX`]. The
+/// workshop's shell reads it from its environment with this.
+pub fn command_timeout_value(v: &str) -> Option<u32> {
+    let whole =
+        (1..=4).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit());
+    v.parse::<u32>()
+        .ok()
+        .filter(|n| whole && (COMMAND_TIMEOUT_MIN..=COMMAND_TIMEOUT_MAX).contains(n))
+}
+
+/// The seconds one shell command of the factory's millwright session may
+/// run before the workshop kills it and the session hears why:
+/// `MW_COMMAND_TIMEOUT` from its `millwright.env`, or
+/// [`COMMAND_TIMEOUT_DEFAULT`]. A command that never returns would otherwise
+/// hold the pass, and the factory's queue, until a person kills it.
+pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> {
+    let Some(v) = env_value(millwright_env, "MW_COMMAND_TIMEOUT").filter(|v| !v.is_empty()) else {
+        return Ok(COMMAND_TIMEOUT_DEFAULT);
+    };
+    command_timeout_value(&v).ok_or_else(|| {
+        format!(
+            "factories/{name}/millwright.env: MW_COMMAND_TIMEOUT {v:?} is not a whole number of seconds from {COMMAND_TIMEOUT_MIN} to {COMMAND_TIMEOUT_MAX}"
+        )
+    })
 }
 
 /// The variable in industry's secrets that holds the workshop's App private key.
@@ -3965,6 +4001,9 @@ fn workshop(
             Ok(text) => match schedule(name, &text, pass_minutes) {
                 Ok(s) => {
                     if let Err(p) = pass_max_age(name, &text, &s) {
+                        problems.push(p);
+                    }
+                    if let Err(p) = command_timeout(name, &text) {
                         problems.push(p);
                     }
                 }
