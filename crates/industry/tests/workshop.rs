@@ -1559,6 +1559,133 @@ fn the_skills_commit_goes_in_when_the_release_has_one() {
     );
 }
 
+const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+/// A skill from another repository on the host, as `industry upgrade`
+/// leaves it: its directory beside the release's and the record naming it.
+fn with_repo_skill(w: &World, name: &str) {
+    std::fs::create_dir_all(w.skills.join(name)).unwrap();
+    std::fs::write(w.skills.join(name).join("SKILL.md"), format!("# {name}\n")).unwrap();
+    std::fs::write(
+        w.skills.join("REPOS"),
+        format!("acme/skills {SKILLS_COMMIT} v1.0.0 {name}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_skill_from_another_repository_goes_in_beside_the_releases() {
+    let w = full_world();
+    with_repo_skill(&w, "deploy");
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let skills = "/home/millwright/.pi/agent/skills";
+    let clear = position(&ran, &format!("rm -rf -- {skills}/deploy"));
+    let push = position(&ran, &format!("skills/deploy workshop{skills}/"));
+    let own = position(&ran, &format!("chown -R root:root {skills}/deploy"));
+    let read_only = position(&ran, &format!("chmod -R a-w {skills}/deploy"));
+    assert!(clear < push && push < own && own < read_only);
+    let record = position(&ran, &format!("skills/REPOS workshop{skills}/REPOS"));
+    assert!(position(&ran, &format!("rm -f -- {skills}/REPOS")) < record);
+    assert!(record < position(&ran, "systemctl restart industry-workshop.service"));
+}
+
+/// Skills from another repository are read only to industry (spec
+/// `2026-11-05-skills-repos.md`, "Records"): nothing the millwright runs,
+/// the evolving skills' writer among them, may change one.
+#[test]
+fn a_skill_from_another_repository_is_never_the_millwrights_to_write() {
+    let w = full_world();
+    with_repo_skill(&w, "deploy");
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let at = "/home/millwright/.pi/agent/skills/deploy";
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("chown") && l.contains("millwright:") && l.ends_with(at)),
+        "{ran:#?}"
+    );
+    // The release's skills stay the millwright's, as they were.
+    position(
+        &ran,
+        "chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright",
+    );
+}
+
+#[test]
+fn without_skills_repositories_the_containers_record_is_cleared_and_none_pushed() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    position(&ran, "rm -f -- /home/millwright/.pi/agent/skills/REPOS");
+    assert!(!ran.iter().any(|l| l.contains("skills/REPOS workshop/")));
+}
+
+#[test]
+fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
+    let w = full_world();
+    with_repo_skill(&w, "deploy");
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(
+        "incus exec workshop -- cat /home/millwright/.pi/agent/skills/REPOS",
+        0,
+        &format!("acme/skills {SKILLS_COMMIT} v0.9.0 deploy gone millwright\n"),
+    );
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    position(&ran, "rm -rf -- /home/millwright/.pi/agent/skills/gone");
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("clear the skill millwright of before")),
+        "a release skill is never cleared as a repository's: {ran:#?}"
+    );
+}
+
+#[test]
+fn a_recorded_repository_skill_without_its_skill_md_stops_before_the_container() {
+    let w = full_world();
+    with_repo_skill(&w, "deploy");
+    std::fs::remove_file(w.skills.join("deploy/SKILL.md")).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("a missing repository skill is installed against");
+    };
+    assert!(e.contains("deploy: no SKILL.md"), "{e}");
+    assert!(e.contains("sudo industry upgrade"), "{e}");
+}
+
+#[test]
+fn a_repository_skill_changes_what_the_container_has_applied() {
+    let w = full_world();
+    let digest = |w: &World| {
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, w);
+        run(&f, w).unwrap();
+        f.input_of("/var/lib/industry-workshop/applied")
+            .expect("the digest is written")
+    };
+    let before = digest(&w);
+    with_repo_skill(&w, "deploy");
+    let with = digest(&w);
+    assert_ne!(before, with);
+    std::fs::write(w.skills.join("deploy/SKILL.md"), "# deploy, changed\n").unwrap();
+    assert_ne!(with, digest(&w));
+}
+
 /// What the first run wrote on the host, as the host would have it: the
 /// fake runs nothing, so a second run would find nothing.
 fn written_on_the_host(first: &Fake, w: &World) {

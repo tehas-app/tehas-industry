@@ -155,7 +155,8 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | Path | What |
 | --- | --- |
 | `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-concierge`, `industry-wizard` | The programs, from the release; `.prev` beside each after an upgrade |
-| `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release; `skills.prev` beside it after an upgrade |
+| `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
+| `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
@@ -505,6 +506,25 @@ version needs a field the snapshot on disk does not have: `tag`, what
 new snapshot on its next turn and the command works again; nothing is to fix.
 `industry-workshop` is unaffected: it reads the status as untyped JSON, keeps its
 last read while a poll fails, and shows nothing for a field it cannot find.
+
+### Skills from other repositories
+
+One `[[skills]]` table per repository in `industry.toml` (see
+`example/industry.toml`) installs that repository's skills beside the
+release's, for the workshop's millwright. `ref` is a tag or a full
+40-character commit, never a branch. `sudo industry upgrade` fetches each
+repository at its ref with industry's own GitHub token, in `gh`'s
+environment, and checks them before anything on the host changes: a skill
+named as one of the release's or another repository's, a repository the token
+cannot read, or a path with no skill stops it and names the repository. The
+skills go into the same directory as the release's, with `REPOS` beside them,
+and are kept and put back with them. A change of `[[skills]]` takes effect on
+the next upgrade, which goes ahead to the release in place, without
+`--force`, when only the skills repositories changed. `industry bootstrap`
+installs the release's skills alone, as the host has no settings yet: `init`
+says when the repositories still wait for an upgrade. `industry status` lists
+each repository with the commit in place. In the workshop's container these
+skills are root's and read only.
 
 ## When something goes wrong
 

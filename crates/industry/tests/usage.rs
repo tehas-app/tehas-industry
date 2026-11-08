@@ -486,6 +486,7 @@ fn snapshot() -> industry::status::Snapshot {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        skill_repos: Vec::new(),
     }
 }
 
