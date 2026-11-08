@@ -2567,6 +2567,19 @@ fn a_workshop_factory_with_a_bad_pass_max_age_is_refused() {
 }
 
 #[test]
+fn a_workshop_factory_with_a_bad_command_timeout_is_refused() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_ADAPTER=tehas\nMW_COMMAND_TIMEOUT=10m\n",
+    );
+    refused(
+        &repo,
+        "factories/acme-web/millwright.env: MW_COMMAND_TIMEOUT \"10m\"",
+    );
+}
+
+#[test]
 fn schedule_defaults_and_pass_from_workshop() {
     use settings::{Schedule, schedule};
     assert_eq!(
@@ -4611,6 +4624,39 @@ fn pass_max_age_fails_closed() {
         let p = pass_max_age("acme-web", &format!("MW_PASS_MAX_AGE={bad}\n"), &s).unwrap_err();
         assert!(
             p.starts_with("factories/acme-web/millwright.env: MW_PASS_MAX_AGE"),
+            "{bad}: {p}"
+        );
+    }
+}
+
+#[test]
+fn command_timeout_is_ten_minutes_unless_set() {
+    use settings::command_timeout;
+    assert_eq!(
+        command_timeout("acme-web", "MW_REPO=acme/acme-web\n"),
+        Ok(600)
+    );
+    assert_eq!(
+        command_timeout("acme-web", "MW_COMMAND_TIMEOUT=\n"),
+        Ok(600)
+    );
+    assert_eq!(
+        command_timeout("acme-web", "MW_COMMAND_TIMEOUT=10\n"),
+        Ok(10)
+    );
+    assert_eq!(
+        command_timeout("acme-web", "MW_COMMAND_TIMEOUT=\"3600\"\n"),
+        Ok(3600)
+    );
+}
+
+#[test]
+fn command_timeout_fails_closed() {
+    use settings::command_timeout;
+    for bad in ["9", "3601", "0", "0600", "10m", "-60", "99999999"] {
+        let p = command_timeout("acme-web", &format!("MW_COMMAND_TIMEOUT={bad}\n")).unwrap_err();
+        assert!(
+            p.starts_with("factories/acme-web/millwright.env: MW_COMMAND_TIMEOUT"),
             "{bad}: {p}"
         );
     }
