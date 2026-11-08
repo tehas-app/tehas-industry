@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use industry::backend::Output;
 use industry::create::Runner;
 use industry::host::skill_repos::{
-    Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_in,
+    Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
 };
 use settings::{InstalledSkillRepo, SkillRepo};
 
@@ -236,6 +236,22 @@ fn a_skill_that_holds_a_link_is_refused() {
     let e = skills_in(&dir).unwrap_err();
     assert!(e.contains("skill deploy: passwd: a link"), "{e}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_path_through_a_link_is_refused() {
+    let dir = scratch();
+    let outside = scratch();
+    std::fs::create_dir_all(outside.join("deploy")).unwrap();
+    std::fs::write(outside.join("deploy/SKILL.md"), "# deploy\n").unwrap();
+    std::fs::create_dir_all(dir.join("tools")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("tools/skills")).unwrap();
+    let e = skills_dir(&dir, Some("tools/skills")).unwrap_err();
+    assert!(e.contains("skills is a link"), "{e}");
+    assert_eq!(skills_dir(&dir, Some("tools")).unwrap(), dir.join("tools"));
+    assert_eq!(skills_dir(&dir, None).unwrap(), dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(outside).unwrap();
 }
 
 #[test]

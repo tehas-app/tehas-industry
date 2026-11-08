@@ -169,11 +169,8 @@ pub fn fetch<R: Runner>(
             ],
             say,
         )?;
-        let dir = match &repo.path {
-            Some(p) => unpacked.join(p),
-            None => unpacked,
-        };
         let at = format!("skills {} at {commit}", repo.repo);
+        let dir = skills_dir(&unpacked, repo.path.as_deref()).map_err(|e| format!("{at}: {e}"))?;
         let skills = skills_in(&dir).map_err(|e| format!("{at}: {e}"))?;
         out.push(Fetched {
             installed: InstalledSkillRepo {
@@ -186,6 +183,26 @@ pub fn fetch<R: Runner>(
         });
     }
     Ok(out)
+}
+
+/// The directory under `unpacked` that `path` names, each part of it a
+/// directory and none a link: a link there, say `skills -> /etc`, would have
+/// the install list and copy what lies outside the repository.
+pub fn skills_dir(unpacked: &Path, path: Option<&str>) -> Result<PathBuf, String> {
+    let mut dir = unpacked.to_path_buf();
+    for part in path.into_iter().flat_map(|p| p.split('/')) {
+        dir.push(part);
+        let t = std::fs::symlink_metadata(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .file_type();
+        if !t.is_dir() {
+            return Err(format!(
+                "path {:?}: {part} is a link or not a directory",
+                path.unwrap_or_default()
+            ));
+        }
+    }
+    Ok(dir)
 }
 
 /// The skills directly under `dir`: each directory with a `SKILL.md`,
