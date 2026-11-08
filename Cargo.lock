@@ -842,6 +842,7 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
+ "toml",
  "zip",
 ]
 
