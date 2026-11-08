@@ -43,6 +43,7 @@ fn an_unread_lockfile_is_not_covered() {
     // CVE-2021-44906 is in the copy's KEV.
     assert!(!c[0].severity_inputs.kev);
     assert!(c[1].severity_inputs.kev);
+    assert_eq!(c[1].severity, patrol::severity::Severity::Critical);
     // No toolchain: no call analysis, and the report says why.
     assert!(c.iter().all(|c| c.reach == Reach::Unknown));
     let note = r.reach_note.unwrap();
