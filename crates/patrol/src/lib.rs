@@ -6,16 +6,21 @@
 //! copy up to date, and downloads the scanner when the pin changed, checking
 //! its sha256 and its provenance. `industry-patrol scan` has no network and
 //! no credentials. It reads the target's lockfiles at its newest release
-//! tag from a local clone, and prints the candidates.
+//! tag from a local clone, and prints the candidates. `industry-patrol
+//! next` names the target that is due, and `industry-patrol done` records a
+//! finished patrol in `record.db`.
 //!
 //! Every command fails closed: it stops before it reports anything when it
 //! could not look, and never says "nothing found" then.
 
+pub mod clone;
 pub mod copy;
 pub mod crates;
 pub mod fetch;
+pub mod next;
 pub mod parse;
 pub mod provenance;
+pub mod record;
 pub mod sandbox;
 pub mod scan;
 pub mod targets;
@@ -27,7 +32,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// The patrol's folder in the workshop's container: the copy, the pinned
-/// binaries and, later, the record. One per industry host. It is the
+/// binaries and the record. One per industry host. It is the
 /// workshop user's, and its group is the sandbox's user, which reads the
 /// scanner, the copy and a scan's lockfiles through it. That user cannot
 /// enter the workshop's state, so the folder is not in it.
