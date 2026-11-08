@@ -1538,8 +1538,12 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
         "logbook": [{"who": "janit", "at": 1, "kind": "opened", "text": "What it asks for."}],
     });
     let m = assistant::messages(&view);
-    assert_eq!(m[0]["content"], assistant::SYSTEM);
-    let context = m[1]["content"].as_str().unwrap();
+    // One system message, and only first: a chat template may refuse any
+    // other (Qwen answers 400, "System message must be at the beginning.").
+    assert_eq!(m[0]["role"], "system");
+    assert!(m[1..].iter().all(|x| x["role"] != "system"), "{m:?}");
+    let context = m[0]["content"].as_str().unwrap();
+    assert!(context.starts_with(assistant::SYSTEM), "{context}");
     for part in [
         "Being worked on",
         "A cycle runs on it.",
@@ -1548,7 +1552,7 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
     ] {
         assert!(context.contains(part), "{part} not in {context}");
     }
-    let roles: Vec<&str> = m[2..].iter().map(|x| x["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> = m[1..].iter().map(|x| x["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["user", "assistant", "assistant", "user"]);
     assert_eq!(m.last().unwrap()["content"], "And now?");
 }
