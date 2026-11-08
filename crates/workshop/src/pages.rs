@@ -627,6 +627,11 @@ struct DiskHold<'a> {
     stale: bool,
     /// Mount, free and total of the pool's file system, when it was read.
     fs: Option<(&'a str, u64, u64)>,
+    /// The cycles the guard holds frozen: factory, issue and container.
+    /// Empty from a loop older than the pause.
+    frozen: Vec<(&'a str, u64, &'a str)>,
+    /// What the guard's last turn froze and thawed, one line each.
+    freezes: Vec<&'a str>,
 }
 
 fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
@@ -640,7 +645,33 @@ fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
         Value::Null => None,
         f => Some((text(f, "mount")?, number(f, "free")?, number(f, "total")?)),
     };
+    // Left out by a loop older than the pause, which is none frozen; present
+    // but malformed refuses the whole block, as any other field does.
+    let frozen = match o.get("frozen") {
+        None => Vec::new(),
+        Some(v) => v
+            .as_array()?
+            .iter()
+            .map(|f| {
+                Some((
+                    text(f, "factory")?,
+                    number(f, "issue")?,
+                    text(f, "container")?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?,
+    };
+    let freezes = match o.get("freezes") {
+        None => Vec::new(),
+        Some(v) => v
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?,
+    };
     Some(DiskHold {
+        frozen,
+        freezes,
         host: nullable_str("host")?,
         holding: o.get("holding")?.as_bool()?,
         why: o.get("why")?.as_str()?,
@@ -649,7 +680,8 @@ fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
     })
 }
 
-/// The disk guard's panel: whether a hold is in force on the host, and why.
+/// The disk guard's panel: whether a hold is in force on the host, and why,
+/// and the cycles the guard froze and what its last turn froze and thawed.
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. A block that lacks a field is refused and said so: a page
 /// that guessed `holding` would say factories may start when they may not.
@@ -688,14 +720,31 @@ fn disk_panel(status: &Value) -> String {
             } else {
                 ""
             };
+            let mut frozen = String::new();
+            for (factory, issue, container) in &h.frozen {
+                let _ = writeln!(
+                    frozen,
+                    "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{issue} \
+                     (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
+                    escape(factory),
+                    escape(container)
+                );
+            }
+            for line in &h.freezes {
+                let _ = writeln!(frozen, "<li>{}</li>", escape(line));
+            }
+            if !frozen.is_empty() {
+                frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
+            }
             format!(
                 "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
-                 <p class=\"lede pad\">{}.{stale}</p>\n",
+                 <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
                 escape(h.why)
             )
         }
     };
     let head = match disk_hold(d) {
+        Some(h) if !h.frozen.is_empty() => "frozen",
         Some(h) if h.holding => "holding",
         Some(_) => "no hold",
         None => "not known",
