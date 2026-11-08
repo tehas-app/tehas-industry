@@ -40,8 +40,9 @@ hold the slower work:
 - `../millwright-disk/SKILL.md`: a factory's disk: what it holds, freeing it
   with the factory's own cleaner, and where each kind of project leaves cruft.
 - `../millwright-audit/SKILL.md`: the fallback workload: when nothing can be
-  queued or shaped, audit a component through one lens and file what it
-  finds.
+  queued or shaped, patrol a target's dependencies for published
+  advisories when one is due (`patrol.md` there), else audit a component
+  through one lens, and file what it finds.
 - `../millwright-remanufacture/SKILL.md`: the other idle fallback: count a
   factory's product, read its oldest module against how the product is
   built today, and file one work order to bring it current, behaviour
