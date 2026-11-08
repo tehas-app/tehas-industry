@@ -113,7 +113,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and each factory's Docker, and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it prunes each factory's build cache and keeps its two newest sandbox images. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. It pauses nothing yet |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and each factory's Docker, and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it prunes each factory's build cache and keeps its two newest sandbox images. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. While its pause step is on, it freezes the cycle that writes most (its container is `tehas-work-<issue>`) with `tehas freeze` as the factory's user, when the factory's `tehas api` lists `freeze`, and once the step is off it thaws what it froze with `tehas thaw`. A frozen cycle keeps its work and its slot; no cycle is stopped. `industry status` and the workshop's Disk panel show what is frozen |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 
 `sudo industry init --units-only` writes the units from this program and
@@ -301,16 +301,21 @@ brings its drain, so the factory arrives held until `industry factory undrain
 `industry status --state /var/lib/industry/state/loop` then shows it among the
 loop's factories.
 
-One step is still by hand. The product's clone comes as the source left it,
-and `tehas setup` runs the gates on it. When `create` stops at the gates on a
-clone that is behind, run this as the factory's user and `create` again:
+The product's clone comes as the source left it. On a factory that runs tehas
+v0.25.0 or later from a release, `create` fast-forwards it through `tehas
+setup`, which runs the gates after. A clone `tehas setup` cannot fast-forward
+(local changes, its own commits, a detached HEAD, a fetch that fails) is left
+as it is, and `tehas setup` prints a line that names it and goes on to the
+gates.
+
+On an older release, or a factory built from a tehas checkout, the step is
+still by hand. When `create` stops at the gates on a clone that is behind, run
+this as the factory's user and `create` again:
 
 ```
 git -C ~/tehas/repos/<name> fetch origin
 git -C ~/tehas/repos/<name> merge --ff-only origin/main
 ```
-
-That belongs to `tehas setup`, and tehas#1184 asks for it there.
 
 `--rehearse` passes `--rehearse` to both `pack` and `unpack`, which refuses a
 rehearsal archive without it. It reports the machine's store and does none of
@@ -1147,3 +1152,127 @@ its own pull request.
 With `[concierge]`, the concierge's "Open the ticket wizard" card links to the
 wizard of the same factory, for each factory the wizard is on for. Run
 `concierge create` after turning the wizard on or off, so its links follow.
+
+## Concierge
+
+A customer service bot for visitors nobody knows: it reads a factory through
+its MCP server with a dashboard key, explains why a ticket waits, and offers
+the ticket wizard's card (spec `docs/specs/2026-10-30-concierge.md`). It runs
+in one Incus system container, `concierge`, beside the factories, and shows on
+each factory's dashboard as a panel. Off until `industry.toml` has
+`[concierge]`; `example/industry.toml` shows every field. It serves only
+factories whose repository is public.
+
+A factory under `[concierge]` that is in `factories/` is managed: industry
+gives it its key and sets its panel. One that is not, a standalone factory,
+names its `mcp_url`, and a person does both on that host.
+
+### The secrets
+
+In industry's secrets, all of them made by `sudo industry init` when they are
+missing:
+
+| Variable | For |
+| --- | --- |
+| `INDUSTRY_GATEWAY_KEY_CONCIERGE` | The concierge's calls to the gateway |
+| `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | Each factory's dashboard key, `INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB` for `acme-web` |
+
+`concierge create` checks them and hands them to the container on standard
+input, as files of mode 640 the service cannot write. Filing with a GitHub App
+(`app_id`, `installation`, `login`, and `INDUSTRY_CONCIERGE_APP_KEY`, the
+base64 of the App's `.pem`) is a later step, pending #214. Leave those three
+fields out until then.
+
+For a factory that is not managed, the dashboard key must be the same on both
+sides. Make one, keep it in industry's secrets, and put the same value in that
+factory's `~/.config/tehas/env` as `TEHAS_MCP_DASHBOARD_KEYS`:
+
+```
+key="$(openssl rand -hex 32)"
+printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE
+```
+
+### In order
+
+1. The host runs a release with `industry-concierge` in `/usr/local/bin`
+   before `[concierge]` reaches it. The settings arrive by the settings pull,
+   and an older binary refuses an unknown table, so `industry upgrade` first.
+2. Each factory's tehas reports `panels` and `mcp-dashboard-keys` in `tehas
+   api --json`. `concierge create` refuses a managed factory without them
+   before it touches anything.
+3. In a pull request to the settings: `[concierge]`, with `[gateway]` and a
+   pool with servers. Not `TEHAS_MCP` in a managed factory's `instance.env`,
+   and not `TEHAS_MCP_DASHBOARD_KEYS` in any: the check refuses both.
+4. Once the merge has reached the host:
+
+   ```
+   sudo industry init                        # the keys, then a gateway restart
+   sudo industry factory create acme-web     # each managed factory: its dashboard key
+   sudo industry concierge create
+   ```
+
+   The gateway reads its callers only when it starts. One restarted after the
+   settings landed and before `init` starts without the concierge and says
+   so in its log; `init` brings it in.
+5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
+6. For a factory that is not managed, as its user on its host:
+
+   ```
+   tehas panel set concierge --label "Ask the concierge" --url <url>/f/<project>
+   ```
+
+`concierge create` does, for each factory: the feature and public repository
+checks, the container at its fixed address on the bridge, the secrets and
+`config.json`, the program and the unit, a restart and the service's answer on
+`/health`, and as each managed factory's user `tehas panel set concierge`. A
+run that fails on the way leaves the old secrets in place, and the next run
+does it all again. Run it again after `industry upgrade`, which does not touch
+the concierge's container, and after a factory is made again or adopted, which
+loses its panel. For the wizard's card, see "The ticket wizard" above.
+
+### Watching it
+
+```
+sudo industry concierge status
+```
+
+prints each factory's counts for today and yesterday as JSON: conversations,
+messages, tokens, drafts, filed, refusals by word, and the gate's state. The
+gateway counts `concierge` as a caller of its own, so its spend shows on
+`industry status` too.
+
+### Stopping it
+
+There is no `concierge stop` or `remove` command.
+
+- For every visitor at once: `sudo incus stop concierge`. The panel then shows
+  a failed frame, until `tehas panel clear concierge` as each factory's user.
+- For one factory: take it out of `[concierge]` in a pull request, then once
+  the merge has reached the host, `sudo industry factory create <project>`
+  and `sudo industry concierge create`. The first writes the factory's env with
+  no dashboard key and restarts its running MCP server, so the old key stops
+  working at once. A factory in neither `[concierge]` nor `[workshop]` keeps
+  its MCP server stopped after that, unless its own env switches it on. Then
+  `tehas panel clear concierge` as the factory's user.
+- For a factory that is not managed: remove the key from its
+  `TEHAS_MCP_DASHBOARD_KEYS`, restart its MCP server, and clear the panel.
+
+### The owner's steps
+
+No pull request does these:
+
+1. Choose the first factory. It needs a public repository.
+2. Move that factory to a tehas release whose `tehas api --json` lists
+   `panels` and `mcp-dashboard-keys`.
+3. Add `[concierge]` to the settings by a pull request, after the host runs
+   the release with `industry-concierge`.
+4. Run `industry init`, `factory create` if managed, then `concierge create`.
+5. Try it on the tailnet name.
+6. Give the public name its way in, in the machine repository: something
+   public that ends TLS at `url`'s name, forwards to the container's port, and
+   sets `address_header` itself on every request, overwriting what the client
+   sent. A Cloudflare tunnel or a proxy on a public machine both do.
+7. `tehas panel set` if not managed. Watch `concierge status`.
+8. Later, pending #214: make the App, install it on the public repositories
+   only, set `INDUSTRY_CONCIERGE_APP_KEY` and `app_id`, and run `concierge
+   create`.

@@ -7,6 +7,7 @@
 //! functions; the caller passes the time.
 
 pub mod read;
+pub mod sent;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,6 +80,10 @@ pub struct Ranked {
     /// Idle days times lines: old and large ranks high.
     pub score: u64,
     pub verdict: Verdict,
+    /// The backlog issue the module was sent as, while it is unchanged
+    /// since ([`sent::mark`]). None from [`rank`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent: Option<u64>,
 }
 
 /// The modules ranked: remanufacture candidates first, highest score first,
@@ -106,6 +111,7 @@ pub fn rank(modules: &[Module], now: Seconds, rule: Rule) -> Vec<Ranked> {
                 } else {
                     Verdict::Remanufacture
                 },
+                sent: None,
             }
         })
         .collect();
@@ -311,8 +317,8 @@ pub fn table(r: &Report) -> String {
         .unwrap_or(0)
         .max("module".len());
     out.push_str(&format!(
-        "{:>4}  {:<width$}  {:>8}  {:>6}  {:<10}  {:>5}  {:>4}  {}\n",
-        "rank", "module", "lines", "files", "last", "90d", "refs", "verdict"
+        "{:>4}  {:<width$}  {:>8}  {:>6}  {:<10}  {:>5}  {:>4}  {:<13}  {}\n",
+        "rank", "module", "lines", "files", "last", "90d", "refs", "verdict", "sent"
     ));
     for (i, m) in r.modules.iter().enumerate() {
         let last = m
@@ -324,8 +330,9 @@ pub fn table(r: &Report) -> String {
             Verdict::Remanufacture => "remanufacture",
             Verdict::Remove => "remove",
         };
-        out.push_str(&format!(
-            "{:>4}  {:<width$}  {:>8}  {:>6}  {:<10}  {:>5}  {:>4}  {}\n",
+        let sent = m.sent.map_or_else(String::new, |n| format!("#{n}"));
+        let row = format!(
+            "{:>4}  {:<width$}  {:>8}  {:>6}  {:<10}  {:>5}  {:>4}  {:<13}  {}",
             i + 1,
             m.module.path,
             m.module.lines,
@@ -333,8 +340,11 @@ pub fn table(r: &Report) -> String {
             last,
             m.module.recent_commits,
             m.module.referenced_by,
-            verdict
-        ));
+            verdict,
+            sent
+        );
+        out.push_str(row.trim_end());
+        out.push('\n');
     }
     out
 }

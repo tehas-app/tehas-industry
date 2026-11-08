@@ -40,6 +40,10 @@ home standing alone as in an industry. tehas still runs on its own with
 The workshop is a place, not a boss. It directs nothing; the millwrights do
 the work (`docs/plans/2026-11-07-workshop-rename.md`).
 
+`deploy/README.md` says how to run industry on one machine. Its "Concierge"
+section covers the optional customer service bot for visitors: its settings,
+its secrets, the order to run it in and how to stop it.
+
 Status: design. See `docs/specs/2026-10-17-industry.md`.
 
 ## License

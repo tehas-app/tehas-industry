@@ -4,7 +4,11 @@
 //! build cache and keep its two newest sandbox images. The second, the hold,
 //! is the finding's `hold` step, which the loop reads each turn through
 //! [`hold`]: while it is on, or unknown, every factory gets a limit of 0. The
-//! guard itself sets no limit, and the pause is not taken.
+//! guard itself sets no limit. The third, the pause, is [`guard`]: while the
+//! pause step is on it freezes the cycle that writes most with `tehas
+//! freeze`, and once the step is off it thaws what it froze with `tehas
+//! thaw`, both as the factory's user through the factory API. The cycle is
+//! held, never stopped: no `docker pause`, `stop` or `kill` is run here.
 //!
 //! One turn reads:
 //!
@@ -29,6 +33,12 @@
 //! `docker ps` or `docker stats` failed has no writer, not a writer that wrote
 //! nothing.
 //!
+//! [`moves`], which is pure, says what to freeze and thaw. Only a writer whose
+//! container tehas names as a cycle's, [`cycle_issue`], is frozen; any other
+//! writer, or none known, freezes nothing. A pause step that is unknown keeps
+//! what is frozen. A thaw goes only to what this guard froze, which each
+//! finding carries to the next in `frozen`, as `acted` is carried.
+//!
 //! An action runs only when the prune step is on, never when it is unknown.
 //! Each is bounded by [`STEP_TIMEOUT`] inside the factory's machine and by
 //! [`STEP_BOUND`] on the `incus` call that carries it, not by the bound on a
@@ -44,6 +54,8 @@ use chrono::DateTime;
 
 use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
+
+use factory_api::{Api, FREEZE, Freeze};
 
 use crate::backend::{Incus, Output};
 use crate::create::Runner;
@@ -81,6 +93,11 @@ pub const SANDBOX: &str = "tehas/pi-rukas";
 /// How many sandbox images a factory keeps: the current one and the one
 /// before, to go back to.
 pub const KEEP_IMAGES: usize = 2;
+
+/// How tehas names a cycle's Docker container: `tehas-work-<issue>`. The
+/// factory API does not name containers, so this is read from tehas itself:
+/// `console/cycle/src/work.rs` at v0.25.4, `format!("tehas-work-{n}")`.
+pub const CYCLE_PREFIX: &str = "tehas-work-";
 
 /// The file system that holds the pool, as `df` read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +276,13 @@ pub struct Finding {
     /// Unix time of the last turn that acted, this one or one before it.
     #[serde(default)]
     pub acted: Option<i64>,
+    /// The cycles this guard froze and has not thawed, carried from turn to
+    /// turn. Only these are ever thawed.
+    #[serde(default)]
+    pub frozen: Vec<Frozen>,
+    /// What [`guard`] did this turn, one entry per freeze or thaw.
+    #[serde(default)]
+    pub freezes: Vec<Freezing>,
     /// The finding said, one line each.
     pub lines: Vec<String>,
 }
@@ -298,6 +322,148 @@ impl Action {
     pub fn ok(&self) -> bool {
         matches!(self.outcome, Outcome::Done(_))
     }
+}
+
+/// A cycle the guard froze.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frozen {
+    pub factory: String,
+    pub issue: u64,
+    /// Its container, by which the guard sees the cycle has ended.
+    pub container: String,
+    /// Unix time of the turn that froze it.
+    pub at: i64,
+}
+
+/// Freeze or thaw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hand {
+    Freeze,
+    Thaw,
+}
+
+/// One freeze or thaw, and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Freezing {
+    pub factory: String,
+    pub container: String,
+    /// The cycle's issue, or None when the container is not a cycle's.
+    pub issue: Option<u64>,
+    pub hand: Hand,
+    pub outcome: Outcome,
+}
+
+/// What the pause step calls for, as [`moves`] says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// Freeze the writer's cycle.
+    Freeze {
+        factory: String,
+        container: String,
+        issue: u64,
+    },
+    /// Thaw a cycle this guard froze: the pause step is off, or `ended`, its
+    /// container is gone and the thaw only tidies up.
+    Thaw { frozen: Frozen, ended: bool },
+    /// The pause step is on, but what writes most is not a cycle's
+    /// container, so nothing is frozen.
+    NotACycle { factory: String, container: String },
+}
+
+/// The issue of a cycle's container, by [`CYCLE_PREFIX`] and nothing else.
+/// Any other name is no cycle's, and gives None.
+pub fn cycle_issue(container: &str) -> Option<u64> {
+    let n = container.strip_prefix(CYCLE_PREFIX)?;
+    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
+}
+
+/// What to freeze and thaw at one reading. Pure.
+///
+/// - A frozen cycle whose container its factory's `docker ps` no longer
+///   lists has ended, and a freeze ends with its cycle: it is thawed, which
+///   tehas answers with nothing to do, and so forgotten.
+/// - The pause step off thaws every cycle in `frozen`, and nothing else.
+/// - The pause step on freezes the writer's cycle, when the writer is a
+///   cycle's container and not frozen already. A writer that is no cycle's
+///   is said and frozen not. No writer known freezes nothing.
+/// - The pause step unknown keeps what is frozen and freezes nothing.
+pub fn moves(
+    pause: State,
+    writer: Option<&Writer>,
+    frozen: &[Frozen],
+    factories: &[Factory],
+) -> Vec<Move> {
+    let ended = |f: &Frozen| {
+        factories.iter().any(|x| {
+            x.name == f.factory && x.ps_read && !x.containers.iter().any(|c| c.name == f.container)
+        })
+    };
+    let mut out: Vec<Move> = frozen
+        .iter()
+        .filter_map(|f| {
+            let ended = ended(f);
+            (ended || pause == State::Off).then(|| Move::Thaw {
+                frozen: f.clone(),
+                ended,
+            })
+        })
+        .collect();
+    if pause == State::On
+        && let Some(w) = writer
+    {
+        match cycle_issue(&w.container) {
+            Some(issue)
+                if !frozen
+                    .iter()
+                    .any(|f| f.factory == w.factory && f.issue == issue) =>
+            {
+                out.push(Move::Freeze {
+                    factory: w.factory.clone(),
+                    container: w.container.clone(),
+                    issue,
+                });
+            }
+            Some(_) => {}
+            None => out.push(Move::NotACycle {
+                factory: w.factory.clone(),
+                container: w.container.clone(),
+            }),
+        }
+    }
+    out
+}
+
+/// One freeze or thaw in a line.
+pub fn freeze_line(f: &Freezing) -> String {
+    let hand = match f.hand {
+        Hand::Freeze => "freeze",
+        Hand::Thaw => "thaw",
+    };
+    let what = match f.issue {
+        Some(n) => format!("#{n} ({})", f.container),
+        None => f.container.clone(),
+    };
+    let (word, line) = match &f.outcome {
+        Outcome::Done(l) => ("done", l),
+        Outcome::Failed(l) => ("failed", l),
+        Outcome::NotRun(l) => ("not run", l),
+    };
+    format!("{}: {hand} {what}: {word}: {line}", f.factory)
+}
+
+/// One cycle the guard holds frozen, in a line.
+pub fn frozen_line(f: &Frozen) -> String {
+    format!(
+        "{}: #{} ({}) is frozen by the disk guard since {}",
+        f.factory,
+        f.issue,
+        f.container,
+        crate::alerts::stamp(f.at)
+    )
 }
 
 impl Finding {
@@ -594,6 +760,16 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             "who writes is unknown in {name}: {what} could not be read"
         ));
     }
+    match finding.steps.pause {
+        State::On if finding.writer.is_none() => {
+            out.push("pause: nothing is frozen: no writer is known".to_owned())
+        }
+        State::Unknown if !finding.frozen.is_empty() => out.push(
+            "pause: the disk could not be read, so what the guard froze stays frozen".to_owned(),
+        ),
+        _ => {}
+    }
+    out.extend(finding.frozen.iter().map(frozen_line));
     out.extend(
         finding
             .unread
@@ -612,6 +788,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
         };
         out.push(format!("{}: {act}: {word}: {line}", a.factory));
     }
+    out.extend(finding.freezes.iter().map(freeze_line));
     out
 }
 
@@ -759,7 +936,10 @@ pub fn read_after<R: Runner>(
     let (previous, was) = match last {
         Ok(p) => (p, p.map(|p| p.steps)),
         Err(e) => {
-            unread.push(format!("the last finding: {e}"));
+            unread.push(format!(
+                "the last finding: {e}; what the guard froze before is not known, so it is \
+                 not thawed here: `tehas thaw <issue>` in the factory does it"
+            ));
             (None, Some(lost))
         }
     };
@@ -787,6 +967,8 @@ pub fn read_after<R: Runner>(
         unread,
         actions: Vec::new(),
         acted: previous.and_then(|p| p.acted),
+        frozen: previous.map(|p| p.frozen.clone()).unwrap_or_default(),
+        freezes: Vec::new(),
         lines: Vec::new(),
     };
     finding.lines = lines(&s.disk, &finding);
@@ -996,6 +1178,174 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     finding.actions.iter().all(Action::ok)
 }
 
+/// `tehas <args>` as the factory's user, at the bound on a question: its
+/// output when it exited 0, or why not. tehas exits 1 when the request could
+/// not be written, 64 on a bad argument and 78 without an instance.
+fn tehas<R: Runner>(
+    r: &R,
+    incus: &Incus,
+    factory: &str,
+    args: &[String],
+) -> Result<String, String> {
+    let shown = format!("tehas {}", args.join(" "));
+    ask(r, "incus", &incus.args(factory, args)).map_err(|e| format!("{shown}: {e}"))
+}
+
+/// Whether the factory has `tehas freeze`: Ok, or the line that says why
+/// not and whether that is a failure to read (true) or a factory without it.
+fn can_freeze<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<(), (bool, String)> {
+    let args = ["api", "--json"].map(str::to_owned);
+    let text = tehas(r, incus, factory, &args).map_err(|e| (true, e))?;
+    let api = Api::parse(&text).map_err(|e| (true, format!("tehas api --json: {e}")))?;
+    if api.has(FREEZE) {
+        Ok(())
+    } else {
+        Err((
+            false,
+            format!(
+                "its tehas does not list the feature {FREEZE:?} in tehas api, so it was not asked"
+            ),
+        ))
+    }
+}
+
+/// `tehas freeze <issue> --json` or `tehas thaw <issue> --json`, and its
+/// answer, which must be about the issue asked.
+fn freeze_call<R: Runner>(
+    r: &R,
+    incus: &Incus,
+    factory: &str,
+    hand: Hand,
+    issue: u64,
+) -> Result<Freeze, String> {
+    let args = match hand {
+        Hand::Freeze => factory_api::freeze_args(issue),
+        Hand::Thaw => factory_api::thaw_args(issue),
+    }
+    .ok_or_else(|| format!("#{issue} is no issue"))?;
+    let shown = format!("tehas {}", args.join(" "));
+    let text = tehas(r, incus, factory, &args)?;
+    let reply = Freeze::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
+    if reply.issue != issue {
+        return Err(format!("{shown}: it answered for #{}", reply.issue));
+    }
+    Ok(reply)
+}
+
+/// The pause step's moves, as [`moves`] gives them, as each factory's user:
+/// `tehas freeze` and `tehas thaw`, and nothing else. Each factory is first
+/// asked `tehas api` once; one that does not list `freeze` gets no command
+/// and a line. A freeze is recorded in the finding's `frozen` only when
+/// tehas answered that a cycle runs and the freeze is asked; a thaw drops it
+/// only when tehas answered that no freeze is asked. Anything else keeps
+/// what was, for the next turn to try again. Gives whether nothing failed.
+pub fn guard<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
+    let planned = moves(
+        finding.steps.pause,
+        finding.writer.as_ref(),
+        &finding.frozen,
+        &finding.factories,
+    );
+    if planned.is_empty() {
+        return true;
+    }
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let incus = Incus { user: user.clone() };
+    let mut checked: BTreeMap<String, Result<(), (bool, String)>> = BTreeMap::new();
+    let mut ok = true;
+    let mut out = Vec::new();
+    for m in planned {
+        let (factory, container, issue, hand) = match &m {
+            Move::NotACycle { factory, container } => {
+                out.push(Freezing {
+                    factory: factory.clone(),
+                    container: container.clone(),
+                    issue: None,
+                    hand: Hand::Freeze,
+                    outcome: Outcome::NotRun(format!(
+                        "it writes most, but it is not a cycle's container ({CYCLE_PREFIX}<issue>), \
+                         so nothing is frozen"
+                    )),
+                });
+                continue;
+            }
+            Move::Freeze {
+                factory,
+                container,
+                issue,
+            } => (factory.clone(), container.clone(), *issue, Hand::Freeze),
+            Move::Thaw { frozen, .. } => (
+                frozen.factory.clone(),
+                frozen.container.clone(),
+                frozen.issue,
+                Hand::Thaw,
+            ),
+        };
+        let can = checked
+            .entry(factory.clone())
+            .or_insert_with(|| can_freeze(r, &incus, &factory))
+            .clone();
+        let outcome = match can {
+            Err((true, e)) => {
+                ok = false;
+                Outcome::Failed(e)
+            }
+            Err((false, e)) => Outcome::NotRun(e),
+            Ok(()) => match (freeze_call(r, &incus, &factory, hand, issue), hand) {
+                (Err(e), _) => {
+                    ok = false;
+                    Outcome::Failed(e)
+                }
+                (Ok(a), Hand::Freeze) if !a.running => Outcome::Done(format!(
+                    "no cycle of #{issue} is running, so nothing was frozen"
+                )),
+                (Ok(a), Hand::Freeze) if !a.asked => {
+                    ok = false;
+                    Outcome::Failed("tehas answered that no freeze is asked".to_owned())
+                }
+                (Ok(a), Hand::Freeze) => {
+                    finding.frozen.push(Frozen {
+                        factory: factory.clone(),
+                        issue,
+                        container: container.clone(),
+                        at: finding.at,
+                    });
+                    Outcome::Done(if a.frozen {
+                        "frozen".to_owned()
+                    } else {
+                        "asked: the cycle's watch pauses it on its next look".to_owned()
+                    })
+                }
+                (Ok(a), Hand::Thaw) if a.asked => {
+                    ok = false;
+                    Outcome::Failed("tehas answered that the freeze is still asked".to_owned())
+                }
+                (Ok(_), Hand::Thaw) => {
+                    finding
+                        .frozen
+                        .retain(|f| !(f.factory == factory && f.issue == issue));
+                    let ended = matches!(m, Move::Thaw { ended: true, .. });
+                    Outcome::Done(if ended {
+                        "its cycle has ended, and the freeze with it".to_owned()
+                    } else {
+                        "thawed: the disk is back under the pause's undo line".to_owned()
+                    })
+                }
+            },
+        };
+        out.push(Freezing {
+            factory,
+            container,
+            issue: Some(issue),
+            hand,
+            outcome,
+        });
+    }
+    finding.freezes = out;
+    finding.lines = lines(&s.disk, finding);
+    ok
+}
+
 /// The disk guard's state directory beside the loop's `--state`: the units
 /// give each its own directory under one state directory, `loop` and `disk`.
 pub fn dir_beside(loop_state: &Path) -> Option<std::path::PathBuf> {
@@ -1022,6 +1372,13 @@ pub struct Hold {
     /// The pool's file system as the finding read it, or None when it could
     /// not be read or there was no finding.
     pub fs: Option<Fs>,
+    /// The cycles the guard holds frozen. Default, so a status written
+    /// before the pause still reads.
+    #[serde(default)]
+    pub frozen: Vec<Frozen>,
+    /// What the guard's last turn froze and thawed, one line each.
+    #[serde(default)]
+    pub freezes: Vec<String>,
 }
 
 /// What the loop does with the last finding at `now`. Pure.
@@ -1044,6 +1401,8 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 at: None,
                 stale: false,
                 fs: None,
+                frozen: Vec::new(),
+                freezes: Vec::new(),
             };
         }
         Ok(None) => {
@@ -1053,6 +1412,8 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 at: None,
                 stale: false,
                 fs: None,
+                frozen: Vec::new(),
+                freezes: Vec::new(),
             };
         }
         Ok(Some(f)) => f,
@@ -1086,6 +1447,8 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
         at: Some(f.at),
         stale,
         fs: f.fs.clone(),
+        frozen: f.frozen.clone(),
+        freezes: f.freezes.iter().map(freeze_line).collect(),
     }
 }
 

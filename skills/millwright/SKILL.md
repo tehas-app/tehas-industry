@@ -42,6 +42,10 @@ hold the slower work:
 - `../millwright-audit/SKILL.md`: the fallback workload: when nothing can be
   queued or shaped, audit a component through one lens and file what it
   finds.
+- `../millwright-remanufacture/SKILL.md`: the other idle fallback: count a
+  factory's product, read its oldest module against how the product is
+  built today, and file one work order to bring it current, behaviour
+  unchanged.
 
 This file is the same for every factory. What a factory calls things, how to
 reach it and what makes its runs stop is in `adapters/<name>/README.md`.
