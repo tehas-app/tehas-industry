@@ -51,7 +51,8 @@ link.
   and blocked in order. The planner does not reliably file an epic's
   sub-issues (pi-rukas#1033).
 - **A security finding:** never through the planner. Its brief and every
-  turn post to the issue, which is public.
+  turn post to the issue, which is public. tehas is public, so its security
+  fixes stay in the backlog and are the owner's to route.
 
 ## What may be queued without asking
 
@@ -74,11 +75,20 @@ tehas and pi-rukas are public (checked 2026-10-28), with their pull
 requests, commits and branch names; so are a cycle's brief and its planner
 sessions, which post to the issue. The backlog, tehas-industry and its
 settings repository are private.
-Check a component's visibility (`gh repo view <repo> --json visibility`)
-before a planned update goes there. Security findings follow
-`millwright-triage` ("Security findings stay private"): the factory's
-container and its tokens (AGENTS.md rules 4 and 10), the MCP server's keys,
-and the host's settings are the usual subjects.
+This list is for reading the plan. The code decides: run `file-issue
+visibility <component>` before a planned update goes to a component, and
+again before a private component's security fix is filed. It counts a
+repository it cannot read as public. A component whose repository changed
+visibility since this list was checked follows the script, not the list.
+
+Security findings follow `millwright-triage` ("Security findings stay
+private"): the factory's container and its tokens (AGENTS.md rules 4 and
+10), the MCP server's keys, and the host's settings are the usual subjects.
+For tehas and pi-rukas nothing changes: the finding stays in the backlog
+and the fix is the owner's to route. A finding about a private component,
+such as tehas-industry, may have its approved fix proposed as an issue in
+that component's own tracker, built by hand or by the factory that builds
+it.
 
 ## Placeholders for tehas tickets
 
