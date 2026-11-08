@@ -45,6 +45,7 @@ fn settings() -> Settings {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
+                patrol_product: false,
             },
         )
     };
@@ -73,6 +74,7 @@ fn settings() -> Settings {
         developers: Default::default(),
         skills: Default::default(),
         apps: Default::default(),
+        patrol: None,
     }
 }
 

@@ -284,6 +284,22 @@
 //! schema_floor = 3       # a whole number, 0 or more
 //! ```
 //!
+//! The night guard's part is optional too, and read by `industry-patrol`
+//! (spec `2026-11-08-night-guard.md`, "Settings"). Without it every patrol
+//! command stops. `targets` are the repositories a patrol may scan, each
+//! `owner/name` and named once; any other is refused. A repository that is
+//! a factory's `TEHAS_REPO` is that factory's product, and is refused too
+//! until the factory's own `[patrol] product = true` allows it.
+//!
+//! ```toml
+//! [patrol]
+//! targets = ["acme/tools", "acme/web"]
+//!
+//! # factories/<project>/factory.toml
+//! [patrol]
+//! product = false        # optional, false by default
+//! ```
+//!
 //! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). Each factory's `instance.env`
@@ -494,6 +510,8 @@ pub struct Settings {
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
+    /// What the night guard may patrol, when industry runs it.
+    pub patrol: Option<Patrol>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
     pub disk: Disk,
@@ -649,6 +667,14 @@ pub struct Warehouse {
     /// The warehouse's base URL, `http://` or `https://`, with no trailing
     /// slash: the job adds `/v1/analytics/<project>`.
     pub url: String,
+}
+
+/// `[patrol]` in industry.toml: the repositories the night guard may scan.
+/// The module doc says how a factory's product is kept out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patrol {
+    /// Each `owner/name`, once, in the order written.
+    pub targets: Vec<String>,
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -1609,6 +1635,9 @@ pub struct Factory {
     pub domain: Option<String>,
     /// How `industry remanufacture count` splits its product into modules.
     pub remanufacture: Remanufacture,
+    /// Its own `[patrol] product`: whether the night guard may scan its
+    /// repository. False unless it says so.
+    pub patrol_product: bool,
 }
 
 /// A factory's `[remanufacture]` (issue #658, part 1).
@@ -1750,6 +1779,7 @@ struct IndustryFile {
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
+    patrol: Option<PatrolFile>,
     alerts: Option<AlertsFile>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
     /// that app alone, not the whole file.
@@ -1819,6 +1849,20 @@ struct DiskFile {
     pause_above: Option<u8>,
     pause_undo: Option<u8>,
     pause_free_bytes: Option<u64>,
+}
+
+/// `[patrol]` as written: only `targets`, which [`patrol`] checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatrolFile {
+    targets: Vec<String>,
+}
+
+/// A factory's `[patrol]` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryPatrolFile {
+    product: Option<bool>,
 }
 
 /// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
@@ -1995,6 +2039,7 @@ struct FactoryFile {
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
+    patrol: Option<FactoryPatrolFile>,
 }
 
 /// A factory's `[remanufacture]` as written.
@@ -3189,6 +3234,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
     let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
+    let patrol = file.patrol.and_then(|p| patrol(p, &mut problems));
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
     let apps = apps(file.apps, &factories, &mut notes);
@@ -3212,6 +3258,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             developers,
             apps,
             skills,
+            patrol,
             disk,
             notes,
         }),
@@ -3691,6 +3738,7 @@ fn factory(
         repo,
         domain,
         remanufacture,
+        patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
     })
 }
 
@@ -4481,6 +4529,30 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
         }
     }
     out
+}
+
+/// The night guard's targets: `[patrol]` in industry.toml. A name that is
+/// not `owner/name`, or one named twice, is refused, as is an empty list:
+/// a patrol with nothing to scan is a setting left half written.
+fn patrol(p: PatrolFile, problems: &mut Vec<String>) -> Option<Patrol> {
+    let start = problems.len();
+    if p.targets.is_empty() {
+        problems.push(
+            "industry.toml: patrol targets is empty; name the repositories a patrol may scan"
+                .to_owned(),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for t in &p.targets {
+        if !is_repo(t) {
+            problems.push(format!(
+                "industry.toml: patrol target {t:?} is not owner/name"
+            ));
+        } else if !seen.insert(t.as_str()) {
+            problems.push(format!("industry.toml: patrol target {t:?} is named twice"));
+        }
+    }
+    (problems.len() == start).then_some(Patrol { targets: p.targets })
 }
 
 /// The warehouse's settings: `[warehouse]` in industry.toml. `url` is

@@ -7,12 +7,13 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{Freeze, LimitState, Panels, Status};
+use factory_api::{CycleKind, Freeze, History, LimitState, Panels, Status};
 
 const BUSY: &str = include_str!("fixtures/tehas/status.busy.json");
 const QUIET: &str = include_str!("fixtures/tehas/status.quiet.json");
 const PANELS: &str = include_str!("fixtures/tehas/panels.json");
 const FREEZE: &str = include_str!("fixtures/tehas/freeze.json");
+const HISTORY: &str = include_str!("fixtures/tehas/history.json");
 const SOURCE: &str = include_str!("fixtures/tehas/SOURCE");
 
 fn unix(rfc3339: &str) -> i64 {
@@ -55,6 +56,43 @@ fn a_busy_factory() {
     assert_eq!(issues, [12, 15]);
     assert_eq!(s.running[0].step.as_deref(), Some("review"));
     assert_eq!(s.running[1].step, None);
+    // Where the step is, for the ticket page's progress line.
+    let r = &s.running[0];
+    assert_eq!(
+        (r.step_number, r.step_total, r.round, r.round_limit),
+        (Some(7), Some(9), Some(2), Some(3))
+    );
+    assert_eq!(
+        r.step_since.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T13:41:00Z"))
+    );
+    let r = &s.running[1];
+    assert_eq!(
+        (
+            r.step_number,
+            r.step_total,
+            r.round,
+            r.round_limit,
+            r.step_since
+        ),
+        (None, None, None, None, None)
+    );
+    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
+    assert_eq!(turns, [(7, 2), (9, 1)]);
+    assert_eq!(
+        s.planning[0].since.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T13:47:00Z"))
+    );
+    assert_eq!(s.planning[1].since, None);
+    let built: Vec<(u64, Option<i64>)> = s
+        .prototypes
+        .iter()
+        .map(|p| (p.issue, p.built_at.map(|t| t.timestamp())))
+        .collect();
+    assert_eq!(
+        built,
+        [(21, Some(unix("2026-10-17T09:12:00Z"))), (20, None)]
+    );
     assert_eq!(
         s.last_start().map(|t| t.timestamp()),
         Some(unix("2026-10-17T13:59:00Z"))
@@ -100,6 +138,8 @@ fn a_quiet_factory() {
     );
     assert!(!s.limit.lasts());
     assert!(s.running.is_empty());
+    assert!(s.planning.is_empty());
+    assert!(s.prototypes.is_empty());
     assert_eq!(s.last_start(), None);
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);
@@ -116,6 +156,39 @@ fn the_panels_sample_parses() {
     assert_eq!(p.panels[0].label, "Ask us");
     assert_eq!(p.panels[0].url, "https://support.example.org/f/acme");
     assert!(SOURCE.contains("panels.json"), "{SOURCE}");
+}
+
+#[test]
+fn the_history_sample_parses() {
+    let h = History::parse(HISTORY).unwrap();
+    assert_eq!(h.cycles.len(), 2);
+    let work = &h.cycles[0];
+    assert_eq!((work.kind, work.issue), (CycleKind::Work, 12));
+    assert_eq!(
+        work.started.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T11:20:00Z"))
+    );
+    assert_eq!(
+        work.ended.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T13:20:00Z"))
+    );
+    assert_eq!(work.outcome.as_deref(), Some("handoff"));
+    assert_eq!(
+        work.pr.as_deref(),
+        Some("https://github.com/acme/widget/pull/9")
+    );
+    assert_eq!(work.step.as_deref(), Some("review"));
+    assert_eq!((work.step_number, work.step_total), (Some(9), Some(9)));
+    assert_eq!(work.round, None);
+    assert_eq!(work.parked, Some(true));
+    let plan = &h.cycles[1];
+    assert_eq!(
+        (plan.kind, plan.issue, plan.turn),
+        (CycleKind::Plan, 7, Some(3))
+    );
+    assert_eq!(plan.step, None);
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-42"));
+    assert!(SOURCE.contains("history.json"), "{SOURCE}");
 }
 
 /// The example answer of `tehas freeze --json`, which `tehas thaw --json`

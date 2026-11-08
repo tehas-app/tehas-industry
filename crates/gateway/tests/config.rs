@@ -175,6 +175,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             repo: "acme/web".to_owned(),
             domain: None,
             remanufacture: settings::Remanufacture::default(),
+            patrol_product: false,
         }
     };
     let web = factory("acme-web");
@@ -226,6 +227,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         developers: Default::default(),
         skills: Default::default(),
         apps: Default::default(),
+        patrol: None,
     }
 }
 

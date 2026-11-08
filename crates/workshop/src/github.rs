@@ -87,15 +87,19 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
 
 /// One issue for its ticket page: what the queue's read asks of each issue,
 /// in the same shape so the same readers take it, with the issue's own text,
-/// author and time, and each comment's address, for the logbook.
+/// author and time, and each comment's address, for the logbook; and its
+/// milestone, its pull requests and who closed it, for the progress line.
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    issue(number: $number) { __typename number title state url createdAt body author { login }
+    issue(number: $number) { __typename number title state url createdAt closedAt body author { login }
+      milestone { title }
       labels(first: 50) { nodes { name } }
       comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
-      timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number url state mergedAt mergedBy { login } } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) { nodes { __typename
         ... on LabeledEvent { createdAt actor { login } label { name } }
-        ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
+        ... on UnlabeledEvent { createdAt actor { login } label { name } }
+        ... on ClosedEvent { createdAt actor { login } } } }
     } } }";
 
 /// The achievements read: the issues closed since `$since`, with what a card

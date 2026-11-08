@@ -1,8 +1,8 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
 //! `tehas history --json`, `tehas panel --json` and `tehas freeze --json`,
-//! and the arguments of `tehas limit set`, `tehas history`, `tehas panel`,
-//! `tehas freeze` and `tehas thaw`. The shapes are
+//! and the arguments of `tehas limit set`, `tehas history` (`--after` and
+//! `--issue`), `tehas panel`, `tehas freeze` and `tehas thaw`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -11,7 +11,9 @@
 //! field with no value is left out by tehas; null is accepted as the same.
 
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 /// The API version industry speaks.
 pub const API: u64 = 1;
@@ -141,6 +143,16 @@ pub struct Status {
     /// say.
     #[serde(default)]
     pub versions: Option<Versions>,
+    /// The planning turns running now, from tehas v0.25.0. Empty from an
+    /// older tehas. An item that does not read is left out, as tehas leaves
+    /// out a field it does not know: it is shown to a person, and a damaged
+    /// one must not cost the loop the factory.
+    #[serde(default, deserialize_with = "readable_items")]
+    pub planning: Vec<Planning>,
+    /// The issues with a Protolab page, from tehas v0.25.0. Empty when the
+    /// host runs no Protolab or the factory is older. Read as `planning` is.
+    #[serde(default, deserialize_with = "readable_items")]
+    pub prototypes: Vec<Prototype>,
 }
 
 impl Status {
@@ -232,12 +244,86 @@ pub enum LimitState {
     Unreadable,
 }
 
+/// One running cycle. Where its step is (`step_number` to `step_since`)
+/// comes from tehas v0.25.0, each field left out until the driver says it.
+/// Those five are shown to a person and never steer the loop, so one that
+/// does not read is none rather than a refused status: a damaged step count
+/// must not cost the loop the factory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Running {
     pub issue: u64,
     pub since: DateTime<Utc>,
     #[serde(default)]
     pub step: Option<String>,
+    /// The step the cycle is on, from 1.
+    #[serde(default, deserialize_with = "count")]
+    pub step_number: Option<u32>,
+    /// How many steps the cycle has.
+    #[serde(default, deserialize_with = "count")]
+    pub step_total: Option<u32>,
+    /// The round of a step that has run before in this cycle.
+    #[serde(default, deserialize_with = "count")]
+    pub round: Option<u32>,
+    /// The most rounds the step may run, when the driver gives a limit.
+    #[serde(default, deserialize_with = "count")]
+    pub round_limit: Option<u32>,
+    /// When the step started.
+    #[serde(default, deserialize_with = "readable")]
+    pub step_since: Option<DateTime<Utc>>,
+}
+
+/// One planning turn running now. tehas gives a turn no limit.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Planning {
+    pub issue: u64,
+    /// Its number in the session, from 1.
+    #[serde(deserialize_with = "count_needed")]
+    pub turn: u32,
+    #[serde(default, deserialize_with = "readable")]
+    pub since: Option<DateTime<Utc>>,
+}
+
+/// An issue with a Protolab page.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prototype {
+    pub issue: u64,
+    /// When its page was last built; none when tehas cannot read it.
+    #[serde(default, deserialize_with = "readable")]
+    pub built_at: Option<DateTime<Utc>>,
+}
+
+/// A value that reads as `T`, or none: for a field shown to a person, where
+/// one that does not read is left out, never guessed.
+fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// A count from 1, as tehas gives a step, a round or a turn; none when it
+/// is not one.
+fn count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Ok(readable::<D, u32>(d)?.filter(|n| *n >= 1))
+}
+
+/// The same for a count the item cannot do without: the item does not read.
+fn count_needed<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    count(d)?.ok_or_else(|| serde::de::Error::custom("not a count from 1"))
+}
+
+/// The items of a list that read as `T`; an item that does not is left out,
+/// and a list that is not one is empty.
+fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -398,6 +484,82 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
         );
     }
     None
+}
+
+/// The largest issue number `history_issue` asks for: nine digits, as the
+/// ticket pages take them.
+pub const ISSUE_MAX: u64 = 999_999_999;
+
+/// The arguments after `tehas` for `tehas history --json --issue <n>`: one
+/// issue's lines, from its cycles and its planning turns together. None for
+/// 0 or a number past [`ISSUE_MAX`].
+pub fn history_issue(n: u64) -> Option<Vec<String>> {
+    (1..=ISSUE_MAX).contains(&n).then(|| {
+        vec![
+            "history".to_owned(),
+            "--json".to_owned(),
+            "--issue".to_owned(),
+            n.to_string(),
+        ]
+    })
+}
+
+/// `tehas history --json`: what has ended, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct History {
+    pub api: V1,
+    /// A line that does not read is left out, as tehas leaves out a line of
+    /// its store it cannot read.
+    #[serde(deserialize_with = "readable_items")]
+    pub cycles: Vec<Cycle>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+impl History {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// What a line of `tehas history` is: a cycle or a planning turn. A kind
+/// industry does not know leaves the line out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CycleKind {
+    Work,
+    Plan,
+}
+
+/// One line of `tehas history --json`, with the fields the ticket page
+/// reads. Each is none when the line leaves it out or it does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cycle {
+    pub kind: CycleKind,
+    pub issue: u64,
+    #[serde(default, deserialize_with = "readable")]
+    pub started: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "readable")]
+    pub ended: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "readable")]
+    pub outcome: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub pr: Option<String>,
+    /// The step a cycle ended in, and where it was.
+    #[serde(default, deserialize_with = "readable")]
+    pub step: Option<String>,
+    #[serde(default, deserialize_with = "count")]
+    pub step_number: Option<u32>,
+    #[serde(default, deserialize_with = "count")]
+    pub step_total: Option<u32>,
+    #[serde(default, deserialize_with = "count")]
+    pub round: Option<u32>,
+    /// A planning turn's number in its session.
+    #[serde(default, deserialize_with = "count")]
+    pub turn: Option<u32>,
+    #[serde(default, deserialize_with = "readable")]
+    pub parked: Option<bool>,
 }
 
 /// The feature a factory lists in `tehas api` when it has `tehas freeze` and
