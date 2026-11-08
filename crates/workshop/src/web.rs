@@ -40,10 +40,12 @@ use crate::milestones::{self, Press, Refused, Setup};
 use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::{Act, Presence};
+use crate::progress;
 use crate::session::Session;
 use crate::store::{ChatKind, Store};
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
 use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::watch::Floor;
 use crate::wizard_api;
 
 /// The largest request body taken: a message or a move is far smaller.
@@ -147,6 +149,30 @@ const ISSUE_FRESH: i64 = 15;
 /// The most issues kept read for ticket pages.
 const ISSUES_KEPT: usize = 256;
 
+/// How long a factory's `tehas status --json` is used again for the
+/// progress line, in seconds: a running step moves in minutes.
+const FLOOR_STATUS_FRESH: i64 = 10;
+/// How long one ticket's history is used again, in seconds: it changes only
+/// when a cycle or a planning turn ends.
+const FLOOR_HISTORY_FRESH: i64 = 60;
+/// How long a page waits for the gate's answer before it is drawn without
+/// it.
+const FLOOR_WAIT: Duration = Duration::from_secs(5);
+/// The most ticket histories kept read.
+const HISTORIES_KEPT: usize = 256;
+
+/// What the gate last said of each factory and each ticket's history, and
+/// when, for the progress line. A failed read is kept as none for as long,
+/// so a gate that does not answer is not asked on every page.
+#[derive(Default)]
+struct FloorRead {
+    status: BTreeMap<String, (i64, Option<factory_api::Status>)>,
+    history: BTreeMap<(String, u64), (i64, Option<Lines>)>,
+}
+
+/// One ticket's lines of `tehas history`, oldest first.
+type Lines = Vec<factory_api::Cycle>;
+
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
 /// to read and write a ticket, and the issues read lately.
 struct Tickets {
@@ -192,11 +218,7 @@ impl Reads for PageReads<'_> {
     }
 
     fn tokens(&self, n: u64) -> Option<(u64, u64)> {
-        let usage = lock(&self.app.usage);
-        let (answer, _, _) = usage.last.as_ref()?;
-        let rows = answer.get("by_issue")?.get(&self.setup.factory)?;
-        let one = achievements::read_tokens(rows).ok()?;
-        one.get(&n).map(|t| (t.input, t.output))
+        self.app.tokens_of(&self.setup.factory, n)
     }
 }
 
@@ -265,6 +287,11 @@ pub struct App {
     assistant: OnceLock<Helper>,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
+    /// The factories' own reads for the progress line, once `serve` sets
+    /// them, and what they said last. Without them the line shows what the
+    /// state and GitHub say alone.
+    floor: OnceLock<Arc<dyn Floor>>,
+    floor_read: Mutex<FloorRead>,
     /// The senders, once `serve` sets them. Without them every message is
     /// refused.
     senders: OnceLock<Vec<Sender>>,
@@ -633,6 +660,8 @@ impl App {
             tickets: OnceLock::new(),
             assistant: OnceLock::new(),
             milestones: OnceLock::new(),
+            floor: OnceLock::new(),
+            floor_read: Mutex::new(FloorRead::default()),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
         })
@@ -657,6 +686,164 @@ impl App {
             busy: Mutex::new(BTreeSet::new()),
             places: tokio::sync::Semaphore::new(ASSISTANT_PLACES),
         });
+    }
+
+    /// The factories' own reads for the ticket pages' progress line: their
+    /// status and a ticket's history, through the gate.
+    pub fn keep_floor(&self, floor: Arc<dyn Floor>) {
+        let _ = self.floor.set(floor);
+    }
+
+    /// `f`'s `tehas status --json`, read at most every
+    /// `FLOOR_STATUS_FRESH`. None when it could not be read.
+    async fn floor_status(&self, f: &str) -> Option<factory_api::Status> {
+        let floor = self.floor.get()?;
+        let at = now();
+        if let Some((when, got)) = lock(&self.floor_read).status.get(f)
+            && at - when < FLOOR_STATUS_FRESH
+        {
+            return got.clone();
+        }
+        let got = match tokio::time::timeout(FLOOR_WAIT, floor.status(f)).await {
+            Ok(Ok(s)) => Some(s),
+            Ok(Err(e)) => {
+                eprintln!("industry-workshop: {f}: the progress line: {e}");
+                None
+            }
+            Err(_) => None,
+        };
+        lock(&self.floor_read)
+            .status
+            .insert(f.to_owned(), (at, got.clone()));
+        got
+    }
+
+    /// Ticket `n`'s lines of `f`'s `tehas history --json --issue n`, read at
+    /// most every `FLOOR_HISTORY_FRESH`. None when it could not be read.
+    async fn floor_history(&self, f: &str, n: u64) -> Option<Vec<factory_api::Cycle>> {
+        let floor = self.floor.get()?;
+        let at = now();
+        let key = (f.to_owned(), n);
+        if let Some((when, got)) = lock(&self.floor_read).history.get(&key)
+            && at - when < FLOOR_HISTORY_FRESH
+        {
+            return got.clone();
+        }
+        let got = match tokio::time::timeout(FLOOR_WAIT, floor.history(f, n)).await {
+            // Only this ticket's lines, whatever else came back.
+            Ok(Ok(h)) => Some(h.cycles.into_iter().filter(|c| c.issue == n).collect()),
+            Ok(Err(e)) => {
+                eprintln!("industry-workshop: {f} #{n}: the progress line: {e}");
+                None
+            }
+            Err(_) => None,
+        };
+        let mut read = lock(&self.floor_read);
+        if read.history.len() >= HISTORIES_KEPT
+            && !read.history.contains_key(&key)
+            && let Some(oldest) = read
+                .history
+                .iter()
+                .min_by_key(|(_, (w, _))| *w)
+                .map(|(k, _)| k.clone())
+        {
+            read.history.remove(&oldest);
+        }
+        read.history.insert(key, (at, got.clone()));
+        got
+    }
+
+    /// The tokens the gateway counted for ticket `n` of `f`, input and
+    /// output, when the gate's usage has a row for it.
+    fn tokens_of(&self, f: &str, n: u64) -> Option<(u64, u64)> {
+        let usage = lock(&self.usage);
+        let (answer, _, _) = usage.last.as_ref()?;
+        let rows = answer.get("by_issue")?.get(f)?;
+        let one = achievements::read_tokens(rows).ok()?;
+        one.get(&n).map(|t| (t.input, t.output))
+    }
+
+    /// Where `n` stands in `f`'s line, as the last sync saw the queue.
+    fn place_of(&self, f: &str, n: u64) -> Option<progress::Place> {
+        let tab = self.tabs.get(f)?;
+        let stored = self.store.order(f).ok()?;
+        let s = lock(&tab.synced);
+        progress::place_of(&stored, s.view.as_ref()?, n)
+    }
+
+    /// The progress line of ticket `n` of `f` (spec
+    /// `2026-11-05-ticket-state.md`, "The progress line"), from its state,
+    /// the issue as read, the queue, and what the factory reports through
+    /// the gate. What could not be read is left out of the line.
+    async fn progress_of(
+        &self,
+        f: &str,
+        n: u64,
+        issue: &Value,
+        now_is: &queue::ticket::Ticket,
+        epic: Option<(u64, usize)>,
+    ) -> Value {
+        use queue::ticket::Ticket;
+        let past = matches!(
+            now_is,
+            Ticket::Question
+                | Ticket::Running
+                | Ticket::Refreshing
+                | Ticket::InReview
+                | Ticket::NeedsPerson
+                | Ticket::Done
+        );
+        let (status, history) = tokio::join!(self.floor_status(f), async {
+            if past {
+                self.floor_history(f, n).await
+            } else {
+                None
+            }
+        });
+        // A status older than ten minutes says nothing of a run now.
+        let fresh = status.as_ref().filter(|s| !s.stale);
+        let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
+        let turn = fresh.and_then(|s| s.planning.iter().find(|p| p.issue == n));
+        let lab = status
+            .as_ref()
+            .and_then(|s| s.prototypes.iter().find(|p| p.issue == n))
+            .map(|p| progress::Lab {
+                url: self.auth.get().and_then(|a| {
+                    settings::dashboard_origin(&a.oauth.site(false), f)
+                        .and_then(|o| progress::lab_url(&o, n))
+                }),
+                built_at: p.built_at.map(|t| t.timestamp()),
+            });
+        let place = match now_is {
+            Ticket::Queued => self.place_of(f, n),
+            _ => None,
+        };
+        let pr = ticket_chat::pull_request(issue).or_else(|| {
+            history
+                .as_ref()?
+                .iter()
+                .rev()
+                .find_map(|c| c.pr.as_deref().and_then(progress::pr_of_url))
+        });
+        let closed_by = ticket_chat::closed_by(issue);
+        let milestone = ticket_chat::milestone(issue);
+        let facts = progress::Facts {
+            now: now_is,
+            shipped: ticket_chat::shipped(issue, pr.as_ref()),
+            closed_by: closed_by.as_deref(),
+            closed_at: ticket_chat::closed_at(issue),
+            planning_labels: ticket_chat::planning_labels(issue),
+            prototype: lab.as_ref(),
+            place: place.as_ref(),
+            epic,
+            run,
+            turn,
+            history: history.as_deref(),
+            pr: pr.as_ref(),
+            milestone: milestone.as_deref(),
+            tokens: self.tokens_of(f, n).map(|(i, o)| i.saturating_add(o)),
+        };
+        serde_json::to_value(progress::line(&facts)).unwrap_or(Value::Null)
     }
 
     /// The managed factories whose Milestones view this serves, and GitHub
@@ -1826,6 +2013,7 @@ impl App {
         let (waits, epic) = self.waits_of(f, n);
         let managed = setup.managed();
         let now_is = ticket_chat::state(&issue, managed, &waits);
+        let line = self.progress_of(f, n, &issue, &now_is, epic).await;
         let stored = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e);
         let own = self.store.chat(f, n, login).map_err(stored)?;
         let presses = self.store.presses(f, n).map_err(stored)?;
@@ -1838,7 +2026,7 @@ impl App {
         } else {
             Vec::new()
         };
-        Ok(ticket_chat::view(&ticket_chat::Page {
+        let mut v = ticket_chat::view(&ticket_chat::Page {
             factory: f,
             number: n,
             issue: &issue,
@@ -1855,7 +2043,9 @@ impl App {
                 .assistant
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
-        }))
+        });
+        v["progress"] = line;
+        Ok(v)
     }
 
     /// The ticket page as the wizard's frame shows it in the dock: framed
@@ -2455,26 +2645,33 @@ impl App {
         let login = a.person.login.clone();
         let a = Arc::new(a);
         tokio::spawn(async move {
+            // Whether the stream goes on, and whether the factory works on
+            // the ticket now: then its progress line moves without a change
+            // anyone made, and each tick sends the page again.
             let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, a: Arc<Asker>| async move {
-                let Some(t) = app.tickets.get() else {
-                    return false;
-                };
-                let Some(setup) = t.setups.get(&f) else {
-                    return false;
-                };
+                let t = app.tickets.get()?;
+                let setup = t.setups.get(&f)?;
                 if !app.frame_live(&a, &tx).await {
-                    return false;
+                    return None;
                 }
                 match app.view_for(t, setup, n, &a).await {
-                    Ok(v) => tx.send(event("ticket", None, &v)).await.is_ok(),
+                    Ok(v) => {
+                        let working = !v["lock"].is_null();
+                        tx.send(event("ticket", None, &v))
+                            .await
+                            .ok()
+                            .map(|()| working)
+                    }
                     // A failed read keeps what the page has; the next change
                     // tries again.
-                    Err(_) => !tx.is_closed(),
+                    Err(_) => (!tx.is_closed()).then_some(false),
                 }
             };
-            if !send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
+            let Some(mut working) =
+                send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await
+            else {
                 return;
-            }
+            };
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
             loop {
@@ -2495,11 +2692,14 @@ impl App {
                         if tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
                             return;
                         }
-                        false
+                        working
                     }
                 };
-                if again && !send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
-                    return;
+                if again {
+                    match send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
+                        Some(w) => working = w,
+                        None => return,
+                    }
                 }
             }
         });

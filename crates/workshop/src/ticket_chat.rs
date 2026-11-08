@@ -552,3 +552,63 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
     }
     chat
 }
+
+/// The pull request of the ticket for its progress line, as GitHub links it:
+/// the one merged that closed it, else one still open. None when GitHub
+/// links neither.
+pub fn pull_request(issue: &Value) -> Option<crate::progress::Pr> {
+    let prs: Vec<&Value> = nodes(&issue["closedByPullRequestsReferences"]).collect();
+    let merged = prs.iter().find(|p| p["mergedAt"].is_string());
+    let open = prs.iter().find(|p| p["state"] == "OPEN");
+    let p = merged.or(open)?;
+    Some(crate::progress::Pr {
+        number: p["number"].as_u64()?,
+        url: p["url"].as_str()?.to_owned(),
+        merged_by: p["mergedBy"]["login"].as_str().map(str::to_owned),
+        merged_at: p["mergedAt"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp()),
+    })
+}
+
+/// Who closed the issue last, as its timeline says; None while it is open,
+/// or when the timeline does not name them.
+pub fn closed_by(issue: &Value) -> Option<String> {
+    if issue["state"].as_str() == Some("OPEN") {
+        return None;
+    }
+    nodes(&issue["timelineItems"])
+        .filter(|e| e["__typename"] == "ClosedEvent")
+        .last()
+        .and_then(|e| e["actor"]["login"].as_str())
+        .map(str::to_owned)
+}
+
+/// When the issue was closed, in Unix seconds.
+pub fn closed_at(issue: &Value) -> Option<i64> {
+    issue["closedAt"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.timestamp())
+}
+
+/// The milestone's title, when it has one.
+pub fn milestone(issue: &Value) -> Option<String> {
+    issue["milestone"]["title"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// Whether a done ticket shipped: the factory said so with its shipped
+/// label, or a merged pull request closed it.
+pub fn shipped(issue: &Value, pr: Option<&crate::progress::Pr>) -> bool {
+    github::labels_of(issue).contains("tehas:shipped") || pr.is_some_and(|p| p.merged_at.is_some())
+}
+
+/// Whether a planning flow's label is on the ticket.
+pub fn planning_labels(issue: &Value) -> bool {
+    let labels = github::labels_of(issue);
+    labels.contains("tehas:plan") || labels.contains("tehas:refine")
+}

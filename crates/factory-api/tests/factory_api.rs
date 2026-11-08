@@ -4,8 +4,8 @@
 //! session building tehas #299 to #301.
 
 use factory_api::{
-    Api, Drain, Error, FREEZE, Freeze, LimitSet, LimitShow, LimitState, PANELS_MAX, PanelSet,
-    Panels, Status, freeze_args, history_after, panel_clear, thaw_args,
+    Api, Drain, Error, FREEZE, Freeze, History, LimitSet, LimitShow, LimitState, PANELS_MAX,
+    PanelSet, Panels, Status, freeze_args, history_after, history_issue, panel_clear, thaw_args,
 };
 use serde_json::{Value, json};
 
@@ -634,6 +634,94 @@ fn the_panels_feature() {
     .unwrap();
     assert!(api.has("panels"));
     assert!(api.check_manageable().is_ok());
+}
+
+// --- tehas#1579 (tehas v0.25.0): where a run is, for the ticket page -------
+
+#[test]
+fn a_tehas_before_the_progress_fields_gives_none() {
+    let s = status_with(|v| {
+        v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "ci"}]);
+        v.as_object_mut().unwrap().remove("planning");
+        v.as_object_mut().unwrap().remove("prototypes");
+    })
+    .unwrap();
+    let r = &s.running[0];
+    assert_eq!(
+        (
+            r.step_number,
+            r.step_total,
+            r.round,
+            r.round_limit,
+            r.step_since
+        ),
+        (None, None, None, None, None)
+    );
+    assert!(s.planning.is_empty());
+    assert!(s.prototypes.is_empty());
+}
+
+#[test]
+fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
+    let s = status_with(|v| {
+        v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z",
+            "stepNumber": "7", "stepTotal": 0, "round": -1, "roundLimit": 1.5,
+            "stepSince": "soon"}]);
+        v["planning"] = json!([{"issue": 7, "turn": 0}, {"issue": 8, "turn": 2, "since": 5},
+            "junk", {"turn": 1}]);
+        v["prototypes"] = json!({"issue": 21});
+    })
+    .unwrap();
+    let r = &s.running[0];
+    assert_eq!(
+        (
+            r.step_number,
+            r.step_total,
+            r.round,
+            r.round_limit,
+            r.step_since
+        ),
+        (None, None, None, None, None)
+    );
+    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
+    assert_eq!(turns, [(8, 2)], "a turn of 0 or no issue is not a turn");
+    assert_eq!(s.planning[0].since, None);
+    assert!(s.prototypes.is_empty(), "a list that is not one is empty");
+}
+
+#[test]
+fn history_issue_is_the_shape_of_tehas_history() {
+    assert_eq!(
+        history_issue(398).unwrap(),
+        ["history", "--json", "--issue", "398"]
+    );
+    assert_eq!(
+        history_issue(999_999_999).unwrap(),
+        ["history", "--json", "--issue", "999999999"]
+    );
+    assert_eq!(history_issue(0), None);
+    assert_eq!(history_issue(1_000_000_000), None);
+}
+
+#[test]
+fn a_history_line_that_does_not_read_is_left_out() {
+    let h = History::parse(
+        r#"{"api": 1, "cycles": [
+            {"kind": "refresh", "issue": 4},
+            {"kind": "work"},
+            {"kind": "work", "issue": 4, "stepNumber": "x", "ended": "never"}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(h.cycles.len(), 1);
+    assert_eq!((h.cycles[0].step_number, h.cycles[0].ended), (None, None));
+    assert_eq!(h.next, None);
+}
+
+#[test]
+fn history_must_say_api_1() {
+    assert!(History::parse(r#"{"api": 2, "cycles": []}"#).is_err());
+    assert!(History::parse(r#"{"cycles": []}"#).is_err());
 }
 
 #[test]
