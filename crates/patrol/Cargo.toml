@@ -23,6 +23,7 @@ serde_json = "1"
 settings = { path = "../settings" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "time"] }
+toml = "0.8"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

@@ -39,6 +39,7 @@ fn the_scan_asks_sudo_for_the_one_rule() {
             "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY",
             "/var/lib/industry-patrol/copy/osv".into(),
         )],
+        path: None,
     };
     let c = Sandbox::workshop().command(&run);
     assert_eq!(c.get_program(), "/usr/bin/sudo");
@@ -85,6 +86,7 @@ fn the_request_is_read_strictly() {
                 "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY".to_owned(),
                 "/var/lib/industry-patrol/copy/osv".to_owned()
             )],
+            path: None,
             program: PathBuf::from("/bin/scanner"),
             args: os(&["a", "--env"]),
         }
@@ -103,6 +105,13 @@ fn the_request_is_read_strictly() {
         (&["--env", "=x", "--", "/bin/x"][..], "not a name"),
         (&["--env", "1A=x", "--", "/bin/x"][..], "not a name"),
         (&["--chdir", "/", "--", "/bin/x"][..], "unknown option"),
+        (&["--path", "opt/rust/bin", "--", "/bin/x"][..], "absolute"),
+        (&["--path", "/a:/b", "--", "/bin/x"][..], "without :"),
+        (
+            &["--path", "/a", "--path", "/b", "--", "/bin/x"][..],
+            "one absolute",
+        ),
+        (&["--path"][..], "needs a folder"),
         (&["/bin/x"][..], "unknown option"),
         (&["--env", DB][..], "no -- PROGRAM"),
         (&["--"][..], "no program"),
@@ -110,6 +119,44 @@ fn the_request_is_read_strictly() {
         let e = Spec::parse(&os(bad)).unwrap_err();
         assert!(e.contains(why), "{bad:?}: {e}");
     }
+}
+
+/// The toolchain's folder goes before the system's on PATH, and on
+/// through the namespaces to the run.
+#[test]
+fn a_toolchain_folder_goes_first_on_path() {
+    let run = Run {
+        program: Path::new("/var/lib/industry-patrol/bin/osv-scanner"),
+        args: os(&["scan"]),
+        env: vec![],
+        path: Some(Path::new("/opt/rust/bin")),
+    };
+    let c = Sandbox::workshop().command(&run);
+    assert_eq!(
+        args(&c)[3..],
+        [
+            "--path",
+            "/opt/rust/bin",
+            "--",
+            "/var/lib/industry-patrol/bin/osv-scanner",
+            "scan"
+        ]
+    );
+    let raw: Vec<OsString> = c.get_args().skip(3).map(OsString::from).collect();
+    let spec = Spec::parse(&raw).unwrap();
+    assert_eq!(spec.path, Some(PathBuf::from("/opt/rust/bin")));
+    let inside = sandbox::namespaces(Path::new(sandbox::PROGRAM), &spec);
+    assert!(
+        args(&inside)
+            .windows(2)
+            .any(|w| w == ["--path", "/opt/rust/bin"])
+    );
+    let r = sandbox::run(&spec, (998, 997), Path::new(sandbox::HOME));
+    assert!(
+        args(&r).contains(&"PATH=/opt/rust/bin:/usr/bin:/bin".to_owned()),
+        "{:?}",
+        args(&r)
+    );
 }
 
 #[test]

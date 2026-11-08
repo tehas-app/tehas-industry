@@ -5340,9 +5340,32 @@ fn patrol_loads_its_targets_in_order() {
     assert_eq!(
         repo.load().unwrap().patrol,
         Some(settings::Patrol {
-            targets: vec!["tehas/tools".to_owned(), "acme/web".to_owned()]
+            targets: vec!["tehas/tools".to_owned(), "acme/web".to_owned()],
+            toolchain: None,
         })
     );
+}
+
+#[test]
+fn patrol_names_a_toolchain_by_absolute_path() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{PATROL}toolchain = \"/opt/rust\"\n"),
+    );
+    let p = repo.load().unwrap().patrol.unwrap();
+    assert_eq!(p.toolchain, Some(std::path::PathBuf::from("/opt/rust")));
+    for bad in ["opt/rust", "", "/opt/a:/opt/b"] {
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{PATROL}toolchain = {bad:?}\n"),
+        );
+        refused(
+            &repo,
+            &format!("industry.toml: patrol toolchain {bad:?} is not an absolute path"),
+        );
+    }
 }
 
 #[test]

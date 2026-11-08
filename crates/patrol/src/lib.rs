@@ -13,8 +13,10 @@
 //! Every command fails closed: it stops before it reports anything when it
 //! could not look, and never says "nothing found" then.
 
+pub mod binaries;
 pub mod clone;
 pub mod copy;
+pub mod crates;
 pub mod fetch;
 pub mod next;
 pub mod parse;
@@ -144,7 +146,41 @@ pub struct Candidate {
     /// The lowest version that fixes it above the locked one, when the
     /// advisory names one.
     pub fixed: Option<String>,
+    /// Whether our code calls what the advisory names, from the scanner's
+    /// call analysis.
+    pub reach: Reach,
     pub severity_inputs: SeverityInputs,
+}
+
+/// Whether a target's code reaches an advisory (spec, "What a finding
+/// says"). Only Rust has call analysis; everything else is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// The build calls a function the advisory names.
+    Reached,
+    /// The build was analysed and calls none of the functions the
+    /// advisory names.
+    NotReached,
+    /// Not known: the advisory names no function, the ecosystem has no
+    /// call analysis, or the build could not be made or read.
+    Unknown,
+}
+
+impl Reach {
+    /// Unknown counts as reached: only an analysis that looked and found
+    /// no call says otherwise.
+    pub fn counts_as_reached(self) -> bool {
+        self != Reach::NotReached
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reach::Reached => "reached",
+            Reach::NotReached => "not reached",
+            Reach::Unknown => "unknown",
+        }
+    }
 }
 
 /// What the severity is worked out from, later (spec, "Severity").
