@@ -10,18 +10,23 @@ use patrol::fetch::Https;
 use patrol::provenance::{Outcome, Tools};
 use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{Options, Report};
-use patrol::{copy, provenance, scan, targets};
+use patrol::{copy, crates, provenance, scan, targets};
 
-const USAGE: &str = "usage: industry-patrol sync [--dir DIR] [--settings DIR]
+const USAGE: &str =
+    "usage: industry-patrol sync [--target OWNER/NAME --clone DIR] [--dir DIR] [--settings DIR]
        industry-patrol scan OWNER/NAME --clone DIR [--json] [--dir DIR] [--settings DIR]
        industry-patrol sandbox [--env NAME=VALUE]... -- PROGRAM [ARG]...
 
   sync    bring the advisory copy up to date, and the pinned scanner when
-          its pin changed; prints the copy's age. Needs the network, no
-          credentials.
+          its pin changed; prints the copy's age. With --target, also fetch
+          the crates the target's Rust build needs at the tag a scan reads,
+          from the clone, so the scan can build it offline; nothing is
+          built. Needs the network, no credentials.
   scan    the target's lockfiles at its newest release tag (its default
           branch without one), read from the clone, against the copy, in a
-          sandbox with no network; prints the candidates.
+          sandbox with no network; prints the candidates and whether our
+          code reaches each, from a build of a Rust target in the same
+          sandbox. Unknown counts as reached.
   sandbox run PROGRAM in the scan's sandbox. The scan starts it through
           sudo, as root: it drops to patrol-scan before PROGRAM runs.
 
@@ -59,14 +64,16 @@ fn args() -> Result<Args, String> {
             "--dir" => a.dir = PathBuf::from(value("--dir")?),
             "--settings" => a.settings = PathBuf::from(value("--settings")?),
             "--json" => a.json = true,
+            "--target" if a.verb == "sync" => a.target = Some(value("--target")?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s if a.target.is_none() => a.target = Some(s.to_owned()),
             s => return Err(format!("one target only, not also {s}")),
         }
     }
     match a.verb.as_str() {
-        "sync" if a.target.is_some() || a.clone.is_some() || a.json => {
-            Err("sync takes only --dir and --settings".to_owned())
+        "sync" if a.json => Err("sync takes no --json".to_owned()),
+        "sync" if a.target.is_some() != a.clone.is_some() => {
+            Err("sync --target and --clone go together".to_owned())
         }
         "sync" => Ok(a),
         "scan" if a.target.is_none() => Err("scan needs a target, OWNER/NAME".to_owned()),
@@ -130,6 +137,19 @@ fn settings(a: &Args) -> Result<settings::Settings, String> {
 fn sync(a: &Args) -> Result<(), String> {
     let s = settings(a)?;
     targets::patrol(&s)?;
+    // A target, and the toolchain to fetch its crates with, are checked
+    // before anything is downloaded.
+    let fetch_for = match (&a.target, &a.clone) {
+        (Some(target), Some(clone)) => {
+            targets::check(&s, target)?;
+            let toolchain =
+                s.patrol.as_ref().and_then(|p| p.toolchain.clone()).ok_or(
+                    "no [patrol] toolchain in industry.toml: the crates cannot be fetched",
+                )?;
+            Some((target, clone, toolchain))
+        }
+        _ => None,
+    };
     let old_age = |e: String| match Copy::open(&a.dir) {
         Ok(c) => format!("{e}\nthe copy there stays, {} old", hours(c.age(now()))),
         Err(_) => e,
@@ -155,6 +175,16 @@ fn sync(a: &Args) -> Result<(), String> {
         when(c.synced_at()),
         hours(c.age(now()))
     );
+    if let Some((target, clone, toolchain)) = fetch_for {
+        match crates::fetch(target, clone, &a.dir, &toolchain, now())? {
+            Some(f) => println!(
+                "crates: fetched for {target} at {} ({})",
+                f.reference,
+                f.commit.get(..12).unwrap_or(&f.commit)
+            ),
+            None => println!("crates: {target} has no Cargo.lock to build; nothing to fetch"),
+        }
+    }
     Ok(())
 }
 
@@ -168,6 +198,7 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
         scanner: patrol::scanner(&a.dir)?,
         sandbox: Sandbox::workshop(),
         now: now(),
+        toolchain: s.patrol.as_ref().and_then(|p| p.toolchain.clone()),
     };
     let r = scan::scan(target, clone, &o)?;
     if a.json {
@@ -192,11 +223,14 @@ fn table(r: &Report) -> String {
     for n in &r.not_covered {
         out.push_str(&format!("not covered: {n}, the scanner does not read it\n"));
     }
+    if let Some(n) = &r.reach_note {
+        out.push_str(&format!("reach: unknown for the Rust candidates: {n}\n"));
+    }
     if r.candidates.is_empty() {
         out.push_str("no candidates\n");
         return out;
     }
-    let rows: Vec<[String; 5]> = r
+    let rows: Vec<[String; 6]> = r
         .candidates
         .iter()
         .map(|c| {
@@ -205,12 +239,21 @@ fn table(r: &Report) -> String {
                 c.package.clone(),
                 c.version.clone(),
                 c.fixed.clone().unwrap_or_else(|| "-".to_owned()),
+                c.reach.as_str().to_owned(),
                 c.lockfile.clone(),
             ]
         })
         .collect();
-    let head = ["ADVISORY", "DEPENDENCY", "VERSION", "FIXED", "LOCKFILE"].map(str::to_owned);
-    let mut width = [0usize; 5];
+    let head = [
+        "ADVISORY",
+        "DEPENDENCY",
+        "VERSION",
+        "FIXED",
+        "REACH",
+        "LOCKFILE",
+    ]
+    .map(str::to_owned);
+    let mut width = [0usize; 6];
     for row in std::iter::once(&head).chain(rows.iter()) {
         for (w, cell) in width.iter_mut().zip(row) {
             *w = (*w).max(cell.len());

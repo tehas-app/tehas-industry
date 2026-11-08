@@ -7,15 +7,20 @@
 //! group, package version and lockfile. Anything that does not read as
 //! that is an error, never an empty list: a scan that could not read the
 //! output reports nothing.
+//!
+//! With `--call-analysis=rust` a group also says, per id, whether the
+//! functions the advisory names were called (`experimental_analysis`).
+//! An id is there only when its advisory names functions and the build
+//! was analysed; without one the candidate's reach is unknown.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{Candidate, SeverityInputs, allowed, source_url};
+use crate::{Candidate, Reach, SeverityInputs, allowed, source_url};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseError(pub String);
@@ -77,6 +82,36 @@ struct Group {
     aliases: Option<Vec<String>>,
     #[serde(default)]
     max_severity: Option<String>,
+    #[serde(default)]
+    experimental_analysis: Option<BTreeMap<String, Analysis>>,
+}
+
+#[derive(Deserialize)]
+struct Analysis {
+    called: bool,
+}
+
+impl Group {
+    /// Called by one id is reached. Analysed and called by none is not
+    /// reached: the ids of a group are one advisory, and the analysis is
+    /// given for the id whose record names the functions. No analysis is
+    /// unknown.
+    fn reach(&self) -> Reach {
+        let found: Vec<bool> = self
+            .experimental_analysis
+            .iter()
+            .flatten()
+            .filter(|(id, _)| self.ids.contains(id))
+            .map(|(_, a)| a.called)
+            .collect();
+        if found.iter().any(|c| *c) {
+            Reach::Reached
+        } else if found.is_empty() {
+            Reach::Unknown
+        } else {
+            Reach::NotReached
+        }
+    }
 }
 
 /// The candidates of one run's output.
@@ -119,7 +154,8 @@ fn package(lockfile: &str, p: &Package) -> Result<Vec<Candidate>, ParseError> {
         records.push((id, v));
     }
     // A record no group names is an advisory of its own.
-    let mut groups: Vec<(Vec<String>, Vec<String>, Option<String>)> = p
+    type Grouped = (Vec<String>, Vec<String>, Option<String>, Reach);
+    let mut groups: Vec<Grouped> = p
         .groups
         .iter()
         .map(|g| {
@@ -127,16 +163,17 @@ fn package(lockfile: &str, p: &Package) -> Result<Vec<Candidate>, ParseError> {
                 g.ids.clone(),
                 g.aliases.clone().unwrap_or_default(),
                 g.max_severity.clone().filter(|m| !m.is_empty()),
+                g.reach(),
             )
         })
         .collect();
     for (id, _) in &records {
-        if !groups.iter().any(|(ids, _, _)| ids.iter().any(|i| i == id)) {
-            groups.push((vec![(*id).to_owned()], Vec::new(), None));
+        if !groups.iter().any(|(ids, ..)| ids.iter().any(|i| i == id)) {
+            groups.push((vec![(*id).to_owned()], Vec::new(), None, Reach::Unknown));
         }
     }
     let mut out = Vec::new();
-    for (ids, aliases, max_severity) in groups {
+    for (ids, aliases, max_severity, reach) in groups {
         let members: Vec<&Value> = records
             .iter()
             .filter(|(id, _)| ids.iter().any(|i| i == id))
@@ -195,6 +232,7 @@ fn package(lockfile: &str, p: &Package) -> Result<Vec<Candidate>, ParseError> {
             ecosystem: info.ecosystem.clone(),
             lockfile: lockfile.to_owned(),
             fixed,
+            reach,
             severity_inputs: SeverityInputs {
                 max_severity,
                 cvss,

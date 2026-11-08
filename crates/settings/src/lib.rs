@@ -290,10 +290,15 @@
 //! `owner/name` and named once; any other is refused. A repository that is
 //! a factory's `TEHAS_REPO` is that factory's product, and is refused too
 //! until the factory's own `[patrol] product = true` allows it.
+//! `toolchain` is a Rust toolchain's folder, whose `bin` holds `cargo` and
+//! `rustc`, readable by the scan's sandbox user. The scan builds a Rust
+//! target with it to see what our code reaches. Without it every Rust
+//! candidate's reach is unknown, which counts as reached.
 //!
 //! ```toml
 //! [patrol]
 //! targets = ["acme/tools", "acme/web"]
+//! toolchain = "/opt/rust"  # optional, an absolute path
 //!
 //! # factories/<project>/factory.toml
 //! [patrol]
@@ -672,6 +677,8 @@ pub struct Warehouse {
 pub struct Patrol {
     /// Each `owner/name`, once, in the order written.
     pub targets: Vec<String>,
+    /// The Rust toolchain the scan builds with, an absolute path.
+    pub toolchain: Option<PathBuf>,
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -1721,11 +1728,13 @@ struct DiskFile {
     pause_free_bytes: Option<u64>,
 }
 
-/// `[patrol]` as written: only `targets`, which [`patrol`] checks.
+/// `[patrol]` as written: `targets` and `toolchain`, which [`patrol`]
+/// checks.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PatrolFile {
     targets: Vec<String>,
+    toolchain: Option<String>,
 }
 
 /// A factory's `[patrol]` as written.
@@ -4322,7 +4331,8 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
 
 /// The night guard's targets: `[patrol]` in industry.toml. A name that is
 /// not `owner/name`, or one named twice, is refused, as is an empty list:
-/// a patrol with nothing to scan is a setting left half written.
+/// a patrol with nothing to scan is a setting left half written. A
+/// toolchain that is not an absolute path is refused too.
 fn patrol(p: PatrolFile, problems: &mut Vec<String>) -> Option<Patrol> {
     let start = problems.len();
     if p.targets.is_empty() {
@@ -4341,7 +4351,19 @@ fn patrol(p: PatrolFile, problems: &mut Vec<String>) -> Option<Patrol> {
             problems.push(format!("industry.toml: patrol target {t:?} is named twice"));
         }
     }
-    (problems.len() == start).then_some(Patrol { targets: p.targets })
+    let toolchain = p.toolchain.map(PathBuf::from);
+    if let Some(t) = &toolchain
+        && (!t.is_absolute() || t.as_os_str().as_encoded_bytes().contains(&b':'))
+    {
+        problems.push(format!(
+            "industry.toml: patrol toolchain {:?} is not an absolute path without :",
+            t.display().to_string()
+        ));
+    }
+    (problems.len() == start).then_some(Patrol {
+        targets: p.targets,
+        toolchain,
+    })
 }
 
 /// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
