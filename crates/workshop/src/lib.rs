@@ -22,6 +22,7 @@ pub mod presence;
 pub mod record;
 pub mod relay;
 pub mod rpc;
+pub mod scratch;
 pub mod scrub;
 pub mod session;
 pub mod shift;
