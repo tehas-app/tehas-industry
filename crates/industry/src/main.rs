@@ -1709,21 +1709,37 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }
-        for line in industry::alerts::write_all(&backend, &mut memory, t).await {
-            log(&line);
-        }
-        if let Err(e) = industry::save(state, &memory.saved) {
-            log(&format!("{}: {e}", state.display()));
-        }
         // After the turn, so a slow container never holds a limit back.
         let verdicts = match industry::liveness::gather(&backend, &current).await {
-            Some(reading) => industry::liveness::verdicts(&reading, t),
+            Some(reading) => industry::liveness::verdicts(&reading, &mut live.restarts, t),
             None => Vec::new(),
         };
         for line in industry::liveness::step(&mut live, &verdicts, t) {
             log(&line);
         }
         if let Err(e) = industry::save_liveness(state, &live) {
+            log(&format!("{}: {e}", state.display()));
+        }
+        // Each liveness failure goes on the pages of the factories it
+        // affects too, which do not need the workshop to show it.
+        let workshop_factories = current
+            .workshop
+            .as_ref()
+            .map(|w| w.factories.clone())
+            .unwrap_or_default();
+        let live_alerts = industry::liveness::factory_alerts(&live, &workshop_factories, |name| {
+            current.factories.get(name).map(|f| {
+                industry::alerts::Links {
+                    repo: &f.repo,
+                    domain: f.domain.as_deref(),
+                }
+                .page()
+            })
+        });
+        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts, t).await {
+            log(&line);
+        }
+        if let Err(e) = industry::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }
         let mut snapshot = industry::status::snapshot(&current, &memory, t);
