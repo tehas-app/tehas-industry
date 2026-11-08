@@ -102,16 +102,18 @@ pub struct Rounds {
 
 impl Rounds {
     /// The seconds to the next round. A gate closed for want of an answer asks
-    /// just after the allowance renews, at `renews`, if GitHub gave that time.
-    /// This only moves a round, which opens nothing the gate would not.
+    /// just after the allowance renews, at `renews`, if GitHub gave that time,
+    /// or at the soonest when that time has already passed. This only moves a
+    /// round, which opens nothing the gate would not.
     pub fn after(&self, states: &[State], renews: Option<i64>, now: i64) -> i64 {
         let unanswered = states
             .iter()
             .any(|s| matches!(s, State::Closed { why, .. } if why == UNCHECKED || why == UNKNOWN));
         match renews {
-            Some(at) if unanswered && at > now => {
-                (at + RENEW_SLACK_SECS - now).clamp(self.soonest, self.every)
-            }
+            Some(at) if unanswered => at
+                .saturating_add(RENEW_SLACK_SECS)
+                .saturating_sub(now)
+                .clamp(self.soonest, self.every),
             _ => self.every,
         }
     }
